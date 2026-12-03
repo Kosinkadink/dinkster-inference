@@ -1733,7 +1733,7 @@ def load_clip(ckpt_paths, embedding_directory=None, clip_type=CLIPType.STABLE_DI
     clip_data = []
     tokenizer_data = {}
     gguf_info = []
-    gguf_paths = {p for p in ckpt_paths if os.fspath(p).lower().endswith(".gguf") and dinkster_inference.gguf.is_gguf_file(p)}
+    gguf_paths = {p for p in ckpt_paths if dinkster_inference.gguf.is_gguf_file(p)}
     if gguf_paths:
         model_options = model_options.copy()
         model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps
@@ -2627,7 +2627,7 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     return model_patcher
 
 def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
-    if os.fspath(unet_path).lower().endswith(".gguf") and dinkster_inference.gguf.is_gguf_file(unet_path):
+    if dinkster_inference.gguf.is_gguf_file(unet_path):
         model_options = model_options.copy()
         model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps()
         sd, info = dinkster_inference.gguf.load_gguf_state_dict(unet_path)
