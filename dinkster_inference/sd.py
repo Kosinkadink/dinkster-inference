@@ -2592,17 +2592,9 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     else:
         manual_cast_dtype = model_management.unet_manual_cast(unet_dtype, load_device, model_config.supported_inference_dtypes)
     if gguf_info is not None:
-        gguf_keys = frozenset(f"diffusion_model.{key}" for key, weight in new_sd.items() if dinkster_inference.gguf.is_encoded_gguf_tensor(weight))
         for weight in new_sd.values():
             if dinkster_inference.gguf.is_encoded_gguf_tensor(weight) and weight.dequant_dtype == "target":
                 weight.dequant_dtype = manual_cast_dtype or unet_dtype
-        budget = model_options.get("gguf_decoded_budget_bytes")
-        if gguf_residency != "balanced" or budget is not None:
-            new_sd, gguf_info = dinkster_inference.gguf.apply_gguf_residency(
-                new_sd, gguf_info, residency_mode=gguf_residency,
-                decoded_dtype=unet_dtype, decoded_budget_bytes=budget,
-                load_device=load_device,
-            )
 
     model_config.set_inference_dtype(unet_dtype, manual_cast_dtype, device=load_device)
 
@@ -2622,6 +2614,20 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     if len(left_over) > 0:
         logging.info("left over keys in diffusion model: {}".format(left_over))
     if gguf_info is not None:
+        # Checkpoint conversion can rename weights; retain their loaded names before decoding.
+        gguf_weights = {key: weight for key, weight in model.named_parameters() if dinkster_inference.gguf.is_encoded_gguf_tensor(weight)}
+        gguf_keys = frozenset(gguf_weights)
+        budget = model_options.get("gguf_decoded_budget_bytes")
+        if gguf_residency != "balanced" or budget is not None:
+            gguf_weights, gguf_info = dinkster_inference.gguf.apply_gguf_residency(
+                gguf_weights, gguf_info, residency_mode=gguf_residency,
+                decoded_dtype=unet_dtype, decoded_budget_bytes=budget,
+                load_device=load_device,
+            )
+            for key, weight in gguf_weights.items():
+                if not dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+                    dinkster_inference.utils.set_attr_param(model, key, weight)
+            model_patcher.size = 0
         model_patcher.attachments["gguf"] = gguf_info
         if "gguf_patch_dtype" in model_options or "gguf_patch_on_device" in model_options:
             patch_dtype = model_options.get("gguf_patch_dtype", torch.float32)

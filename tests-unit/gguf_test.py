@@ -134,3 +134,41 @@ def test_gguf_lora_precision_survives_resident_and_offloaded_execution(tmp_path,
             torch.testing.assert_close(model(inputs), torch.tensor([[expected]]), rtol=0, atol=0)
         patcher.unpatch_model(torch.device("cpu"))
         torch.testing.assert_close(model(inputs), torch.zeros(1, 1), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mode", ["memory", "balanced", "eager"])
+def test_native_loader_preserves_patch_precision_after_checkpoint_key_conversion(tmp_path, mode):
+    from dinkster_inference.sd import load_diffusion_model
+
+    path = tmp_path / "hunyuan.gguf"
+    writer = gguf.GGUFWriter(path, "hunyuan-video")
+    writer.add_tensor("img_in.proj.weight", np.zeros((128, 16, 1, 2, 2), dtype=np.float32))
+    writer.add_tensor("final_layer.linear.weight", np.zeros((64, 128), dtype=np.float32))
+    writer.add_tensor("txt_in.input_embedder.weight", np.zeros((128, 32), dtype=np.float32))
+    writer.add_tensor("txt_in.individual_token_refiner.blocks.0.norm1.weight", np.ones(128, dtype=np.float32))
+    block = np.array(list(struct.pack("<e", 1.0)) + [0] * 32, dtype=np.uint8)
+    writer.add_tensor(
+        "txt_in.t_embedder.mlp.0.weight", np.tile(block, (128, 8)),
+        raw_dtype=gguf.GGMLQuantizationType.Q8_0,
+    )
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    patcher = load_diffusion_model(str(path), model_options={
+        "dtype": torch.float32, "gguf_patch_dtype": torch.bfloat16,
+        "gguf_residency": mode, "gguf_decoded_budget_bytes": 128 * 256 * 4,
+    })
+    key = "diffusion_model.txt_in.t_embedder.in_layer.weight"
+    down = torch.zeros(1, 256)
+    down[0, 0] = 31
+    adapter = LoRAAdapter(set(), (torch.full((128, 1), 1.00390625), down, None, None, None, None))
+    patcher.add_patches({key: adapter})
+    patched = patcher.patch_weight_to_device(key, device_to=torch.device("cpu"), return_weight=True)
+    inputs = torch.zeros(1, 256)
+    inputs[0, 0] = 1
+    torch.testing.assert_close(
+        torch.nn.functional.linear(inputs, patched), torch.full((1, 128), 31.0),
+        rtol=0, atol=0,
+    )
