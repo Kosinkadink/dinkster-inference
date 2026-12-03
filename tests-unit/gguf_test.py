@@ -12,6 +12,7 @@ args.cpu = True
 from dinkster_inference.gguf import load_gguf_state_dict
 from dinkster_inference.gguf_ops import GGUFOps
 from dinkster_inference.model_patcher import ModelPatcher
+from dinkster_inference.weight_adapter.lora import LoRAAdapter
 
 
 @pytest.mark.parametrize("mode,budget", [("memory", None), ("balanced", 128), ("eager", None)])
@@ -97,3 +98,39 @@ def test_decode_precision_stays_with_each_loaded_model_after_cast_and_clone(tmp_
         inputs[0, 0] = 1
         torch.testing.assert_close(models[0](inputs), torch.tensor([[31.12109375]]), rtol=0, atol=0)
         torch.testing.assert_close(models[1](inputs), torch.tensor([[31.0]]), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("precision,expected", [(torch.float32, 31.12109375), (torch.bfloat16, 31.0)])
+def test_gguf_lora_precision_survives_resident_and_offloaded_execution(tmp_path, precision, expected):
+    blocks = np.array([list(struct.pack("<e", 1.0)) + [0] * 32], dtype=np.uint8)
+    path = tmp_path / "lora.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    writer.add_tensor("projection.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    state, info = load_gguf_state_dict(path)
+    linear = GGUFOps.Linear(32, 1, bias=False, dtype=torch.float32)
+    linear.load_state_dict({"weight": state["projection.weight"]})
+    model = torch.nn.Sequential(linear)
+    patcher = ModelPatcher(model, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    patcher.attachments["gguf"] = info
+    patcher.model_options["gguf_patch_options"] = {
+        "keys": frozenset({"0.weight"}), "dtype": precision,
+        "weight_dtype": torch.float32, "patch_on_device": True,
+    }
+    down = torch.zeros(1, 32)
+    down[0, 0] = 31
+    adapter = LoRAAdapter(set(), (torch.tensor([[1.00390625]]), down, None, None, None, None))
+    patcher.add_patches({"0.weight": adapter})
+    inputs = torch.zeros(1, 32)
+    inputs[0, 0] = 1
+    for target in (1024 * 1024, 1):
+        patcher.patch_model(torch.device("cpu"), lowvram_model_memory=target)
+        torch.testing.assert_close(model(inputs), torch.tensor([[expected]]), rtol=0, atol=0)
+        if target > 1:
+            patcher.partially_unload(torch.device("cpu"), 1)
+            torch.testing.assert_close(model(inputs), torch.tensor([[expected]]), rtol=0, atol=0)
+        patcher.unpatch_model(torch.device("cpu"))
+        torch.testing.assert_close(model(inputs), torch.zeros(1, 1), rtol=0, atol=0)

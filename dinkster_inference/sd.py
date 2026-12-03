@@ -2587,7 +2587,15 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
 
     gguf_info = model_options.get("_gguf_info")
     gguf_residency = model_options.get("gguf_residency", "memory")
+    if model_config.quant_config is not None:
+        manual_cast_dtype = model_management.unet_manual_cast(None, load_device, model_config.supported_inference_dtypes)
+    else:
+        manual_cast_dtype = model_management.unet_manual_cast(unet_dtype, load_device, model_config.supported_inference_dtypes)
     if gguf_info is not None:
+        gguf_keys = frozenset(f"diffusion_model.{key}" for key, weight in new_sd.items() if dinkster_inference.gguf.is_encoded_gguf_tensor(weight))
+        for weight in new_sd.values():
+            if dinkster_inference.gguf.is_encoded_gguf_tensor(weight) and weight.dequant_dtype == "target":
+                weight.dequant_dtype = manual_cast_dtype or unet_dtype
         budget = model_options.get("gguf_decoded_budget_bytes")
         if gguf_residency != "balanced" or budget is not None:
             new_sd, gguf_info = dinkster_inference.gguf.apply_gguf_residency(
@@ -2596,10 +2604,6 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
                 load_device=load_device,
             )
 
-    if model_config.quant_config is not None:
-        manual_cast_dtype = model_management.unet_manual_cast(None, load_device, model_config.supported_inference_dtypes)
-    else:
-        manual_cast_dtype = model_management.unet_manual_cast(unet_dtype, load_device, model_config.supported_inference_dtypes)
     model_config.set_inference_dtype(unet_dtype, manual_cast_dtype, device=load_device)
 
     if custom_operations is not None:
@@ -2619,6 +2623,22 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
         logging.info("left over keys in diffusion model: {}".format(left_over))
     if gguf_info is not None:
         model_patcher.attachments["gguf"] = gguf_info
+        if "gguf_patch_dtype" in model_options or "gguf_patch_on_device" in model_options:
+            patch_dtype = model_options.get("gguf_patch_dtype", torch.float32)
+            if patch_dtype == "default":
+                patch_dtype = torch.float32
+            elif patch_dtype == "target":
+                patch_dtype = manual_cast_dtype or unet_dtype
+            if patch_dtype not in (torch.float32, torch.float16, torch.bfloat16):
+                raise dinkster_inference.gguf.GGUFError("GGUF patch precision must be default, target, float32, float16 or bfloat16")
+            patch_on_device = model_options.get("gguf_patch_on_device", False)
+            if type(patch_on_device) is not bool:
+                raise dinkster_inference.gguf.GGUFError("GGUF patch placement must be a boolean")
+            model_patcher.model_options["gguf_patch_options"] = {
+                "keys": gguf_keys, "dtype": patch_dtype,
+                "weight_dtype": manual_cast_dtype or unet_dtype,
+                "patch_on_device": patch_on_device,
+            }
         if gguf_residency == "balanced" and model_options.get("gguf_decoded_budget_bytes") is None:
             model_patcher.attachments["gguf_balanced_residency"] = dinkster_inference.gguf.GGUFBalancedResidency(
                 gguf_info, unet_dtype,
