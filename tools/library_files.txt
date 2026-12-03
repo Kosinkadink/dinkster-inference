@@ -46,6 +46,8 @@ library dinkster_inference/diffusers_load.py
 library dinkster_inference/extra_samplers/uni_pc.py
 library dinkster_inference/float.py
 library dinkster_inference/gligen.py
+library dinkster_inference/gguf.py
+library dinkster_inference/gguf_ops.py
 library dinkster_inference/hooks.py
 library dinkster_inference/image_encoders/dino2.py
 library dinkster_inference/image_encoders/dino2_giant.json
@@ -432,6 +434,7 @@ tests tests-unit/comfy_test/upstream_sync_test.py
 tests tests-unit/comfy_test/vbar_cast_failure_test.py
 tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/dependencies_test.py
+tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt

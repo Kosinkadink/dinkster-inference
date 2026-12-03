@@ -1,0 +1,200 @@
+import struct
+
+import gguf
+import numpy as np
+import pytest
+import torch
+
+from dinkster_inference.cli_args import args
+
+args.cpu = True
+
+from dinkster_inference.gguf import load_gguf_state_dict
+from dinkster_inference.gguf_ops import GGUFOps
+from dinkster_inference.model_patcher import ModelPatcher
+from dinkster_inference.weight_adapter.lora import LoRAAdapter
+
+
+@pytest.mark.parametrize("mode,budget", [("memory", None), ("balanced", 128), ("eager", None)])
+def test_gguf_linear_and_embedding_preserve_values_after_cast_and_clone(tmp_path, mode, budget):
+    values = np.arange(-32, 32, dtype=np.int8).reshape(2, 32)
+    scales = (0.5, -1.25)
+    blocks = np.array([
+        list(struct.pack("<e", scale)) + list(row.view(np.uint8))
+        for scale, row in zip(scales, values)
+    ], dtype=np.uint8)
+    path = tmp_path / "weights.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    writer.add_tensor("projection.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, info = load_gguf_state_dict(
+        path, residency_mode=mode, decoded_budget_bytes=budget, decoded_dtype=torch.float16
+    )
+    weight = state["projection.weight"].to(dtype=torch.float16, device="cpu", copy=True).clone()
+    linear = GGUFOps.Linear(32, 2, bias=False, dtype=torch.float16)
+    embedding = GGUFOps.Embedding(2, 32, dtype=torch.float16)
+    linear.load_state_dict({"weight": weight})
+    embedding.load_state_dict({"weight": weight})
+    expected = torch.tensor(values.astype(np.float32) * np.array(scales)[:, None], dtype=torch.float16)
+    inputs = torch.arange(96, dtype=torch.float16).reshape(3, 32) / 32
+    tokens = torch.tensor([[1, 0, 1]])
+
+    torch.testing.assert_close(linear(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)
+    torch.testing.assert_close(embedding(tokens, out_dtype=torch.float16), expected[tokens], rtol=0, atol=0)
+
+    model = torch.nn.Sequential(linear)
+    patcher = ModelPatcher(model, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    patcher.attachments["gguf"] = info
+    original_bytes = 68 if mode == "memory" else 128
+    assert patcher.model_size() == original_bytes
+    patched = patcher.clone()
+    patched.weight_inplace_update = True
+    delta = torch.full((2, 32), 0.5, dtype=torch.float16)
+    patched.add_patches({"0.weight": ("diff", (delta,))})
+    for target in (1024 * 1024, 700, 1):
+        patched.patch_model(torch.device("cpu"), lowvram_model_memory=target)
+        resident = target > 700
+        resident_bytes = (256 if mode == "memory" else 128) if resident else 0
+        assert patched.loaded_size() == resident_bytes
+        assert patched.model_size() == (resident_bytes or original_bytes)
+        assert patcher.model_size() == patched.model_size()
+        torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected + delta), rtol=0, atol=0)
+        if resident:
+            assert patched.partially_unload(torch.device("cpu"), 1) == resident_bytes
+            assert patched.loaded_size() == 0
+            torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected + delta), rtol=0, atol=0)
+        patched.unpatch_model(torch.device("cpu"))
+        assert patched.model_size() == original_bytes
+        torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)
+
+
+def test_decode_precision_stays_with_each_loaded_model_after_cast_and_clone(tmp_path):
+    blocks = np.array([
+        list(struct.pack("<e", 1.00390625)) + [31] * 32,
+    ], dtype=np.uint8)
+    path = tmp_path / "precision.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    writer.add_tensor("projection.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    for mode in ("memory", "eager"):
+        models = []
+        for precision in (torch.float32, torch.bfloat16):
+            state, _ = load_gguf_state_dict(
+                path, residency_mode=mode, decoded_dtype=torch.float32,
+                dequant_dtype=precision,
+            )
+            model = GGUFOps.Linear(32, 1, bias=False, dtype=torch.float32)
+            model.load_state_dict({"weight": state["projection.weight"].to("cpu", copy=True).clone()})
+            models.append(model)
+        inputs = torch.zeros(1, 32)
+        inputs[0, 0] = 1
+        torch.testing.assert_close(models[0](inputs), torch.tensor([[31.12109375]]), rtol=0, atol=0)
+        torch.testing.assert_close(models[1](inputs), torch.tensor([[31.0]]), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("precision,expected", [(torch.float32, 31.12109375), (torch.bfloat16, 31.0)])
+def test_gguf_lora_precision_survives_resident_and_offloaded_execution(tmp_path, precision, expected):
+    blocks = np.array([list(struct.pack("<e", 1.0)) + [0] * 32], dtype=np.uint8)
+    path = tmp_path / "lora.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    writer.add_tensor("projection.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    state, info = load_gguf_state_dict(path)
+    linear = GGUFOps.Linear(32, 1, bias=False, dtype=torch.float32)
+    linear.load_state_dict({"weight": state["projection.weight"]})
+    model = torch.nn.Sequential(linear)
+    patcher = ModelPatcher(model, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    patcher.attachments["gguf"] = info
+    patcher.model_options["gguf_patch_options"] = {
+        "keys": frozenset({"0.weight"}), "dtype": precision,
+        "weight_dtype": torch.float32, "patch_on_device": True,
+    }
+    down = torch.zeros(1, 32)
+    down[0, 0] = 31
+    adapter = LoRAAdapter(set(), (torch.tensor([[1.00390625]]), down, None, None, None, None))
+    patcher.add_patches({"0.weight": adapter})
+    inputs = torch.zeros(1, 32)
+    inputs[0, 0] = 1
+    for target in (1024 * 1024, 1):
+        patcher.patch_model(torch.device("cpu"), lowvram_model_memory=target)
+        torch.testing.assert_close(model(inputs), torch.tensor([[expected]]), rtol=0, atol=0)
+        if target > 1:
+            patcher.partially_unload(torch.device("cpu"), 1)
+            torch.testing.assert_close(model(inputs), torch.tensor([[expected]]), rtol=0, atol=0)
+        patcher.unpatch_model(torch.device("cpu"))
+        torch.testing.assert_close(model(inputs), torch.zeros(1, 1), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mode", ["memory", "balanced", "eager"])
+def test_native_loader_preserves_patch_precision_after_checkpoint_key_conversion(tmp_path, mode):
+    from dinkster_inference.sd import load_diffusion_model
+
+    path = tmp_path / "hunyuan.gguf"
+    writer = gguf.GGUFWriter(path, "hunyuan-video")
+    writer.add_tensor("img_in.proj.weight", np.zeros((128, 16, 1, 2, 2), dtype=np.float32))
+    writer.add_tensor("final_layer.linear.weight", np.zeros((64, 128), dtype=np.float32))
+    writer.add_tensor("txt_in.input_embedder.weight", np.zeros((128, 32), dtype=np.float32))
+    writer.add_tensor("txt_in.individual_token_refiner.blocks.0.norm1.weight", np.ones(128, dtype=np.float32))
+    block = np.array(list(struct.pack("<e", 1.0)) + [0] * 32, dtype=np.uint8)
+    writer.add_tensor(
+        "txt_in.t_embedder.mlp.0.weight", np.tile(block, (128, 8)),
+        raw_dtype=gguf.GGMLQuantizationType.Q8_0,
+    )
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    patcher = load_diffusion_model(str(path), model_options={
+        "dtype": torch.float32, "gguf_patch_dtype": torch.bfloat16,
+        "gguf_residency": mode, "gguf_decoded_budget_bytes": 128 * 256 * 4,
+    })
+    key = "diffusion_model.txt_in.t_embedder.in_layer.weight"
+    down = torch.zeros(1, 256)
+    down[0, 0] = 31
+    adapter = LoRAAdapter(set(), (torch.full((128, 1), 1.00390625), down, None, None, None, None))
+    patcher.add_patches({key: adapter})
+    patched = patcher.patch_weight_to_device(key, device_to=torch.device("cpu"), return_weight=True)
+    inputs = torch.zeros(1, 256)
+    inputs[0, 0] = 1
+    torch.testing.assert_close(
+        torch.nn.functional.linear(inputs, patched), torch.full((1, 128), 31.0),
+        rtol=0, atol=0,
+    )
+
+
+@pytest.mark.parametrize("architecture", ["t5", "t5encoder"])
+def test_standard_t5_gguf_keeps_bundled_tokenizer_and_embedding_values(tmp_path, architecture):
+    from dinkster_inference.gguf import decode_gguf_tensor
+
+    path = tmp_path / "t5.gguf"
+    values = np.arange(-32, 32, dtype=np.int8).reshape(2, 32)
+    blocks = np.array([
+        list(struct.pack("<e", scale)) + list(row.view(np.uint8))
+        for scale, row in zip((0.5, -1.25), values)
+    ], dtype=np.uint8)
+    writer = gguf.GGUFWriter(path, architecture)
+    writer.add_tensor("token_embd.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, _ = load_gguf_state_dict(path, text_model=True)
+    assert "spiece_model" not in state
+    torch.testing.assert_close(
+        decode_gguf_tensor(state["shared.weight"]),
+        torch.tensor(values.astype(np.float32) * np.array([0.5, -1.25])[:, None], dtype=torch.float32),
+        rtol=0, atol=0,
+    )

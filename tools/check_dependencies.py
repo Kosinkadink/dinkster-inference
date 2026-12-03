@@ -45,6 +45,9 @@ def check(root):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 names = [node.module]
+                # SentencePiece's generated schema imports protobuf without declaring it.
+                if node.module == "sentencepiece" and any(alias.name == "sentencepiece_model_pb2" for alias in node.names):
+                    imports.setdefault("protobuf", f"{path.relative_to(root)}:{node.lineno}")
             elif isinstance(node, ast.Call) and ast.unparse(node.func) in dynamic_imports:
                 name = node.args[0] if node.args else next(
                     (keyword.value for keyword in node.keywords if keyword.arg == "name"), None,

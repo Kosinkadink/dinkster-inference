@@ -5,5 +5,8 @@
 dinkster_inference/model_management.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
+# Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
+dinkster_inference/sd.py
+dinkster_inference/model_patcher.py
 # The forward and LoRA cases also assert exact output values.
 tests-unit/comfy_quant/test_mixed_precision.py

@@ -18,6 +18,8 @@ dependencies = [
   "transformers>=4.50.3",
   "tokenizers>=0.13.3",
   "sentencepiece",
+  "protobuf",
+  "gguf>=0.13.0",
   "safetensors>=0.4.2",
   "PyYAML",
   "Pillow>=10.1.0",
