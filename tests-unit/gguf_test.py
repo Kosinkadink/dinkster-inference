@@ -30,7 +30,7 @@ def test_gguf_linear_and_embedding_preserve_values_after_cast_and_clone(tmp_path
     writer.write_tensors_to_file()
     writer.close()
 
-    state, _ = load_gguf_state_dict(
+    state, info = load_gguf_state_dict(
         path, residency_mode=mode, decoded_budget_bytes=budget, decoded_dtype=torch.float16
     )
     weight = state["projection.weight"].to(dtype=torch.float16, device="cpu", copy=True).clone()
@@ -47,12 +47,25 @@ def test_gguf_linear_and_embedding_preserve_values_after_cast_and_clone(tmp_path
 
     model = torch.nn.Sequential(linear)
     patcher = ModelPatcher(model, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    patcher.attachments["gguf"] = info
+    original_bytes = 68 if mode == "memory" else 128
+    assert patcher.model_size() == original_bytes
     patched = patcher.clone()
     patched.weight_inplace_update = True
     delta = torch.full((2, 32), 0.5, dtype=torch.float16)
     patched.add_patches({"0.weight": ("diff", (delta,))})
-    for target in (1024 * 1024, 1):
+    for target in (1024 * 1024, 700, 1):
         patched.patch_model(torch.device("cpu"), lowvram_model_memory=target)
+        resident = target > 700
+        resident_bytes = (256 if mode == "memory" else 128) if resident else 0
+        assert patched.loaded_size() == resident_bytes
+        assert patched.model_size() == (resident_bytes or original_bytes)
+        assert patcher.model_size() == patched.model_size()
         torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected + delta), rtol=0, atol=0)
+        if resident:
+            assert patched.partially_unload(torch.device("cpu"), 1) == resident_bytes
+            assert patched.loaded_size() == 0
+            torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected + delta), rtol=0, atol=0)
         patched.unpatch_model(torch.device("cpu"))
+        assert patched.model_size() == original_bytes
         torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)

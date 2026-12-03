@@ -216,6 +216,8 @@ def low_vram_patch_estimate_vram(model, key):
     if model_dtype is None:
         model_dtype = weight.dtype
 
+    if dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+        return weight.shape.numel() * model_dtype.itemsize * LOWVRAM_PATCH_ESTIMATE_MATH_FACTOR
     return weight.numel() * model_dtype.itemsize * LOWVRAM_PATCH_ESTIMATE_MATH_FACTOR
 
 def get_key_weight(model, key):
@@ -409,7 +411,7 @@ class ModelPatcher:
         return False
 
     def model_size(self):
-        if self.size > 0:
+        if self.size > 0 and "gguf" not in self.attachments:
             return self.size
         self.size = dinkster_inference.model_management.module_size(self.model)
         return self.size
@@ -1001,6 +1003,8 @@ class ModelPatcher:
                         weight, _, _ = get_key_weight(self.model, key)
                         if model_dtype is None or weight is None:
                             return 0
+                        if dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+                            return weight.shape.numel() * model_dtype.itemsize
                         if (weight.dtype != model_dtype or isinstance(weight, QuantizedTensor)):
                             return weight.numel() * model_dtype.itemsize
                         return 0
@@ -1023,6 +1027,7 @@ class ModelPatcher:
         with self.use_ejected():
             self.unpatch_hooks()
             mem_counter = 0
+            gguf_patch_expansion = 0
             patch_counter = 0
             lowvram_counter = 0
             lowvram_mem_counter = 0
@@ -1038,7 +1043,13 @@ class ModelPatcher:
                 lowvram_weight = False
 
                 potential_offload = max(offload_buffer, module_offload_mem + sum([ x1[1] for x1 in loading[i+1:i+1+dinkster_inference.model_management.NUM_STREAMS]]))
-                lowvram_fits = mem_counter + module_mem + potential_offload < lowvram_model_memory
+                patch_expansion = 0
+                if "gguf" in self.attachments:
+                    for param, weight in params.items():
+                        if key_param_name_to_key(n, param) in self.patches and dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+                            dtype = dinkster_inference.model_management.lora_compute_dtype(device_to)
+                            patch_expansion += weight.shape.numel() * dtype.itemsize - weight.nbytes
+                lowvram_fits = mem_counter + gguf_patch_expansion + module_mem + patch_expansion + potential_offload < lowvram_model_memory
 
                 weight_key = "{}.weight".format(n)
                 bias_key = "{}.bias".format(n)
@@ -1082,6 +1093,7 @@ class ModelPatcher:
 
                     if full_load or lowvram_fits:
                         mem_counter += module_mem
+                        gguf_patch_expansion += patch_expansion
                         load_completely.append((module_mem, n, m, params))
                     else:
                         offload_buffer = potential_offload
@@ -1113,6 +1125,8 @@ class ModelPatcher:
                     key = key_param_name_to_key(n, param)
                     self.unpin_weight(key)
                     self.patch_weight_to_device(key, device_to=device_to)
+                if "gguf" in self.attachments:
+                    mem_counter += dinkster_inference.model_management.module_size(m) - x[0]
                 if dinkster_inference.model_management.is_device_cuda(device_to):
                     torch.cuda.synchronize()
 
