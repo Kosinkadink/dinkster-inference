@@ -69,3 +69,31 @@ def test_gguf_linear_and_embedding_preserve_values_after_cast_and_clone(tmp_path
         patched.unpatch_model(torch.device("cpu"))
         assert patched.model_size() == original_bytes
         torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)
+
+
+def test_decode_precision_stays_with_each_loaded_model_after_cast_and_clone(tmp_path):
+    blocks = np.array([
+        list(struct.pack("<e", 1.00390625)) + [31] * 32,
+    ], dtype=np.uint8)
+    path = tmp_path / "precision.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    writer.add_tensor("projection.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    for mode in ("memory", "eager"):
+        models = []
+        for precision in (torch.float32, torch.bfloat16):
+            state, _ = load_gguf_state_dict(
+                path, residency_mode=mode, decoded_dtype=torch.float32,
+                dequant_dtype=precision,
+            )
+            model = GGUFOps.Linear(32, 1, bias=False, dtype=torch.float32)
+            model.load_state_dict({"weight": state["projection.weight"].to("cpu", copy=True).clone()})
+            models.append(model)
+        inputs = torch.zeros(1, 32)
+        inputs[0, 0] = 1
+        torch.testing.assert_close(models[0](inputs), torch.tensor([[31.12109375]]), rtol=0, atol=0)
+        torch.testing.assert_close(models[1](inputs), torch.tensor([[31.0]]), rtol=0, atol=0)

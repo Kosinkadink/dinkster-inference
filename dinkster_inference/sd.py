@@ -2630,7 +2630,9 @@ def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
     if dinkster_inference.gguf.is_gguf_file(unet_path):
         model_options = model_options.copy()
         model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps()
-        sd, info = dinkster_inference.gguf.load_gguf_state_dict(unet_path)
+        sd, info = dinkster_inference.gguf.load_gguf_state_dict(
+            unet_path, dequant_dtype=model_options.get("gguf_dequant_dtype"),
+        )
         model_options["_gguf_info"] = info
         metadata = info.metadata
         disable_dynamic = True

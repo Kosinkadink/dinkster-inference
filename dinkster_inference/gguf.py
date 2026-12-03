@@ -31,8 +31,8 @@ GGUF_BLOCK_SHAPES = MappingProxyType(
 )
 
 
-def _fp16_column(blocks, offset):
-    return blocks[:, offset : offset + 2].contiguous().view(torch.float16).to(torch.float32)
+def _fp16_column(blocks, offset, dtype):
+    return blocks[:, offset : offset + 2].contiguous().view(torch.float16).to(dtype)
 
 
 def decode_q8_0_blocks(blocks, logical_shape, dtype=torch.float32):
@@ -41,49 +41,49 @@ def decode_q8_0_blocks(blocks, logical_shape, dtype=torch.float32):
     return (quants * scales).reshape(logical_shape)
 
 
-def decode_q4_0_blocks(blocks, logical_shape):
-    scales = _fp16_column(blocks, 0)
+def decode_q4_0_blocks(blocks, logical_shape, dtype=torch.float32):
+    scales = _fp16_column(blocks, 0, dtype)
     packed = blocks[:, 2:]
-    quants = torch.cat((packed & 0x0F, packed >> 4), dim=1).to(torch.float32)
+    quants = torch.cat((packed & 0x0F, packed >> 4), dim=1).to(dtype)
     return quants.sub_(8.0).mul_(scales).reshape(logical_shape)
 
 
-def _kquant_scale_mins(blocks):
-    d = _fp16_column(blocks, 0)
-    dmin = _fp16_column(blocks, 2)
+def _kquant_scale_mins(blocks, dtype):
+    d = _fp16_column(blocks, 0, dtype)
+    dmin = _fp16_column(blocks, 2, dtype)
     packed = blocks[:, 4:16]
     low, mid, high = packed[:, 0:4], packed[:, 4:8], packed[:, 8:12]
     scales = torch.cat((low & 0x3F, (high & 0x0F) | ((low >> 6) << 4)), dim=1)
     mins = torch.cat((mid & 0x3F, (high >> 4) | ((mid >> 6) << 4)), dim=1)
-    return d * scales.to(torch.float32), dmin * mins.to(torch.float32)
+    return d * scales.to(dtype), dmin * mins.to(dtype)
 
 
-def decode_q4_k_blocks(blocks, logical_shape):
-    group_scales, group_mins = _kquant_scale_mins(blocks)
+def decode_q4_k_blocks(blocks, logical_shape, dtype=torch.float32):
+    group_scales, group_mins = _kquant_scale_mins(blocks, dtype)
     quants = blocks[:, 16:].reshape(-1, 4, 1, 32)
-    q = torch.cat((quants & 0x0F, quants >> 4), dim=2).to(torch.float32)
+    q = torch.cat((quants & 0x0F, quants >> 4), dim=2).to(dtype)
     scales = group_scales.reshape(-1, 4, 2, 1)
     mins = group_mins.reshape(-1, 4, 2, 1)
     return q.mul_(scales).sub_(mins).reshape(logical_shape)
 
 
-def decode_q5_k_blocks(blocks, logical_shape):
-    group_scales, group_mins = _kquant_scale_mins(blocks)
+def decode_q5_k_blocks(blocks, logical_shape, dtype=torch.float32):
+    group_scales, group_mins = _kquant_scale_mins(blocks, dtype)
     high = blocks[:, 16:48].reshape(-1, 1, 1, 32)
     low = blocks[:, 48:].reshape(-1, 4, 1, 32)
     shifts = torch.arange(8, dtype=torch.uint8, device=blocks.device).reshape(1, 4, 2, 1)
     bits = (high >> shifts) & 1
-    q = (torch.cat((low & 0x0F, low >> 4), dim=2) | (bits << 4)).to(torch.float32)
+    q = (torch.cat((low & 0x0F, low >> 4), dim=2) | (bits << 4)).to(dtype)
     scales = group_scales.reshape(-1, 4, 2, 1)
     mins = group_mins.reshape(-1, 4, 2, 1)
     return q.mul_(scales).sub_(mins).reshape(logical_shape)
 
 
-def decode_q6_k_blocks(blocks, logical_shape):
+def decode_q6_k_blocks(blocks, logical_shape, dtype=torch.float32):
     low = blocks[:, :128].reshape(-1, 2, 2, 32)
     high = blocks[:, 128:192].reshape(-1, 2, 32)
     scales = blocks[:, 192:208].contiguous().view(torch.int8)
-    d = _fp16_column(blocks, 208)
+    d = _fp16_column(blocks, 208, dtype)
     low_a, low_b = low[:, :, 0], low[:, :, 1]
     q = (
         torch.stack(
@@ -94,10 +94,10 @@ def decode_q6_k_blocks(blocks, logical_shape):
                 (low_b >> 4) | (((high >> 6) & 3) << 4),
             ),
             dim=2,
-        ).to(torch.float32)
+        ).to(dtype)
         - 32.0
     )
-    group_scales = scales.reshape(-1, 2, 4, 2).to(torch.float32).repeat_interleave(16, dim=3)
+    group_scales = scales.reshape(-1, 2, 4, 2).to(dtype).repeat_interleave(16, dim=3)
     group_scales.mul_(d.reshape(-1, 1, 1, 1))
     return q.mul_(group_scales).reshape(logical_shape)
 
@@ -115,12 +115,13 @@ GGUF_BLOCK_DECODERS = MappingProxyType(
 
 class GGUFWeightTensor(torch.Tensor):
     @staticmethod
-    def __new__(cls, data, *, ggml_type, tensor_shape):
+    def __new__(cls, data, *, ggml_type, tensor_shape, dequant_dtype=None):
         return torch.Tensor._make_subclass(cls, data, False)
 
-    def __init__(self, data, *, ggml_type, tensor_shape):
+    def __init__(self, data, *, ggml_type, tensor_shape, dequant_dtype=None):
         self.ggml_type = ggml_type
         self.tensor_shape = torch.Size(tensor_shape)
+        self.dequant_dtype = dequant_dtype
 
     @property
     def shape(self):
@@ -135,11 +136,11 @@ class GGUFWeightTensor(torch.Tensor):
         if memory_format is not None:
             options["memory_format"] = memory_format
         data = self.as_subclass(torch.Tensor).to(**options)
-        return GGUFWeightTensor(data, ggml_type=self.ggml_type, tensor_shape=self.tensor_shape)
+        return GGUFWeightTensor(data, ggml_type=self.ggml_type, tensor_shape=self.tensor_shape, dequant_dtype=self.dequant_dtype)
 
     def clone(self, *args, **kwargs):
         data = self.as_subclass(torch.Tensor).clone(*args, **kwargs)
-        return GGUFWeightTensor(data, ggml_type=self.ggml_type, tensor_shape=self.tensor_shape)
+        return GGUFWeightTensor(data, ggml_type=self.ggml_type, tensor_shape=self.tensor_shape, dequant_dtype=self.dequant_dtype)
 
     def detach(self):
         return self
@@ -164,20 +165,25 @@ def decode_gguf_tensor(tensor, dtype=None):
     if raw.numel() != elements // block_elements * block_bytes:
         raise GGUFError(f"{type_name} tensor byte count does not match its logical shape")
     blocks = raw.reshape(-1, block_bytes)
+    decode_dtype = tensor.dequant_dtype
+    if decode_dtype == "target":
+        decode_dtype = dtype or torch.float32
+    elif decode_dtype is None:
+        decode_dtype = (dtype or torch.float32) if type_name == "Q8_0" else torch.float32
     if dtype is not None and dtype != torch.float32:
-        if type_name == "Q8_0":
-            return decode_q8_0_blocks(blocks, tensor.tensor_shape, dtype=dtype)
+        if type_name == "Q8_0" and decode_dtype == dtype:
+            return decode_q8_0_blocks(blocks, tensor.tensor_shape, dtype=decode_dtype)
         output = torch.empty(elements, dtype=dtype, device=blocks.device)
         blocks_per_chunk = max(1, (16 * 1024 * 1024) // (block_elements * 4))
         for start in range(0, blocks.shape[0], blocks_per_chunk):
             chunk = blocks[start : start + blocks_per_chunk]
             decoded = GGUF_BLOCK_DECODERS[type_name](
-                chunk, (chunk.shape[0] * block_elements,)
+                chunk, (chunk.shape[0] * block_elements,), dtype=decode_dtype,
             )
             first = start * block_elements
             output[first : first + decoded.numel()].copy_(decoded)
         return output.reshape(tensor.tensor_shape)
-    return GGUF_BLOCK_DECODERS[type_name](blocks, tuple(tensor.tensor_shape))
+    return GGUF_BLOCK_DECODERS[type_name](blocks, tuple(tensor.tensor_shape), dtype=decode_dtype).to(dtype=dtype)
 
 
 def decode_gguf_rows(tensor, rows, dtype=None):
@@ -196,9 +202,12 @@ def decode_gguf_rows(tensor, rows, dtype=None):
     offsets = torch.arange(blocks_per_row, device=rows.device)
     block_indices = (rows.reshape(-1, 1) * blocks_per_row + offsets).reshape(-1)
     blocks = raw.index_select(0, block_indices)
-    if type_name == "Q8_0" and dtype is not None:
-        return decode_q8_0_blocks(blocks, (rows.numel(), row_width), dtype=dtype)
-    return GGUF_BLOCK_DECODERS[type_name](blocks, (rows.numel(), row_width))
+    decode_dtype = tensor.dequant_dtype
+    if decode_dtype == "target":
+        decode_dtype = dtype or torch.float32
+    elif decode_dtype is None:
+        decode_dtype = (dtype or torch.float32) if type_name == "Q8_0" else torch.float32
+    return GGUF_BLOCK_DECODERS[type_name](blocks, (rows.numel(), row_width), dtype=decode_dtype).to(dtype=dtype)
 
 
 @dataclass(frozen=True)
@@ -443,7 +452,12 @@ def load_gguf_state_dict(
     decoded_budget_bytes=None,
     load_device=None,
     decoded_dtype=torch.float32,
+    dequant_dtype=None,
 ):
+    if dequant_dtype == "default":
+        dequant_dtype = torch.float16
+    if dequant_dtype not in (None, "target", torch.float32, torch.float16, torch.bfloat16):
+        raise GGUFError("GGUF decode precision must be default, target, float32, float16 or bfloat16")
     if residency_mode not in GGUF_RESIDENCY_MODES:
         raise GGUFError(
             f"unknown GGUF residency mode {residency_mode!r}; expected one of {GGUF_RESIDENCY_MODES}"
@@ -479,7 +493,7 @@ def load_gguf_state_dict(
         elif type_name == "BF16":
             value = (data.view(torch.int16).to(torch.int32) << 16).view(torch.float32).reshape(shape)
         elif type_name in GGUF_BLOCK_DECODERS:
-            value = GGUFWeightTensor(data, ggml_type=tensor.tensor_type, tensor_shape=shape)
+            value = GGUFWeightTensor(data, ggml_type=tensor.tensor_type, tensor_shape=shape, dequant_dtype=dequant_dtype)
             encoded_total += data.nbytes
         else:
             raise GGUFError(f"unsupported GGML type {type_name!r} for tensor {tensor.name!r}")
