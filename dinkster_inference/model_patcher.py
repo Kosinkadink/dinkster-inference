@@ -31,6 +31,7 @@ import torch
 import tqdm
 
 import dinkster_inference.float
+import dinkster_inference.gguf
 import dinkster_inference.hooks
 import dinkster_inference.lora
 import dinkster_inference.model_management
@@ -928,13 +929,18 @@ class ModelPatcher:
         if key not in self.patches and not force_cast:
             return weight
 
-        inplace_update = self.weight_inplace_update or inplace_update
+        encoded_gguf = dinkster_inference.gguf.is_encoded_gguf_tensor(weight)
+        inplace_update = (self.weight_inplace_update or inplace_update) and not encoded_gguf
 
         if key not in self.backup and not return_weight:
             self.backup[key] = collections.namedtuple('Dimension', ['weight', 'inplace_update'])(weight.to(device=self.offload_device, copy=inplace_update), inplace_update)
 
         temp_dtype = dinkster_inference.model_management.lora_compute_dtype(device_to) if key in self.patches else None
-        if device_to is not None:
+        if encoded_gguf:
+            temp_weight = dinkster_inference.gguf.decode_gguf_tensor(
+                weight.to(device=device_to), dtype=temp_dtype,
+            )
+        elif device_to is not None:
             temp_weight = dinkster_inference.model_management.cast_to_device(weight, device_to, temp_dtype, copy=True)
         else:
             temp_weight = weight.to(temp_dtype, copy=True)
@@ -944,7 +950,8 @@ class ModelPatcher:
         out_weight = dinkster_inference.lora.calculate_weight(self.patches[key], temp_weight, key) if key in self.patches else temp_weight
         if set_func is None:
             if key in self.patches:
-                out_weight = dinkster_inference.float.stochastic_rounding(out_weight, weight.dtype, seed=dinkster_inference.utils.string_to_seed(key))
+                output_dtype = temp_weight.dtype if encoded_gguf else weight.dtype
+                out_weight = dinkster_inference.float.stochastic_rounding(out_weight, output_dtype, seed=dinkster_inference.utils.string_to_seed(key))
             if return_weight:
                 return out_weight
             elif inplace_update:

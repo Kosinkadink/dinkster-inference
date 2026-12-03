@@ -1,0 +1,58 @@
+import struct
+
+import gguf
+import numpy as np
+import pytest
+import torch
+
+from dinkster_inference.cli_args import args
+
+args.cpu = True
+
+from dinkster_inference.gguf import load_gguf_state_dict
+from dinkster_inference.gguf_ops import GGUFOps
+from dinkster_inference.model_patcher import ModelPatcher
+
+
+@pytest.mark.parametrize("mode,budget", [("memory", None), ("balanced", 128), ("eager", None)])
+def test_gguf_linear_and_embedding_preserve_values_after_cast_and_clone(tmp_path, mode, budget):
+    values = np.arange(-32, 32, dtype=np.int8).reshape(2, 32)
+    scales = (0.5, -1.25)
+    blocks = np.array([
+        list(struct.pack("<e", scale)) + list(row.view(np.uint8))
+        for scale, row in zip(scales, values)
+    ], dtype=np.uint8)
+    path = tmp_path / "weights.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    writer.add_tensor("projection.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, _ = load_gguf_state_dict(
+        path, residency_mode=mode, decoded_budget_bytes=budget, decoded_dtype=torch.float16
+    )
+    weight = state["projection.weight"].to(dtype=torch.float16, device="cpu", copy=True).clone()
+    linear = GGUFOps.Linear(32, 2, bias=False, dtype=torch.float16)
+    embedding = GGUFOps.Embedding(2, 32, dtype=torch.float16)
+    linear.load_state_dict({"weight": weight})
+    embedding.load_state_dict({"weight": weight})
+    expected = torch.tensor(values.astype(np.float32) * np.array(scales)[:, None], dtype=torch.float16)
+    inputs = torch.arange(96, dtype=torch.float16).reshape(3, 32) / 32
+    tokens = torch.tensor([[1, 0, 1]])
+
+    torch.testing.assert_close(linear(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)
+    torch.testing.assert_close(embedding(tokens, out_dtype=torch.float16), expected[tokens], rtol=0, atol=0)
+
+    model = torch.nn.Sequential(linear)
+    patcher = ModelPatcher(model, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    patched = patcher.clone()
+    patched.weight_inplace_update = True
+    delta = torch.full((2, 32), 0.5, dtype=torch.float16)
+    patched.add_patches({"0.weight": ("diff", (delta,))})
+    for target in (1024 * 1024, 1):
+        patched.patch_model(torch.device("cpu"), lowvram_model_memory=target)
+        torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected + delta), rtol=0, atol=0)
+        patched.unpatch_model(torch.device("cpu"))
+        torch.testing.assert_close(model(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)

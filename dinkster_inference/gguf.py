@@ -127,11 +127,14 @@ class GGUFWeightTensor(torch.Tensor):
         return self.tensor_shape
 
     def to(self, *args, **kwargs):
-        data = super().to(*args, **kwargs)
-        if type(data) is GGUFWeightTensor:
-            data.ggml_type = self.ggml_type
-            data.tensor_shape = self.tensor_shape
-            return data
+        # Module dtype changes must not reinterpret packed bytes as numbers.
+        parse_options = {key: value for key, value in kwargs.items() if key != "copy"}
+        device, _, non_blocking, memory_format = torch._C._nn._parse_to(*args, **parse_options)
+        options = {"device": device, "non_blocking": non_blocking,
+                   "copy": kwargs.get("copy", False)}
+        if memory_format is not None:
+            options["memory_format"] = memory_format
+        data = self.as_subclass(torch.Tensor).to(**options)
         return GGUFWeightTensor(data, ggml_type=self.ggml_type, tensor_shape=self.tensor_shape)
 
     def clone(self, *args, **kwargs):
