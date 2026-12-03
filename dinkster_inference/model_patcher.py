@@ -1009,6 +1009,10 @@ class ModelPatcher:
         return loading
 
     def load(self, device_to=None, lowvram_model_memory=0, force_patch_weights=False, full_load=False):
+        for attachment in self.attachments.values():
+            callback = getattr(attachment, "on_model_load_target", None)
+            if callback is not None:
+                callback(self, lowvram_model_memory)
         with self.use_ejected():
             self.unpatch_hooks()
             mem_counter = 0

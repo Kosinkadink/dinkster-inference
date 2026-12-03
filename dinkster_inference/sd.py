@@ -40,6 +40,8 @@ import dinkster_inference.checkpoint_convert
 import dinkster_inference.ops
 import dinkster_inference.model_prefetch
 import dinkster_inference.storage
+import dinkster_inference.gguf
+import dinkster_inference.gguf_ops
 
 from . import clip_vision
 from . import gligen
@@ -1730,8 +1732,29 @@ def load_clip_model_patcher(ckpt_paths, embedding_directory=None, clip_type=CLIP
 def load_clip(ckpt_paths, embedding_directory=None, clip_type=CLIPType.STABLE_DIFFUSION, model_options={}, disable_dynamic=False):
     clip_data = []
     tokenizer_data = {}
+    gguf_info = []
+    gguf_paths = {p for p in ckpt_paths if os.fspath(p).lower().endswith(".gguf") and dinkster_inference.gguf.is_gguf_file(p)}
+    if gguf_paths:
+        model_options = model_options.copy()
+        model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps
+        disable_dynamic = True
     for p in ckpt_paths:
-        sd, metadata = dinkster_inference.utils.load_torch_file(p, safe_load=True, return_metadata=True)
+        if p in gguf_paths:
+            load_device = model_options.get("load_device", model_management.text_encoder_device())
+            sd, info = dinkster_inference.gguf.load_gguf_state_dict(
+                p,
+                text_model=True,
+                residency_mode=model_options.get("gguf_residency", "memory"),
+                decoded_budget_bytes=model_options.get("gguf_decoded_budget_bytes"),
+                load_device=load_device,
+                decoded_dtype=model_options.get("dtype") or model_management.text_encoder_dtype(load_device),
+            )
+            metadata = info.metadata
+            gguf_info.append(info)
+        else:
+            sd, metadata = dinkster_inference.utils.load_torch_file(p, safe_load=True, return_metadata=True)
+            if gguf_paths and "scaled_fp8" in sd:
+                raise ValueError("Mixed GGUF and scaled FP8 text encoders require different operations")
         if model_options.get("custom_operations", None) is None:
             sd, metadata = dinkster_inference.utils.convert_old_quants(sd, model_prefix="", metadata=metadata)
         for k, v in (metadata or {}).items():
@@ -1741,6 +1764,8 @@ def load_clip(ckpt_paths, embedding_directory=None, clip_type=CLIPType.STABLE_DI
                 tokenizer_data[k] = v
         clip_data.append(sd)
     clip = load_text_encoder_state_dicts(clip_data, embedding_directory=embedding_directory, clip_type=clip_type, model_options=model_options, disable_dynamic=disable_dynamic, tokenizer_data=tokenizer_data)
+    if gguf_info:
+        clip.patcher.attachments["gguf"] = tuple(gguf_info)
     clip.patcher.cached_patcher_init = (load_clip_model_patcher, (ckpt_paths, embedding_directory, clip_type, model_options))
     return clip
 
@@ -2560,6 +2585,17 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     else:
         unet_dtype = dtype
 
+    gguf_info = model_options.get("_gguf_info")
+    gguf_residency = model_options.get("gguf_residency", "memory")
+    if gguf_info is not None:
+        budget = model_options.get("gguf_decoded_budget_bytes")
+        if gguf_residency != "balanced" or budget is not None:
+            new_sd, gguf_info = dinkster_inference.gguf.apply_gguf_residency(
+                new_sd, gguf_info, residency_mode=gguf_residency,
+                decoded_dtype=unet_dtype, decoded_budget_bytes=budget,
+                load_device=load_device,
+            )
+
     if model_config.quant_config is not None:
         manual_cast_dtype = model_management.unet_manual_cast(None, load_device, model_config.supported_inference_dtypes)
     else:
@@ -2581,10 +2617,25 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     left_over = sd.keys()
     if len(left_over) > 0:
         logging.info("left over keys in diffusion model: {}".format(left_over))
+    if gguf_info is not None:
+        model_patcher.attachments["gguf"] = gguf_info
+        if gguf_residency == "balanced" and model_options.get("gguf_decoded_budget_bytes") is None:
+            model_patcher.attachments["gguf_balanced_residency"] = dinkster_inference.gguf.GGUFBalancedResidency(
+                gguf_info, unet_dtype,
+                dinkster_inference.gguf._decoded_budget(load_device, gguf_info.encoded_weight_bytes),
+            )
     return model_patcher
 
 def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
-    sd, metadata = dinkster_inference.utils.load_torch_file(unet_path, return_metadata=True)
+    if os.fspath(unet_path).lower().endswith(".gguf") and dinkster_inference.gguf.is_gguf_file(unet_path):
+        model_options = model_options.copy()
+        model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps()
+        sd, info = dinkster_inference.gguf.load_gguf_state_dict(unet_path)
+        model_options["_gguf_info"] = info
+        metadata = info.metadata
+        disable_dynamic = True
+    else:
+        sd, metadata = dinkster_inference.utils.load_torch_file(unet_path, return_metadata=True)
     model = load_diffusion_model_state_dict(sd, model_options=model_options, metadata=metadata, disable_dynamic=disable_dynamic)
     if model is None:
         logging.error("ERROR UNSUPPORTED DIFFUSION MODEL {}".format(unet_path))

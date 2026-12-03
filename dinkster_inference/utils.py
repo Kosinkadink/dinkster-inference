@@ -255,7 +255,7 @@ def calculate_parameters(sd, prefix=""):
     for k in sd.keys():
         if k.startswith(prefix):
             w = sd[k]
-            params += w.nelement()
+            params += w.shape.numel()
     return params
 
 def weight_dtype(sd, prefix=""):
