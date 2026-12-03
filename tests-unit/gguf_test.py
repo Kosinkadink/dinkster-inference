@@ -172,3 +172,29 @@ def test_native_loader_preserves_patch_precision_after_checkpoint_key_conversion
         torch.nn.functional.linear(inputs, patched), torch.full((1, 128), 31.0),
         rtol=0, atol=0,
     )
+
+
+@pytest.mark.parametrize("architecture", ["t5", "t5encoder"])
+def test_standard_t5_gguf_keeps_bundled_tokenizer_and_embedding_values(tmp_path, architecture):
+    from dinkster_inference.gguf import decode_gguf_tensor
+
+    path = tmp_path / "t5.gguf"
+    values = np.arange(-32, 32, dtype=np.int8).reshape(2, 32)
+    blocks = np.array([
+        list(struct.pack("<e", scale)) + list(row.view(np.uint8))
+        for scale, row in zip((0.5, -1.25), values)
+    ], dtype=np.uint8)
+    writer = gguf.GGUFWriter(path, architecture)
+    writer.add_tensor("token_embd.weight", blocks, raw_dtype=gguf.GGMLQuantizationType.Q8_0)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, _ = load_gguf_state_dict(path, text_model=True)
+    assert "spiece_model" not in state
+    torch.testing.assert_close(
+        decode_gguf_tensor(state["shared.weight"]),
+        torch.tensor(values.astype(np.float32) * np.array([0.5, -1.25])[:, None], dtype=torch.float32),
+        rtol=0, atol=0,
+    )

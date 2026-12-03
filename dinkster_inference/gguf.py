@@ -506,7 +506,9 @@ def load_gguf_state_dict(
             type_name = value.ggml_type.name
             quant_counts[type_name] = quant_counts.get(type_name, 0) + 1
         state_dict[key] = value
-    if text_model:
+    embedding = state_dict.get("shared.weight")
+    if text_model and embedding is not None and embedding.shape == (256384, 4096):
+        # UMT5 needs its embedded vocabulary; standard T5 uses the bundled tokenizer.
         state_dict["spiece_model"] = _umt5_tokenizer(reader)
 
     logging.info(
