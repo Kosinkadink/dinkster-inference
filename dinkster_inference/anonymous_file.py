@@ -25,8 +25,7 @@ elif sys.platform == "linux":
 def create_anonymous_file(size=0):
     """Return an unbuffered binary file owned by the caller, initially sized in bytes.
 
-    Uses Linux memfd, a Windows temporary-cache/delete-on-close file, or an
-    unlinked temporary file elsewhere.
+    Uses Linux memfd or a Windows temporary-cache/delete-on-close file.
     Windows may still write to disk; Linux memfd may be swapped.
     Initial sizing is sparse with zero-filled holes; Windows requires a filesystem
     supporting sparse files. Keep the file open through all I/O and close
@@ -48,7 +47,7 @@ def create_anonymous_file(size=0):
             raise OSError(errno, os.strerror(errno))
         file = open(fd, "w+b", buffering=0)
     else:
-        file = tempfile.TemporaryFile(buffering=0)
+        raise NotImplementedError("anonymous files require Linux or Windows")
 
     try:
         if os.name == "nt":

@@ -267,7 +267,6 @@ library dinkster_inference/model_management.py
 library dinkster_inference/model_patcher.py
 library dinkster_inference/model_prefetch.py
 library dinkster_inference/model_sampling.py
-library dinkster_inference/model_state.py
 library dinkster_inference/multigpu.py
 library dinkster_inference/nested_tensor.py
 library dinkster_inference/ops.py
@@ -410,12 +409,10 @@ tests tests-unit/comfy_test/mediapipe_import_test.py
 tests tests-unit/comfy_test/model_detection_test.py
 tests tests-unit/comfy_test/model_management_test.py
 tests tests-unit/comfy_test/model_prefetch_cleanup_test.py
-tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
 tests tests-unit/comfy_test/qwen21_cache_admission_test.py
 tests tests-unit/comfy_test/qwen35_decode_test.py
 tests tests-unit/comfy_test/qwen_vl_image_channels_test.py
-tests tests-unit/comfy_test/qwen_writable_cache_cuda.py
 tests tests-unit/comfy_test/regenerate_upstream_library_test.py
 tests tests-unit/comfy_test/relayvsr_test.py
 tests tests-unit/comfy_test/rewrite_upstream_imports_test.py
