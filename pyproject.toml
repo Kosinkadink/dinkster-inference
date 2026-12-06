@@ -27,7 +27,7 @@ dependencies = [
   "tqdm",
   "psutil",
   "comfy-kitchen==0.2.42",
-  "comfy-aimdo==0.6.0",
+  "comfy-aimdo==0.6.2",
   "trimesh",
 ]
 

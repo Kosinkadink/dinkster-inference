@@ -16,8 +16,8 @@ library dinkster_inference/audio_encoders/sheetsage2.py
 library dinkster_inference/audio_encoders/sheetsage2_abc.py
 library dinkster_inference/audio_encoders/wav2vec2.py
 library dinkster_inference/audio_encoders/whisper.py
-library dinkster_inference/background_removal/birefnet.json
 library dinkster_inference/background_removal/birefnet.py
+library dinkster_inference/background_removal/birefnet_v2.py
 library dinkster_inference/bg_removal_model.py
 library dinkster_inference/checkpoint_convert.py
 library dinkster_inference/cldm/cldm.py
