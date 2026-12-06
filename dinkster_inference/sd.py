@@ -1951,6 +1951,7 @@ def load_text_encoder_state_dicts(state_dicts=[], embedding_directory=None, clip
         if clip_type == CLIPType.YUE2 and "yue2_tokenizer_json" in clip_data[0]:
             tokenizer_data["yue2_tokenizer_json"] = clip_data[0].pop("yue2_tokenizer_json")
             detect = dinkster_inference.text_encoders.hunyuan_video.llama_detect(clip_data[0])
+            detect["num_hidden_layers"] = dinkster_inference.text_encoders.yue2.layer_count(clip_data[0])
             clip_target.clip = dinkster_inference.text_encoders.yue2.te(**detect)
             clip_target.tokenizer = dinkster_inference.text_encoders.yue2.YuE2Tokenizer
         elif clip_type == CLIPType.MINIMAX and "model.audio_decoder.projection.weight" in clip_data[0]:

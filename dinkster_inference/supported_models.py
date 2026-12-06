@@ -2463,6 +2463,7 @@ class YuE2(supported_models_base.BASE):
 
     def clip_target(self, state_dict={}):
         detect = dinkster_inference.text_encoders.hunyuan_video.llama_detect(state_dict, self.text_encoder_key_prefix[0])
+        detect["num_hidden_layers"] = dinkster_inference.text_encoders.yue2.layer_count(state_dict, self.text_encoder_key_prefix[0])
         return supported_models_base.ClipTarget(dinkster_inference.text_encoders.yue2.YuE2Tokenizer, dinkster_inference.text_encoders.yue2.te(**detect))
 
 
