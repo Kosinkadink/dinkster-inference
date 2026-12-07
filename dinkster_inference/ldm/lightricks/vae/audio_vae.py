@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import torch
 import dinkster_inference.audio
 
-from dinkster_inference.ldm.mmaudio.vae.distributions import DiagonalGaussianDistribution
+from dinkster_inference.ldm.modules.distributions.distributions import DiagonalGaussianDistribution
 from dinkster_inference.ldm.lightricks.symmetric_patchifier import AudioPatchifier
 from dinkster_inference.ldm.lightricks.vae.causal_audio_autoencoder import (
     CausalityAxis,

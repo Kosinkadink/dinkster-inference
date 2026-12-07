@@ -6,7 +6,7 @@ import torch.nn as nn
 
 from .vae_modules import (AttnBlock1D, Downsample1D, ResnetBlock1D,
                                                  Upsample1D, nonlinearity)
-from .distributions import DiagonalGaussianDistribution
+from dinkster_inference.ldm.modules.distributions.distributions import DiagonalGaussianDistribution
 
 import dinkster_inference.ops
 ops = dinkster_inference.ops.disable_weight_init
