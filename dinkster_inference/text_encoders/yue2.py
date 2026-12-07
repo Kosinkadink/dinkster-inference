@@ -285,19 +285,11 @@ class YuE2TEModel(torch.nn.Module):
         }
 
 
-def layer_count(state_dict, prefix=""):
-    """Layers in the checkpoint: 28 for YuE2-3B, more for a model grown in depth."""
-    head = prefix + "model.layers."
-    layers = {int(k[len(head):].split(".", 1)[0]) for k in state_dict if k.startswith(head)}
-    return max(layers) + 1 if layers else None
-
-
-def te(dtype_llama=None, llama_quantization_metadata=None, num_hidden_layers=None):
+def te(dtype_llama=None, llama_quantization_metadata=None):
     class YuE2TEModel_(YuE2TEModel):
         def __init__(self, device="cpu", dtype=None, model_options={}):
             dtype = dinkster_inference.model_management.pick_weight_dtype(dtype_llama, dtype, device)
             if llama_quantization_metadata is not None:
                 model_options = {**model_options, "quantization_metadata": llama_quantization_metadata}
-            config = None if num_hidden_layers is None else {"num_hidden_layers": num_hidden_layers}
-            super().__init__(device=device, dtype=dtype, model_options=model_options, config=config)
+            super().__init__(device=device, dtype=dtype, model_options=model_options)
     return YuE2TEModel_
