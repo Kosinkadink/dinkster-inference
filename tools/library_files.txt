@@ -409,6 +409,7 @@ tests tests-unit/comfy_test/mediapipe_import_test.py
 tests tests-unit/comfy_test/model_detection_test.py
 tests tests-unit/comfy_test/model_management_test.py
 tests tests-unit/comfy_test/model_prefetch_cleanup_test.py
+tests tests-unit/comfy_test/model_state_prompt_refs_test.py
 tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
 tests tests-unit/comfy_test/qwen21_cache_admission_test.py
