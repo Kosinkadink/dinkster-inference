@@ -1,7 +1,7 @@
 # Upstream sync provenance
 
 Upstream fork point: `comfyanonymous/ComfyUI` commit
-`2a69947c1287aca40a9bb435daae9239f559e7ed`.
+`fb5f03bf629f7e359afcaa609d041de790beb2c1`.
 
 The sync and release tools read this exact upstream identity.
 

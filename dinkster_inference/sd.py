@@ -104,7 +104,6 @@ import dinkster_inference.text_encoders.fibo2
 import dinkster_inference.text_encoders.pan2
 
 import dinkster_inference.model_patcher
-import dinkster_inference.model_state
 import dinkster_inference.lora
 import dinkster_inference.lora_convert
 import dinkster_inference.hooks
@@ -486,8 +485,7 @@ class CLIP:
     def get_key_patches(self):
         return self.patcher.get_key_patches()
 
-    def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None):
-        """Generate tokens into a model state, reusing the CLIP's managed state model."""
+    def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True):
         self.cond_stage_model.reset_clip_options()
 
         self.load_model(tokens)
@@ -495,12 +493,7 @@ class CLIP:
         self.cond_stage_model.set_clip_options({"layer": None})
         self.cond_stage_model.set_clip_options({"execution_device": device})
 
-        if state is None:
-            state = dinkster_inference.model_state.ModelState()
-            model_management.register_ephemeral_model(state)
-        state.owner = self.patcher
         with model_management.cuda_device_context(device), dinkster_inference.ops.use_quantized_matmul(self.cond_stage_model, device):
-            self.cond_stage_model.set_clip_options({"model_state": state})
             return self.cond_stage_model.generate(tokens, do_sample=do_sample, max_length=max_length, temperature=temperature, top_k=top_k, top_p=top_p, min_p=min_p, repetition_penalty=repetition_penalty, seed=seed, presence_penalty=presence_penalty, mtp=mtp)
 
     def decode(self, token_ids, skip_special_tokens=True):
@@ -1951,7 +1944,6 @@ def load_text_encoder_state_dicts(state_dicts=[], embedding_directory=None, clip
         if clip_type == CLIPType.YUE2 and "yue2_tokenizer_json" in clip_data[0]:
             tokenizer_data["yue2_tokenizer_json"] = clip_data[0].pop("yue2_tokenizer_json")
             detect = dinkster_inference.text_encoders.hunyuan_video.llama_detect(clip_data[0])
-            detect["num_hidden_layers"] = dinkster_inference.text_encoders.yue2.layer_count(clip_data[0])
             clip_target.clip = dinkster_inference.text_encoders.yue2.te(**detect)
             clip_target.tokenizer = dinkster_inference.text_encoders.yue2.YuE2Tokenizer
         elif clip_type == CLIPType.MINIMAX and "model.audio_decoder.projection.weight" in clip_data[0]:
