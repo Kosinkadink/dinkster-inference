@@ -74,6 +74,7 @@ import dinkster_inference.ldm.krea2.model
 import dinkster_inference.ldm.kandinsky5.model
 import dinkster_inference.ldm.anima.model
 import dinkster_inference.ldm.trellis2.model
+import dinkster_inference.ldm.direct3d_v3.model
 import dinkster_inference.ldm.ace.ace_step15
 import dinkster_inference.ldm.cogvideo.model
 import dinkster_inference.ldm.rt_detr.rtdetr_v4
@@ -2019,6 +2020,23 @@ class Trellis2(BaseModel):
             v = kwargs.get(k)
             if v is not None:
                 out[k] = dinkster_inference.conds.CONDConstant(v)
+        return out
+
+class Direct3DV3(BaseModel):
+    def __init__(self, model_config, model_type=ModelType.FLOW, device=None):
+        super().__init__(model_config, model_type, device=device, unet_model=dinkster_inference.ldm.direct3d_v3.model.Direct3DV3)
+
+    def extra_conds(self, **kwargs):
+        out = super().extra_conds(**kwargs)
+        if "direct3d_coords" not in kwargs:
+            raise ValueError("Direct3D-V3 needs positive and negative conditioning from the Direct3D-V3 Conditioning node.")
+        for k in ("direct3d_coords", "direct3d_coord_counts", "direct3d_resolution"):
+            out[k] = dinkster_inference.conds.CONDConstant(kwargs[k])
+        if "direct3d_view_weights" in kwargs:
+            out["direct3d_view_weights"] = dinkster_inference.conds.CONDConstant(kwargs["direct3d_view_weights"])
+            out["direct3d_view_turns"] = dinkster_inference.conds.CONDConstant(kwargs["direct3d_view_turns"])
+        if "direct3d_view_context" in kwargs:
+            out["direct3d_view_context"] = dinkster_inference.conds.CONDRegular(kwargs["direct3d_view_context"])
         return out
 
 class WAN21_FlowRVS(WAN21):
