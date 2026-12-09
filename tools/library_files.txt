@@ -414,6 +414,7 @@ tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
 tests tests-unit/comfy_test/qwen21_cache_admission_test.py
 tests tests-unit/comfy_test/qwen35_decode_test.py
+tests tests-unit/comfy_test/qwen35_image_continuation_test.py
 tests tests-unit/comfy_test/qwen_vl_image_channels_test.py
 tests tests-unit/comfy_test/qwen_writable_cache_cuda.py
 tests tests-unit/comfy_test/regenerate_upstream_library_test.py
