@@ -107,6 +107,7 @@ library dinkster_inference/ldm/depth_anything_3/preprocess.py
 library dinkster_inference/ldm/depth_anything_3/ray_pose.py
 library dinkster_inference/ldm/depth_anything_3/reference_view_selector.py
 library dinkster_inference/ldm/depth_anything_3/transform.py
+library dinkster_inference/ldm/direct3d_v3/model.py
 library dinkster_inference/ldm/ernie/model.py
 library dinkster_inference/ldm/fibo2/model.py
 library dinkster_inference/ldm/flux/controlnet.py
