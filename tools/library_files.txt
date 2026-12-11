@@ -402,10 +402,12 @@ tests pytest.ini
 tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/anonymous_file_test.py
 tests tests-unit/comfy_test/combined_linear_test.py
+tests tests-unit/comfy_test/diffusion_graph_test.py
 tests tests-unit/comfy_test/embedded_tokenizer_test.py
 tests tests-unit/comfy_test/gemma4_template_test.py
 tests tests-unit/comfy_test/gemma_media_inputs_test.py
 tests tests-unit/comfy_test/load_torch_file_test.py
+tests tests-unit/comfy_test/ltx_graph_test.py
 tests tests-unit/comfy_test/mediapipe_import_test.py
 tests tests-unit/comfy_test/model_detection_test.py
 tests tests-unit/comfy_test/model_management_test.py

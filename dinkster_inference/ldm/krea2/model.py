@@ -8,9 +8,11 @@ import torch.nn.functional as F
 from einops import rearrange
 
 import dinkster_inference.model_management
+import dinkster_inference.model_prefetch
 import dinkster_inference.patcher_extension
 import dinkster_inference.ldm.common_dit
 import dinkster_inference.utils
+from dinkster_inference.cli_args import args, PerformanceFeature
 from dinkster_inference.ldm.flux.layers import EmbedND, timestep_embedding
 from dinkster_inference.ldm.flux.math import apply_rope
 from dinkster_inference.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention_masked
@@ -233,6 +235,7 @@ class SingleStreamDiT(nn.Module):
                  device=None, dtype=None, operations=None, **kwargs):
         super().__init__()
         self.dtype = dtype
+        self.diffusion_graphs = PerformanceFeature.DiffusionGraphs in args.fast
         self.patch = patch
         self.channels = channels
         self.tdim = tdim
@@ -271,11 +274,12 @@ class SingleStreamDiT(nn.Module):
         )
 
     def forward(self, x, timesteps, context, attention_mask=None, ref_latents=None, transformer_options={}, **kwargs):
-        return dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
-            self._forward,
-            self,
-            dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options),
-        ).execute(x, timesteps, context, attention_mask, ref_latents, transformer_options, **kwargs)
+        with dinkster_inference.model_prefetch.malloc_graph_scope(x.device):
+            return dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
+                self._forward,
+                self,
+                dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options),
+            ).execute(x, timesteps, context, attention_mask, ref_latents, transformer_options, **kwargs)
 
     def process_img(self, x, index=0):
         patch = self.patch
@@ -362,18 +366,29 @@ class SingleStreamDiT(nn.Module):
         transformer_options["total_blocks"] = len(self.blocks)
         transformer_options["block_type"] = "single"
         transformer_options["img_slice"] = [txtlen, combined.shape[1]]
+        prefetch_queue = dinkster_inference.model_prefetch.make_prefetch_queue(list(self.blocks), x.device, transformer_options)
+        enable_graph = self.diffusion_graphs and not patches and "optimized_attention_override" not in transformer_options
         for i, block in enumerate(self.blocks):
             transformer_options["block_index"] = i
-            combined = block(combined, tvec, freqs, None, timestep_zero_index=timestep_zero_index, transformer_options=transformer_options)
+            def core():
+                output = block(combined, tvec, freqs, None, timestep_zero_index=timestep_zero_index, transformer_options=transformer_options)
+                combined.copy_(output)
 
-        final = self.last(combined, t)
-        del combined
-        out = final[:, txtlen:txtlen + img_tokens, :]
-        out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)",
-                        h=h_, w=w_, ph=patch, pw=patch, c=self.channels)
-        out = out[:, :, :h_orig, :w_orig]  # crop padding back off
-        if temporal:
-            out = out.reshape(b5, t5, self.channels, h_orig, w_orig).movedim(1, 2)
+            dinkster_inference.model_prefetch.prefetch_queue_pop(
+                prefetch_queue, x.device, block, combined.dtype, core=core, enable_graph=enable_graph,
+                malloc_scope="block",
+            )
+
+        dinkster_inference.model_prefetch.prefetch_queue_pop(prefetch_queue, x.device, None, malloc_scope="block")
+
+        with dinkster_inference.model_prefetch.pause_malloc_graph():
+            final = self.last(combined, t)
+            out = final[:, txtlen:txtlen + img_tokens, :]
+            out = rearrange(out, "b (h w) (c ph pw) -> b c (h ph) (w pw)",
+                            h=h_, w=w_, ph=patch, pw=patch, c=self.channels)
+            out = out[:, :, :h_orig, :w_orig]
+            if temporal:
+                out = out.reshape(b5, t5, self.channels, h_orig, w_orig).movedim(1, 2)
         return out
 
     def _unpack_context(self, context):
