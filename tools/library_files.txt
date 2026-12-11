@@ -65,6 +65,8 @@ library dinkster_inference/ldm/ace/ace_step15.py
 library dinkster_inference/ldm/ace/attention.py
 library dinkster_inference/ldm/ace/lyric_encoder.py
 library dinkster_inference/ldm/ace/model.py
+library dinkster_inference/ldm/ace/music_flash.py
+library dinkster_inference/ldm/ace/music_flash_decoder.py
 library dinkster_inference/ldm/ace/vae/autoencoder_dc.py
 library dinkster_inference/ldm/ace/vae/music_dcae_pipeline.py
 library dinkster_inference/ldm/ace/vae/music_log_mel.py
@@ -298,6 +300,7 @@ library dinkster_inference/taesd/taesd.py
 library dinkster_inference/text_encoders/ace.py
 library dinkster_inference/text_encoders/ace15.py
 library dinkster_inference/text_encoders/ace_lyrics_tokenizer/vocab.json
+library dinkster_inference/text_encoders/ace_music_flash.py
 library dinkster_inference/text_encoders/ace_text_cleaners.py
 library dinkster_inference/text_encoders/anima.py
 library dinkster_inference/text_encoders/aura_t5.py
@@ -400,6 +403,7 @@ library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
 tests tests-unit/comfy_quant/test_mixed_precision.py
+tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
 tests tests-unit/comfy_test/combined_linear_test.py
 tests tests-unit/comfy_test/diffusion_graph_test.py

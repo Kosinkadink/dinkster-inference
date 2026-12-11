@@ -23,6 +23,7 @@ import logging
 import dinkster_inference.ldm.lightricks.av_model
 import dinkster_inference.ldm.minimax.model
 import dinkster_inference.ldm.minimax.sampling
+import dinkster_inference.ldm.ace.music_flash
 import dinkster_inference.ldm.minimax_music.dit
 import dinkster_inference.ldm.yue2.model
 import dinkster_inference.nested_tensor
@@ -2696,6 +2697,25 @@ class YuE2(BaseModel):
     def memory_required(self, input_shape, cond_shapes={}):
         context_size = sum(math.prod(shape) for shape in cond_shapes.get("c_crossattn", []))
         return super().memory_required(input_shape, cond_shapes) + context_size * dinkster_inference.model_management.dtype_size(self.get_dtype_inference())
+
+
+class AceMusicFlash(BaseModel):
+    def __init__(self, model_config, device=None):
+        super().__init__(model_config, ModelType.FLOW, device=device, unet_model=dinkster_inference.ldm.ace.music_flash.AceMusicFlashDiT)
+
+    def get_dynamic_vram__units(self):
+        return list(self.diffusion_model.layers), []
+
+    def extra_conds(self, **kwargs):
+        out = super().extra_conds(**kwargs)
+        device, dtype = kwargs["device"], self.get_dtype_inference()
+        text, fixed, music = self.diffusion_model.prepare(
+            kwargs["cross_attn"].to(device=device, dtype=dtype), kwargs["lyrics"].to(device=device, dtype=dtype),
+            kwargs["audio_codes"].to(device=device), kwargs["noise"].shape[-1])
+        out["c_crossattn"] = dinkster_inference.conds.CONDRegular(text)
+        out["fixed"] = dinkster_inference.conds.CONDRegular(fixed)
+        out["music"] = dinkster_inference.conds.CONDRegular(music)
+        return out
 
 
 class MiniMaxMusic3(BaseModel):
