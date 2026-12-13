@@ -512,6 +512,8 @@ class CLIP:
 
 class VAE:
     def __init__(self, sd=None, device=None, config=None, dtype=None, metadata=None, no_init=False):
+        # Only checked spatial encoders opt in; dimensions do not prove independence.
+        self.encode_independent_images = False
         if no_init:
             return
         fast_disk = dinkster_inference.storage.state_dict_fast_disk(sd)
@@ -591,6 +593,7 @@ class VAE:
                 else:
                     self.latent_channels = sd["taesd_decoder.1.weight"].shape[1]
                 self.first_stage_model = dinkster_inference.taesd.taesd.TAESD(latent_channels=self.latent_channels)
+                self.encode_independent_images = True
                 if self.latent_channels == 64:  # Qwen Image 2.1 TAESD: 16x, RGBA
                     self.downscale_ratio = 16
                     self.upscale_ratio = 16
@@ -742,6 +745,7 @@ class VAE:
                         self.first_stage_model = AutoencodingEngine(regularizer_config={'target': "dinkster_inference.ldm.models.autoencoder.DiagonalGaussianRegularizer"},
                                                                     encoder_config={'target': "dinkster_inference.ldm.modules.diffusionmodules.model.Encoder", 'params': ddconfig},
                                                                     decoder_config={'target': "dinkster_inference.ldm.modules.diffusionmodules.model.Decoder", 'params': decoder_ddconfig if decoder_ddconfig is not None else ddconfig})
+                    self.encode_independent_images = not ddconfig.get("batch_norm_latent", False)
             elif "decoder.layers.1.layers.0.beta" in sd:
                 config = {}
                 yue2_vae = "decoder.layers.6.layers.1.weight_v" in sd or "decoder.layers.6.layers.1.parametrizations.weight.original1" in sd
@@ -955,6 +959,7 @@ class VAE:
                 self.extra_1d_channel = 16
             elif "pixel_space_vae" in sd:
                 self.first_stage_model = dinkster_inference.pixel_space_convert.PixelspaceConversionVAE()
+                self.encode_independent_images = True
                 self.memory_used_encode = lambda shape, dtype: (1 * shape[2] * shape[3]) * model_management.dtype_size(dtype)
                 self.memory_used_decode = lambda shape, dtype: (1 * shape[2] * shape[3]) * model_management.dtype_size(dtype)
                 self.downscale_ratio = 1
@@ -1189,6 +1194,10 @@ class VAE:
                 return
         else:
             self.first_stage_model = AutoencoderKL(**(config['params']))
+            encoder_config = config['params']['ddconfig']
+            self.encode_independent_images = not (
+                encoder_config.get("conv3d", False) or encoder_config.get("batch_norm_latent", False)
+            )
         self.first_stage_model = self.first_stage_model.eval()
 
         if device is None:
@@ -1239,6 +1248,7 @@ class VAE:
         n.working_dtypes = self.working_dtypes.copy()
         n.disable_offload = self.disable_offload
         n.not_video = self.not_video
+        n.encode_independent_images = self.encode_independent_images
         n.size = self.size
         n.downscale_index_formula = self.downscale_index_formula
         n.upscale_index_formula = self.upscale_index_formula
