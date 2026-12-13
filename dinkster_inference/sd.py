@@ -1554,7 +1554,8 @@ class VAE:
                 output = self.decode_tiled_3d(samples, **args)
         return output.movedim(1, -1)
 
-    def encode(self, pixel_samples):
+    def encode(self, pixel_samples, *, on_tiled_fallback=None):
+        """Encode pixels, optionally reporting the settings of an OOM tile retry."""
         self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
         pixel_samples = pixel_samples.movedim(-1, 1)
@@ -1600,13 +1601,20 @@ class VAE:
                     tile = 256
                     overlap = tile // 4
                     if self.handles_tiling:
-                        samples = self._encode_tiled_owned(pixel_samples, tile_x=tile, tile_y=tile, overlap=overlap)
+                        encode_tiles = self._encode_tiled_owned
+                        tile_options = {"tile_x": tile, "tile_y": tile, "overlap": overlap}
                     else:
-                        samples = self.encode_tiled_3d(pixel_samples, tile_x=tile, tile_y=tile, overlap=(1, overlap, overlap))
+                        encode_tiles = self.encode_tiled_3d
+                        tile_options = {"tile_t": 9999, "tile_x": tile, "tile_y": tile, "overlap": (1, overlap, overlap)}
                 elif self.latent_dim == 1 or self.extra_1d_channel is not None:
-                    samples = self.encode_tiled_1d(pixel_samples)
+                    encode_tiles = self.encode_tiled_1d
+                    tile_options = {"tile_x": 256 * 2048, "overlap": 64 * 2048}
                 else:
-                    samples = self.encode_tiled_(pixel_samples)
+                    encode_tiles = self.encode_tiled_
+                    tile_options = {"tile_x": 512, "tile_y": 512, "overlap": 64}
+                if on_tiled_fallback is not None:
+                    on_tiled_fallback(dict(tile_options))
+                samples = encode_tiles(pixel_samples, **tile_options)
 
         if self.format_encoded is not None:
             samples = self.format_encoded(samples)
