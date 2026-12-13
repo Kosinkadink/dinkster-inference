@@ -1588,7 +1588,8 @@ class VAE:
 
             except Exception as e:
                 model_management.raise_non_oom(e)
-                logging.warning("Warning: Ran out of memory when regular VAE encoding, retrying with tiled VAE encoding.")
+                if on_tiled_fallback is None:
+                    logging.warning("Warning: Ran out of memory when regular VAE encoding, retrying with tiled VAE encoding.")
                 #NOTE: We don't know what tensors were allocated to stack variables at the time of the
                 #exception and the exception itself refs them all until we get out of this except block.
                 #So we just set a flag for tiler fallback so that tensor gc can happen once the
