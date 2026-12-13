@@ -7,6 +7,7 @@ dinkster_inference/model_management.py
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
+# A supplied VAE recovery callback owns reporting, without a duplicate library warning.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # The forward and LoRA cases also assert exact output values.
