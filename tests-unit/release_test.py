@@ -61,6 +61,67 @@ def test_release_tag_waits_for_exact_source_push_ci(tmp_path, ci_branch, ci_sour
         assert "refs/tags/v1.2.3.dev9" in mutations.read_text()
 
 
+def test_dev_release_plan_includes_fork_packages_but_not_documentation_or_ci(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    for name, field in (("AUTHOR_NAME", "%an"), ("AUTHOR_EMAIL", "%ae"),
+                        ("COMMITTER_NAME", "%cn"), ("COMMITTER_EMAIL", "%ce")):
+        monkeypatch.setenv(f"GIT_{name}", subprocess.check_output(
+            ["git", "-C", str(root), "show", "-s", f"--format={field}", "HEAD"], text=True,
+        ).strip())
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    def commit(message):
+        git("add", "-A")
+        git("commit", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-b", "upstream")
+    (tmp_path / "upstream.txt").write_text("first\n")
+    upstream = commit("Upstream baseline")
+    (tmp_path / "upstream.txt").write_text("second\n")
+    synced_upstream = commit("Upstream change")
+    git("switch", "-c", "main", upstream)
+    (tmp_path / "docs").mkdir()
+    ledger = tmp_path / "docs/ledger.md"
+    ledger.write_text(f"Upstream fork point: `{upstream}`.\n")
+    (tmp_path / "dinkster_inference").mkdir()
+    model = tmp_path / "dinkster_inference/model.py"
+    model.write_text("VALUE = 1\n")
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nversion = "0.1.2"\ndependencies = []\n')
+    shutil.copytree(root / "tools", tmp_path / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    commit("Fork baseline")
+    git("tag", "v0.1.2")
+    model.write_text("VALUE = 2\n")
+    fork = commit("Fork package change")
+    (tmp_path / "README.md").write_text("Documentation only\n")
+    (tmp_path / "dinkster_inference/README.md").write_text("Internal documentation\n")
+    commit("Documentation change")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/ci.yml").write_text("name: CI\n")
+    project.write_text(project.read_text() + '\n[tool.ruff]\nline-length = 100\n')
+    commit("CI and lint configuration")
+    ledger.write_text(f"Upstream fork point: `{synced_upstream}`.\n")
+    sync = commit("Upstream sync")
+    project.write_text(project.read_text().replace("dependencies = []", 'dependencies = ["numpy"]'))
+    dependency = commit("Shipped dependency change")
+    (tmp_path / "dinkster_inference/model.json").write_text('{"channels": 4}\n')
+    data = commit("Shipped model data")
+    command = [sys.executable, str(tmp_path / "tools/inference_release.py"), "plan", "--source", "HEAD"]
+
+    def expected(sha, upstream_sha):
+        return {"version": f"0.1.3.dev{git('rev-list', '--count', sha)}",
+                "sourceCommit": sha, "upstreamCommit": upstream_sha}
+
+    releases = json.loads(subprocess.check_output(command, cwd=tmp_path, text=True))
+    assert releases == [expected(fork, upstream), expected(sync, synced_upstream),
+                        expected(dependency, synced_upstream), expected(data, synced_upstream)]
+    git("tag", "-a", f"v{releases[0]['version']}", fork, "-m", json.dumps(releases[0]))
+    assert json.loads(subprocess.check_output(command, cwd=tmp_path, text=True)) == releases[1:]
+
+
 @pytest.mark.parametrize("changes", ["library", "application", "historical"])
 def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, changes, monkeypatch):
     root = Path(__file__).resolve().parents[1]
