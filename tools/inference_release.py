@@ -136,6 +136,26 @@ def stable_source(source, baseline, tag, upstream, version):
                 git("worktree", "remove", "--force", str(path))
 
 
+def shipped_package_changed(commit):
+    parent = f"{commit}^1"
+    paths = git("diff-tree", "--no-commit-id", "--name-only", "-r", parent, commit).splitlines()
+    for path in paths:
+        if path == "node_helpers.py" or (
+            path.startswith(("dinkster_inference/", "comfy/"))
+            and Path(path).suffix in (".py", ".json", ".model", ".txt")
+        ):
+            return True
+    if "pyproject.toml" not in paths:
+        return False
+    metadata = []
+    for revision in (parent, commit):
+        config = tomllib.loads(git("show", f"{revision}:pyproject.toml"))
+        project = dict(config["project"])
+        project.pop("version", None)  # The release tag supplies the wheel version.
+        metadata.append((project, config.get("build-system"), config.get("tool", {}).get("setuptools")))
+    return metadata[0] != metadata[1]
+
+
 def release_plan(source):
     source = git("rev-parse", f"{source}^{{commit}}")
     stable = []
@@ -164,7 +184,7 @@ def release_plan(source):
     if not contains(current_upstream, previous_upstream):
         raise ValueError("Current upstream does not contain the last stable release")
     releases = []
-    # Recover every pending sync even if its CI event was superseded by newer main.
+    # Recover shipped changes even if their CI event was superseded by newer main.
     previous = previous_upstream
     for commit in git(
         "rev-list", "--first-parent", "--reverse", f"{baseline}..{source}"
@@ -173,9 +193,9 @@ def release_plan(source):
         changed, previous = upstream != previous, upstream
         prereleases = git("tag", "--points-at", commit, "--list", "v*.dev*").splitlines()
         if (
-            not changed
-            or prereleases
+            prereleases
             or not git("ls-tree", "--name-only", commit, "tools/inference_release.py")
+            or not (changed or shipped_package_changed(commit))
         ):
             continue
         version = f"{latest[0]}.{latest[1]}.{latest[2] + 1}.dev{git('rev-list', '--count', commit)}"
