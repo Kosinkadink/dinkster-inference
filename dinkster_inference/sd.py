@@ -512,6 +512,8 @@ class CLIP:
 
 class VAE:
     def __init__(self, sd=None, device=None, config=None, dtype=None, metadata=None, no_init=False):
+        # Only checked spatial encoders opt in; dimensions do not prove independence.
+        self.encode_independent_images = False
         if no_init:
             return
         fast_disk = dinkster_inference.storage.state_dict_fast_disk(sd)
@@ -585,12 +587,14 @@ class VAE:
                 self.first_stage_model = AutoencodingEngine(regularizer_config={'target': "dinkster_inference.ldm.models.autoencoder.DiagonalGaussianRegularizer"},
                                                             encoder_config={'target': "dinkster_inference.ldm.modules.diffusionmodules.model.Encoder", 'params': encoder_config},
                                                             decoder_config={'target': "dinkster_inference.ldm.modules.temporal_ae.VideoDecoder", 'params': decoder_config})
+                self.encode_independent_images = True
             elif "taesd_decoder.1.weight" in sd:
                 if isinstance(metadata, dict) and "tae_latent_channels" in metadata:
                     self.latent_channels = metadata["tae_latent_channels"]
                 else:
                     self.latent_channels = sd["taesd_decoder.1.weight"].shape[1]
                 self.first_stage_model = dinkster_inference.taesd.taesd.TAESD(latent_channels=self.latent_channels)
+                self.encode_independent_images = True
                 if self.latent_channels == 64:  # Qwen Image 2.1 TAESD: 16x, RGBA
                     self.downscale_ratio = 16
                     self.upscale_ratio = 16
@@ -598,6 +602,7 @@ class VAE:
                     self.pad_channel_value = 1.0
             elif "vquantizer.codebook.weight" in sd: #VQGan: stage a of stable cascade
                 self.first_stage_model = StageA()
+                self.encode_independent_images = True
                 self.downscale_ratio = 4
                 self.upscale_ratio = 4
                 #TODO
@@ -607,6 +612,7 @@ class VAE:
                 self.process_output = lambda image: image
             elif "backbone.1.0.block.0.1.num_batches_tracked" in sd: #effnet: encoder for stage c latent of stable cascade
                 self.first_stage_model = StageC_coder()
+                self.encode_independent_images = True
                 self.downscale_ratio = 32
                 self.latent_channels = 16
                 new_sd = {}
@@ -615,6 +621,7 @@ class VAE:
                 sd = new_sd
             elif "blocks.11.num_batches_tracked" in sd: #previewer: decoder for stage c latent of stable cascade
                 self.first_stage_model = StageC_coder()
+                self.encode_independent_images = True
                 self.latent_channels = 16
                 new_sd = {}
                 for k in sd:
@@ -622,6 +629,7 @@ class VAE:
                 sd = new_sd
             elif "encoder.backbone.1.0.block.0.1.num_batches_tracked" in sd: #combined effnet and previewer for stable cascade
                 self.first_stage_model = StageC_coder()
+                self.encode_independent_images = True
                 self.downscale_ratio = 32
                 self.latent_channels = 16
             elif "shape_dec.blocks.1.16.to_subdiv.weight" in sd: # trellis2 shape vae (struct_dec + shape_dec)
@@ -655,6 +663,7 @@ class VAE:
                 # Drop the unused Flux2-VAE anchor encoder carried in the checkpoint.
                 sd = {k: v for k, v in sd.items() if not k.startswith("decoder_model.y_embedder.encoder.") and not k.startswith("decoder_model.y_embedder.bottleneck.")}
                 self.first_stage_model = dinkster_inference.ldm.mage_flow.vae.MageVAE()
+                self.encode_independent_images = True
                 self.latent_channels = 128
                 self.downscale_ratio = 16
                 self.upscale_ratio = 16
@@ -687,6 +696,7 @@ class VAE:
                     self.first_stage_model = AutoencodingEngine(regularizer_config={'target': "dinkster_inference.ldm.models.autoencoder.DiagonalGaussianRegularizer"},
                                                                 encoder_config={'target': "dinkster_inference.ldm.hunyuan_video.vae.Encoder", 'params': ddconfig},
                                                                 decoder_config={'target': "dinkster_inference.ldm.hunyuan_video.vae.Decoder", 'params': ddconfig})
+                    self.encode_independent_images = True
 
                     self.memory_used_encode = lambda shape, dtype: (700 * shape[2] * shape[3]) * model_management.dtype_size(dtype)
                     self.memory_used_decode = lambda shape, dtype: (700 * shape[2] * shape[3] * 32 * 32) * model_management.dtype_size(dtype)
@@ -742,6 +752,8 @@ class VAE:
                         self.first_stage_model = AutoencodingEngine(regularizer_config={'target': "dinkster_inference.ldm.models.autoencoder.DiagonalGaussianRegularizer"},
                                                                     encoder_config={'target': "dinkster_inference.ldm.modules.diffusionmodules.model.Encoder", 'params': ddconfig},
                                                                     decoder_config={'target': "dinkster_inference.ldm.modules.diffusionmodules.model.Decoder", 'params': decoder_ddconfig if decoder_ddconfig is not None else ddconfig})
+                    # Latent normalization uses stored running statistics, not this batch.
+                    self.encode_independent_images = True
             elif "decoder.layers.1.layers.0.beta" in sd:
                 config = {}
                 yue2_vae = "decoder.layers.6.layers.1.weight_v" in sd or "decoder.layers.6.layers.1.parametrizations.weight.original1" in sd
@@ -955,6 +967,7 @@ class VAE:
                 self.extra_1d_channel = 16
             elif "pixel_space_vae" in sd:
                 self.first_stage_model = dinkster_inference.pixel_space_convert.PixelspaceConversionVAE()
+                self.encode_independent_images = True
                 self.memory_used_encode = lambda shape, dtype: (1 * shape[2] * shape[3]) * model_management.dtype_size(dtype)
                 self.memory_used_decode = lambda shape, dtype: (1 * shape[2] * shape[3]) * model_management.dtype_size(dtype)
                 self.downscale_ratio = 1
@@ -1189,6 +1202,8 @@ class VAE:
                 return
         else:
             self.first_stage_model = AutoencoderKL(**(config['params']))
+            encoder_config = config['params']['ddconfig']
+            self.encode_independent_images = not encoder_config.get("conv3d", False)
         self.first_stage_model = self.first_stage_model.eval()
 
         if device is None:
@@ -1239,6 +1254,7 @@ class VAE:
         n.working_dtypes = self.working_dtypes.copy()
         n.disable_offload = self.disable_offload
         n.not_video = self.not_video
+        n.encode_independent_images = self.encode_independent_images
         n.size = self.size
         n.downscale_index_formula = self.downscale_index_formula
         n.upscale_index_formula = self.upscale_index_formula
@@ -1538,7 +1554,8 @@ class VAE:
                 output = self.decode_tiled_3d(samples, **args)
         return output.movedim(1, -1)
 
-    def encode(self, pixel_samples):
+    def encode(self, pixel_samples, *, on_tiled_fallback=None):
+        """Encode pixels, optionally reporting the settings of an OOM tile retry."""
         self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
         pixel_samples = pixel_samples.movedim(-1, 1)
@@ -1584,13 +1601,20 @@ class VAE:
                     tile = 256
                     overlap = tile // 4
                     if self.handles_tiling:
-                        samples = self._encode_tiled_owned(pixel_samples, tile_x=tile, tile_y=tile, overlap=overlap)
+                        encode_tiles = self._encode_tiled_owned
+                        tile_options = {"tile_x": tile, "tile_y": tile, "overlap": overlap}
                     else:
-                        samples = self.encode_tiled_3d(pixel_samples, tile_x=tile, tile_y=tile, overlap=(1, overlap, overlap))
+                        encode_tiles = self.encode_tiled_3d
+                        tile_options = {"tile_t": 9999, "tile_x": tile, "tile_y": tile, "overlap": (1, overlap, overlap)}
                 elif self.latent_dim == 1 or self.extra_1d_channel is not None:
-                    samples = self.encode_tiled_1d(pixel_samples)
+                    encode_tiles = self.encode_tiled_1d
+                    tile_options = {"tile_x": 256 * 2048, "overlap": 64 * 2048}
                 else:
-                    samples = self.encode_tiled_(pixel_samples)
+                    encode_tiles = self.encode_tiled_
+                    tile_options = {"tile_x": 512, "tile_y": 512, "overlap": 64}
+                if on_tiled_fallback is not None:
+                    on_tiled_fallback(dict(tile_options))
+                samples = encode_tiles(pixel_samples, **tile_options)
 
         if self.format_encoded is not None:
             samples = self.format_encoded(samples)
