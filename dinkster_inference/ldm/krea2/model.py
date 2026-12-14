@@ -12,7 +12,6 @@ import dinkster_inference.model_prefetch
 import dinkster_inference.patcher_extension
 import dinkster_inference.ldm.common_dit
 import dinkster_inference.utils
-from dinkster_inference.cli_args import args, PerformanceFeature
 from dinkster_inference.ldm.flux.layers import EmbedND, timestep_embedding
 from dinkster_inference.ldm.flux.math import apply_rope
 from dinkster_inference.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention_masked
@@ -235,7 +234,7 @@ class SingleStreamDiT(nn.Module):
                  device=None, dtype=None, operations=None, **kwargs):
         super().__init__()
         self.dtype = dtype
-        self.diffusion_graphs = PerformanceFeature.DiffusionGraphs in args.fast
+        self.diffusion_graphs = dinkster_inference.model_prefetch.diffusion_graphs_enabled()
         self.patch = patch
         self.channels = channels
         self.tdim = tdim

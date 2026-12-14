@@ -11,7 +11,6 @@ import dinkster_inference.ops
 import dinkster_inference.patcher_extension
 import dinkster_inference.quant_ops
 import dinkster_inference.rmsnorm
-from dinkster_inference.cli_args import args, PerformanceFeature
 from dinkster_inference.ldm.flux.layers import EmbedND, timestep_embedding
 from dinkster_inference.ldm.flux.math import apply_rope1
 from dinkster_inference.ldm.lightricks.model import TimestepEmbedding
@@ -323,7 +322,7 @@ class QwenImage21Transformer2DModel(nn.Module):
     ):
         super().__init__()
         self.dtype = dtype
-        self.diffusion_graphs = PerformanceFeature.DiffusionGraphs in args.fast
+        self.diffusion_graphs = dinkster_inference.model_prefetch.diffusion_graphs_enabled()
         self.out_channels = out_channels
         self.inner_dim = num_attention_heads * attention_head_dim
 
