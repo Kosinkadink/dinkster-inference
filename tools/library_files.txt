@@ -199,6 +199,7 @@ library dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 library dinkster_inference/ldm/modules/sdpose.py
 library dinkster_inference/ldm/modules/sub_quadratic_attention.py
 library dinkster_inference/ldm/modules/temporal_ae.py
+library dinkster_inference/ldm/modules/torus.py
 library dinkster_inference/ldm/moge/geometry.py
 library dinkster_inference/ldm/moge/model.py
 library dinkster_inference/ldm/moge/modules.py

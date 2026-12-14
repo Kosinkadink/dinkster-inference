@@ -15,6 +15,7 @@ import dinkster_inference.utils
 from dinkster_inference.ldm.flux.layers import EmbedND, timestep_embedding
 from dinkster_inference.ldm.flux.math import apply_rope
 from dinkster_inference.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention_masked
+from dinkster_inference.ldm.modules.torus import torus_layout
 
 
 class RMSNorm(nn.Module):
@@ -306,6 +307,7 @@ class SingleStreamDiT(nn.Module):
 
         img, imgpos, h_, w_ = self.process_img(x)
         img_tokens = img.shape[1]
+        grids = [0]  # target and same-size references, which wrap together
         timestep_zero_index = None
         ref_method = kwargs.get("ref_latents_method", self.default_ref_method)
         if ref_method is not None and ref_latents is not None and len(ref_latents) > 0:
@@ -317,7 +319,9 @@ class SingleStreamDiT(nn.Module):
                     rb, rc, rt, rh5, rw5 = ref.shape
                     ref = ref.reshape(rb * rt, rc, rh5, rw5)
                 ref = dinkster_inference.utils.repeat_to_batch_size(ref, bs)
-                kontext, kontext_ids, _, _ = self.process_img(ref, index=index)
+                kontext, kontext_ids, ref_h, ref_w = self.process_img(ref, index=index)
+                if (ref_h, ref_w) == (h_, w_):
+                    grids.append(img_tokens + sum(ref_num_tokens))
                 ref_tokens.append(kontext)
                 ref_pos.append(kontext_ids)
                 ref_num_tokens.append(kontext.shape[1])
@@ -361,6 +365,11 @@ class SingleStreamDiT(nn.Module):
 
         freqs = self.pe_embedder(pos)
         del pos
+
+        tiling = transformer_options.get("seamless_tiling")
+        if tiling:
+            # one key per position: a KV cache drops the reference tokens but keeps their keys
+            transformer_options["torus"] = [torus_layout(freqs.shape[2], [(txtlen + g, 1) for g in grids], [(0, txtlen)], (1, h_, w_), tiling, freqs[0, 0, txtlen:txtlen + h_ * w_])]
 
         transformer_options["total_blocks"] = len(self.blocks)
         transformer_options["block_type"] = "single"
