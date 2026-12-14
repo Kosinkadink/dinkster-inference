@@ -1,5 +1,6 @@
 'Krea 2 (K2) \u2014 single-stream MMDiT.\n\nText tokens produced by a Qwen3-VL-4B 12-layer ``txtfusion`` adapter and patchified image tokens are\nconcatenated into one sequence and run through ``layers`` shared transformer blocks with\nAdaLN-single modulation, GQA + per-head QK-norm + sigmoid-gated attention, SwiGLU MLP, and 3-axis RoPE.\n'
 
+from contextlib import nullcontext
 from typing import Optional
 
 import torch
@@ -274,7 +275,9 @@ class SingleStreamDiT(nn.Module):
         )
 
     def forward(self, x, timesteps, context, attention_mask=None, ref_latents=None, transformer_options={}, **kwargs):
-        with dinkster_inference.model_prefetch.malloc_graph_scope(x.device):
+        # Attention patches can retain KV tensors across steps and training saves activations for backward.
+        compile_allocations = not dinkster_inference.model_management.in_training and not transformer_options.get("patches")
+        with dinkster_inference.model_prefetch.malloc_graph_scope(x.device) if compile_allocations else nullcontext():
             return dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
                 self._forward,
                 self,
@@ -379,8 +382,12 @@ class SingleStreamDiT(nn.Module):
         for i, block in enumerate(self.blocks):
             transformer_options["block_index"] = i
             def core():
+                nonlocal combined
                 output = block(combined, tvec, freqs, None, timestep_zero_index=timestep_zero_index, transformer_options=transformer_options)
-                combined.copy_(output)
+                if dinkster_inference.model_management.in_training:
+                    combined = output
+                else:
+                    combined.copy_(output)
 
             dinkster_inference.model_prefetch.prefetch_queue_pop(
                 prefetch_queue, x.device, block, combined.dtype, core=core, enable_graph=enable_graph,
