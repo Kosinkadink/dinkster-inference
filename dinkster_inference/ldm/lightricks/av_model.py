@@ -20,7 +20,6 @@ import dinkster_inference.ldm.common_dit
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
 import dinkster_inference.quant_ops
-from dinkster_inference.cli_args import args, PerformanceFeature
 
 class CompressedTimestep:
     """Store video timestep embeddings in compressed form using per-frame indexing."""
@@ -466,7 +465,7 @@ class LTXAVModel(LTXVModel):
             operations=operations,
             **kwargs,
         )
-        self.diffusion_graphs = PerformanceFeature.DiffusionGraphs in args.fast
+        self.diffusion_graphs = dinkster_inference.model_prefetch.diffusion_graphs_enabled()
 
     def _init_model_components(self, device, dtype, **kwargs):
         """Initialize LTXAV-specific components."""
