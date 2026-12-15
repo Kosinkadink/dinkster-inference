@@ -383,6 +383,7 @@ library dinkster_inference/text_encoders/t5_tokenizer/special_tokens_map.json
 library dinkster_inference/text_encoders/t5_tokenizer/tokenizer.json
 library dinkster_inference/text_encoders/t5_tokenizer/tokenizer_config.json
 library dinkster_inference/text_encoders/token_stream.py
+library dinkster_inference/text_encoders/tokenizer.py
 library dinkster_inference/text_encoders/umt5_config_base.json
 library dinkster_inference/text_encoders/umt5_config_xxl.json
 library dinkster_inference/text_encoders/wan.py
@@ -442,6 +443,7 @@ tests tests-unit/comfy_test/test_model_patcher_dynamic_buffer_restore.py
 tests tests-unit/comfy_test/test_seedvr2_dtype.py
 tests tests-unit/comfy_test/test_seedvr2_internals.py
 tests tests-unit/comfy_test/test_seedvr2_vae_tiled.py
+tests tests-unit/comfy_test/tokenizer_test.py
 tests tests-unit/comfy_test/upstream_sync_test.py
 tests tests-unit/comfy_test/vae_fallback_test.py
 tests tests-unit/comfy_test/vbar_cast_failure_test.py
