@@ -314,6 +314,7 @@ library dinkster_inference/text_encoders/byt5_tokenizer/special_tokens_map.json
 library dinkster_inference/text_encoders/byt5_tokenizer/tokenizer_config.json
 library dinkster_inference/text_encoders/cogvideo.py
 library dinkster_inference/text_encoders/cosmos.py
+library dinkster_inference/text_encoders/dflash.py
 library dinkster_inference/text_encoders/ernie.py
 library dinkster_inference/text_encoders/fibo2.py
 library dinkster_inference/text_encoders/flux.py
@@ -407,6 +408,7 @@ tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
 tests tests-unit/comfy_test/combined_linear_test.py
+tests tests-unit/comfy_test/dflash_test.py
 tests tests-unit/comfy_test/diffusion_graph_test.py
 tests tests-unit/comfy_test/embedded_tokenizer_test.py
 tests tests-unit/comfy_test/gemma4_template_test.py
@@ -417,6 +419,7 @@ tests tests-unit/comfy_test/mediapipe_import_test.py
 tests tests-unit/comfy_test/model_detection_test.py
 tests tests-unit/comfy_test/model_management_test.py
 tests tests-unit/comfy_test/model_prefetch_cleanup_test.py
+tests tests-unit/comfy_test/model_prefetch_graph_test.py
 tests tests-unit/comfy_test/model_state_prompt_refs_test.py
 tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
