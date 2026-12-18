@@ -1,7 +1,7 @@
 from dinkster_inference import sd1_clip
 import dinkster_inference.text_encoders.t5
 import os
-from transformers import T5TokenizerFast
+from .tokenizer import T5TokenizerFast
 
 
 class T5XXLModel(sd1_clip.SDClipModel):
