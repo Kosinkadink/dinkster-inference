@@ -7,6 +7,7 @@ import comfy_aimdo.model_mmap
 import pytest
 import safetensors.torch
 import torch
+from packaging.version import Version
 
 from dinkster_inference import memory_management, storage, utils
 
@@ -49,6 +50,12 @@ def test_torch_checkpoints(tmp_path, monkeypatch, zip_format, suffix):
     expected = torch.tensor([[1.0, -3.0], [7.0, 0.5]])
     torch.save({"state_dict": {"weight": expected}}, path, _use_new_zipfile_serialization=zip_format)
     monkeypatch.setattr(utils, "MMAP_TORCH_FILES", False)
+    if not zip_format and Version(torch.__version__).release >= (2, 16):
+        # PyTorch no longer supports safe loading of legacy non-ZIP checkpoints.
+        # The library must propagate the error, never retry with weights_only=False.
+        with pytest.raises(pickle.UnpicklingError, match="not in the zipfile format"):
+            utils.load_torch_file(path, return_metadata=True)
+        return
     with mock.patch.object(storage, "annotate_state_dict", wraps=storage.annotate_state_dict) as annotate:
         state, metadata = utils.load_torch_file(path, return_metadata=True)
     assert metadata is None
