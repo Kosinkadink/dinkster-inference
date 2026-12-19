@@ -17,7 +17,10 @@ def tokenizer_json(first="alpha", second="beta"):
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "[BOS]": 1, "[EOS]": 2, first: 3, second: 4}, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
     tokenizer.add_special_tokens(["[UNK]", "[BOS]", "[EOS]"])
-    tokenizer.post_processor = processors.TemplateProcessing(single="[BOS] $A [EOS]", special_tokens=[("[BOS]", 1), ("[EOS]", 2)])
+    if hasattr(Tokenizer, "compile"):
+        tokenizer.post_processor = processors.TemplateProcessing(single=[{"ids": [1]}, {"seq": "A"}, {"ids": [2]}])
+    else:
+        tokenizer.post_processor = processors.TemplateProcessing(single="[BOS] $A [EOS]", special_tokens=[("[BOS]", 1), ("[EOS]", 2)])
     return tokenizer.to_str()
 
 
