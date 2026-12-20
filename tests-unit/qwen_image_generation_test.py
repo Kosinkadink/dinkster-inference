@@ -35,7 +35,7 @@ def test_qwen_image_media_and_default_generation():
     torch.testing.assert_close(media[0], images[0], rtol=0, atol=0)
 
     # Only the small language fixture needs storage; this case does not run vision.
-    model = te()(device="meta", dtype=torch.float32, model_options={
+    model = te(lm_head=True)(device="meta", dtype=torch.float32, model_options={
         "qwen25_7b_model_config": {
             "hidden_size": 128, "intermediate_size": 256, "num_hidden_layers": 1,
             "num_attention_heads": 1, "num_key_value_heads": 1,
@@ -47,7 +47,8 @@ def test_qwen_image_media_and_default_generation():
             parameter.zero_()
         language.norm.weight.fill_(1)
         language.embed_tokens.weight[5].fill_(0.5)
-        language.embed_tokens.weight[151645].fill_(1)
+        language.embed_tokens.weight[6].fill_(2)
+        language.lm_head.weight[151645].fill_(1)
     model.set_clip_options({"execution_device": torch.device("cpu")})
     with torch.inference_mode():
         generated = model.generate({"qwen25_7b": [[(5, 1.0)]]},

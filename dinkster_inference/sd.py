@@ -2145,7 +2145,7 @@ def load_text_encoder_state_dicts(state_dicts=[], embedding_directory=None, clip
                 clip_target.clip = dinkster_inference.text_encoders.longcat_image.te(**llama_detect(clip_data))
                 clip_target.tokenizer = dinkster_inference.text_encoders.longcat_image.LongCatImageTokenizer
             else:
-                clip_target.clip = dinkster_inference.text_encoders.qwen_image_generation.te(**llama_detect(clip_data))
+                clip_target.clip = dinkster_inference.text_encoders.qwen_image_generation.te(lm_head="model.lm_head.weight" in clip_data[0], **llama_detect(clip_data))
                 clip_target.tokenizer = dinkster_inference.text_encoders.qwen_image_generation.QwenImageTokenizer
         elif te_model == TEModel.MISTRAL3_24B or te_model == TEModel.MISTRAL3_24B_PRUNED_FLUX2:
             clip_target.clip = dinkster_inference.text_encoders.flux.flux2_te(**llama_detect(clip_data), pruned=te_model == TEModel.MISTRAL3_24B_PRUNED_FLUX2)
