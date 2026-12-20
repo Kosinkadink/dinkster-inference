@@ -63,6 +63,15 @@ class Gemma3_Tokenizer():
             if system_prompt:  # replaces the default system turn
                 llama_text = "<start_of_turn>system\n" + system_prompt + "<end_of_turn>\n" + llama_text[llama_text.index("<start_of_turn>user"):]
 
+        if images:
+            marker = "<image_soft_token>"
+            marker_count = llama_text.count(marker)
+            if not marker_count:
+                raise ValueError("Gemma3 received images but the custom template has no <image_soft_token> marker")
+            if marker_count < len(images):
+                before, after = llama_text.rsplit(marker, 1)
+                llama_text = before + "\n\n\n\n".join([marker] * (len(images) - marker_count + 1)) + after
+
         text_tokens = super().tokenize_with_weights(llama_text, return_word_ids)
 
         if len(images) > 0:

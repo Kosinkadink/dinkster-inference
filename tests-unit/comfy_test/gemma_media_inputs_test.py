@@ -73,3 +73,31 @@ def test_gemma3_image_lists_and_legacy_input(mode):
     expected = [0.8] if mode == "legacy" else [0.2, 0.8]
     assert probe.llama_text.count("<image_soft_token>") == len(expected)
     assert [embed["data"].mean().item() for embed in embeds] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("markers", [0, 1, 2, 3])
+@pytest.mark.parametrize("template", ["chat", "raw", "format"])
+def test_gemma3_custom_templates_bind_every_image(markers, template):
+    probe = _Gemma3Media()
+    images = [torch.full((1, 16, 32, 3), value) for value in (0.2, 0.5, 0.9)]
+    prompt = "before " + " between ".join(["<image_soft_token>"] * markers) + " after"
+    kwargs = {"skip_template": True}
+    if template == "chat":
+        prompt = "<start_of_turn>user\n" + prompt + "<end_of_turn>\n<start_of_turn>model\n"
+        kwargs["skip_template"] = False
+    elif template == "format":
+        kwargs = {"llama_template": prompt + " {}", "skip_template": False}
+        prompt = PROMPT
+    if not markers:
+        with pytest.raises(ValueError, match="no <image_soft_token> marker"):
+            probe.tokenize_with_weights(prompt, images=images, **kwargs)
+        return
+    tokens = probe.tokenize_with_weights(prompt, images=images, **kwargs)
+    embeds = [token[0] for token in tokens[0] if isinstance(token[0], dict)]
+    assert [embed["data"].mean().item() for embed in embeds] == pytest.approx([0.2, 0.5, 0.9])
+    assert "before " in probe.llama_text and " after" in probe.llama_text
+    # A scalar IMAGE batch still binds as one reference, including in saved custom templates.
+    scalar = probe.tokenize_with_weights(prompt, image=torch.cat(images), **kwargs)
+    scalar_embeds = [token[0] for token in scalar[0] if isinstance(token[0], dict)]
+    assert len(scalar_embeds) == 1
+    assert scalar_embeds[0]["data"].mean(dim=(1, 2, 3)).tolist() == pytest.approx([0.2, 0.5, 0.9])

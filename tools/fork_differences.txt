@@ -10,5 +10,7 @@ dinkster_inference/utils.py
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
+# Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
+dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.
 tests-unit/comfy_quant/test_mixed_precision.py
