@@ -364,6 +364,7 @@ library dinkster_inference/text_encoders/qwen35_tokenizer/vocab.json
 library dinkster_inference/text_encoders/qwen3vl.py
 library dinkster_inference/text_encoders/qwen_image.py
 library dinkster_inference/text_encoders/qwen_image21.py
+library dinkster_inference/text_encoders/qwen_image_generation.py
 library dinkster_inference/text_encoders/qwen_vl.py
 library dinkster_inference/text_encoders/sa3.py
 library dinkster_inference/text_encoders/sa_t5.py
@@ -451,6 +452,7 @@ tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/dependencies_test.py
 tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
+tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/workflow_comparison_test.py
