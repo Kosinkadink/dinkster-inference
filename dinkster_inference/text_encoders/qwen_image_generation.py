@@ -8,7 +8,8 @@ class QwenImageTokenizer(qwen_image.QwenImageTokenizer):
                               images=None, prevent_empty_text=False, image=None, **kwargs):
         images = list(images) if images is not None else []
         if image is not None and not images:
-            images = [image[i:i + 1] for i in range(image.shape[0])]
+            images = [image]
+        images = [member[i:i + 1] for member in images for i in range(member.shape[0])]
         if llama_template is None and len(images) > 1:
             marker = "<|vision_start|><|image_pad|><|vision_end|>"
             llama_template = self.llama_template_images.replace(marker, marker * len(images), 1)

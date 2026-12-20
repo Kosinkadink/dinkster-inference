@@ -11,16 +11,20 @@ def test_qwen_image_media_and_default_generation():
     tokenizer = QwenImageTokenizer()
     images = [torch.full((1, 28, 56, 3), value) for value in (0.2, 0.8)]
     batch = torch.cat(images)
-    for kwargs in (
-        {"image": images[0]},
-        {"image": batch},
-        {"images": images},
-        {"images": images, "image": torch.zeros_like(batch)},
+    individual = torch.full((1, 56, 28, 3), 0.5)
+    for kwargs, expected in (
+        ({"image": images[0]}, images[:1]),
+        ({"image": batch}, images),
+        ({"image": batch, "images": []}, images),
+        ({"images": images}, images),
+        ({"images": images, "image": torch.zeros_like(batch)}, images),
+        ({"images": [batch, individual]}, [*images, individual]),
+        ({"images": [individual, batch], "image": torch.zeros_like(batch)},
+         [individual, *images]),
     ):
         tokens = tokenizer.tokenize_with_weights("Describe each image.", **kwargs)
         media = [token[0]["data"] for row in tokens["qwen25_7b"]
                  for token in row if isinstance(token[0], dict)]
-        expected = images[:1] if kwargs.get("image") is images[0] else images
         assert len(media) == len(expected)
         for actual, wanted in zip(media, expected):
             torch.testing.assert_close(actual, wanted, rtol=0, atol=0)
@@ -33,6 +37,14 @@ def test_qwen_image_media_and_default_generation():
              for token in row if isinstance(token[0], dict)]
     assert len(media) == 1
     torch.testing.assert_close(media[0], images[0], rtol=0, atol=0)
+    custom = tokenizer.tokenize_with_weights(
+        "Describe.", images=[batch, individual],
+        llama_template=template.replace("{}", "") + template)
+    media = [token[0]["data"] for row in custom["qwen25_7b"]
+             for token in row if isinstance(token[0], dict)]
+    assert len(media) == 2
+    for actual, wanted in zip(media, images):
+        torch.testing.assert_close(actual, wanted, rtol=0, atol=0)
 
     # Only the small language fixture needs storage; this case does not run vision.
     model = te(lm_head=True)(device="meta", dtype=torch.float32, model_options={
