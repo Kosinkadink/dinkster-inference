@@ -3,7 +3,6 @@ import torch.nn as nn
 import dinkster_inference.audio
 import torchvision.transforms.functional as TVF
 import numpy as np
-from tokenizers import Tokenizer
 from dataclasses import dataclass
 import math
 import re
@@ -16,6 +15,7 @@ import dinkster_inference.quant_ops
 from dinkster_inference.ldm.modules.attention import optimized_attention_for_device
 from dinkster_inference.rmsnorm import rms_norm
 from dinkster_inference.text_encoders.llama import RMSNorm, MLP, BaseLlama, BaseGenerate, FixedKV, _make_scaled_embedding
+from dinkster_inference.text_encoders.tokenizer import tokenizer_from_json
 
 
 # Intentional minor divergences from transformers -reference implementation:
@@ -1587,7 +1587,7 @@ class _Gemma4Tokenizer:
     def __init__(self, tokenizer_json_bytes=None, **kwargs):
         if isinstance(tokenizer_json_bytes, torch.Tensor):
             tokenizer_json_bytes = bytes(tokenizer_json_bytes.tolist())
-        self.tokenizer = Tokenizer.from_str(tokenizer_json_bytes.decode("utf-8"))
+        self.tokenizer = tokenizer_from_json(tokenizer_json_bytes)
 
     @classmethod
     def from_pretrained(cls, tokenizer_data, **kwargs):

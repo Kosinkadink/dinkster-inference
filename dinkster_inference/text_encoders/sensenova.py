@@ -3,7 +3,7 @@ import re
 
 import torch
 from tqdm import tqdm
-from transformers import Qwen2Tokenizer
+from .tokenizer import Qwen2Tokenizer
 
 from dinkster_inference import sd1_clip
 import dinkster_inference.model_management
