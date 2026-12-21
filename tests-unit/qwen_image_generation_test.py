@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from dinkster_inference.cli_args import args
@@ -32,15 +33,28 @@ def test_qwen_image_media_and_default_generation():
     plain = tokenizer.tokenize_with_weights("Describe each image.")
     assert not any(isinstance(token[0], dict) for row in plain["qwen25_7b"] for token in row)
     template = "<|vision_start|><|image_pad|><|vision_end|>{}"
-    custom = tokenizer.tokenize_with_weights("Describe.", images=images, llama_template=template)
+    two_slots = template.replace("{}", "") + template
+    for prompt, custom_template, kwargs, supplied, bound in (
+        ("Describe.", template, {"images": images}, 2, 1),
+        ("Describe.", "{}", {"image": batch}, 2, 0),
+        ("Describe.", two_slots, {"images": [batch, individual]}, 3, 2),
+        ("<|im_start|>user\nDescribe.", two_slots, {"images": images}, 2, 0),
+        ("<|start_header_id|>user\nDescribe.", two_slots, {"images": images}, 2, 0),
+    ):
+        with pytest.raises(ValueError, match=rf"binds {bound} image slots for {supplied} supplied frames"):
+            tokenizer.tokenize_with_weights(prompt, llama_template=custom_template, **kwargs)
+    custom = tokenizer.tokenize_with_weights(
+        "Describe.", images=[individual, images[0]], llama_template=two_slots,
+        return_word_ids=True)
     media = [token[0]["data"] for row in custom["qwen25_7b"]
              for token in row if isinstance(token[0], dict)]
-    assert len(media) == 1
-    torch.testing.assert_close(media[0], images[0], rtol=0, atol=0)
-    custom = tokenizer.tokenize_with_weights(
-        "Describe.", images=[batch, individual],
-        llama_template=template.replace("{}", "") + template)
-    media = [token[0]["data"] for row in custom["qwen25_7b"]
+    assert len(media) == 2
+    for actual, wanted in zip(media, [individual, images[0]]):
+        torch.testing.assert_close(actual, wanted, rtol=0, atol=0)
+    raw = tokenizer.tokenize_with_weights(
+        "<|im_start|>user\n" + two_slots.format("Describe."), images=images,
+        llama_template="ignored {}")
+    media = [token[0]["data"] for row in raw["qwen25_7b"]
              for token in row if isinstance(token[0], dict)]
     assert len(media) == 2
     for actual, wanted in zip(media, images):
