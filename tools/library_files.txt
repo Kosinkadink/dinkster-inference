@@ -410,6 +410,7 @@ tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
 tests tests-unit/comfy_test/combined_linear_test.py
+tests tests-unit/comfy_test/conftest.py
 tests tests-unit/comfy_test/dflash_test.py
 tests tests-unit/comfy_test/diffusion_graph_test.py
 tests tests-unit/comfy_test/embedded_tokenizer_test.py
