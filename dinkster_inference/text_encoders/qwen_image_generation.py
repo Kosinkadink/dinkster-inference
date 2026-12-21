@@ -13,10 +13,20 @@ class QwenImageTokenizer(qwen_image.QwenImageTokenizer):
         if llama_template is None and len(images) > 1:
             marker = "<|vision_start|><|image_pad|><|vision_end|>"
             llama_template = self.llama_template_images.replace(marker, marker * len(images), 1)
-        return super().tokenize_with_weights(
+        tokens = super().tokenize_with_weights(
             text, return_word_ids=return_word_ids, llama_template=llama_template,
             images=images, prevent_empty_text=prevent_empty_text, **kwargs,
         )
+        bound = sum(
+            isinstance(token[0], dict) and token[0].get("type") == "image"
+            for row in tokens["qwen25_7b"] for token in row
+        )
+        if bound < len(images):
+            raise ValueError(
+                f"Qwen image prompt binds {bound} image slots for {len(images)} supplied frames; "
+                "provide an image slot for every frame."
+            )
+        return tokens
 
 
 def te(dtype_llama=None, llama_quantization_metadata=None, lm_head=False):
