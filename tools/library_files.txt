@@ -348,6 +348,7 @@ library dinkster_inference/text_encoders/minimax.py
 library dinkster_inference/text_encoders/minimax_music.py
 library dinkster_inference/text_encoders/moss_image.py
 library dinkster_inference/text_encoders/mt5_config_xl.json
+library dinkster_inference/text_encoders/muse_glimmer.py
 library dinkster_inference/text_encoders/newbie.py
 library dinkster_inference/text_encoders/omnigen2.py
 library dinkster_inference/text_encoders/ovis.py
@@ -409,6 +410,7 @@ tests pytest.ini
 tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
+tests tests-unit/comfy_test/centered_rmsnorm_test.py
 tests tests-unit/comfy_test/combined_linear_test.py
 tests tests-unit/comfy_test/conftest.py
 tests tests-unit/comfy_test/dflash_test.py
@@ -442,6 +444,7 @@ tests tests-unit/comfy_test/test_minimax_h3_model.py
 tests tests-unit/comfy_test/test_minimax_h3_vae.py
 tests tests-unit/comfy_test/test_minimax_text_encoder.py
 tests tests-unit/comfy_test/test_model_patcher_dynamic_buffer_restore.py
+tests tests-unit/comfy_test/test_muse_glimmer.py
 tests tests-unit/comfy_test/test_seedvr2_dtype.py
 tests tests-unit/comfy_test/test_seedvr2_internals.py
 tests tests-unit/comfy_test/test_seedvr2_vae_tiled.py
