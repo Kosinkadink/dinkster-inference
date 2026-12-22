@@ -7,7 +7,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from safetensors.torch import save_file
-from tokenizers import Tokenizer, models, pre_tokenizers, processors
+from tokenizers import Padding, Tokenizer, Truncation, models, pre_tokenizers, processors
 
 from dinkster_inference.cli_args import args
 
@@ -1023,8 +1023,12 @@ def test_embedded_tokenizer_clears_truncation_and_padding():
     """P1 regression: serialized tokenizer truncation/padding settings must not silently drop prompt tokens."""
     tok = Tokenizer(models.WordLevel({"[UNK]": 0, "one": 1, "two": 2, "three": 3, "four": 4, "<|eot|>": 5}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok.enable_truncation(max_length=2)
-    tok.enable_padding(length=6, pad_id=0, pad_token="[UNK]")
+    if hasattr(Tokenizer, "compile"):
+        tok.truncation = Truncation(max_length=2)
+        tok.padding = Padding(length=6, pad_id=0, pad_token="[UNK]")
+    else:
+        tok.enable_truncation(max_length=2)
+        tok.enable_padding(length=6, pad_id=0, pad_token="[UNK]")
     raw_bytes = tok.to_str().encode("utf-8")
 
     wrapped = muse._MuseTokenizer.from_pretrained(raw_bytes)
@@ -1035,7 +1039,10 @@ def test_embedded_tokenizer_clears_truncation_and_padding():
 def test_tokenizer_preserves_special_token_policy_without_eot_lookup(tmp_path, source):
     tok = Tokenizer(models.WordLevel({"[UNK]": 0, "one": 1, "two": 2, "[BOS]": 3}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok.post_processor = processors.TemplateProcessing(single="[BOS] $A", special_tokens=[("[BOS]", 3)])
+    if hasattr(Tokenizer, "compile"):
+        tok.post_processor = processors.TemplateProcessing(single=[{"ids": [3]}, {"seq": "A"}])
+    else:
+        tok.post_processor = processors.TemplateProcessing(single="[BOS] $A", special_tokens=[("[BOS]", 3)])
     raw = tok.to_str().encode()
     if source == "tensor":
         data = torch.tensor(list(raw), dtype=torch.uint8)
