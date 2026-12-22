@@ -25,7 +25,7 @@ dependencies = [
   "scipy",
   "tqdm",
   "psutil",
-  "comfy-kitchen==0.2.44",
+  "comfy-kitchen==0.2.45",
   "comfy-aimdo==0.6.2",
   "trimesh",
 ]
