@@ -7,7 +7,10 @@ import pytest
 import torch
 import torch.nn.functional as F
 from safetensors.torch import save_file
-from tokenizers import Padding, Tokenizer, Truncation, models, pre_tokenizers, processors
+from tokenizers import Tokenizer, models, pre_tokenizers, processors
+
+if hasattr(Tokenizer, "compile"):
+    from tokenizers import Padding, Truncation
 
 from dinkster_inference.cli_args import args
 
