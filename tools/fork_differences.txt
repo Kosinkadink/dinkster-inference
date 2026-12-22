@@ -15,3 +15,5 @@ dinkster_inference/model_patcher.py
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.
 tests-unit/comfy_quant/test_mixed_precision.py
+# Muse Glimmer tokenizer fixtures support the tokenizers 1.0 serialized API.
+tests-unit/comfy_test/test_muse_glimmer.py
