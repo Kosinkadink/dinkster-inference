@@ -23,6 +23,7 @@ import torch.nn as nn
 from comfy_kitchen.backends import eager
 
 import dinkster_inference.ldm.common_dit
+import dinkster_inference.ldm.minimax.reference_pruning
 import dinkster_inference.ldm.modules.torus
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
@@ -436,6 +437,7 @@ class PackedLayout:
                     audio_update.append(torch.zeros(rt * 2, dtype=torch.bool))
                     row += rt * 2
 
+        pruned = {}  # segment index -> (dense rows, kept row indices) of a pruned reference video
         if refs:
             cursor = float(text_len)
             for blk in refs:
@@ -474,8 +476,14 @@ class PackedLayout:
                         audio_update.append(torch.zeros(rt * 2, dtype=torch.bool))
                         row += rt * 2
                     n = vt * r_frame.shape[0]
+                    grid = _video_grid(vt, r_frame, cursor)
+                    keep = dinkster_inference.ldm.minimax.reference_pruning.kept_reference_rows(blk)
+                    if keep is not None:
+                        # a pruned reference packs only its kept rows, each at its dense position
+                        pruned[len(segments)] = (n, keep)
+                        grid, n = grid[keep], keep.shape[0]
                     segments.append(("ref_img", n))
-                    pos.append(_video_grid(vt, r_frame, cursor))
+                    pos.append(grid)
                     img_pos.append(torch.arange(row, row + n))
                     img_update.append(torch.zeros(n, dtype=torch.bool))
                     row += n
@@ -503,6 +511,8 @@ class PackedLayout:
         self.audio_pos = torch.cat(audio_pos)
         self.audio_update = torch.cat(audio_update)
         self.signature = (text_len, latent_t, latent_h, latent_w, audio_t)
+        # which dense visual condition rows the packed sequence holds, None when it holds them all
+        self.cond_video_keep = dinkster_inference.ldm.minimax.reference_pruning.dense_condition_rows(segments, pruned)
         # contiguous segment table (start, stop, kind)
         # kinds: text / cond / cond_audio / ref_img / ref_audio / audio / video
         # the packed sequence is uniform per segment in (modality tag, timestep class),
@@ -610,6 +620,9 @@ class MiniMaxH3Model(nn.Module):
         audio_update = layout.audio_update.to(device)
         video_rows = patchify_video(video_x.to(torch.float32), self.patch_size)
         cond_video_rows = self._cond_video_rows(payload, device)
+        if cond_video_rows is not None and layout.cond_video_keep is not None:
+            # noise augmentation covered the dense rows, so a kept row equals its dense row
+            cond_video_rows = cond_video_rows[layout.cond_video_keep.to(device)]
 
         all_video_rows = video_rows
         if cond_video_rows is not None:
