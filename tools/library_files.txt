@@ -242,6 +242,7 @@ library dinkster_inference/ldm/supir/supir_modules.py
 library dinkster_inference/ldm/supir/supir_patch.py
 library dinkster_inference/ldm/trellis2/flexgemm.py
 library dinkster_inference/ldm/trellis2/model.py
+library dinkster_inference/ldm/trellis2/texture_guide.py
 library dinkster_inference/ldm/trellis2/vae.py
 library dinkster_inference/ldm/triposplat/gaussian.py
 library dinkster_inference/ldm/triposplat/model.py
