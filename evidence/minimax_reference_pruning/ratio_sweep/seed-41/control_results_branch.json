@@ -1,0 +1,140 @@
+{
+ "mode": "branch",
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\dinkster-inference\\dinkster_inference\\ldm\\minimax\\model.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "width": 480,
+ "height": 832,
+ "length": 56,
+ "seed": 41,
+ "steps": 20,
+ "ratio": 0.7,
+ "runs": [
+  {
+   "label": "warmup-dense",
+   "ratio": 0.0,
+   "steps": 2,
+   "total_seconds": 52.386323900020216,
+   "first_step_seconds": 32.80968050000956,
+   "step_seconds": [
+    32.80968050000956,
+    19.572967000014614
+   ],
+   "median_later_step_seconds": 19.572967000014614,
+   "sum_later_step_seconds": 19.572967000014614,
+   "peak_allocated_mib": 22201.86279296875,
+   "peak_reserved_mib": 23202.0,
+   "device_used_after_mib": 24528.88671875,
+   "sequence_lengths": [
+    27110
+   ],
+   "dit_loaded_mib": 19996.17950439453,
+   "dit_size_mib": 19996.17950439453
+  },
+  {
+   "label": "warmup-pruned",
+   "ratio": 0.7,
+   "steps": 2,
+   "total_seconds": 15.172350600012578,
+   "first_step_seconds": 7.650917399994796,
+   "step_seconds": [
+    7.650917399994796,
+    7.516831599990837
+   ],
+   "median_later_step_seconds": 7.516831599990837,
+   "sum_later_step_seconds": 7.516831599990837,
+   "peak_allocated_mib": 21287.67236328125,
+   "peak_reserved_mib": 23202.0,
+   "device_used_after_mib": 23096.88671875,
+   "sequence_lengths": [
+    15067
+   ],
+   "dit_loaded_mib": 19996.17950439453,
+   "dit_size_mib": 19996.17950439453
+  },
+  {
+   "label": "dense-1",
+   "ratio": 0.0,
+   "steps": 20,
+   "total_seconds": 396.70316289999755,
+   "first_step_seconds": 19.852488000004087,
+   "step_seconds": [
+    19.852488000004087,
+    19.74255520000588,
+    19.78703289999976,
+    19.830562499992084,
+    19.837811400007922,
+    19.84063689998584,
+    19.849041200010106,
+    19.849072299984982,
+    19.851993300020695,
+    19.849215399997775,
+    19.858053999982076,
+    19.853041700000176,
+    19.848613600013778,
+    19.8414105999982,
+    19.84363950000261,
+    19.834739599988097,
+    19.83533110001008,
+    19.835975499998312,
+    19.831239099992672,
+    19.827261800004635
+   ],
+   "median_later_step_seconds": 19.84063689998584,
+   "sum_later_step_seconds": 376.8472275999957,
+   "peak_allocated_mib": 22204.712890625,
+   "peak_reserved_mib": 23202.0,
+   "device_used_after_mib": 24528.88671875,
+   "sequence_lengths": [
+    27110
+   ],
+   "dit_loaded_mib": 19996.17950439453,
+   "dit_size_mib": 19996.17950439453
+  },
+  {
+   "label": "pruned-1",
+   "ratio": 0.7,
+   "steps": 20,
+   "total_seconds": 151.88954890001332,
+   "first_step_seconds": 7.727607600012561,
+   "step_seconds": [
+    7.727607600012561,
+    7.583113800006686,
+    7.588191999995615,
+    7.591762500000186,
+    7.586370299977716,
+    7.591264400020009,
+    7.580611599987606,
+    7.58852280001156,
+    7.58879569999408,
+    7.589255600003526,
+    7.583076399983838,
+    7.581934900023043,
+    7.630407599994214,
+    7.579409800004214,
+    7.5814952999935485,
+    7.581260699982522,
+    7.581404800002929,
+    7.579508499999065,
+    7.581371000007493,
+    7.590835800016066
+   ],
+   "median_later_step_seconds": 7.583113800006686,
+   "sum_later_step_seconds": 144.15859350000392,
+   "peak_allocated_mib": 21287.67724609375,
+   "peak_reserved_mib": 23202.0,
+   "device_used_after_mib": 23096.88671875,
+   "sequence_lengths": [
+    15067
+   ],
+   "dit_loaded_mib": 19996.17950439453,
+   "dit_size_mib": 19996.17950439453
+  }
+ ],
+ "reference_rows": 17204,
+ "kept_reference_rows": 5161,
+ "dit_load_seconds": 0.32312220000312664,
+ "target_rows": 6630,
+ "repeats": 1,
+ "estimated_pair_seconds": 541.795972000109
+}
