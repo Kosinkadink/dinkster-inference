@@ -13,7 +13,7 @@ OPTIONAL_IMPORTS = {"xformers"}
 DISTRIBUTIONS = {"PIL": "pillow", "yaml": "pyyaml"}
 
 
-def check(root):
+def dependency_usage(root):
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     declared = {
         re.match(r"[\w.-]+", requirement)[0].lower().replace("_", "-")
@@ -66,6 +66,11 @@ def check(root):
                     probed.add(distribution)
                 else:
                     imports.setdefault(distribution, f"{path.relative_to(root)}:{node.lineno}")
+    return declared, imports, probed
+
+
+def check(root):
+    declared, imports, probed = dependency_usage(root)
     errors = [f"Undeclared dependency {name}: {imports[name]}" for name in sorted(imports.keys() - declared)]
     errors += [f"Unused dependency {name}" for name in sorted(declared - imports.keys() - probed)]
     return errors

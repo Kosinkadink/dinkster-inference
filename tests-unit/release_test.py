@@ -147,7 +147,8 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
     (repo / "comfy").mkdir()
     model = "TAG = 0\n" + "\n" * 20 + "FORK = 0\n"
     (repo / "comfy/model.py").write_text(model)
-    (repo / "node_helpers.py").write_text("")
+    (repo / "node_helpers.py").write_text("import transformers\n")
+    (repo / "requirements.txt").write_text("transformers>=4.50.3\n")
     (repo / "nodes.py").write_text("APPLICATION = True\n")
     original = "tests-unit/comfy_test/application_test.py"
     adaptation = "tests-unit/comfy_test/adapted_test.py"
@@ -171,7 +172,7 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
     (repo / "dinkster_inference/fork_only.py").write_text("OWNED = 23\n")
     (repo / "docs").mkdir()
     (repo / "docs/ledger.md").write_text(f"Upstream fork point: `{base}`.\n")
-    (repo / "pyproject.toml").write_text('[project]\nversion = "0.1.2"\ndependencies = []\n')
+    (repo / "pyproject.toml").write_text('[project]\nversion = "0.1.2"\ndependencies = ["transformers>=4.50.3"]\n')
     tools = Path(__file__).resolve().parents[1] / "tools"
     shutil.copytree(tools, repo / "tools", ignore=shutil.ignore_patterns("__pycache__"))
     (repo / "tools/fork_differences.txt").write_text("dinkster_inference/model.py\n")
@@ -190,9 +191,12 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
         git("switch", "-c", "upstream-master", base)
         (repo / "comfy/model.py").write_text(model.replace("TAG = 0", "TAG = 7"))
         (repo / "comfy/master_only.py").write_text("MASTER_ONLY = 11\n")
+        (repo / "node_helpers.py").write_text("")
         (repo / newer_test).write_text("FIXTURE = 1\n")
         master = commit("Master-only inference changes")
         git("switch", "main")
+        (repo / "node_helpers.py").write_text("")
+        (repo / "pyproject.toml").write_text('[project]\nversion = "0.1.2"\ndependencies = []\n')
         (repo / "dinkster_inference/model.py").write_text(
             model.replace("TAG = 0", "TAG = 7").replace("FORK = 0", "FORK = 19"))
         (repo / "dinkster_inference/master_only.py").write_text("MASTER_ONLY = 11\n")
@@ -230,6 +234,7 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
         assert stable["sourceCommit"] == baseline
         assert "branch" not in stable
     selected = stable["sourceCommit"]
+    assert '"transformers>=4.50.3"' in git("show", f"{selected}:pyproject.toml")
     assert git("show", f"{selected}:dinkster_inference/model.py") == expected_model.strip()
     assert git("show", f"{selected}:dinkster_inference/fork_only.py") == "OWNED = 23"
     files = git("ls-tree", "-r", "--name-only", selected).splitlines()
