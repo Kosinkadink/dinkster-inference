@@ -17,3 +17,5 @@ dinkster_inference/text_encoders/lt.py
 tests-unit/comfy_quant/test_mixed_precision.py
 # Muse Glimmer tokenizer fixtures support the tokenizers 1.0 serialized API.
 tests-unit/comfy_test/test_muse_glimmer.py
+# LTX graph scope assertions need deterministic fixture values pending upstream PR #18640.
+tests-unit/comfy_test/ltx_graph_test.py
