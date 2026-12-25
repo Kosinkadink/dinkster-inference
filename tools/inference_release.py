@@ -83,14 +83,14 @@ def stable_source(source, baseline, tag, upstream, version):
                 git("worktree", "add", "--detach", str(path), commit)
                 checkouts.append(path)
             fork, recorded_tree, base_tree, tag_tree = checkouts
-            # Remove master-only upstream changes before applying the stable branch.
-            # Both passes preserve fork changes with the sync's same three-way rules.
-            regenerate(recorded_tree, base_tree, fork)
-            regenerate(base_tree, tag_tree, fork)
+            # Drop out-of-scope adaptations before the reverse sync sees a
+            # modified upstream test as a deletion conflict.
             excluded = {path: original for path, original in adapted.items()
                         if not (tag_tree / original).is_file()}
             for path in excluded:
                 (fork / path).unlink(missing_ok=True)
+            regenerate(recorded_tree, base_tree, fork)
+            regenerate(base_tree, tag_tree, fork)
             update_inventory(fork, [], list(excluded))
             identity["excludedAdaptedTests"] = excluded
             ledger = fork / "docs/ledger.md"

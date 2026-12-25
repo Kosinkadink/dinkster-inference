@@ -1,3 +1,6 @@
 {
-  "tests-unit/comfy_test/embedded_tokenizer_test.py": "tests-unit/comfy_test/embedded_tokenizer_test.py"
+  "tests-unit/comfy_quant/test_mixed_precision.py": "tests-unit/comfy_quant/test_mixed_precision.py",
+  "tests-unit/comfy_test/embedded_tokenizer_test.py": "tests-unit/comfy_test/embedded_tokenizer_test.py",
+  "tests-unit/comfy_test/ltx_graph_test.py": "tests-unit/comfy_test/ltx_graph_test.py",
+  "tests-unit/comfy_test/test_muse_glimmer.py": "tests-unit/comfy_test/test_muse_glimmer.py"
 }

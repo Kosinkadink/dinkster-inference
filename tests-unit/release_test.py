@@ -185,16 +185,20 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
                                  if p.is_file() and ".git" not in p.parts))
     baseline = commit("Fork stable baseline")
     git("tag", "v0.1.2")
+    newer_test = "tests-unit/comfy_test/master_only_test.py"
     if changes != "application":
         git("switch", "-c", "upstream-master", base)
         (repo / "comfy/model.py").write_text(model.replace("TAG = 0", "TAG = 7"))
         (repo / "comfy/master_only.py").write_text("MASTER_ONLY = 11\n")
+        (repo / newer_test).write_text("FIXTURE = 1\n")
         master = commit("Master-only inference changes")
         git("switch", "main")
         (repo / "dinkster_inference/model.py").write_text(
             model.replace("TAG = 0", "TAG = 7").replace("FORK = 0", "FORK = 19"))
         (repo / "dinkster_inference/master_only.py").write_text("MASTER_ONLY = 11\n")
-        inventory.write_text(inventory.read_text() + "library dinkster_inference/master_only.py\n")
+        (repo / newer_test).write_text("FIXTURE = 2\n")
+        (repo / "tools/adapted_upstream_tests.json").write_text(json.dumps({adaptation: original, newer_test: newer_test}))
+        inventory.write_text(inventory.read_text() + f"library dinkster_inference/master_only.py\ntests {newer_test}\n")
         (repo / "docs/ledger.md").write_text(f"Upstream fork point: `{master}`.\n")
         source = commit("Synced master")
     else:
@@ -233,8 +237,11 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
     assert "dinkster_inference/master_only.py" not in files
     assert fork_test in files
     assert (adaptation in files) == (changes != "library")
-    assert stable["adaptedTestSources"] == {adaptation: original}
-    assert stable["excludedAdaptedTests"] == ({adaptation: original} if changes == "library" else {})
+    newer = {} if changes == "application" else {newer_test: newer_test}
+    assert stable["adaptedTestSources"] == {adaptation: original, **newer}
+    assert stable["excludedAdaptedTests"] == ({adaptation: original, **newer} if changes == "library" else newer)
+    assert newer_test not in files
+    assert newer_test not in git("show", f"{selected}:tools/library_files.txt")
     if previous:
         git("merge-base", "--is-ancestor", previous, selected)
         assert adaptation not in git("show", f"{selected}:tools/library_files.txt")
