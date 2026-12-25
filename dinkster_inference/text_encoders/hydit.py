@@ -1,5 +1,5 @@
 from dinkster_inference import sd1_clip
-from .tokenizer import BertTokenizer
+from transformers import BertTokenizer
 from .spiece_tokenizer import SPieceTokenizer
 from .bert import BertModel
 import dinkster_inference.text_encoders.t5

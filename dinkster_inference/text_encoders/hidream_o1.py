@@ -9,7 +9,7 @@ and are built later in model_base.HiDreamO1.extra_conds.
 import os
 
 import torch
-from .tokenizer import Qwen2Tokenizer
+from transformers import Qwen2Tokenizer
 
 from dinkster_inference import sd1_clip
 

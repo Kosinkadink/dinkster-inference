@@ -1,7 +1,7 @@
 from dinkster_inference import sd1_clip
 import dinkster_inference.text_encoders.llama
 from .qwen_image import QwenImageTokenizer, QwenImageTEModel
-from .tokenizer import ByT5Tokenizer
+from transformers import ByT5Tokenizer
 import os
 import re
 

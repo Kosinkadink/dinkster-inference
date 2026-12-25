@@ -24,7 +24,6 @@ import ctypes
 import os
 import dinkster_inference.memory_management
 import dinkster_inference.storage
-from dinkster_inference import ravu
 from dinkster_inference.anonymous_file import create_anonymous_file
 import safetensors.torch
 import numpy as np
@@ -1170,8 +1169,6 @@ def common_upscale(samples, width, height, upscale_method, crop):
             out = bislerp(s, width, height)
         elif upscale_method == "lanczos":
             out = lanczos(s, width, height)
-        elif upscale_method == "ravu":
-            out = ravu.resize(s, width, height)
         else:
             out = torch.nn.functional.interpolate(s, size=(height, width), mode=upscale_method)
 

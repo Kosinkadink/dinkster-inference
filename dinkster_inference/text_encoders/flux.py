@@ -4,7 +4,7 @@ import dinkster_inference.text_encoders.sd3_clip
 import dinkster_inference.text_encoders.llama
 import dinkster_inference.text_encoders.qwen3vl
 import dinkster_inference.model_management
-from .tokenizer import Qwen2Tokenizer, T5TokenizerFast
+from transformers import T5TokenizerFast, Qwen2Tokenizer
 from .bpe_tokenizer import from_tekken_json
 import torch
 import os

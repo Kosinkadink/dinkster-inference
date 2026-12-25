@@ -1,4 +1,4 @@
-from .tokenizer import Qwen2Tokenizer
+from transformers import Qwen2Tokenizer
 import dinkster_inference.text_encoders.llama
 from dinkster_inference import sd1_clip
 import os

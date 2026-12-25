@@ -65,8 +65,6 @@ library dinkster_inference/ldm/ace/ace_step15.py
 library dinkster_inference/ldm/ace/attention.py
 library dinkster_inference/ldm/ace/lyric_encoder.py
 library dinkster_inference/ldm/ace/model.py
-library dinkster_inference/ldm/ace/music_flash.py
-library dinkster_inference/ldm/ace/music_flash_decoder.py
 library dinkster_inference/ldm/ace/vae/autoencoder_dc.py
 library dinkster_inference/ldm/ace/vae/music_dcae_pipeline.py
 library dinkster_inference/ldm/ace/vae/music_log_mel.py
@@ -199,7 +197,6 @@ library dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 library dinkster_inference/ldm/modules/sdpose.py
 library dinkster_inference/ldm/modules/sub_quadratic_attention.py
 library dinkster_inference/ldm/modules/temporal_ae.py
-library dinkster_inference/ldm/modules/torus.py
 library dinkster_inference/ldm/moge/geometry.py
 library dinkster_inference/ldm/moge/model.py
 library dinkster_inference/ldm/moge/modules.py
@@ -242,7 +239,6 @@ library dinkster_inference/ldm/supir/supir_modules.py
 library dinkster_inference/ldm/supir/supir_patch.py
 library dinkster_inference/ldm/trellis2/flexgemm.py
 library dinkster_inference/ldm/trellis2/model.py
-library dinkster_inference/ldm/trellis2/texture_guide.py
 library dinkster_inference/ldm/trellis2/vae.py
 library dinkster_inference/ldm/triposplat/gaussian.py
 library dinkster_inference/ldm/triposplat/model.py
@@ -280,10 +276,6 @@ library dinkster_inference/patcher_extension.py
 library dinkster_inference/pinned_memory.py
 library dinkster_inference/pixel_space_convert.py
 library dinkster_inference/quant_ops.py
-library dinkster_inference/ravu/__init__.py
-library dinkster_inference/ravu/r2.f16
-library dinkster_inference/ravu/r3.f16
-library dinkster_inference/ravu/r4.f16
 library dinkster_inference/rmsnorm.py
 library dinkster_inference/sample.py
 library dinkster_inference/sampler_helpers.py
@@ -306,7 +298,6 @@ library dinkster_inference/taesd/taesd.py
 library dinkster_inference/text_encoders/ace.py
 library dinkster_inference/text_encoders/ace15.py
 library dinkster_inference/text_encoders/ace_lyrics_tokenizer/vocab.json
-library dinkster_inference/text_encoders/ace_music_flash.py
 library dinkster_inference/text_encoders/ace_text_cleaners.py
 library dinkster_inference/text_encoders/anima.py
 library dinkster_inference/text_encoders/aura_t5.py
@@ -319,7 +310,6 @@ library dinkster_inference/text_encoders/byt5_tokenizer/special_tokens_map.json
 library dinkster_inference/text_encoders/byt5_tokenizer/tokenizer_config.json
 library dinkster_inference/text_encoders/cogvideo.py
 library dinkster_inference/text_encoders/cosmos.py
-library dinkster_inference/text_encoders/dflash.py
 library dinkster_inference/text_encoders/ernie.py
 library dinkster_inference/text_encoders/fibo2.py
 library dinkster_inference/text_encoders/flux.py
@@ -353,7 +343,6 @@ library dinkster_inference/text_encoders/minimax.py
 library dinkster_inference/text_encoders/minimax_music.py
 library dinkster_inference/text_encoders/moss_image.py
 library dinkster_inference/text_encoders/mt5_config_xl.json
-library dinkster_inference/text_encoders/muse_glimmer.py
 library dinkster_inference/text_encoders/newbie.py
 library dinkster_inference/text_encoders/omnigen2.py
 library dinkster_inference/text_encoders/ovis.py
@@ -390,7 +379,6 @@ library dinkster_inference/text_encoders/t5_tokenizer/special_tokens_map.json
 library dinkster_inference/text_encoders/t5_tokenizer/tokenizer.json
 library dinkster_inference/text_encoders/t5_tokenizer/tokenizer_config.json
 library dinkster_inference/text_encoders/token_stream.py
-library dinkster_inference/text_encoders/tokenizer.py
 library dinkster_inference/text_encoders/umt5_config_base.json
 library dinkster_inference/text_encoders/umt5_config_xxl.json
 library dinkster_inference/text_encoders/wan.py
@@ -413,23 +401,16 @@ library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
 tests tests-unit/comfy_quant/test_mixed_precision.py
-tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
-tests tests-unit/comfy_test/centered_rmsnorm_test.py
 tests tests-unit/comfy_test/combined_linear_test.py
-tests tests-unit/comfy_test/conftest.py
-tests tests-unit/comfy_test/dflash_test.py
-tests tests-unit/comfy_test/diffusion_graph_test.py
 tests tests-unit/comfy_test/embedded_tokenizer_test.py
 tests tests-unit/comfy_test/gemma4_template_test.py
 tests tests-unit/comfy_test/gemma_media_inputs_test.py
 tests tests-unit/comfy_test/load_torch_file_test.py
-tests tests-unit/comfy_test/ltx_graph_test.py
 tests tests-unit/comfy_test/mediapipe_import_test.py
 tests tests-unit/comfy_test/model_detection_test.py
 tests tests-unit/comfy_test/model_management_test.py
 tests tests-unit/comfy_test/model_prefetch_cleanup_test.py
-tests tests-unit/comfy_test/model_prefetch_graph_test.py
 tests tests-unit/comfy_test/model_state_prompt_refs_test.py
 tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
@@ -449,11 +430,9 @@ tests tests-unit/comfy_test/test_minimax_h3_model.py
 tests tests-unit/comfy_test/test_minimax_h3_vae.py
 tests tests-unit/comfy_test/test_minimax_text_encoder.py
 tests tests-unit/comfy_test/test_model_patcher_dynamic_buffer_restore.py
-tests tests-unit/comfy_test/test_muse_glimmer.py
 tests tests-unit/comfy_test/test_seedvr2_dtype.py
 tests tests-unit/comfy_test/test_seedvr2_internals.py
 tests tests-unit/comfy_test/test_seedvr2_vae_tiled.py
-tests tests-unit/comfy_test/tokenizer_test.py
 tests tests-unit/comfy_test/upstream_sync_test.py
 tests tests-unit/comfy_test/vae_fallback_test.py
 tests tests-unit/comfy_test/vbar_cast_failure_test.py
