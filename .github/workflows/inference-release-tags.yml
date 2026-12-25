@@ -72,6 +72,25 @@ jobs:
             version=$(jq -r .version <<< "$release")
             commit=$(jq -r .sourceCommit <<< "$release")
             branch=$(jq -r '.branch // empty' <<< "$release")
+            # Bound both scheduled and CI-triggered writes to reviewed sources.
+            case "$version:$commit:$branch" in
+              0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\
+              0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\
+              0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\
+              0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;
+              0.1.20:*:release/upstream-v0.48.0)
+                [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+                jq -e '.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and
+                  .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and
+                  .upstreamCommit == .upstreamTagCommit' <<< "$release" >/dev/null
+                # The generated commit has a fresh timestamp. Pin its entire tree
+                # except this self-referential workflow, which must match main.
+                git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml
+                digest=$(git ls-tree -r "$commit" | grep -v $'\t\\.github/workflows/inference-release-tags\\.yml$' | sha256sum)
+                test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40
+                ;;
+              *) echo "Hold unapproved release: $version"; continue ;;
+            esac
             if [ -n "$branch" ]; then
               remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)
               if [ "$remote" != "$commit" ]; then
