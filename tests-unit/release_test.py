@@ -43,8 +43,12 @@ def test_release_tag_waits_for_exact_source_push_ci(tmp_path, ci_branch, ci_sour
     [command] = [step["run"] for step in workflow["jobs"]["tag"]["steps"]
                  if step.get("name") == "Create immutable source tags"]
     (tmp_path / "tools").mkdir()
-    release = {"version": "1.2.3.dev9", "sourceCommit": "selected", "upstreamCommit": "upstream"}
-    (tmp_path / "tools/inference_release.py").write_text(f"print({json.dumps(json.dumps([release]))})\n")
+    source = "a810276ddbf8392b0a47a94484bbf248a751610e"
+    release = {"version": "0.1.20.dev6435", "sourceCommit": source, "upstreamCommit": "upstream"}
+    plan = [release, {**release, "version": "0.1.20.dev6439"}, {**release, "version": "0.1.20.dev6436"}]
+    (tmp_path / "tools/inference_release.py").write_text(f"print({json.dumps(json.dumps(plan))})\n")
+    if ci_source == "selected":
+        ci_source = source
     runs = [] if ci_branch is None else [{"head_sha": ci_source, "head_branch": ci_branch, "event": "push"}]
     (tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": runs}))
     gh = tmp_path / "gh"
@@ -58,7 +62,7 @@ def test_release_tag_waits_for_exact_source_push_ci(tmp_path, ci_branch, ci_sour
     assert mutations.exists() == expected
     if expected:
         assert len(mutations.read_text().splitlines()) == 2
-        assert "refs/tags/v1.2.3.dev9" in mutations.read_text()
+        assert "refs/tags/v0.1.20.dev6435" in mutations.read_text()
 
 
 def test_dev_release_plan_includes_fork_packages_but_not_documentation_or_ci(tmp_path, monkeypatch):
