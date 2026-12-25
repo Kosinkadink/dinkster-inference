@@ -280,6 +280,10 @@ library dinkster_inference/patcher_extension.py
 library dinkster_inference/pinned_memory.py
 library dinkster_inference/pixel_space_convert.py
 library dinkster_inference/quant_ops.py
+library dinkster_inference/ravu/__init__.py
+library dinkster_inference/ravu/r2.f16
+library dinkster_inference/ravu/r3.f16
+library dinkster_inference/ravu/r4.f16
 library dinkster_inference/rmsnorm.py
 library dinkster_inference/sample.py
 library dinkster_inference/sampler_helpers.py
