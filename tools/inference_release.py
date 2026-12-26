@@ -10,9 +10,11 @@ import tomllib
 from pathlib import Path
 
 if __package__:
-    from tools.regenerate_upstream_library import MAPPED_FILES, MAPPED_ROOTS, regenerate, update_inventory
+    from tools.check_dependencies import dependency_usage
+    from tools.regenerate_upstream_library import MAPPED_FILES, MAPPED_ROOTS, regenerate, requirement_specifiers, update_inventory
 else:
-    from regenerate_upstream_library import MAPPED_FILES, MAPPED_ROOTS, regenerate, update_inventory
+    from check_dependencies import dependency_usage
+    from regenerate_upstream_library import MAPPED_FILES, MAPPED_ROOTS, regenerate, requirement_specifiers, update_inventory
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,16 +85,26 @@ def stable_source(source, baseline, tag, upstream, version):
                 git("worktree", "add", "--detach", str(path), commit)
                 checkouts.append(path)
             fork, recorded_tree, base_tree, tag_tree = checkouts
-            # Remove master-only upstream changes before applying the stable branch.
-            # Both passes preserve fork changes with the sync's same three-way rules.
-            regenerate(recorded_tree, base_tree, fork)
-            regenerate(base_tree, tag_tree, fork)
+            # Drop out-of-scope adaptations before the reverse sync sees a
+            # modified upstream test as a deletion conflict.
             excluded = {path: original for path, original in adapted.items()
                         if not (tag_tree / original).is_file()}
             for path in excluded:
                 (fork / path).unlink(missing_ok=True)
+            regenerate(recorded_tree, base_tree, fork)
+            regenerate(base_tree, tag_tree, fork)
             update_inventory(fork, [], list(excluded))
             identity["excludedAdaptedTests"] = excluded
+            # Main may have retired a dependency still imported by Stable.
+            # Restore only requirements agreed by the fork baseline and target tag.
+            declared, imports, _ = dependency_usage(fork)
+            requirements = requirement_specifiers(tag_tree)
+            previous = tomllib.loads(git("show", f"{baseline}:pyproject.toml"))["project"]["dependencies"]
+            for name in sorted(imports.keys() - declared):
+                if name in requirements and name + requirements[name] in previous:
+                    project = fork / "pyproject.toml"
+                    entry = json.dumps(name + requirements[name])
+                    project.write_text(project.read_text().replace("dependencies = [", f"dependencies = [\n  {entry},", 1))
             ledger = fork / "docs/ledger.md"
             updated, count = re.subn(
                 r"(Upstream fork point:.*?`)[0-9a-f]{40}(`)",
