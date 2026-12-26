@@ -1,6 +1,6 @@
 from dinkster_inference import sd1_clip
 from dinkster_inference import sdxl_clip
-from .tokenizer import T5TokenizerFast
+from transformers import T5TokenizerFast
 import dinkster_inference.text_encoders.t5
 import torch
 import os

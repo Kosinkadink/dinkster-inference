@@ -1,6 +1,7 @@
 import os
 
-from .text_encoders.tokenizer import CLIPTokenizer, FastTokenizer
+from tokenizers import Tokenizer
+from transformers import CLIPTokenizer, PreTrainedTokenizerFast
 import dinkster_inference.ops
 import torch
 import traceback
@@ -492,7 +493,7 @@ class SDTokenizer:
             tokenizer_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sd1_tokenizer")
         tokenizer_json = tokenizer_data.get("{}_tokenizer_json".format(embedding_key))
         if tokenizer_json is not None:
-            self.tokenizer = FastTokenizer.from_str(tokenizer_json)
+            self.tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer.from_str(tokenizer_json))
         else:
             self.tokenizer = tokenizer_class.from_pretrained(tokenizer_path, **tokenizer_args)
         self.max_length = tokenizer_data.get("{}_max_length".format(embedding_key), max_length)

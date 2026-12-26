@@ -3,13 +3,13 @@ from dataclasses import dataclass
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from tokenizers import Tokenizer
 
 import dinkster_inference.ops
 from dinkster_inference import sd1_clip
 from dinkster_inference.ldm.modules.attention import optimized_attention_for_device
 from dinkster_inference.text_encoders.llama import MLP, RMSNorm, TransformerBlock, moe_experts_forward, precompute_freqs_cis
 from dinkster_inference.text_encoders.qwen35 import apply_partial_rope
-from dinkster_inference.text_encoders.tokenizer import tokenizer_from_json
 from dinkster_inference.text_encoders import qwen_vl
 
 IMAGE_PATCH_TOKEN = 157157
@@ -266,7 +266,7 @@ class _MingRawTokenizer:
             tokenizer_json_bytes = tokenizer_json_bytes.numpy().tobytes()
         if not isinstance(tokenizer_json_bytes, bytes):
             raise ValueError("The Ming-Image text encoder file must contain the tokenizer_json tensor.")
-        self.tokenizer = tokenizer_from_json(tokenizer_json_bytes)
+        self.tokenizer = Tokenizer.from_str(tokenizer_json_bytes.decode("utf-8"))
 
     @classmethod
     def from_pretrained(cls, tokenizer_data, **kwargs):
