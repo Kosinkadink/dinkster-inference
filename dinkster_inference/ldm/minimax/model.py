@@ -23,13 +23,13 @@ import torch.nn as nn
 from comfy_kitchen.backends import eager
 
 import dinkster_inference.ldm.common_dit
-import dinkster_inference.ldm.minimax.reference_pruning
 import dinkster_inference.ldm.modules.torus
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
 import dinkster_inference.ops
 import dinkster_inference.patcher_extension
 import dinkster_inference.quant_ops
+from dinkster_inference.ldm.minimax import reference_pruning
 from dinkster_inference.ldm.modules.attention import ComfyAttention, AttentionTensorContainer, optimized_attention
 
 FRAME_PER_TOKEN = (1, 4, 4, 4, 4)
@@ -477,7 +477,7 @@ class PackedLayout:
                         row += rt * 2
                     n = vt * r_frame.shape[0]
                     grid = _video_grid(vt, r_frame, cursor)
-                    keep = dinkster_inference.ldm.minimax.reference_pruning.kept_reference_rows(blk)
+                    keep = reference_pruning.kept_reference_rows(blk)
                     if keep is not None:
                         # a pruned reference packs only its kept rows, each at its dense position
                         pruned[len(segments)] = (n, keep)
@@ -512,7 +512,7 @@ class PackedLayout:
         self.audio_update = torch.cat(audio_update)
         self.signature = (text_len, latent_t, latent_h, latent_w, audio_t)
         # which dense visual condition rows the packed sequence holds, None when it holds them all
-        self.cond_video_keep = dinkster_inference.ldm.minimax.reference_pruning.dense_condition_rows(segments, pruned)
+        self.cond_video_keep = reference_pruning.dense_condition_rows(segments, pruned)
         # contiguous segment table (start, stop, kind)
         # kinds: text / cond / cond_audio / ref_img / ref_audio / audio / video
         # the packed sequence is uniform per segment in (modality tag, timestep class),
