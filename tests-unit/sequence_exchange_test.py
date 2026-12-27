@@ -149,9 +149,11 @@ def torch_update(acc, acc_lse, part, lse, step, out=None):
 
 
 def double_part_of_packed_rows(q, k, v):
-    """`double_part` as a kernel that takes [B, S, H, D] rows of packed heads."""
-    for rows in (q, k, v):
-        assert rows.stride(3) == 1 and rows.stride(2) == rows.shape[3], "heads are not packed"
+    """`double_part` as a kernel that takes [B, S, H, D] rows of packed heads, or for one
+    batch views of tensors that hold each head's rows together, all three alike."""
+    packed = [rows.stride(3) == 1 and rows.stride(2) == rows.shape[3] for rows in (q, k, v)]
+    by_head = [rows.shape[0] == 1 and rows.stride(3) == 1 and rows.stride(1) == rows.shape[3] for rows in (q, k, v)]
+    assert all(packed) or all(by_head), "the kernel does not take these rows"
     out, lse = double_part(*(rows.transpose(1, 2) for rows in (q, k, v)))
     return out.transpose(1, 2).contiguous(), lse
 
@@ -421,6 +423,10 @@ def test_ring_with_the_runtime_int8_part_kernel_is_as_near_exact_attention_as_in
     # INT8 ran: Ring in BF16 over the same ranks is nearer exact attention.
     bf16 = apart(divided("ring", counts, q, k, v, None, on, partial=flash_part, update=ring_update), reference)
     assert bf16 < 0.5 * ring, f"Ring in BF16 is {bf16} from exact attention and with INT8 {ring}"
+    # Rows of packed heads, as a model's projection leaves them, give the bytes that
+    # tensors holding each head's rows together give.
+    packed = [t.transpose(1, 2).contiguous().transpose(1, 2) for t in (q, k, v)]
+    assert torch.equal(divided("ring", counts, *packed, None, on, partial=packed_rows(ck_int8_partial), update=ring_update), split)
     # Joined by Torch operations instead of the runtime's kernel, a value in ten thousand
     # at most rounds the other way.
     by_torch = divided("ring", counts, q, k, v, None, on, partial=packed_rows(ck_int8_partial))

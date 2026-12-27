@@ -58,14 +58,17 @@ def packed_rows(partial):
     `partial(q, k, v) -> (out, lse)` takes q [B, Sq, H, D], k and v [B, Sk, H, D] whose
     heads lie one after another in memory, and returns out in that layout and lse
     [B, H, Sq]: dinkster-runtime's INT8 part kernel as `ck_int8_partial` calls it. Rows
-    that a model made from one projection are packed already and pass as they are; others
-    are copied. The kernel scales scores by the root of the head width and takes no
-    other scale.
+    that a model made from one projection are packed already and pass as they are. For
+    one batch that kernel also takes tensors that hold each head's rows together, as
+    views, and those pass as they are too. Anything else is copied. The kernel scales
+    scores by the root of the head width and takes no other scale.
     """
     def part(q, k, v, scale=None):
         if scale is not None and abs(scale * math.sqrt(q.shape[-1]) - 1.0) > 1e-6:
             raise ValueError(f"this part kernel scales scores by the root of the head width, not by {scale}")
-        out, lse = partial(_packed(q), _packed(k), _packed(v))
+        by_head = q.shape[0] == 1 and all(t.stride(3) == 1 and t.stride(2) == t.shape[3] for t in (q, k, v))
+        rows = [t.transpose(1, 2) for t in (q, k, v)] if by_head else [_packed(t) for t in (q, k, v)]
+        out, lse = partial(*rows)
         return out.transpose(1, 2), lse
     return part
 
