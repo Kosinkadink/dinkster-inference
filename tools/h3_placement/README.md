@@ -21,6 +21,9 @@ PYTHONPATH=<this repository> python tools/h3_placement/h3_probe.py --ckpt <h3 di
   `--no-page-lock` turns page-locked host copies off. `--ckpt-b` with `--sequence a,b,a`
   alternates two models on the device.
 - Hooks: `--lora FILE --lora-mode patch|bypass|hook`, `--context-length N`.
+- `--span N` runs only the first N blocks (the rest pass their rows through); with
+  `--span-queue` the block loop's prefetch queue holds that span only, which shows what a
+  device keeps when it executes part of the model. `--log-info` prints the library's log.
 - `--governor recording_governor:install` records what the three calls of
   `register_external_cuda_governor` (branch `external-cuda-governor-2374`) are handed.
   `--governor ring_governor:install` installs dinkster-runtime's

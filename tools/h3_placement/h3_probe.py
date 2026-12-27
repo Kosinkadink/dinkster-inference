@@ -48,9 +48,17 @@ p.add_argument("--sequence", default=None, help="models sampled in turn, such as
 p.add_argument("--no-page-lock", action="store_true", help="the library's --disable-pinned-memory")
 p.add_argument("--fast-disk", choices=["auto", "on", "off"], default="auto", help="the library's --fast-disk / --disable-fast-disk")
 p.add_argument("--idle-s", type=float, default=0.0, help="seconds the process stays idle with its models after the last run")
+p.add_argument("--span", type=int, default=0, help="run only the first N blocks; the rest pass their rows through")
+p.add_argument("--span-queue", action="store_true", help="with --span: the block loop's prefetch queue holds the span only")
+p.add_argument("--log-info", action="store_true", help="print the library's INFO log lines")
 p.add_argument("--json", default=None)
 p.add_argument("--save", default=None, help="file the last run's latent streams are saved to")
 a = p.parse_args()
+
+if a.log_info:
+    import logging
+
+    logging.basicConfig(level=logging.INFO)
 
 import torch  # noqa: E402
 import psutil  # noqa: E402
@@ -184,6 +192,26 @@ if a.lora:
             keyframes.add(dinkster_inference.hooks.HookKeyframe(strength=1.0, start_percent=0.0))
             keyframes.add(dinkster_inference.hooks.HookKeyframe(strength=0.0, start_percent=a.hook_until))
             hooks.set_keyframes_on_hooks(keyframes)
+if a.span:
+    import dinkster_inference.model_prefetch as _mp
+
+    model = model.clone()
+    _blocks = list(model.get_model_object("diffusion_model").blocks)
+    for _i in range(a.span, len(_blocks)):
+        model.set_model_patch_replace(lambda args, extra: {"img": args["img"]}, "dit", "double_block", _i)
+    if a.span_queue:
+        _skipped = set(map(id, _blocks[a.span:]))
+        _make, _pop = _mp.make_prefetch_queue, _mp.prefetch_queue_pop
+
+        def _span_make(queue, device, transformer_options):
+            return _make([m for m in queue if id(m) not in _skipped], device, transformer_options)
+
+        def _span_pop(queue, device, module, *args, **kwargs):
+            if module is not None and id(module) in _skipped:
+                return
+            return _pop(queue, device, module, *args, **kwargs)
+
+        _mp.make_prefetch_queue, _mp.prefetch_queue_pop = _span_make, _span_pop
 if a.context_length:
     import dinkster_inference.context_windows as context_windows
 
