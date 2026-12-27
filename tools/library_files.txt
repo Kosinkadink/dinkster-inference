@@ -198,6 +198,7 @@ library dinkster_inference/ldm/modules/ema.py
 library dinkster_inference/ldm/modules/encoders/__init__.py
 library dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 library dinkster_inference/ldm/modules/sdpose.py
+library dinkster_inference/ldm/modules/sequence_exchange.py
 library dinkster_inference/ldm/modules/sub_quadratic_attention.py
 library dinkster_inference/ldm/modules/temporal_ae.py
 library dinkster_inference/ldm/modules/torus.py
@@ -468,6 +469,7 @@ tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
+tests tests-unit/sequence_exchange_test.py
 tests tests-unit/workflow_comparison_test.py
 tooling tools/adapted_upstream_tests.json
 tooling tools/check_dependencies.py
