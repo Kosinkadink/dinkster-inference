@@ -55,10 +55,22 @@ def ck_int8_partial(q, k, v):
         or max(q.numel(), k.numel()) >= 2**31
     ):
         raise ValueError("Expected nonempty [B,S,H,128] with matching KV and whole query groups")
+    # The partial launcher has no head stride. For a head-major single sample,
+    # use independent MHA heads as batches rather than copying Q, K and V.
+    head_batches = b == 1 and h == hk and any(t.stride(2) != d for t in (q, k, v))
+    if head_batches:
+        q, k, v = (t.transpose(1, 2).view(h, t.size(1), 1, d) for t in (q, k, v))
+        b, h, hk = h, 1, 1
     for t in (q, k, v):
         if not t.is_cuda or t.device != q.device or t.dtype != torch.bfloat16 or t.requires_grad:
             raise ValueError("CK partial requires CUDA BF16 inference inputs on one device")
-        if t.stride()[2:] != (128, 1) or t.data_ptr() % 16 or t.stride(0) % 8 or t.stride(1) % 8:
+        if (
+            t.stride(-1) != 1
+            or (t.size(2) > 1 and t.stride(2) != d)
+            or t.data_ptr() % 16
+            or t.stride(0) % 8
+            or t.stride(1) % 8
+        ):
             raise ValueError("CK partial requires packed heads and 16-byte aligned rows")
     with torch.cuda.device(q.device):
         out = torch.empty_like(q, memory_format=torch.contiguous_format)
@@ -90,4 +102,6 @@ def ck_int8_partial(q, k, v):
         )
         if status != 1:
             raise RuntimeError(f"CK partial launch failed ({status}) for {q.shape}, {k.shape}")
+        if head_batches:
+            return out.view(1, b, nq, d).transpose(1, 2), lse.view(1, b, nq)
         return out, lse

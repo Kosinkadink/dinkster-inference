@@ -153,12 +153,16 @@ def correctness():
         raise AssertionError("invalid input accepted")
 
 
-def compare(n, h, partial):
+def compare(n, h, partial, head_major=False):
     q, k, v = torch.randn(1, n, 3, h, 128, device="cuda", dtype=torch.bfloat16).unbind(2)
     call = ck_int8_partial if partial else ck_int8
+    inputs = (q, k, v)
+    if head_major:
+        inputs = tuple(t.transpose(1, 2).contiguous().transpose(1, 2) for t in inputs)
+        report("head-major Torch inputs vs packed control")
 
     def run():
-        return call(q, k, v)
+        return call(*inputs)
 
     def native():
         return control(q, k, v, partial)
@@ -222,4 +226,5 @@ if __name__ == "__main__":
         for n, h in [(511, 56), (2048, 56), (4096, 28)]:
             for partial in (False, True):
                 compare(n, h, partial)
+        compare(2048, 56, True, head_major=True)
     report("process peak RSS KiB", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
