@@ -478,6 +478,7 @@ tooling tools/check_library_files.py
 tooling tools/check_upstream_parity.py
 tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
+tooling tools/h3_attention.py
 tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/probe_torch_ck.py
