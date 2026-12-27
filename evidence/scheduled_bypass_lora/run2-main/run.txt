@@ -1,0 +1,628 @@
+2026-12-27 14:45:00,639 INFO Found comfy_kitchen backend eager: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'channel_scale', 'channel_scale_backward', 'convrot_w4a4_linear', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_embedding', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_mxfp8', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'int8_linear_modulated', 'int8_linear_rms_modulated', 'loha_bypass', 'loha_bypass_backward', 'loha_merge', 'loha_merge_backward', 'lokr_bypass', 'lokr_bypass_backward', 'lokr_merge', 'lokr_merge_backward', 'lora_bypass', 'lora_bypass_backward', 'lora_merge', 'lora_merge_backward', 'na3d', 'oft_apply', 'oft_apply_backward', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_gated_residual', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_mxfp8', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'weight_decompose', 'weight_decompose_backward', 'window_attention']}
+2026-12-27 14:45:00,639 INFO Found comfy_kitchen backend cuda: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'closest_hit_on_mesh', 'closest_point_on_mesh', 'connected_components', 'convrot_w4a4_linear', 'delaunay3d', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'edge_collapse_checks', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'mesh_bvh', 'min_cut', 'na3d', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'window_attention']}
+2026-12-27 14:45:00,639 INFO Found comfy_kitchen backend ascend: {'available': False, 'disabled': False, 'unavailable_reason': "torch-npu is not installed: No module named 'torch_npu'", 'capabilities': []}
+2026-12-27 14:45:00,639 INFO Found comfy_kitchen backend hip: {'available': False, 'disabled': False, 'unavailable_reason': 'PyTorch ROCm/HIP runtime not available', 'capabilities': []}
+2026-12-27 14:45:00,639 INFO Found comfy_kitchen backend triton: {'available': False, 'disabled': True, 'unavailable_reason': "ImportError: No module named 'triton'", 'capabilities': []}
+2026-12-27 14:45:00,639 INFO Found comfy_kitchen backend tilelang: {'available': False, 'disabled': False, 'unavailable_reason': 'TileLang is not installed', 'capabilities': []}
+2026-12-27 14:45:00,682 INFO Checkpoint files will always be loaded safely.
+2026-12-27 14:45:00,755 INFO Total VRAM 24576 MB, total RAM 63093 MB
+2026-12-27 14:45:00,755 INFO pytorch version: 2.16.0+cu132
+2026-12-27 14:45:00,755 INFO Set vram state to: NORMAL_VRAM
+2026-12-27 14:45:00,755 INFO Device: cuda:0 NVIDIA GeForce RTX 3090 : native
+2026-12-27 14:45:00,767 INFO Using async weight offloading with 2 streams
+2026-12-27 14:45:00,767 INFO Enabled pinned memory 25237.0
+2026-12-27 14:45:00,859 INFO Using pytorch attention
+2026-12-27 14:45:03,048 INFO aimdo: src-win/cuda-detour.c:38:INFO:aimdo_setup_hooks: installing 6 hooks
+2026-12-27 14:45:03,050 INFO aimdo: src-win/shmem-detect.c:76:INFO:comfy-aimdo DXCore adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8
+2026-12-27 14:45:03,055 INFO aimdo: src-win/shmem-detect.c:112:INFO:comfy-aimdo WDDM adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8 dxgi_luid=00000000:000149d8
+2026-12-27 14:45:03,055 INFO aimdo: src/control.c:284:INFO:comfy-aimdo inited for GPU: NVIDIA GeForce RTX 3090 (VRAM: 24575 MB)
+2026-12-27 14:45:03,063 INFO Found quantization metadata version 1
+2026-12-27 14:45:03,063 INFO Detected mixed precision quantization
+2026-12-27 14:45:03,063 INFO Using mixed precision operations
+2026-12-27 14:45:03,063 INFO Native ops: asym_w4a8_int8, int8_tensorwise, w6a8_int8, convrot_w4a4, w5a8_int8, w3a8_int8 , emulated ops: nvfp4, float8_e5m2, mxfp8, float8_e4m3fn
+2026-12-27 14:45:03,072 INFO model weight dtype torch.bfloat16, manual cast: torch.bfloat16
+2026-12-27 14:45:03,073 INFO model_type FLOW_AV
+2026-12-27 14:45:03,074 INFO Model storage policy: fast_disk=True paths=['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\models\\diffusion_models\\minimax_h3_ref2va_pruned_int8_convrot.safetensors']
+14:45:03 DiT ModelPatcherDynamic dynamic True seconds 0.1
+14:45:03 LoRA modules 250 MiB 579.7 ['mixed_precision_ops.<locals>.MixedPrecisionOps.Linear']
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,245 WARNING Skipping state dict key diffusion_model.blocks.0.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.1.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.2.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.3.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,246 WARNING Skipping state dict key diffusion_model.blocks.4.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.5.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.6.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.7.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.8.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,247 WARNING Skipping state dict key diffusion_model.blocks.9.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.9.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.10.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.11.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.12.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,248 WARNING Skipping state dict key diffusion_model.blocks.13.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.13.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.14.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.15.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.16.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,249 WARNING Skipping state dict key diffusion_model.blocks.17.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.17.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.18.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.19.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.20.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.21.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.21.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,250 WARNING Skipping state dict key diffusion_model.blocks.21.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.21.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.21.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.21.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.21.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.21.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.22.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.23.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.24.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.25.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.25.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.25.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,251 WARNING Skipping state dict key diffusion_model.blocks.25.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.25.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.25.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.25.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.25.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.26.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.27.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.28.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.29.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.29.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.29.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.29.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.29.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,252 WARNING Skipping state dict key diffusion_model.blocks.29.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.29.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.29.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.30.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.31.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.32.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,253 WARNING Skipping state dict key diffusion_model.blocks.33.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.33.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.34.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.35.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.36.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,254 WARNING Skipping state dict key diffusion_model.blocks.37.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.38.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.39.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.40.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.41.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.42.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,255 WARNING Skipping state dict key diffusion_model.blocks.42.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.42.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.42.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.42.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.42.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.42.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.42.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.43.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.44.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.45.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.46.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.46.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.46.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,256 WARNING Skipping state dict key diffusion_model.blocks.46.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.46.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.46.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.46.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.46.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.47.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.48.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.48.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.48.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,257 WARNING Skipping state dict key diffusion_model.blocks.48.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.48.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.48.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.48.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.48.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.attn.qkv_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.attn.qkv_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.attn.out_proj.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.attn.out_proj.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.mlp.fc1.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.mlp.fc1.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.mlp.fc2.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+2026-12-27 14:45:04,258 WARNING Skipping state dict key diffusion_model.blocks.49.mlp.fc2.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+14:45:04 direct apply: RuntimeError: Hooks not implemented in ModelPatcherDynamic. Please remove --fast arguments form ComfyUI startup
+2026-12-27 14:45:04,402 INFO Requested to load MiniMaxH3
+2026-12-27 14:45:04,443 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+14:46:07 base-a ModelPatcherDynamic total 62.6 later step 7.640258600004017 device MiB 23112 rss GiB 2.6 cafcf7da4671
+2026-12-27 14:46:07,020 INFO Requested to load MiniMaxH3
+2026-12-27 14:46:07,067 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+14:47:14 static-bypass-1 ModelPatcherDynamic total 67.4 later step 8.393201300001238 device MiB 24163 rss GiB 2.2 8fe09efd97a1
+2026-12-27 14:47:14,408 INFO Found quantization metadata version 1
+2026-12-27 14:47:14,408 INFO Detected mixed precision quantization
+2026-12-27 14:47:14,408 INFO Using mixed precision operations
+2026-12-27 14:47:14,408 INFO Native ops: asym_w4a8_int8, int8_tensorwise, w6a8_int8, convrot_w4a4, w5a8_int8, w3a8_int8 , emulated ops: nvfp4, float8_e5m2, mxfp8, float8_e4m3fn
+2026-12-27 14:47:14,417 INFO model weight dtype torch.bfloat16, manual cast: torch.bfloat16
+2026-12-27 14:47:14,418 INFO model_type FLOW_AV
+2026-12-27 14:47:14,419 INFO Model storage policy: fast_disk=True paths=['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\models\\diffusion_models\\minimax_h3_ref2va_pruned_int8_convrot.safetensors']
+2026-12-27 14:47:14,492 INFO Requested to load MiniMaxH3
+2026-12-27 14:47:17,196 WARNING Pin error.
+2026-12-27 14:47:17,198 WARNING Pin error.
+2026-12-27 14:47:17,200 WARNING Pin error.
+2026-12-27 14:47:17,201 WARNING Pin error.
+2026-12-27 14:47:17,202 WARNING Pin error.
+2026-12-27 14:47:17,204 WARNING Pin error.
+2026-12-27 14:47:17,205 WARNING Pin error.
+2026-12-27 14:47:17,206 WARNING Pin error.
+2026-12-27 14:47:17,207 WARNING Pin error.
+2026-12-27 14:47:17,209 WARNING Pin error.
+2026-12-27 14:47:17,211 WARNING Pin error.
+2026-12-27 14:47:17,213 WARNING Pin error.
+2026-12-27 14:47:17,215 WARNING Pin error.
+2026-12-27 14:47:17,218 WARNING Pin error.
+2026-12-27 14:47:17,220 WARNING Pin error.
+2026-12-27 14:47:17,221 WARNING Pin error.
+2026-12-27 14:47:17,223 WARNING Pin error.
+2026-12-27 14:47:17,224 WARNING Pin error.
+2026-12-27 14:47:17,225 WARNING Pin error.
+2026-12-27 14:47:17,227 WARNING Pin error.
+2026-12-27 14:47:17,228 WARNING Pin error.
+2026-12-27 14:47:17,230 WARNING Pin error.
+2026-12-27 14:47:17,231 WARNING Pin error.
+2026-12-27 14:47:17,232 WARNING Pin error.
+2026-12-27 14:47:17,233 WARNING Pin error.
+2026-12-27 14:47:17,235 WARNING Pin error.
+2026-12-27 14:47:17,236 WARNING Pin error.
+2026-12-27 14:47:17,237 WARNING Pin error.
+2026-12-27 14:47:17,239 WARNING Pin error.
+2026-12-27 14:47:17,241 WARNING Pin error.
+2026-12-27 14:47:17,243 WARNING Pin error.
+2026-12-27 14:47:17,244 WARNING Pin error.
+2026-12-27 14:47:17,246 WARNING Pin error.
+2026-12-27 14:47:17,247 WARNING Pin error.
+2026-12-27 14:47:17,248 WARNING Pin error.
+2026-12-27 14:47:17,250 WARNING Pin error.
+2026-12-27 14:47:17,251 WARNING Pin error.
+2026-12-27 14:47:17,252 WARNING Pin error.
+2026-12-27 14:47:17,254 WARNING Pin error.
+2026-12-27 14:47:17,255 WARNING Pin error.
+2026-12-27 14:47:17,257 WARNING Pin error.
+2026-12-27 14:47:17,258 WARNING Pin error.
+2026-12-27 14:47:17,259 WARNING Pin error.
+2026-12-27 14:47:17,261 WARNING Pin error.
+2026-12-27 14:47:17,262 WARNING Pin error.
+2026-12-27 14:47:17,262 WARNING Pin error.
+2026-12-27 14:47:17,263 WARNING Pin error.
+2026-12-27 14:47:17,264 WARNING Pin error.
+2026-12-27 14:47:17,264 WARNING Pin error.
+2026-12-27 14:47:17,265 WARNING Pin error.
+2026-12-27 14:47:17,265 WARNING Pin error.
+2026-12-27 14:47:17,266 WARNING Pin error.
+2026-12-27 14:47:17,266 WARNING Pin error.
+2026-12-27 14:47:17,267 WARNING Pin error.
+2026-12-27 14:47:17,267 WARNING Pin error.
+2026-12-27 14:47:17,268 WARNING Pin error.
+2026-12-27 14:47:17,269 WARNING Pin error.
+2026-12-27 14:47:17,269 WARNING Pin error.
+2026-12-27 14:47:17,270 WARNING Pin error.
+2026-12-27 14:47:17,270 WARNING Pin error.
+2026-12-27 14:47:17,271 WARNING Pin error.
+2026-12-27 14:47:17,272 WARNING Pin error.
+2026-12-27 14:47:17,272 WARNING Pin error.
+2026-12-27 14:47:17,273 WARNING Pin error.
+2026-12-27 14:47:17,273 WARNING Pin error.
+2026-12-27 14:47:17,274 WARNING Pin error.
+2026-12-27 14:47:17,274 WARNING Pin error.
+2026-12-27 14:47:17,274 WARNING Pin error.
+2026-12-27 14:47:17,275 WARNING Pin error.
+2026-12-27 14:47:17,275 WARNING Pin error.
+2026-12-27 14:47:17,275 WARNING Pin error.
+2026-12-27 14:47:17,275 WARNING Pin error.
+2026-12-27 14:47:17,276 WARNING Pin error.
+2026-12-27 14:47:17,276 WARNING Pin error.
+2026-12-27 14:47:17,276 WARNING Pin error.
+2026-12-27 14:47:17,276 WARNING Pin error.
+2026-12-27 14:47:17,277 WARNING Pin error.
+2026-12-27 14:47:17,277 WARNING Pin error.
+2026-12-27 14:47:17,277 WARNING Pin error.
+2026-12-27 14:47:17,277 WARNING Pin error.
+2026-12-27 14:47:17,278 WARNING Pin error.
+2026-12-27 14:47:17,278 WARNING Pin error.
+2026-12-27 14:47:17,279 WARNING Pin error.
+2026-12-27 14:47:17,279 WARNING Pin error.
+2026-12-27 14:47:17,280 WARNING Pin error.
+2026-12-27 14:47:17,280 WARNING Pin error.
+2026-12-27 14:47:17,281 WARNING Pin error.
+2026-12-27 14:47:17,281 WARNING Pin error.
+2026-12-27 14:47:17,282 WARNING Pin error.
+2026-12-27 14:47:17,283 WARNING Pin error.
+2026-12-27 14:47:17,283 WARNING Pin error.
+2026-12-27 14:47:17,284 WARNING Pin error.
+2026-12-27 14:47:17,284 WARNING Pin error.
+2026-12-27 14:47:17,284 WARNING Pin error.
+2026-12-27 14:47:17,285 WARNING Pin error.
+2026-12-27 14:47:17,286 WARNING Pin error.
+2026-12-27 14:47:17,288 WARNING Pin error.
+2026-12-27 14:47:17,290 WARNING Pin error.
+2026-12-27 14:47:17,291 WARNING Pin error.
+2026-12-27 14:47:17,291 WARNING Pin error.
+2026-12-27 14:47:17,292 WARNING Pin error.
+2026-12-27 14:47:17,292 WARNING Pin error.
+2026-12-27 14:47:17,293 WARNING Pin error.
+2026-12-27 14:47:17,294 WARNING Pin error.
+2026-12-27 14:47:17,295 WARNING Pin error.
+2026-12-27 14:47:17,295 WARNING Pin error.
+2026-12-27 14:47:17,295 WARNING Pin error.
+2026-12-27 14:47:17,295 WARNING Pin error.
+2026-12-27 14:47:17,296 WARNING Pin error.
+2026-12-27 14:47:17,296 WARNING Pin error.
+2026-12-27 14:47:17,296 WARNING Pin error.
+2026-12-27 14:47:17,296 WARNING Pin error.
+2026-12-27 14:47:17,297 WARNING Pin error.
+2026-12-27 14:47:17,297 WARNING Pin error.
+2026-12-27 14:47:17,297 WARNING Pin error.
+2026-12-27 14:47:17,297 WARNING Pin error.
+2026-12-27 14:47:17,298 WARNING Pin error.
+2026-12-27 14:47:17,298 WARNING Pin error.
+2026-12-27 14:47:17,298 WARNING Pin error.
+2026-12-27 14:47:17,298 WARNING Pin error.
+2026-12-27 14:47:17,299 WARNING Pin error.
+2026-12-27 14:47:17,299 WARNING Pin error.
+2026-12-27 14:47:17,300 WARNING Pin error.
+2026-12-27 14:47:17,300 WARNING Pin error.
+2026-12-27 14:47:17,301 WARNING Pin error.
+2026-12-27 14:47:17,301 WARNING Pin error.
+2026-12-27 14:47:17,302 WARNING Pin error.
+2026-12-27 14:47:17,302 WARNING Pin error.
+2026-12-27 14:47:17,303 WARNING Pin error.
+2026-12-27 14:47:17,304 WARNING Pin error.
+2026-12-27 14:47:17,304 WARNING Pin error.
+2026-12-27 14:47:17,305 WARNING Pin error.
+2026-12-27 14:47:17,305 WARNING Pin error.
+2026-12-27 14:47:17,306 WARNING Pin error.
+2026-12-27 14:47:17,306 WARNING Pin error.
+2026-12-27 14:47:17,307 WARNING Pin error.
+2026-12-27 14:47:17,307 WARNING Pin error.
+2026-12-27 14:47:17,309 WARNING Pin error.
+2026-12-27 14:47:17,309 WARNING Pin error.
+2026-12-27 14:47:17,310 WARNING Pin error.
+2026-12-27 14:47:17,310 WARNING Pin error.
+2026-12-27 14:47:17,311 WARNING Pin error.
+2026-12-27 14:47:17,312 WARNING Pin error.
+2026-12-27 14:47:17,312 WARNING Pin error.
+2026-12-27 14:47:17,313 WARNING Pin error.
+2026-12-27 14:47:17,313 WARNING Pin error.
+2026-12-27 14:47:17,314 WARNING Pin error.
+2026-12-27 14:47:17,314 WARNING Pin error.
+2026-12-27 14:47:17,315 WARNING Pin error.
+2026-12-27 14:47:17,315 WARNING Pin error.
+2026-12-27 14:47:17,316 WARNING Pin error.
+2026-12-27 14:47:17,316 WARNING Pin error.
+2026-12-27 14:47:17,335 INFO loaded partially; 8721.33 MB usable, 8127.80 MB loaded, 11868.35 MB offloaded, 918.83 MB buffer reserved, lowvram patches: 0
+Traceback (most recent call last):
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\parity\hooks_gpu.py", line 365, in <module>
+    main()
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\parity\hooks_gpu.py", line 349, in main
+    hook_1, _ = run("hook-1", model, hooked(cond, ((1.0, 0.0),)))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\parity\hooks_gpu.py", line 212, in run
+    out = guider.sample(noise, latent, sampler, sigmas, denoise_mask=None, callback=callback, disable_pbar=True, seed=SEED)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\samplers.py", line 1353, in sample
+    output = executor.execute(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\patcher_extension.py", line 114, in execute
+    return self.original(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\samplers.py", line 1280, in outer_sample
+    output = self.inner_sample(noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\samplers.py", line 1237, in inner_sample
+    self.conds = process_conds(self.inner_model, noise, self.conds, device, latent_image, denoise_mask, seed, latent_shapes=latent_shapes)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\samplers.py", line 1059, in process_conds
+    conds[k] = encode_model_conds(model.extra_conds, conds[k], noise, device, k, latent_image=latent_image, denoise_mask=denoise_mask, seed=seed, latent_shapes=latent_shapes)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\samplers.py", line 964, in encode_model_conds
+    out = model_function(**params)
+          ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\dinkster_inference\model_base.py", line 2304, in extra_conds
+    cross_attn.to(device=kwargs["device"], dtype=self.get_dtype_inference()))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+torch.AcceleratorError: CUDA error: out of memory
+Search for `cudaErrorMemoryAllocation' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+

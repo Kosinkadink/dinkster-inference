@@ -24,6 +24,8 @@ cae03eb35b9883203d2eb18d3b0fc9f3a13530e8.
   `token_refiner`.
 - `hooks_gpu.py <proto|main> --out <dir>` runs everything; `hooks_gpu_chain.ps1` holds
   the claim and puts the checkout under test first on `PYTHONPATH`.
+  It writes `run.log` and `chain.log`; they are stored here as `run.txt` and
+  `chain.txt`.
   `hooks_gpu_claimed.ps1` and `hooks_gpu_modules.py` are the per-layer diagnostic used
   while developing; their output is not part of this evidence.
 - `run2-proto` ran from the working tree before the commit existed, so its
@@ -95,9 +97,9 @@ CPU, Windows, the checkout on `PYTHONPATH` instead of an installed wheel.
   patched weights on float layers and checks that unsupported hooks keep the
   non-dynamic patcher.
 - The pytest list from the repository's CI workflow on the branch
-  (`full_ci_list_branch.log`): 922 passed, 3 skipped, 22 failed, 22 errors.
+  (`full_ci_list_branch.txt`): 922 passed, 3 skipped, 22 failed, 22 errors.
 - The five files that hold those 44 results, run on origin/main cae03eb3 and on the
-  branch (`failing_files_origin_main.log`, `failing_files_branch.log`): the same 44
+  branch (`failing_files_origin_main.txt`, `failing_files_branch.txt`): the same 44
   test IDs fail or error on both, and 69 pass on both. The errors on origin/main are
   `bash` and Python subprocess failures in the release and import-rewrite tests, a
   `None.strip` in the upstream-sync Git fixture, a cp1252 encoding error, and

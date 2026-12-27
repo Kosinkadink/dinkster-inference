@@ -1,0 +1,754 @@
+F.rewrote 0 files
+Traceback (most recent call last):
+  File "<string>", line 6, in <module>
+  File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\importlib\__init__.py", line 90, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 999, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "C:\Users\kosin\AppData\Local\Temp\pytest-of-kosin\pytest-1088\test_installed_alias_shares_mo0\comfy\cli_args.py", line 1, in <module>
+    raise AssertionError('source inference module loaded')
+AssertionError: source inference module loaded
+Traceback (most recent call last):
+  File "<string>", line 13, in <module>
+  File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\importlib\__init__.py", line 90, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 999, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "C:\Users\kosin\AppData\Local\Temp\pytest-of-kosin\pytest-1088\test_installed_alias_shares_mo1\comfy\cli_args.py", line 1, in <module>
+    raise AssertionError('source inference module loaded')
+AssertionError: source inference module loaded
+Traceback (most recent call last):
+  File "<string>", line 13, in <module>
+  File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\importlib\__init__.py", line 90, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib._bootstrap>", line 1387, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1360, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 1331, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 935, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 999, in exec_module
+  File "<frozen importlib._bootstrap>", line 488, in _call_with_frames_removed
+  File "C:\Users\kosin\AppData\Local\Temp\pytest-of-kosin\pytest-1088\test_installed_alias_shares_mo3\comfy\cli_args.py", line 1, in <module>
+    raise AssertionError('source inference module loaded')
+AssertionError: source inference module loaded
+/bin/bash: line 4: python: command not found
+/bin/bash: line 4: python: command not found
+/bin/bash: line 4: python: command not found
+/bin/bash: line 4: python: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+fatal: not a git repository (or any parent up to mount point /mnt)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa0/gh: cannot execute: required file not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa0/gh: cannot execute: required file not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa0/gh: cannot execute: required file not found
+/bin/bash: line 2: /inference-main-release.json: Permission denied
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+fatal: not a git repository (or any parent up to mount point /mnt)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa1/gh: cannot execute: required file not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa1/gh: cannot execute: required file not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa1/gh: cannot execute: required file not found
+/bin/bash: line 2: /inference-main-release.json: Permission denied
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+fatal: not a git repository (or any parent up to mount point /mnt)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa2/gh: cannot execute: required file not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa2/gh: cannot execute: required file not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa2/gh: cannot execute: required file not found
+/bin/bash: line 2: /inference-main-release.json: Permission denied
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+fatal: not a git repository (or any parent up to mount point /mnt)
+Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa3/gh: cannot execute: required file not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa3/gh: cannot execute: required file not found
+/bin/bash: line 1: /mnt/c/Users/kosin/AppData/Local/Temp/pytest-of-kosin/pytest-1088/test_release_tag_waits_for_exa3/gh: cannot execute: required file not found
+/bin/bash: line 2: /inference-main-release.json: Permission denied
+Switched to a new branch 'main'
+warning: in the working copy of 'tools/adapted_upstream_tests.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_dependencies.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_library_files.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_upstream_parity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/compare_workflows.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/fork_differences.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/inference_release.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/library_files.txt', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/regenerate_upstream_library.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/rewrite_upstream_imports.py', LF will be replaced by CRLF the next time Git touches it
+Switched to a new branch 'upstream-stable'
+Switched to a new branch 'main'
+warning: in the working copy of 'tools/check_dependencies.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_library_files.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_upstream_parity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/compare_workflows.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/inference_release.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/regenerate_upstream_library.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/rewrite_upstream_imports.py', LF will be replaced by CRLF the next time Git touches it
+Switched to a new branch 'upstream-master'
+Switched to branch 'main'
+Preparing worktree (detached HEAD 3859640)
+Preparing worktree (detached HEAD 2820b9d)
+Preparing worktree (detached HEAD d99ecce)
+Preparing worktree (detached HEAD f06e314)
+Preparing worktree (detached HEAD 68256b7)
+HEAD is now at 68256b7 Prepare inference stable source for v0.45.1
+Cloning into bare repository 'C:\Users\kosin\AppData\Local\Temp\pytest-of-kosin\pytest-1088\test_stable_release_uses_tag_s0\origin'...
+done.
+HEAD is now at 68256b7 Prepare inference stable source for v0.45.1
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+Switched to a new branch 'upstream-stable'
+Switched to a new branch 'main'
+warning: in the working copy of 'tools/check_dependencies.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_library_files.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_upstream_parity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/compare_workflows.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/inference_release.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/regenerate_upstream_library.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/rewrite_upstream_imports.py', LF will be replaced by CRLF the next time Git touches it
+Preparing worktree (detached HEAD 8e8477a)
+Preparing worktree (detached HEAD b8e8c8b)
+Preparing worktree (detached HEAD b8e8c8b)
+Preparing worktree (detached HEAD 43b6ba5)
+Preparing worktree (detached HEAD 8e8477a)
+Preparing worktree (detached HEAD b8e8c8b)
+Preparing worktree (detached HEAD b8e8c8b)
+Preparing worktree (detached HEAD 43b6ba5)
+Cloning into bare repository 'C:\Users\kosin\AppData\Local\Temp\pytest-of-kosin\pytest-1088\test_stable_release_uses_tag_s1\origin'...
+done.
+HEAD is now at 8e8477a Fork stable baseline
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+Switched to a new branch 'upstream-stable'
+Switched to a new branch 'main'
+warning: in the working copy of 'tools/check_dependencies.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_library_files.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/check_upstream_parity.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/compare_workflows.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/inference_release.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/regenerate_upstream_library.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tools/rewrite_upstream_imports.py', LF will be replaced by CRLF the next time Git touches it
+Switched to a new branch 'upstream-master'
+Switched to branch 'main'
+Preparing worktree (detached HEAD a587d59)
+Preparing worktree (detached HEAD 6d8325b)
+Preparing worktree (detached HEAD 651c6c8)
+Preparing worktree (detached HEAD 3976133)
+Preparing worktree (detached HEAD a587d59)
+Preparing worktree (detached HEAD 6d8325b)
+Preparing worktree (detached HEAD 651c6c8)
+Preparing worktree (detached HEAD 3976133)
+/bin/bash: line 1: jq: command not found
+/bin/bash: line 1: jq: command not found
+.FFF.F.............................FFFFFF....................................FFFFFFFF.FFFEEEEEEEEEEEEEEEEEEEEEE
+=================================== ERRORS ====================================
+_ ERROR at setup of test_sync_preserves_owner_history_and_reports_upstream[library] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_preserves_owner_history_and_reports_upstream[ledger] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_preserves_owner_history_and_reports_upstream[marker-removal] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_preserves_owner_history_and_reports_upstream[reverted-library] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_inactive_or_already_merged_owner_history[no-open-pr] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged-before-main-tip] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-marker] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-ledger] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_only_workflow_marker_or_ledger_history[clean-marker] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_replaces_only_workflow_marker_or_ledger_history[clean-ledger] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_rejects_an_owner_push_after_inspection[conflict] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+__ ERROR at setup of test_sync_rejects_an_owner_push_after_inspection[clean] __
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_guarded_pr_draft_state_is_owned_by_the_owner[True-True] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_guarded_pr_draft_state_is_owned_by_the_owner[True-False] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_guarded_pr_draft_state_is_owned_by_the_owner[False-True] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_guarded_pr_draft_state_is_owned_by_the_owner[False-False] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_automatic_merge_requires_workflow_pushed_head_and_ready_pull_request _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/examples/example_nodes.py-False] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/README.md-False] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/node_typing.py-False] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+_ ERROR at setup of test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/new_model.py-True] _
+E   AttributeError: 'NoneType' object has no attribute 'strip'
+================================== FAILURES ===================================
+E   AssertionError: Traceback (most recent call last):
+        File "<string>", line 22, in <module>
+      AssertionError
+      
+    assert 1 == 0
+     +  where 1 = CompletedProcess(args=['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts...e=1, stdout='', stderr='Traceback (most recent call last):\n  File "<string>", line 22, in <module>\nAssertionError\n').returncode
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\tests-unit\comfy_test\mediapipe_import_test.py:38: AssertionError: Traceback (most recent call last):
+E   UnicodeEncodeError: 'charmap' codec can't encode characters in position 17-18: character maps to <undefined>
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py:19: UnicodeEncodeError: 'charmap' codec can't encode characters in position 17-18: character maps to <undefined>
+E   subprocess.CalledProcessError: Command '['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts\\python.exe', '-I', '-c', "\nimport importlib\nimport sys\nif True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo0')\ncli = importlib.import_module('comfy.cli_args')\ncli.args.cpu = True\nif not True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo0')\nfor suffix in ('cli_args', 'model_patcher', 'samplers', 'sd', 'supported_models', 'ldm.modules.attention'):\n    first = importlib.import_module('comfy.' + suffix)\n    canonical = importlib.import_module('dinkster_inference.' + suffix)\n    alias = importlib.import_module('comfy.' + suffix)\n    assert first is canonical is alias, suffix\n    assert sys.modules['comfy.' + suffix] is sys.modules['dinkster_inference.' + suffix]\n    canonical.alias_state_probe = object()\n    assert alias.alias_state_probe is canonical.alias_state_probe\nassert (importlib.import_module('comfy').model_patcher.ModelPatcher is\n        importlib.import_module('dinkster_inference.model_patcher').ModelPatcher)\nassert importlib.import_module('comfy.supported_models').comfy is importlib.import_module('comfy')\nsys.path.append(None)\nassert importlib.import_module('comfy.deploy_environment').environment == 'source checkout'\nassert importlib.import_module('comfy.application').args is cli.args\nassert importlib.import_module('comfy.ldm.application').environment == 'nested source checkout'\nassert importlib.util.find_spec('dinkster_inference.deploy_environment') is None\nfor missing in ('comfy.not_provided', 'comfy.application.not_provided', 'comfy.ldm.not_provided'):\n    try:\n        importlib.import_module(missing)\n    except ModuleNotFoundError as exc:\n        assert exc.name == missing\n    else:\n        raise AssertionError(missing + ' unexpectedly resolved')\n"]' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts\\python.exe', '-I', '-c', "\nimport importlib\nimport sys\nif True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo0')\ncli = importlib.import_module('comfy.cli_args')\ncli.args.cpu = True\nif not True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo0')\nfor suffix in ('cli_args', 'model_patcher', 'samplers', 'sd', 'supported_models', 'ldm.modules.attention'):\n    first = importlib.import_module('comfy.' + suffix)\n    canonical = importlib.import_module('dinkster_inference.' + suffix)\n    alias = importlib.import_module('comfy.' + suffix)\n    assert first is canonical is alias, suffix\n    assert sys.modules['comfy.' + suffix] is sys.modules['dinkster_inference.' + suffix]\n    canonical.alias_state_probe = object()\n    assert alias.alias_state_probe is canonical.alias_state_probe\nassert (importlib.import_module('comfy').model_patcher.ModelPatcher is\n        importlib.import_module('dinkster_inference.model_patcher').ModelPatcher)\nassert importlib.import_module('comfy.supported_models').comfy is importlib.import_module('comfy')\nsys.path.append(None)\nassert importlib.import_module('comfy.deploy_environment').environment == 'source checkout'\nassert importlib.import_module('comfy.application').args is cli.args\nassert importlib.import_module('comfy.ldm.application').environment == 'nested source checkout'\nassert importlib.util.find_spec('dinkster_inference.deploy_environment') is None\nfor missing in ('comfy.not_provided', 'comfy.application.not_provided', 'comfy.ldm.not_provided'):\n    try:\n        importlib.import_module(missing)\n    except ModuleNotFoundError as exc:\n        assert exc.name == missing\n    else:\n        raise AssertionError(missing + ' unexpectedly resolved')\n"]' returned non-zero exit status 1.
+E   subprocess.CalledProcessError: Command '['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts\\python.exe', '-I', '-c', "\nimport importlib\nimport sys\nif True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo1')\ncli = importlib.import_module('dinkster_inference.cli_args')\ncli.args.cpu = True\nif not True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo1')\nfor suffix in ('cli_args', 'model_patcher', 'samplers', 'sd', 'supported_models', 'ldm.modules.attention'):\n    first = importlib.import_module('dinkster_inference.' + suffix)\n    canonical = importlib.import_module('dinkster_inference.' + suffix)\n    alias = importlib.import_module('comfy.' + suffix)\n    assert first is canonical is alias, suffix\n    assert sys.modules['comfy.' + suffix] is sys.modules['dinkster_inference.' + suffix]\n    canonical.alias_state_probe = object()\n    assert alias.alias_state_probe is canonical.alias_state_probe\nassert (importlib.import_module('comfy').model_patcher.ModelPatcher is\n        importlib.import_module('dinkster_inference.model_patcher').ModelPatcher)\nassert importlib.import_module('comfy.supported_models').comfy is importlib.import_module('comfy')\nsys.path.append(None)\nassert importlib.import_module('comfy.deploy_environment').environment == 'source checkout'\nassert importlib.import_module('comfy.application').args is cli.args\nassert importlib.import_module('comfy.ldm.application').environment == 'nested source checkout'\nassert importlib.util.find_spec('dinkster_inference.deploy_environment') is None\nfor missing in ('comfy.not_provided', 'comfy.application.not_provided', 'comfy.ldm.not_provided'):\n    try:\n        importlib.import_module(missing)\n    except ModuleNotFoundError as exc:\n        assert exc.name == missing\n    else:\n        raise AssertionError(missing + ' unexpectedly resolved')\n"]' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts\\python.exe', '-I', '-c', "\nimport importlib\nimport sys\nif True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo1')\ncli = importlib.import_module('dinkster_inference.cli_args')\ncli.args.cpu = True\nif not True:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo1')\nfor suffix in ('cli_args', 'model_patcher', 'samplers', 'sd', 'supported_models', 'ldm.modules.attention'):\n    first = importlib.import_module('dinkster_inference.' + suffix)\n    canonical = importlib.import_module('dinkster_inference.' + suffix)\n    alias = importlib.import_module('comfy.' + suffix)\n    assert first is canonical is alias, suffix\n    assert sys.modules['comfy.' + suffix] is sys.modules['dinkster_inference.' + suffix]\n    canonical.alias_state_probe = object()\n    assert alias.alias_state_probe is canonical.alias_state_probe\nassert (importlib.import_module('comfy').model_patcher.ModelPatcher is\n        importlib.import_module('dinkster_inference.model_patcher').ModelPatcher)\nassert importlib.import_module('comfy.supported_models').comfy is importlib.import_module('comfy')\nsys.path.append(None)\nassert importlib.import_module('comfy.deploy_environment').environment == 'source checkout'\nassert importlib.import_module('comfy.application').args is cli.args\nassert importlib.import_module('comfy.ldm.application').environment == 'nested source checkout'\nassert importlib.util.find_spec('dinkster_inference.deploy_environment') is None\nfor missing in ('comfy.not_provided', 'comfy.application.not_provided', 'comfy.ldm.not_provided'):\n    try:\n        importlib.import_module(missing)\n    except ModuleNotFoundError as exc:\n        assert exc.name == missing\n    else:\n        raise AssertionError(missing + ' unexpectedly resolved')\n"]' returned non-zero exit status 1.
+E   subprocess.CalledProcessError: Command '['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts\\python.exe', '-I', '-c', "\nimport importlib\nimport sys\nif False:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo3')\ncli = importlib.import_module('dinkster_inference.cli_args')\ncli.args.cpu = True\nif not False:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo3')\nfor suffix in ('cli_args', 'model_patcher', 'samplers', 'sd', 'supported_models', 'ldm.modules.attention'):\n    first = importlib.import_module('dinkster_inference.' + suffix)\n    canonical = importlib.import_module('dinkster_inference.' + suffix)\n    alias = importlib.import_module('comfy.' + suffix)\n    assert first is canonical is alias, suffix\n    assert sys.modules['comfy.' + suffix] is sys.modules['dinkster_inference.' + suffix]\n    canonical.alias_state_probe = object()\n    assert alias.alias_state_probe is canonical.alias_state_probe\nassert (importlib.import_module('comfy').model_patcher.ModelPatcher is\n        importlib.import_module('dinkster_inference.model_patcher').ModelPatcher)\nassert importlib.import_module('comfy.supported_models').comfy is importlib.import_module('comfy')\nsys.path.append(None)\nassert importlib.import_module('comfy.deploy_environment').environment == 'source checkout'\nassert importlib.import_module('comfy.application').args is cli.args\nassert importlib.import_module('comfy.ldm.application').environment == 'nested source checkout'\nassert importlib.util.find_spec('dinkster_inference.deploy_environment') is None\nfor missing in ('comfy.not_provided', 'comfy.application.not_provided', 'comfy.ldm.not_provided'):\n    try:\n        importlib.import_module(missing)\n    except ModuleNotFoundError as exc:\n        assert exc.name == missing\n    else:\n        raise AssertionError(missing + ' unexpectedly resolved')\n"]' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\venv-inf\\Scripts\\python.exe', '-I', '-c', "\nimport importlib\nimport sys\nif False:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo3')\ncli = importlib.import_module('dinkster_inference.cli_args')\ncli.args.cpu = True\nif not False:\n    sys.path.insert(0, 'C:\\\\Users\\\\kosin\\\\AppData\\\\Local\\\\Temp\\\\pytest-of-kosin\\\\pytest-1088\\\\test_installed_alias_shares_mo3')\nfor suffix in ('cli_args', 'model_patcher', 'samplers', 'sd', 'supported_models', 'ldm.modules.attention'):\n    first = importlib.import_module('dinkster_inference.' + suffix)\n    canonical = importlib.import_module('dinkster_inference.' + suffix)\n    alias = importlib.import_module('comfy.' + suffix)\n    assert first is canonical is alias, suffix\n    assert sys.modules['comfy.' + suffix] is sys.modules['dinkster_inference.' + suffix]\n    canonical.alias_state_probe = object()\n    assert alias.alias_state_probe is canonical.alias_state_probe\nassert (importlib.import_module('comfy').model_patcher.ModelPatcher is\n        importlib.import_module('dinkster_inference.model_patcher').ModelPatcher)\nassert importlib.import_module('comfy.supported_models').comfy is importlib.import_module('comfy')\nsys.path.append(None)\nassert importlib.import_module('comfy.deploy_environment').environment == 'source checkout'\nassert importlib.import_module('comfy.application').args is cli.args\nassert importlib.import_module('comfy.ldm.application').environment == 'nested source checkout'\nassert importlib.util.find_spec('dinkster_inference.deploy_environment') is None\nfor missing in ('comfy.not_provided', 'comfy.application.not_provided', 'comfy.ldm.not_provided'):\n    try:\n        importlib.import_module(missing)\n    except ModuleNotFoundError as exc:\n        assert exc.name == missing\n    else:\n        raise AssertionError(missing + ' unexpectedly resolved')\n"]' returned non-zero exit status 1.
+E   AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\monkeypatch.py:437: AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+E   AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\monkeypatch.py:437: AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+E   AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\monkeypatch.py:437: AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+E   AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\monkeypatch.py:437: AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+E   AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\monkeypatch.py:437: AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+E   AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\monkeypatch.py:437: AttributeError: 'cuBLASModule' object has no attribute 'allow_fp16_accumulation'
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'if [[ "$RELEASE_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]; then\n  python -m build\nelse\n  python -m build --wheel\nfi\n']' returned non-zero exit status 127.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+E   subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py:571: subprocess.CalledProcessError: Command '['bash', '-eu', '-c', 'set -euo pipefail\necho \'[]\' > "$RUNNER_TEMP/inference-main-release.json"\npython tools/inference_release.py plan --source "$SOURCE" > /tmp/inference-releases.json\nwhile IFS= read -r release; do\n  version=$(jq -r .version <<< "$release")\n  commit=$(jq -r .sourceCommit <<< "$release")\n  branch=$(jq -r \'.branch // empty\' <<< "$release")\n  # Bound both scheduled and CI-triggered writes to reviewed sources.\n  case "$version:$commit:$branch" in\n    0.1.20.dev6435:a810276ddbf8392b0a47a94484bbf248a751610e:|\\\n    0.1.20.dev6436:c4e435ee2c21cf491c8a2e34ffdaf9bf32a3b097:|\\\n    0.1.20.dev6437:3580d184fb91453aa713d43a32461d6603ea3f7a:|\\\n    0.1.20.dev6438:2dc9c47ec05c1d4afdb1e029c3a1ef4c53ed6e1f:) ;;\n    0.1.20:*:release/upstream-v0.48.0)\n      [[ "$commit" =~ ^[0-9a-f]{40}$ ]]\n      jq -e \'.releaseSource == "upstream-tag-branch" and .upstreamTag == "v0.48.0" and\n        .upstreamTagCommit == "96489a738aa2b10cf8505d63348543d5d9e0595a" and\n        .upstreamCommit == .upstreamTagCommit\' <<< "$release" >/dev/null\n      # The generated commit has a fresh timestamp. Pin its entire tree\n      # except this self-referential workflow, which must match main.\n      git diff --exit-code "$SOURCE" "$commit" -- .github/workflows/inference-release-tags.yml\n      digest=$(git ls-tree -r "$commit" | grep -v $\'\\t\\\\.github/workflows/inference-release-tags\\\\.yml$\' | sha256sum)\n      test "${digest%% *}" = 2fb9c2f3ca96e022cb988e28afd6ccf4e71ab5db2f6a3fa50e92a1f248b7cd40\n      ;;\n    *) echo "Hold unapproved release: $version"; continue ;;\n  esac\n  if [ -n "$branch" ]; then\n    remote=$(git rev-parse --verify "refs/remotes/origin/$branch" 2>/dev/null || true)\n    if [ "$remote" != "$commit" ]; then\n      git push origin "$commit:refs/heads/$branch"\n    fi\n  fi\n  runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&status=success")\n  if [ "$(jq --arg commit "$commit" --arg branch "${branch:-main}" \\\n    \'[.workflow_runs[] | select(.head_sha == $commit and .head_branch == $branch and .event == "push")] | length\' <<< "$runs")" -eq 0 ]; then\n    echo "Wait for exact-source CI: $commit"\n    continue\n  fi\n  jq -n --arg tag "v$version" --arg message "$release" --arg object "$commit" \\\n    \'{tag: $tag, message: $message, object: $object, type: "commit"}\' > /tmp/inference-tag.json\n  if [ "$(jq -r \'.releaseSource // empty\' <<< "$release")" = synced-main ]; then\n    # Suppress the historical tag\'s old workflow; current release.yml consumes this manifest.\n    object=$(GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    GH_TOKEN="$REPOSITORY_TOKEN" gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n    jq -s \'.\' <<< "$release" > "$RUNNER_TEMP/inference-main-release.json"\n    echo "historical=true" >> "$GITHUB_OUTPUT"\n  else\n    object=$(gh api --method POST "repos/$REPOSITORY/git/tags" --input /tmp/inference-tag.json --jq .sha)\n    gh api --method POST "repos/$REPOSITORY/git/refs" -f "ref=refs/tags/v$version" -f "sha=$object"\n  fi\ndone < <(jq -c \'.[]\' /tmp/inference-releases.json)\n']' returned non-zero exit status 1.
+E   FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\kosin\\AppData\\Local\\Temp\\pytest-of-kosin\\pytest-1088\\test_stable_release_uses_tag_s0\\repo\\dinkster_inference\\_release.json'
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\pathlib.py:1013: FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\kosin\\AppData\\Local\\Temp\\pytest-of-kosin\\pytest-1088\\test_stable_release_uses_tag_s0\\repo\\dinkster_inference\\_release.json'
+E   FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\kosin\\AppData\\Local\\Temp\\pytest-of-kosin\\pytest-1088\\test_stable_release_uses_tag_s1\\repo\\dinkster_inference\\_release.json'
+C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\pathlib.py:1013: FileNotFoundError: [Errno 2] No such file or directory: 'C:\\Users\\kosin\\AppData\\Local\\Temp\\pytest-of-kosin\\pytest-1088\\test_stable_release_uses_tag_s1\\repo\\dinkster_inference\\_release.json'
+E   AssertionError: assert 'a587d594ca87...b3157244a941b' == '451c928805d5...785975044afea'
+      
+      - 451c928805d5a2b9212d0d0a1cf785975044afea
+      + a587d594ca87c7d83b32e2fd1beb3157244a941b
+C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-main\tests-unit\release_test.py:271: AssertionError: assert 'a587d594ca87...b3157244a941b' == '451c928805d5...785975044afea'
+============================== warnings summary ===============================
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[library]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-6 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[ledger]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-10 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[marker-removal]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-14 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[reverted-library]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-18 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[no-open-pr]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-22 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-26 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged-before-main-tip]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-30 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-marker]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-34 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-ledger]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-38 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[clean-marker]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-42 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[clean-ledger]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-46 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_rejects_an_owner_push_after_inspection[conflict]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-50 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_rejects_an_owner_push_after_inspection[clean]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-54 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[True-True]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-58 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[True-False]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-62 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[False-True]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-66 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[False-False]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-70 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_automatic_merge_requires_workflow_pushed_head_and_ready_pull_request
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-74 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/examples/example_nodes.py-False]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-78 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/README.md-False]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-82 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/node_typing.py-False]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-86 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/new_model.py-True]
+  C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\venv-inf\Lib\site-packages\_pytest\threadexception.py:54: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-90 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1075, in _bootstrap_inner
+      self.run()
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\threading.py", line 1012, in run
+      self._target(*self._args, **self._kwargs)
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\subprocess.py", line 1599, in _readerthread
+      buffer.append(fh.read())
+                    ^^^^^^^^^
+    File "C:\Users\kosin\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\encodings\cp1252.py", line 23, in decode
+      return codecs.charmap_decode(input,self.errors,decoding_table)[0]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  UnicodeDecodeError: 'charmap' codec can't decode byte 0x9d in position 3158: character maps to <undefined>
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests-unit/comfy_test/mediapipe_import_test.py::test_sam3d_and_mediapipe_import_on_cpu
+FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_rewrite_preserves_unicode_values_with_ascii_source
+FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[True-comfy]
+FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[True-dinkster_inference]
+FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[False-dinkster_inference]
+FAILED tests-unit/comfy_test/test_seedvr2_internals.py::test_seedvr2_downsample_buffered_matches_padded_conv[False-False]
+FAILED tests-unit/comfy_test/test_seedvr2_internals.py::test_seedvr2_downsample_buffered_matches_padded_conv[False-True]
+FAILED tests-unit/comfy_test/test_seedvr2_internals.py::test_seedvr2_downsample_buffered_matches_padded_conv[True-False]
+FAILED tests-unit/comfy_test/test_seedvr2_internals.py::test_seedvr2_downsample_buffered_matches_padded_conv[True-True]
+FAILED tests-unit/comfy_test/test_seedvr2_internals.py::test_seedvr2_upsample_per_frame_matches_whole_slice[False]
+FAILED tests-unit/comfy_test/test_seedvr2_internals.py::test_seedvr2_upsample_per_frame_matches_whole_slice[True]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.3]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.4.dev7]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.4rc1]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[]
+FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[main-selected-True]
+FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[wrong-selected-False]
+FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[main-wrong-False]
+FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[None-None-False]
+FAILED tests-unit/release_test.py::test_stable_release_uses_tag_scope_and_retains_fork_changes[library]
+FAILED tests-unit/release_test.py::test_stable_release_uses_tag_scope_and_retains_fork_changes[application]
+FAILED tests-unit/release_test.py::test_stable_release_uses_tag_scope_and_retains_fork_changes[historical]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[library]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[ledger]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[marker-removal]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[reverted-library]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[no-open-pr]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged-before-main-tip]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-marker]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-ledger]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[clean-marker]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[clean-ledger]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_rejects_an_owner_push_after_inspection[conflict]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_rejects_an_owner_push_after_inspection[clean]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[True-True]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[True-False]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[False-True]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[False-False]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_automatic_merge_requires_workflow_pushed_head_and_ready_pull_request
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/examples/example_nodes.py-False]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/README.md-False]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/node_typing.py-False]
+ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/new_model.py-True]
+22 failed, 69 passed, 22 warnings, 22 errors in 32.44s
