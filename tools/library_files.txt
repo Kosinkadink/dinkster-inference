@@ -171,6 +171,7 @@ library dinkster_inference/ldm/minimax/latent_upscaler.py
 library dinkster_inference/ldm/minimax/model.py
 library dinkster_inference/ldm/minimax/reference_pruning.py
 library dinkster_inference/ldm/minimax/sampling.py
+library dinkster_inference/ldm/minimax/sequence_split.py
 library dinkster_inference/ldm/minimax/vae.py
 library dinkster_inference/ldm/minimax_music/__init__.py
 library dinkster_inference/ldm/minimax_music/ar.py
