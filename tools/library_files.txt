@@ -479,5 +479,7 @@ tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
 tooling tools/inference_release.py
 tooling tools/library_files.txt
+tooling tools/probe_torch_ck.py
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
+tooling tools/torch_ck.py
