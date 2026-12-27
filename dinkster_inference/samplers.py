@@ -17,6 +17,7 @@ import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
 import dinkster_inference.model_state
 import dinkster_inference.patcher_extension
+import dinkster_inference.hook_bypass
 import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
@@ -1211,7 +1212,9 @@ class CFGGuider:
 
     def inner_set_conds(self, conds):
         for k in conds:
-            if self.model_patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_has_hooks(conds[k]):
+            # Hooks the dynamic patcher can run as forward adapters keep it; the rest patch weights on a non-dynamic one.
+            if (self.model_patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_has_hooks(conds[k])
+                    and not dinkster_inference.hook_bypass.cond_hooks_run_as_adapters(self.model_patcher, conds[k])):
                 self.model_patcher = self.model_patcher.get_non_dynamic_delegate()
             self.original_conds[k] = dinkster_inference.sampler_helpers.convert_cond(conds[k])
 
