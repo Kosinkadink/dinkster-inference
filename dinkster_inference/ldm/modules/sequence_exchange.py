@@ -15,7 +15,9 @@ Two exchanges:
   each part's keys have in a row, then rounds once to the type of the queries. This
   is the computation of dinkster-runtime's Ring. It needs a kernel that returns that
   weight with a part: `flash_part` for BF16, `packed_rows` around the runtime's INT8
-  part kernel for INT8. Keys and values pass between ranks as they are.
+  part kernel for INT8. Given the runtime's update kernel as well, it joins the parts
+  with that, as the runtime does, and otherwise with Torch operations that compute
+  the same. Keys and values pass between ranks as they are.
 
 The ranks of one exchange each call from a thread of their own, with the rank's device
 current, and make the same attention calls in the same order. Rank order is token order:
@@ -63,14 +65,17 @@ def packed_rows(partial):
     def part(q, k, v, scale=None):
         if scale is not None and abs(scale * math.sqrt(q.shape[-1]) - 1.0) > 1e-6:
             raise ValueError(f"this part kernel scales scores by the root of the head width, not by {scale}")
-        rows = []
-        for tensor in (q, k, v):
-            tensor = tensor.transpose(1, 2)
-            packed = tensor.stride(3) == 1 and (tensor.shape[2] == 1 or tensor.stride(2) == tensor.shape[3])
-            rows.append(tensor if packed else tensor.contiguous())
-        out, lse = partial(*rows)
+        out, lse = partial(_packed(q), _packed(k), _packed(v))
         return out.transpose(1, 2), lse
     return part
+
+
+def _packed(tensor):
+    """[B, H, S, D] as rows of packed heads [B, S, H, D], copied unless it lies so already."""
+    rows = tensor.transpose(1, 2)
+    if rows.stride(3) == 1 and (rows.shape[2] == 1 or rows.stride(2) == rows.shape[3]):
+        return rows
+    return rows.contiguous()
 
 
 def _shares(count, ranks):
@@ -88,20 +93,27 @@ class SequenceExchange:
     mode: "ulysses" or "ring".
     partial: for "ring", the part kernel: `partial(q, k, v, scale) -> (out, lse)` as
         `flash_part` takes and returns them.
+    update: for "ring", optionally the kernel that joins a part into what a rank has
+        accumulated, `update(acc, acc_lse, part, lse, step, out)` as dinkster-runtime's
+        `dk_lse_ring_update_bf16` does: acc [B, S, H, D] and acc_lse [B, H, S] in FP32
+        updated in place and set by step 0, part and `out` rows of packed heads
+        [B, S, H, D] in the type of the queries, `out` given with the last part and
+        written with the rounded result.
     timeout: seconds a rank waits for its peers before it ends the exchange, or None
         to wait until they arrive or the exchange ends.
     """
 
-    def __init__(self, ranks, mode="ulysses", partial=None, timeout=None):
+    def __init__(self, ranks, mode="ulysses", partial=None, update=None, timeout=None):
         if ranks < 1:
             raise ValueError("a sequence exchange needs at least one rank")
         if mode not in ("ulysses", "ring"):
             raise ValueError(f"unknown sequence exchange {mode!r}; expected 'ulysses' or 'ring'")
-        if (mode == "ring") != (partial is not None):
+        if (mode == "ring") != (partial is not None) or (update is not None and mode != "ring"):
             raise ValueError("a Ring exchange, and no other, takes the kernel that attends over part of a row's keys")
         self.ranks = ranks
         self.mode = mode
         self.partial = partial
+        self.update = update
         self.timeout = timeout
         self.error = None
         self._ended = False
@@ -280,14 +292,26 @@ class SequenceRank:
         del k, v
         if sum(part[0].shape[2] for part in parts) == 0:
             raise ValueError(f"attention call {call}: no rank holds a token")
+        if q.shape[2] == 0:
+            return q.new_empty(q.shape)
+        # Its own keys, then those of each rank before it around the ring; a rank
+        # without tokens has no part.
+        sources = [(self.index - step) % exchange.ranks for step in range(exchange.ranks)]
+        sources = [source for source in sources if parts[source][0].shape[2] > 0]
         out = lse = None
-        # Its own keys, then those of each rank before it around the ring.
-        for step in range(exchange.ranks):
-            keys, values = parts[(self.index - step) % exchange.ranks]
-            if keys.shape[2] == 0 or q.shape[2] == 0:
-                continue
+        if exchange.update is not None:
+            b, h, rows, d = q.shape
+            out = torch.empty((b, rows, h, d), dtype=torch.float32, device=device)
+            lse = torch.empty((b, h, rows), dtype=torch.float32, device=device)
+            joined = torch.empty((b, rows, h, d), dtype=q.dtype, device=device)
+        for step, source in enumerate(sources):
+            keys, values = parts[source]
             part, weight = exchange.partial(q, keys.to(device), values.to(device), scale)
             del keys, values
+            if exchange.update is not None:
+                last = step == len(sources) - 1
+                exchange.update(out, lse, _packed(part), weight.contiguous(), step, joined if last else None)
+                continue
             part = part.float()
             if out is None:
                 out, lse = part, weight
@@ -303,6 +327,6 @@ class SequenceRank:
             out = torch.where(keep.unsqueeze(-1), out, torch.where(take.unsqueeze(-1), part, joined))
             lse = torch.where(keep, lse, torch.where(take, weight, most + torch.log(total)))
         del parts
-        if out is None:
-            return q.new_empty(q.shape)
+        if exchange.update is not None:
+            return joined.transpose(1, 2)
         return out.to(q.dtype)

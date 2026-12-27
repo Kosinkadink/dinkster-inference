@@ -5,8 +5,10 @@ as "cuda:1,cuda:2", used in turn when a test has more ranks than the list has de
 Unset, the tests of arithmetic and of failures run on the CPU and the tests of GPU
 kernels run with every rank on cuda:0, or are skipped without CUDA.
 
-Ring with INT8 attention runs dinkster-runtime's part kernel through `tools/torch_ck.py`,
-which loads the library DK_CK_PARTIAL_LIB names; without it those tests are skipped.
+Ring with INT8 attention runs dinkster-runtime's part and update kernels through
+`tools/torch_ck.py` and `tools/torch_ring.py`, which load the libraries DK_CK_PARTIAL_LIB
+and DK_RING_UPDATE_LIB name (`tools/build_ring_kernels.py` builds them); without them
+those tests are skipped.
 """
 
 import gc
@@ -128,6 +130,24 @@ def double_part(q, k, v, scale=None):
     return torch.matmul(torch.softmax(scores, dim=-1), v.double()).to(q.dtype), torch.logsumexp(scores, dim=-1).float()
 
 
+def torch_update(acc, acc_lse, part, lse, step, out=None):
+    """What the runtime's update kernel does, for rows of packed heads on any device."""
+    assert acc.is_contiguous() and acc.shape == part.shape and acc_lse.shape == lse.shape
+    assert part.stride(3) == 1 and part.stride(2) == part.shape[3], "heads are not packed"
+    new = part.float()
+    if step > 0:
+        most = torch.maximum(acc_lse, lse)
+        old_weight, new_weight = torch.exp(acc_lse - most), torch.exp(lse - most)
+        total = old_weight + new_weight
+        new = (old_weight.transpose(1, 2).unsqueeze(-1) * acc + new_weight.transpose(1, 2).unsqueeze(-1) * new)
+        new = new / total.transpose(1, 2).unsqueeze(-1)
+        lse = most + torch.log(total)
+    acc.copy_(new)
+    acc_lse.copy_(lse)
+    if out is not None:
+        out.copy_(new)
+
+
 def double_part_of_packed_rows(q, k, v):
     """`double_part` as a kernel that takes [B, S, H, D] rows of packed heads."""
     for rows in (q, k, v):
@@ -151,12 +171,16 @@ def test_ulysses_gives_each_token_the_attention_of_the_whole_sequence(counts, he
 
 
 @pytest.mark.parametrize("counts", COUNTS)
-@pytest.mark.parametrize("partial", [double_part, packed_rows(double_part_of_packed_rows)])
-def test_ring_joins_the_parts_into_the_attention_of_the_whole_sequence(counts, partial):
+@pytest.mark.parametrize("kernels", [
+    {"partial": double_part},
+    {"partial": packed_rows(double_part_of_packed_rows)},
+    {"partial": double_part, "update": torch_update},
+], ids=["part", "part of packed rows", "part and update"])
+def test_ring_joins_the_parts_into_the_attention_of_the_whole_sequence(counts, kernels):
     # Keys 2 apart in offset give the ranks' parts unequal weight in a row.
     q, k, v = tokens(3, 8, sum(counts), torch.float32)
     k[:, :, : counts[0]] += 2.0
-    split = divided("ring", counts, q, k, v, None, devices(len(counts), "cpu"), partial=partial)
+    split = divided("ring", counts, q, k, v, None, devices(len(counts), "cpu"), **kernels)
     assert split.dtype == q.dtype and split.shape == q.shape
     assert apart(split, exact(q, k, v)) < 1e-5
 
@@ -379,23 +403,28 @@ def test_ring_in_bf16_is_as_near_exact_attention_as_the_unsplit_call(heads, widt
 @pytest.mark.parametrize("heads,width,counts", GPU_CASES)
 def test_ring_with_the_runtime_int8_part_kernel_is_as_near_exact_attention_as_int8_is(heads, width, counts):
     on = gpu_devices(len(counts))
-    if "DK_CK_PARTIAL_LIB" not in os.environ:
-        pytest.skip("needs the INT8 part kernel library named by DK_CK_PARTIAL_LIB")
+    if "DK_CK_PARTIAL_LIB" not in os.environ or "DK_RING_UPDATE_LIB" not in os.environ:
+        pytest.skip("needs the runtime's kernel libraries named by DK_CK_PARTIAL_LIB and DK_RING_UPDATE_LIB")
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
     from torch_ck import ck_int8_partial
+    from torch_ring import ring_update
 
     q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
     reference = exact(q, k, v)
     with torch.cuda.device(on[0]):
         rounding = apart(library(library_attention.attention_comfy_kitchen_int8)(q, k, v), reference)
-    split = divided("ring", counts, q, k, v, None, on, partial=packed_rows(ck_int8_partial))
+    split = divided("ring", counts, q, k, v, None, on, partial=packed_rows(ck_int8_partial), update=ring_update)
     assert split.dtype == torch.bfloat16
     ring = apart(split, reference)
     # Each part rounds by itself, so Ring is another rounding of the same attention.
     assert ring < 1.5 * rounding, f"Ring is {ring} from exact attention and unsplit INT8 {rounding}"
     # INT8 ran: Ring in BF16 over the same ranks is nearer exact attention.
-    bf16 = apart(divided("ring", counts, q, k, v, None, on, partial=flash_part), reference)
+    bf16 = apart(divided("ring", counts, q, k, v, None, on, partial=flash_part, update=ring_update), reference)
     assert bf16 < 0.5 * ring, f"Ring in BF16 is {bf16} from exact attention and with INT8 {ring}"
+    # Joined by Torch operations instead of the runtime's kernel, a value in ten thousand
+    # at most rounds the other way.
+    by_torch = divided("ring", counts, q, k, v, None, on, partial=packed_rows(ck_int8_partial))
+    assert (by_torch != split).sum().item() < split.numel() // 10000
 
 
 def test_only_ring_takes_a_part_kernel():
