@@ -1,0 +1,38 @@
+{
+ "mode": "main",
+ "hooked_first": true,
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-main\\dinkster_inference\\samplers.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "steps": 8,
+ "seed": 2374,
+ "prune_ratio": 0.7,
+ "rank": 16,
+ "up_std": 0.004,
+ "schedule": [
+  [
+   1.0,
+   0.0
+  ],
+  [
+   0.5,
+   0.35
+  ],
+  [
+   0.0,
+   0.7
+  ]
+ ],
+ "runs": [],
+ "checks": {
+  "direct_apply_on_dynamic": "RuntimeError: Hooks not implemented in ModelPatcherDynamic. Please remove --fast arguments form ComfyUI startup"
+ },
+ "dit_load_seconds": 0.06702879999647848,
+ "patcher": "ModelPatcherDynamic",
+ "refiner_lora_modules": 8,
+ "lora_modules": 250,
+ "lora_bytes": 607873000,
+ "lora_module_types": [
+  "mixed_precision_ops.<locals>.MixedPrecisionOps.Linear"
+ ]
+}

@@ -1,0 +1,288 @@
+{
+ "mode": "main",
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-main\\dinkster_inference\\samplers.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "steps": 8,
+ "seed": 2374,
+ "prune_ratio": 0.7,
+ "rank": 16,
+ "up_std": 0.004,
+ "schedule": [
+  [
+   1.0,
+   0.0
+  ],
+  [
+   0.5,
+   0.35
+  ],
+  [
+   0.0,
+   0.7
+  ]
+ ],
+ "runs": [
+  {
+   "label": "base-a",
+   "cfg": 1.0,
+   "steps": 8,
+   "sha256": "cafcf7da4671959d5123ea5b02e4ea7e17997950a45164581013631766e5750f",
+   "sampling_patcher": "ModelPatcherDynamic",
+   "sampling_patcher_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "set_conds_seconds": 2.449998282827437e-05,
+   "total_seconds": 62.59666880001896,
+   "first_step_seconds": 9.110457000002498,
+   "median_later_step_seconds": 7.640258600004017,
+   "peak_torch_allocated_mib": 1200.44873046875,
+   "peak_device_used_mib": 23112.27734375,
+   "process_rss_gib": 2.556354522705078,
+   "commit_fraction": 0.2587339980638063,
+   "dynamic_loaded_mib": 20001.1474609375,
+   "delegate_loaded_mib": null,
+   "patches_uuid_changed": false,
+   "model_calls": 8,
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9882352948188782,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9729729890823364,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9523809552192688,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.8780487775802612,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.800000011920929,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.6315789222717285,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    }
+   ],
+   "sigmas": [
+    1.0,
+    0.9882352948188782,
+    0.9729729890823364,
+    0.9523809552192688,
+    0.9230769276618958,
+    0.8780487775802612,
+    0.800000011920929,
+    0.6315789222717285,
+    0.0
+   ],
+   "peak_adapter_device_mib": 0,
+   "hooked_modules_called_per_model_call": [],
+   "hooked_modules_seen": 0
+  },
+  {
+   "label": "static-bypass-1",
+   "cfg": 1.0,
+   "steps": 8,
+   "sha256": "8fe09efd97a1c6e959aaac69cbf5716e94a0ca845f443075e51be5773e33f15a",
+   "sampling_patcher": "ModelPatcherDynamic",
+   "sampling_patcher_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "set_conds_seconds": 1.1299998732283711e-05,
+   "total_seconds": 67.37659729999723,
+   "first_step_seconds": 8.633635400008643,
+   "median_later_step_seconds": 8.393201300001238,
+   "peak_torch_allocated_mib": 2517.7099609375,
+   "peak_device_used_mib": 24163.29296875,
+   "process_rss_gib": 2.2103042602539062,
+   "commit_fraction": 0.25438287740873405,
+   "dynamic_loaded_mib": 19713.1474609375,
+   "delegate_loaded_mib": null,
+   "patches_uuid_changed": false,
+   "model_calls": 8,
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9882352948188782,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9729729890823364,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9523809552192688,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.8780487775802612,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.800000011920929,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    },
+    {
+     "sigma": 0.6315789222717285,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "hooked_modules": 0,
+     "multipliers": [],
+     "adapter_device_mib": 0,
+     "model_is_base": true
+    }
+   ],
+   "sigmas": [
+    1.0,
+    0.9882352948188782,
+    0.9729729890823364,
+    0.9523809552192688,
+    0.9230769276618958,
+    0.8780487775802612,
+    0.800000011920929,
+    0.6315789222717285,
+    0.0
+   ],
+   "peak_adapter_device_mib": 0,
+   "hooked_modules_called_per_model_call": [],
+   "hooked_modules_seen": 0
+  }
+ ],
+ "checks": {
+  "direct_apply_on_dynamic": "RuntimeError: Hooks not implemented in ModelPatcherDynamic. Please remove --fast arguments form ComfyUI startup"
+ },
+ "dit_load_seconds": 0.0672478000051342,
+ "patcher": "ModelPatcherDynamic",
+ "refiner_lora_modules": 8,
+ "lora_modules": 250,
+ "lora_bytes": 607873000,
+ "lora_module_types": [
+  "mixed_precision_ops.<locals>.MixedPrecisionOps.Linear"
+ ]
+}
