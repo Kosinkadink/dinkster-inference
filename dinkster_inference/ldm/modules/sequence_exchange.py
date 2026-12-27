@@ -17,7 +17,9 @@ Two exchanges:
   weight with a part: `flash_part` for BF16, `packed_rows` around the runtime's INT8
   part kernel for INT8. Given the runtime's update kernel as well, it joins the parts
   with that, as the runtime does, and otherwise with Torch operations that compute
-  the same. Keys and values pass between ranks as they are.
+  the same. Keys and values pass between ranks in their own type, as contiguous rows of
+  packed heads: between devices each is one copy of memory, beside the part a rank
+  computes over its own keys.
 
 The ranks of one exchange each call from a thread of their own, with the rank's device
 current, and make the same attention calls in the same order. Rank order is token order:
@@ -101,21 +103,37 @@ def _written(device):
     return event
 
 
-def _fetch(tensors, written, device):
-    """Starts copying a peer's tensors to `device` and returns them with the stream to
-    wait for before they are read.
+def _fetch(rows, written, device):
+    """Starts copying a peer's rows to `device` and returns them with the stream to wait
+    for before they are read, or None when they are there already.
 
-    The copy runs on streams of the calling thread's own beside both devices' work: it
-    waits for nothing but `written`, and neither device waits for it, so a rank computes
-    over its own keys while a peer's arrive.
+    `rows` are contiguous and the peer's own copy, so each is one copy of memory between
+    the devices and no kernel of either. The copy runs on streams of the calling thread's
+    own beside both devices' work: it waits for nothing but `written`, and neither device
+    waits for it, so a rank computes over its own keys while a peer's arrive.
+
+    Memory is used here on a stream other than the one it was allocated for, so each end
+    is marked for the other stream that uses it: the peer's rows are not taken for
+    something else before the copy has read them, nor the rows that arrive before the
+    part that reads them has run.
     """
-    source = tensors[0].device
-    if written is None or device.type != "cuda" or source == device:
-        return [tensor.to(device) for tensor in tensors], None
+    source = rows[0].device
+    if source == device:
+        return rows, None
+    if written is None or device.type != "cuda":
+        return [tensor.to(device) for tensor in rows], None
     there, here = _side(source), _side(device)
+    compute = torch.cuda.current_stream(device)
+    with torch.cuda.stream(here):
+        arrived = [torch.empty_like(tensor, device=device) for tensor in rows]
+    for sent, taken in zip(rows, arrived):
+        sent.record_stream(there)
+        taken.record_stream(compute)
     there.wait_event(written)
     with torch.cuda.stream(there), torch.cuda.stream(here):
-        return [tensor.to(device, non_blocking=True) for tensor in tensors], here
+        for sent, taken in zip(rows, arrived):
+            taken.copy_(sent, non_blocking=True)
+    return arrived, here
 
 
 def _shares(count, ranks):
@@ -327,17 +345,24 @@ class SequenceRank:
     def _ring(self, call, q, k, v, scale):
         exchange = self.exchange
         device = q.device
-        parts = exchange._meet(self.index, (call, "keys"), (k, v, _written(device)))
-        self._same_layout(call, [(part[0].shape, part[0].dtype) for part in parts])
-        del k, v
-        if sum(part[0].shape[2] for part in parts) == 0:
+        # A peer takes rows of packed heads [B, S, H, D]. A model's keys may be slices of a
+        # wider buffer, and it may write to them again; they are copied here, packed, on
+        # the device that holds them, so that what crosses to another device is one copy of
+        # memory that nothing else writes.
+        mine = [tensor.transpose(1, 2) for tensor in (k, v)]
+        if device.type == "cuda" and exchange.ranks > 1:
+            mine = [tensor.clone(memory_format=torch.contiguous_format) for tensor in mine]
+        parts = exchange._meet(self.index, (call, "keys"), (*mine, _written(device)))
+        del mine
+        self._same_layout(call, [(part[0].transpose(1, 2).shape, part[0].dtype) for part in parts])
+        if sum(part[0].shape[1] for part in parts) == 0:
             raise ValueError(f"attention call {call}: no rank holds a token")
         if q.shape[2] == 0:
             return q.new_empty(q.shape)
         # Its own keys, then those of each rank before it around the ring; a rank
         # without tokens has no part.
         sources = [(self.index - step) % exchange.ranks for step in range(exchange.ranks)]
-        sources = [source for source in sources if parts[source][0].shape[2] > 0]
+        sources = [source for source in sources if parts[source][0].shape[1] > 0]
         # Every peer's keys start on their way before the rank computes over its own.
         fetched = {source: _fetch(parts[source][:2], parts[source][2], device)
                    for source in sources if source != self.index}
@@ -349,11 +374,13 @@ class SequenceRank:
             joined = torch.empty((b, rows, h, d), dtype=q.dtype, device=device)
         for step, source in enumerate(sources):
             if source == self.index:
-                keys, values = parts[source][:2]
+                keys, values = k, v
             else:
-                (keys, values), arriving = fetched.pop(source)
+                arrived, arriving = fetched.pop(source)
                 if arriving is not None:
                     torch.cuda.current_stream(device).wait_stream(arriving)
+                keys, values = (tensor.transpose(1, 2) for tensor in arrived)
+                del arrived
             part, weight = exchange.partial(q, keys, values, scale)
             del keys, values
             if exchange.update is not None:
