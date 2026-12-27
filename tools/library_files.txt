@@ -475,6 +475,14 @@ tooling tools/check_library_files.py
 tooling tools/check_upstream_parity.py
 tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
+tooling tools/h3_placement/README.md
+tooling tools/h3_placement/compare_latents.py
+tooling tools/h3_placement/h3_probe.py
+tooling tools/h3_placement/hold_vram.py
+tooling tools/h3_placement/recording_governor.py
+tooling tools/h3_placement/ring_governor.py
+tooling tools/h3_placement/run_set.sh
+tooling tools/h3_placement/summarize.py
 tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
