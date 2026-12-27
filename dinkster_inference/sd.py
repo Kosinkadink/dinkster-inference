@@ -518,7 +518,7 @@ SEAMLESS_PAD = 18  # latent cells wrapped around each tiling edge
 class VAE:
     seamless_tiling = (False, False)  # (y, x) edges that wrap around
 
-    def __init__(self, sd=None, device=None, config=None, dtype=None, metadata=None, no_init=False):
+    def __init__(self, sd=None, device=None, config=None, dtype=None, metadata=None, no_init=False, *, on_missing_component=None):
         # Only checked spatial encoders opt in; dimensions do not prove independence.
         self.encode_independent_images = False
         if no_init:
@@ -1204,7 +1204,10 @@ class VAE:
                     raise RuntimeError("TripoSplat gaussian decoder: use the 'TripoSplat Decode' (VAEDecodeTripoSplat)")
                 self.memory_used_encode = self.memory_used_decode = _no_generic_io
             else:
-                logging.warning("WARNING: No VAE weights detected, VAE not initalized.")
+                if on_missing_component is None:
+                    logging.warning("WARNING: No VAE weights detected, VAE not initalized.")
+                else:
+                    on_missing_component("vae")
                 self.first_stage_model = None
                 return
         else:
@@ -1717,6 +1720,24 @@ class VAE:
             return self.downscale_ratio[-1]
         except:
             return self.downscale_ratio
+
+    def video_frame_spans(self, latent_shape):
+        """Picture frames represented by each video latent, including encoder-only VAEs."""
+        shape = list(latent_shape)
+        count = shape[2]
+        if isinstance(self.first_stage_model, dinkster_inference.ldm.minimax.vae.MiniMaxH3VideoVAE):
+            from dinkster_inference.ldm.minimax.model import FRAME_PER_TOKEN
+            return [FRAME_PER_TOKEN[i % len(FRAME_PER_TOKEN)] for i in range(count)]
+
+        output_shape = getattr(self.first_stage_model, "decode_output_shape", None)
+        spans = []
+        previous = 0
+        for cells in range(1, count + 1):
+            shape[2] = cells
+            end = int(output_shape(shape)[2] if output_shape is not None else self.upscale_ratio[0](cells))
+            spans.append(end - previous)
+            previous = end
+        return spans
 
     def temporal_compression_decode(self):
         try:
@@ -2420,10 +2441,11 @@ def load_checkpoint(config_path=None, ckpt_path=None, output_vae=True, output_cl
 
     return (model, clip, vae)
 
-def load_checkpoint_guess_config(ckpt_path, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, disable_dynamic=False):
+def load_checkpoint_guess_config(ckpt_path, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, disable_dynamic=False, *, on_missing_component=None):
+    """Pass 'vae' or 'clip' to on_missing_component instead of logging missing weights."""
     sd, metadata = dinkster_inference.utils.load_torch_file(ckpt_path, return_metadata=True)
     sd = dinkster_inference.checkpoint_convert.convert_checkpoint(sd)
-    out = load_state_dict_guess_config(sd, output_vae, output_clip, output_clipvision, embedding_directory, output_model, model_options, te_model_options=te_model_options, metadata=metadata, disable_dynamic=disable_dynamic)
+    out = load_state_dict_guess_config(sd, output_vae, output_clip, output_clipvision, embedding_directory, output_model, model_options, te_model_options=te_model_options, metadata=metadata, disable_dynamic=disable_dynamic, on_missing_component=on_missing_component)
     if out is None:
         raise RuntimeError("ERROR: Could not detect model type of: {}\n{}".format(ckpt_path, model_detection_error_hint(ckpt_path, sd)))
     if out[0] is not None:
@@ -2488,7 +2510,7 @@ def load_checkpoint_guess_config_clip_only(ckpt_path, embedding_directory=None, 
             disable_dynamic=disable_dynamic)
     return clip.patcher
 
-def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, metadata=None, disable_dynamic=False):
+def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_clipvision=False, embedding_directory=None, output_model=True, model_options={}, te_model_options={}, metadata=None, disable_dynamic=False, *, on_missing_component=None):
     clip = None
     clipvision = None
     vae = None
@@ -2510,7 +2532,7 @@ def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_c
         diffusion_model = load_diffusion_model_state_dict(sd, model_options={})
         if diffusion_model is None:
             return None
-        return (diffusion_model, None, VAE(sd={}), None)  # The VAE object is there to throw an exception if it's actually used'
+        return (diffusion_model, None, VAE(sd={}, on_missing_component=on_missing_component), None)  # The VAE object is there to throw an exception if it's actually used'
 
     unet_weight_dtype = list(model_config.supported_inference_dtypes)
     if model_config.quant_config is not None:
@@ -2546,7 +2568,7 @@ def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_c
         vae_sd = dinkster_inference.utils.state_dict_prefix_replace(sd, {k: "" for k in model_config.vae_key_prefix}, filter_keys=True)
         vae_sd = model_config.process_vae_state_dict(vae_sd)
         vae_device = model_options.get("load_device", None)
-        vae = VAE(sd=vae_sd, metadata=metadata, device=vae_device)
+        vae = VAE(sd=vae_sd, metadata=metadata, device=vae_device, on_missing_component=on_missing_component)
 
     if output_clip:
         if te_model_options.get("custom_operations", None) is None:
@@ -2577,8 +2599,10 @@ def load_state_dict_guess_config(sd, output_vae=True, output_clip=True, output_c
                 parameters = dinkster_inference.utils.calculate_parameters(clip_sd)
                 tokenizer_data = {**clip_sd, **{k: v for k, v in (metadata or {}).items() if k.endswith("_tokenizer_json")}}
                 clip = CLIP(clip_target, embedding_directory=embedding_directory, tokenizer_data=tokenizer_data, parameters=parameters, state_dict=clip_sd, model_options=te_model_options, disable_dynamic=disable_dynamic)
-            else:
+            elif on_missing_component is None:
                 logging.warning("no CLIP/text encoder weights in checkpoint, the text encoder model will not be loaded.")
+            else:
+                on_missing_component("clip")
 
     left_over = sd.keys()
     if len(left_over) > 0:
