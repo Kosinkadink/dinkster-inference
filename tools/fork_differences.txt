@@ -9,6 +9,8 @@ dinkster_inference/utils.py
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
 # Qwen-image selects the fork-owned media and generation compatibility adapter.
+# Video callers need exact per-latent spans even for encoder-only VAEs.
+# Checkpoint callers can report missing components without filtering global logs.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.

@@ -413,6 +413,7 @@ documentation docs/quantization.md
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
+tests tests-unit/checkpoint_metadata_test.py
 tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
