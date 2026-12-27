@@ -118,11 +118,11 @@ COUNTS = [[6, 6], [9, 3], [5, 4, 3], [4, 4, 3, 1], [7, 0, 5]]
 
 
 @pytest.mark.parametrize("counts", COUNTS)
-@pytest.mark.parametrize("heads", [1, 5, 8])
-def test_ulysses_gives_each_token_the_attention_of_the_whole_sequence(counts, heads):
+@pytest.mark.parametrize("mode,heads", [("ulysses", 1), ("ulysses", 5), ("ulysses", 8), ("gather", 5)])
+def test_each_token_gets_the_attention_of_the_whole_sequence(mode, counts, heads):
     # 5 heads leave two, three and four ranks unequal shares, and one head leaves ranks none.
     q, k, v = tokens(heads, 8, sum(counts), torch.float64)
-    split = divided("ulysses", counts, q, k, v, double_attention, devices(len(counts), "cpu"))
+    split = divided(mode, counts, q, k, v, double_attention, devices(len(counts), "cpu"))
     assert split.shape == q.shape
     assert apart(split, double_attention(q, k, v)) < 1e-12
 
@@ -297,19 +297,23 @@ def library(function):
     return attend
 
 
-# MiniMax H3's 56 heads of 96, and heads of 128. Two ranks hold uneven counts of 3001
-# tokens; three hold 19, 19 and 18 of the 56 heads.
-GPU_CASES = [(56, 96, [1501, 1500]), (56, 96, [1000, 2001]), (56, 96, [751, 750, 1500]), (8, 128, [1365, 2731])]
+# MiniMax H3's 56 heads of 96, and 24 heads of 128. Two ranks hold uneven counts of the
+# tokens; three hold 19, 19 and 18 of the 56 heads. Torch's attention sums a row's keys
+# in parts when a call holds few heads and rows for the GPU, in parts that change with
+# the heads and rows; every call here, a rank's too, is too large for that on a GPU of
+# up to 256 multiprocessors.
+GPU_CASES = [(56, 96, [1501, 1500]), (56, 96, [1000, 2001]), (56, 96, [751, 750, 1500]), (24, 128, [1536, 3072])]
 
 
+@pytest.mark.parametrize("mode", ["ulysses", "gather"])
 @pytest.mark.parametrize("heads,width,counts", GPU_CASES)
-def test_ulysses_in_bf16_is_the_unsplit_attention_bit_for_bit(heads, width, counts):
+def test_bf16_attention_divided_among_ranks_is_the_unsplit_attention_bit_for_bit(mode, heads, width, counts):
     on = gpu_devices(len(counts))
     q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
     attend = library(library_attention.attention_pytorch)
     with torch.cuda.device(on[0]):
         whole = attend(q, k, v)
-    split = divided("ulysses", counts, q, k, v, attend, on)
+    split = divided(mode, counts, q, k, v, attend, on)
     assert split.dtype == torch.bfloat16
     assert torch.equal(split, whole), f"{(split != whole).sum().item()} of {whole.numel()} values differ"
     # And it is attention: as near the exact result as BF16 arithmetic comes.
@@ -343,3 +347,19 @@ def test_ulysses_runs_ck_int8_attention_as_the_unsplit_call_does(heads, width, c
     # INT8 ran: it rounds further from exact attention than BF16 does, and not far.
     rounding = apart(whole, exact(q, k, v))
     assert 0.005 < rounding < 0.08, f"INT8 attention is {rounding} from exact"
+
+
+@pytest.mark.parametrize("heads,width,counts", GPU_CASES)
+def test_ranks_that_gather_keys_run_ck_int8_attention_over_them(heads, width, counts):
+    on = gpu_devices(len(counts))
+    if not all(comfy_kitchen.int8_attention_is_available(device) for device in on):
+        pytest.skip("needs Comfy Kitchen INT8 attention on every device")
+    q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
+    attend = library(library_attention.attention_comfy_kitchen_int8)
+    reference = exact(q, k, v)
+    with torch.cuda.device(on[0]):
+        whole = apart(attend(q, k, v), reference)
+    # A rank rounds its own rows of queries, so the bytes can differ from the unsplit
+    # call's; the distance from exact attention is that of INT8.
+    split = apart(divided("gather", counts, q, k, v, attend, on), reference)
+    assert 0.005 < split < 1.25 * whole, f"{split} from exact attention, the unsplit call {whole}"

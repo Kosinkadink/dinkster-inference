@@ -5,12 +5,16 @@ layer but attention needs a token alone; attention needs every token's keys and 
 A SequenceExchange gives the ranks of one forward that: each rank passes the queries,
 keys and values of its own tokens and gets the attention output for them.
 
-Two exchanges:
+Three exchanges:
 
 - "ulysses": each rank runs whole attention over all tokens for a share of the heads.
   A head is computed as one device computes it, by whatever function is given.
+- "gather": each rank keeps its queries and runs the function given over the keys and
+  values of all ranks, gathered on its device. A row is computed over the keys one
+  device computes it over, in their order.
 - "ring": each rank keeps its queries and attends over each rank's keys in turn, then
-  joins the parts by the weight each part's keys have in a row.
+  joins the parts by the weight each part's keys have in a row. It needs a function
+  that also returns that weight.
 
 The ranks of one exchange each call from a thread of their own, with the rank's device
 current, and make the same attention calls in the same order. Rank order is token order:
@@ -70,7 +74,7 @@ def _shares(count, ranks):
 class SequenceExchange:
     """The attention exchange of the ranks of one forward.
 
-    mode: "ulysses" or "ring".
+    mode: "ulysses", "gather" or "ring".
     partial: for "ring", `partial(q, k, v, scale) -> (out, lse)` as `attention_part`
         returns them; the default is `attention_part`.
     timeout: seconds a rank waits for its peers before it ends the exchange, or None
@@ -80,8 +84,8 @@ class SequenceExchange:
     def __init__(self, ranks, mode="ulysses", partial=None, timeout=None):
         if ranks < 1:
             raise ValueError("a sequence exchange needs at least one rank")
-        if mode not in ("ulysses", "ring"):
-            raise ValueError(f"unknown sequence exchange {mode!r}; expected 'ulysses' or 'ring'")
+        if mode not in ("ulysses", "gather", "ring"):
+            raise ValueError(f"unknown sequence exchange {mode!r}; expected 'ulysses', 'gather' or 'ring'")
         self.ranks = ranks
         self.mode = mode
         self.partial = attention_part if partial is None else partial
@@ -201,7 +205,8 @@ class SequenceRank:
 
         q, k and v are [B, H, S, D] for the S tokens this rank holds. `attend(q, k, v)`
         is the attention one device would run, returning [B, H, S, D]; "ulysses" calls
-        it for this rank's heads over the tokens of all ranks.
+        it for this rank's heads over the tokens of all ranks, and "gather" for this
+        rank's queries over the keys and values of all ranks.
         """
         exchange = self.exchange
         try:
@@ -211,11 +216,13 @@ class SequenceRank:
                     f"{tuple(k.shape)} and {tuple(v.shape)}")
             call = self.calls
             self.calls += 1
+            if exchange.mode == "ring":
+                return self._ring(call, q, k, v, scale)
+            if attend is None:
+                raise ValueError(f"a {exchange.mode} exchange needs the attention function a rank runs")
             if exchange.mode == "ulysses":
-                if attend is None:
-                    raise ValueError("a Ulysses exchange needs the attention function a rank runs")
                 return self._ulysses(call, q, k, v, attend)
-            return self._ring(call, q, k, v, scale)
+            return self._gather(call, q, k, v, attend)
         except SequenceExchangeEnded:
             raise
         except BaseException as error:
@@ -253,6 +260,19 @@ class SequenceRank:
         end = start + counts[self.index]
         # All heads, in head order, for this rank's tokens.
         return torch.cat([out[:, :, start:end].to(device) for out in outs], dim=1)
+
+    def _gather(self, call, q, k, v, attend):
+        exchange = self.exchange
+        device = q.device
+        parts = exchange._meet(self.index, (call, "keys"), (k, v))
+        self._same_layout(call, [(part[0].shape, part[0].dtype) for part in parts])
+        del k, v
+        if q.shape[2] == 0:
+            return q.new_empty(q.shape)
+        # The keys and values of all tokens, in token order.
+        keys, values = (torch.cat([part[at].to(device) for part in parts], dim=2) for at in range(2))
+        del parts
+        return attend(q, keys, values)
 
     def _ring(self, call, q, k, v, scale):
         exchange = self.exchange
