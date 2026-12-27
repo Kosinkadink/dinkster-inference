@@ -4,11 +4,17 @@ Ranks run on the devices named in DINKSTER_EXCHANGE_DEVICES, a comma-separated l
 as "cuda:1,cuda:2", used in turn when a test has more ranks than the list has devices.
 Unset, the tests of arithmetic and of failures run on the CPU and the tests of GPU
 kernels run with every rank on cuda:0, or are skipped without CUDA.
+
+Ring with INT8 attention runs dinkster-runtime's part and update kernels through
+`tools/torch_ck.py` and `tools/torch_ring.py`, which load the libraries DK_CK_PARTIAL_LIB
+and DK_RING_UPDATE_LIB name (`tools/build_ring_kernels.py` builds them); without them
+those tests are skipped.
 """
 
 import gc
 import math
 import os
+import sys
 import threading
 import weakref
 
@@ -24,7 +30,12 @@ if not torch.cuda.is_available():
 import comfy_kitchen
 from dinkster_inference.ldm.minimax.model import Attention
 from dinkster_inference.ldm.modules import attention as library_attention
-from dinkster_inference.ldm.modules.sequence_exchange import SequenceExchange, SequenceExchangeEnded
+from dinkster_inference.ldm.modules.sequence_exchange import (
+    SequenceExchange,
+    SequenceExchangeEnded,
+    flash_part,
+    packed_rows,
+)
 
 NAMED_DEVICES = [name for name in os.environ.get("DINKSTER_EXCHANGE_DEVICES", "").split(",") if name]
 # How long a test waits for rank threads that should have been released.
@@ -113,26 +124,65 @@ def double_attention(q, k, v):
     return torch.matmul(torch.softmax(scores, dim=-1), v)
 
 
+def double_part(q, k, v, scale=None):
+    """A part kernel in double precision: the output over these keys and each row's log weight."""
+    scores = torch.matmul(q.double(), k.double().transpose(-1, -2)) / math.sqrt(q.shape[-1])
+    return torch.matmul(torch.softmax(scores, dim=-1), v.double()).to(q.dtype), torch.logsumexp(scores, dim=-1).float()
+
+
+def torch_update(acc, acc_lse, part, lse, step, out=None):
+    """What the runtime's update kernel does, for rows of packed heads on any device."""
+    assert acc.is_contiguous() and acc.shape == part.shape and acc_lse.shape == lse.shape
+    assert part.stride(3) == 1 and part.stride(2) == part.shape[3], "heads are not packed"
+    new = part.float()
+    if step > 0:
+        most = torch.maximum(acc_lse, lse)
+        old_weight, new_weight = torch.exp(acc_lse - most), torch.exp(lse - most)
+        total = old_weight + new_weight
+        new = (old_weight.transpose(1, 2).unsqueeze(-1) * acc + new_weight.transpose(1, 2).unsqueeze(-1) * new)
+        new = new / total.transpose(1, 2).unsqueeze(-1)
+        lse = most + torch.log(total)
+    acc.copy_(new)
+    acc_lse.copy_(lse)
+    if out is not None:
+        out.copy_(new)
+
+
+def double_part_of_packed_rows(q, k, v):
+    """`double_part` as a kernel that takes [B, S, H, D] rows of packed heads, or for one
+    batch views of tensors that hold each head's rows together, all three alike."""
+    packed = [rows.stride(3) == 1 and rows.stride(2) == rows.shape[3] for rows in (q, k, v)]
+    by_head = [rows.shape[0] == 1 and rows.stride(3) == 1 and rows.stride(1) == rows.shape[3] for rows in (q, k, v)]
+    assert all(packed) or all(by_head), "the kernel does not take these rows"
+    out, lse = double_part(*(rows.transpose(1, 2) for rows in (q, k, v)))
+    return out.transpose(1, 2).contiguous(), lse
+
+
 # Token counts of the ranks: even, uneven, a rank of one token, a rank without tokens.
 COUNTS = [[6, 6], [9, 3], [5, 4, 3], [4, 4, 3, 1], [7, 0, 5]]
 
 
 @pytest.mark.parametrize("counts", COUNTS)
-@pytest.mark.parametrize("mode,heads", [("ulysses", 1), ("ulysses", 5), ("ulysses", 8), ("gather", 5)])
-def test_each_token_gets_the_attention_of_the_whole_sequence(mode, counts, heads):
+@pytest.mark.parametrize("heads", [1, 5, 8])
+def test_ulysses_gives_each_token_the_attention_of_the_whole_sequence(counts, heads):
     # 5 heads leave two, three and four ranks unequal shares, and one head leaves ranks none.
     q, k, v = tokens(heads, 8, sum(counts), torch.float64)
-    split = divided(mode, counts, q, k, v, double_attention, devices(len(counts), "cpu"))
+    split = divided("ulysses", counts, q, k, v, double_attention, devices(len(counts), "cpu"))
     assert split.shape == q.shape
     assert apart(split, double_attention(q, k, v)) < 1e-12
 
 
 @pytest.mark.parametrize("counts", COUNTS)
-def test_ring_joins_the_parts_into_the_attention_of_the_whole_sequence(counts):
+@pytest.mark.parametrize("kernels", [
+    {"partial": double_part},
+    {"partial": packed_rows(double_part_of_packed_rows)},
+    {"partial": double_part, "update": torch_update},
+], ids=["part", "part of packed rows", "part and update"])
+def test_ring_joins_the_parts_into_the_attention_of_the_whole_sequence(counts, kernels):
     # Keys 2 apart in offset give the ranks' parts unequal weight in a row.
     q, k, v = tokens(3, 8, sum(counts), torch.float32)
     k[:, :, : counts[0]] += 2.0
-    split = divided("ring", counts, q, k, v, None, devices(len(counts), "cpu"))
+    split = divided("ring", counts, q, k, v, None, devices(len(counts), "cpu"), **kernels)
     assert split.dtype == q.dtype and split.shape == q.shape
     assert apart(split, exact(q, k, v)) < 1e-5
 
@@ -193,9 +243,13 @@ def waiting_rank():
     return work, passed
 
 
-@pytest.mark.parametrize("mode", ["ulysses", "ring"])
-def test_a_rank_that_raises_releases_the_rank_that_waits_for_it(mode):
-    exchange = SequenceExchange(2, mode)
+def ring(ranks, **options):
+    return SequenceExchange(ranks, "ring", partial=double_part, **options)
+
+
+@pytest.mark.parametrize("make", [SequenceExchange, ring])
+def test_a_rank_that_raises_releases_the_rank_that_waits_for_it(make):
+    exchange = make(2)
     calls, passed = waiting_rank()
 
     def work(rank, handle):
@@ -236,7 +290,7 @@ def test_an_attention_function_that_raises_ends_the_exchange_for_every_rank():
 
 
 def test_cancelling_releases_every_waiting_rank():
-    exchange = SequenceExchange(3, "ring")
+    exchange = ring(3)
     calls, _ = waiting_rank()
     arrived = threading.Semaphore(0)
 
@@ -273,7 +327,7 @@ def test_a_rank_that_returns_early_releases_a_rank_that_calls_again():
 
 
 def test_ranks_that_pass_different_heads_are_refused():
-    exchange = SequenceExchange(2, "ring")
+    exchange = ring(2)
 
     def work(rank, handle):
         return handle.attention(*tokens(2 + rank, 8, 4, torch.float32), double_attention)
@@ -297,40 +351,26 @@ def library(function):
     return attend
 
 
-# MiniMax H3's 56 heads of 96, and 24 heads of 128. Two ranks hold uneven counts of the
-# tokens; three hold 19, 19 and 18 of the 56 heads. Torch's attention sums a row's keys
-# in parts when a call holds few heads and rows for the GPU, in parts that change with
-# the heads and rows; every call here, a rank's too, is too large for that on a GPU of
-# up to 256 multiprocessors.
-GPU_CASES = [(56, 96, [1501, 1500]), (56, 96, [1000, 2001]), (56, 96, [751, 750, 1500]), (24, 128, [1536, 3072])]
+# MiniMax H3's 56 heads of 128, and 24 heads. Two ranks hold uneven counts of the tokens;
+# three hold 19, 19 and 18 of the 56 heads. Torch's attention sums a row's keys in parts
+# when a call holds few heads and rows for the GPU, in parts that change with the heads
+# and rows; every whole-head call here is too large for that on a GPU of up to 256
+# multiprocessors.
+GPU_CASES = [(56, 128, [1501, 1500]), (56, 128, [1000, 2001]), (56, 128, [751, 750, 1500]), (24, 128, [1536, 3072])]
 
 
-@pytest.mark.parametrize("mode", ["ulysses", "gather"])
 @pytest.mark.parametrize("heads,width,counts", GPU_CASES)
-def test_bf16_attention_divided_among_ranks_is_the_unsplit_attention_bit_for_bit(mode, heads, width, counts):
+def test_ulysses_in_bf16_is_the_unsplit_attention_bit_for_bit(heads, width, counts):
     on = gpu_devices(len(counts))
     q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
     attend = library(library_attention.attention_pytorch)
     with torch.cuda.device(on[0]):
         whole = attend(q, k, v)
-    split = divided(mode, counts, q, k, v, attend, on)
+    split = divided("ulysses", counts, q, k, v, attend, on)
     assert split.dtype == torch.bfloat16
     assert torch.equal(split, whole), f"{(split != whole).sum().item()} of {whole.numel()} values differ"
     # And it is attention: as near the exact result as BF16 arithmetic comes.
     assert apart(whole, exact(q, k, v)) < 0.01
-
-
-@pytest.mark.parametrize("heads,width,counts", GPU_CASES)
-def test_ring_in_bf16_is_as_near_exact_attention_as_the_unsplit_call(heads, width, counts):
-    on = gpu_devices(len(counts))
-    q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
-    reference = exact(q, k, v)
-    with torch.cuda.device(on[0]):
-        whole = apart(library(library_attention.attention_pytorch)(q, k, v), reference)
-    split = divided("ring", counts, q, k, v, None, on)
-    assert split.dtype == torch.bfloat16
-    ring = apart(split, reference)
-    assert ring <= 1.25 * whole, f"Ring is {ring} from exact attention and the unsplit call {whole}"
 
 
 @pytest.mark.parametrize("heads,width,counts", GPU_CASES)
@@ -350,16 +390,53 @@ def test_ulysses_runs_ck_int8_attention_as_the_unsplit_call_does(heads, width, c
 
 
 @pytest.mark.parametrize("heads,width,counts", GPU_CASES)
-def test_ranks_that_gather_keys_run_ck_int8_attention_over_them(heads, width, counts):
+def test_ring_in_bf16_is_as_near_exact_attention_as_the_unsplit_call(heads, width, counts):
     on = gpu_devices(len(counts))
-    if not all(comfy_kitchen.int8_attention_is_available(device) for device in on):
-        pytest.skip("needs Comfy Kitchen INT8 attention on every device")
     q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
-    attend = library(library_attention.attention_comfy_kitchen_int8)
     reference = exact(q, k, v)
     with torch.cuda.device(on[0]):
-        whole = apart(attend(q, k, v), reference)
-    # A rank rounds its own rows of queries, so the bytes can differ from the unsplit
-    # call's; the distance from exact attention is that of INT8.
-    split = apart(divided("gather", counts, q, k, v, attend, on), reference)
-    assert 0.005 < split < 1.25 * whole, f"{split} from exact attention, the unsplit call {whole}"
+        whole = apart(library(library_attention.attention_pytorch)(q, k, v), reference)
+    split = divided("ring", counts, q, k, v, None, on, partial=flash_part)
+    assert split.dtype == torch.bfloat16
+    ring = apart(split, reference)
+    assert ring <= 1.25 * whole, f"Ring is {ring} from exact attention and the unsplit call {whole}"
+
+
+@pytest.mark.parametrize("heads,width,counts", GPU_CASES)
+def test_ring_with_the_runtime_int8_part_kernel_is_as_near_exact_attention_as_int8_is(heads, width, counts):
+    on = gpu_devices(len(counts))
+    if "DK_CK_PARTIAL_LIB" not in os.environ or "DK_RING_UPDATE_LIB" not in os.environ:
+        pytest.skip("needs the runtime's kernel libraries named by DK_CK_PARTIAL_LIB and DK_RING_UPDATE_LIB")
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    from torch_ck import ck_int8_partial
+    from torch_ring import ring_update
+
+    q, k, v = (t.to(on[0]) for t in tokens(heads, width, sum(counts), torch.bfloat16))
+    reference = exact(q, k, v)
+    with torch.cuda.device(on[0]):
+        rounding = apart(library(library_attention.attention_comfy_kitchen_int8)(q, k, v), reference)
+    split = divided("ring", counts, q, k, v, None, on, partial=packed_rows(ck_int8_partial), update=ring_update)
+    assert split.dtype == torch.bfloat16
+    ring = apart(split, reference)
+    # Each part rounds by itself, so Ring is another rounding of the same attention.
+    assert ring < 1.5 * rounding, f"Ring is {ring} from exact attention and unsplit INT8 {rounding}"
+    # INT8 ran: Ring in BF16 over the same ranks is nearer exact attention.
+    bf16 = apart(divided("ring", counts, q, k, v, None, on, partial=flash_part, update=ring_update), reference)
+    assert bf16 < 0.5 * ring, f"Ring in BF16 is {bf16} from exact attention and with INT8 {ring}"
+    # Rows of packed heads, as a model's projection leaves them, give the bytes that
+    # tensors holding each head's rows together give.
+    packed = [t.transpose(1, 2).contiguous().transpose(1, 2) for t in (q, k, v)]
+    assert torch.equal(divided("ring", counts, *packed, None, on, partial=packed_rows(ck_int8_partial), update=ring_update), split)
+    # Joined by Torch operations instead of the runtime's kernel, a value in ten thousand
+    # at most rounds the other way.
+    by_torch = divided("ring", counts, q, k, v, None, on, partial=packed_rows(ck_int8_partial))
+    assert (by_torch != split).sum().item() < split.numel() // 10000
+
+
+def test_only_ring_takes_a_part_kernel():
+    with pytest.raises(ValueError, match="part of a row's keys"):
+        SequenceExchange(2, "ring")
+    with pytest.raises(ValueError, match="part of a row's keys"):
+        SequenceExchange(2, "ulysses", partial=flash_part)
+    with pytest.raises(ValueError, match="root of the head width"):
+        packed_rows(double_part_of_packed_rows)(*tokens(2, 8, 4, torch.float32), scale=0.5)
