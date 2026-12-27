@@ -5,16 +5,17 @@ layer but attention needs a token alone; attention needs every token's keys and 
 A SequenceExchange gives the ranks of one forward that: each rank passes the queries,
 keys and values of its own tokens and gets the attention output for them.
 
-Three exchanges:
+Two exchanges:
 
 - "ulysses": each rank runs whole attention over all tokens for a share of the heads.
   A head is computed as one device computes it, by whatever function is given.
-- "gather": each rank keeps its queries and runs the function given over the keys and
-  values of all ranks, gathered on its device. A row is computed over the keys one
-  device computes it over, in their order.
-- "ring": each rank keeps its queries and attends over each rank's keys in turn, then
-  joins the parts by the weight each part's keys have in a row. It needs a function
-  that also returns that weight.
+- "ring": each rank keeps its queries and attends over each rank's keys in turn, its
+  own first and then those of the rank before it, and the one before that. Each part
+  is normalized over its own keys, and the rank joins the parts in FP32 by the weight
+  each part's keys have in a row, then rounds once to the type of the queries. This
+  is the computation of dinkster-runtime's Ring. It needs a kernel that returns that
+  weight with a part: `flash_part` for BF16, `packed_rows` around the runtime's INT8
+  part kernel for INT8. Keys and values pass between ranks as they are.
 
 The ranks of one exchange each call from a thread of their own, with the rank's device
 current, and make the same attention calls in the same order. Rank order is token order:
@@ -33,33 +34,43 @@ import torch
 
 _MISSING = object()
 
-# Scores a reference Ring part holds at once, in FP32 values.
-_PART_SCORES = 1 << 26
-
 
 class SequenceExchangeEnded(RuntimeError):
     """Another rank failed, the ranks disagreed, or the exchange was cancelled."""
 
 
-def attention_part(q, k, v, scale=None):
-    """Attention of q over part of a row's keys, with what Ring needs to join parts.
+def flash_part(q, k, v, scale=None):
+    """Torch's FlashAttention of q over part of a row's keys, as Ring takes a part.
 
-    q [B, H, Sq, D], k and v [B, H, Sk, D]. Returns the output [B, H, Sq, D], normalized
-    over these keys alone, in FP32, and the natural log of the sum of exp of a row's
-    scaled scores [B, H, Sq] in FP32. Computed in FP32 from the values given.
+    q [B, H, Sq, D], k and v [B, H, Sk, D] on a CUDA device. Returns the output
+    [B, H, Sq, D], normalized over these keys, and the natural log of the sum of exp of
+    each row's scaled scores [B, H, Sq] in FP32.
     """
-    scale = 1.0 / math.sqrt(q.shape[-1]) if scale is None else scale
-    keys = k.float().transpose(-1, -2)
-    values = v.float()
-    out = torch.empty(q.shape, dtype=torch.float32, device=q.device)
-    lse = torch.empty(q.shape[:-1], dtype=torch.float32, device=q.device)
-    rows = max(1, _PART_SCORES // max(1, q.shape[0] * q.shape[1] * k.shape[2]))
-    for start in range(0, q.shape[2], rows):
-        scores = torch.matmul(q[:, :, start:start + rows].float() * scale, keys)
-        part = torch.logsumexp(scores, dim=-1)
-        lse[:, :, start:start + rows] = part
-        out[:, :, start:start + rows] = torch.matmul(torch.exp(scores - part.unsqueeze(-1)), values)
+    out, lse = torch.ops.aten._scaled_dot_product_flash_attention.default(q, k, v, 0.0, False, False, scale=scale)[:2]
     return out, lse
+
+
+def packed_rows(partial):
+    """A part kernel that takes rows of packed heads, as Ring calls a part kernel.
+
+    `partial(q, k, v) -> (out, lse)` takes q [B, Sq, H, D], k and v [B, Sk, H, D] whose
+    heads lie one after another in memory, and returns out in that layout and lse
+    [B, H, Sq]: dinkster-runtime's INT8 part kernel as `ck_int8_partial` calls it. Rows
+    that a model made from one projection are packed already and pass as they are; others
+    are copied. The kernel scales scores by the root of the head width and takes no
+    other scale.
+    """
+    def part(q, k, v, scale=None):
+        if scale is not None and abs(scale * math.sqrt(q.shape[-1]) - 1.0) > 1e-6:
+            raise ValueError(f"this part kernel scales scores by the root of the head width, not by {scale}")
+        rows = []
+        for tensor in (q, k, v):
+            tensor = tensor.transpose(1, 2)
+            packed = tensor.stride(3) == 1 and (tensor.shape[2] == 1 or tensor.stride(2) == tensor.shape[3])
+            rows.append(tensor if packed else tensor.contiguous())
+        out, lse = partial(*rows)
+        return out.transpose(1, 2), lse
+    return part
 
 
 def _shares(count, ranks):
@@ -74,9 +85,9 @@ def _shares(count, ranks):
 class SequenceExchange:
     """The attention exchange of the ranks of one forward.
 
-    mode: "ulysses", "gather" or "ring".
-    partial: for "ring", `partial(q, k, v, scale) -> (out, lse)` as `attention_part`
-        returns them; the default is `attention_part`.
+    mode: "ulysses" or "ring".
+    partial: for "ring", the part kernel: `partial(q, k, v, scale) -> (out, lse)` as
+        `flash_part` takes and returns them.
     timeout: seconds a rank waits for its peers before it ends the exchange, or None
         to wait until they arrive or the exchange ends.
     """
@@ -84,11 +95,13 @@ class SequenceExchange:
     def __init__(self, ranks, mode="ulysses", partial=None, timeout=None):
         if ranks < 1:
             raise ValueError("a sequence exchange needs at least one rank")
-        if mode not in ("ulysses", "gather", "ring"):
-            raise ValueError(f"unknown sequence exchange {mode!r}; expected 'ulysses', 'gather' or 'ring'")
+        if mode not in ("ulysses", "ring"):
+            raise ValueError(f"unknown sequence exchange {mode!r}; expected 'ulysses' or 'ring'")
+        if (mode == "ring") != (partial is not None):
+            raise ValueError("a Ring exchange, and no other, takes the kernel that attends over part of a row's keys")
         self.ranks = ranks
         self.mode = mode
-        self.partial = attention_part if partial is None else partial
+        self.partial = partial
         self.timeout = timeout
         self.error = None
         self._ended = False
@@ -205,8 +218,8 @@ class SequenceRank:
 
         q, k and v are [B, H, S, D] for the S tokens this rank holds. `attend(q, k, v)`
         is the attention one device would run, returning [B, H, S, D]; "ulysses" calls
-        it for this rank's heads over the tokens of all ranks, and "gather" for this
-        rank's queries over the keys and values of all ranks.
+        it for this rank's heads over the tokens of all ranks. "ring" runs the
+        exchange's part kernel and not `attend`.
         """
         exchange = self.exchange
         try:
@@ -219,10 +232,8 @@ class SequenceRank:
             if exchange.mode == "ring":
                 return self._ring(call, q, k, v, scale)
             if attend is None:
-                raise ValueError(f"a {exchange.mode} exchange needs the attention function a rank runs")
-            if exchange.mode == "ulysses":
-                return self._ulysses(call, q, k, v, attend)
-            return self._gather(call, q, k, v, attend)
+                raise ValueError("a Ulysses exchange needs the attention function a rank runs")
+            return self._ulysses(call, q, k, v, attend)
         except SequenceExchangeEnded:
             raise
         except BaseException as error:
@@ -261,19 +272,6 @@ class SequenceRank:
         # All heads, in head order, for this rank's tokens.
         return torch.cat([out[:, :, start:end].to(device) for out in outs], dim=1)
 
-    def _gather(self, call, q, k, v, attend):
-        exchange = self.exchange
-        device = q.device
-        parts = exchange._meet(self.index, (call, "keys"), (k, v))
-        self._same_layout(call, [(part[0].shape, part[0].dtype) for part in parts])
-        del k, v
-        if q.shape[2] == 0:
-            return q.new_empty(q.shape)
-        # The keys and values of all tokens, in token order.
-        keys, values = (torch.cat([part[at].to(device) for part in parts], dim=2) for at in range(2))
-        del parts
-        return attend(q, keys, values)
-
     def _ring(self, call, q, k, v, scale):
         exchange = self.exchange
         device = q.device
@@ -283,20 +281,27 @@ class SequenceRank:
         if sum(part[0].shape[2] for part in parts) == 0:
             raise ValueError(f"attention call {call}: no rank holds a token")
         out = lse = None
-        # Its own keys first, then each peer's in ring order.
+        # Its own keys, then those of each rank before it around the ring.
         for step in range(exchange.ranks):
-            keys, values = parts[(self.index + step) % exchange.ranks]
+            keys, values = parts[(self.index - step) % exchange.ranks]
             if keys.shape[2] == 0 or q.shape[2] == 0:
                 continue
             part, weight = exchange.partial(q, keys.to(device), values.to(device), scale)
             del keys, values
+            part = part.float()
             if out is None:
-                out, lse = part.float(), weight
+                out, lse = part, weight
                 continue
-            # A part counts for the share of a row's weight its keys hold.
-            total = torch.logaddexp(lse, weight)
-            out = out * torch.exp(lse - total).unsqueeze(-1) + part.float() * torch.exp(weight - total).unsqueeze(-1)
-            lse = total
+            # A part counts for the share of a row's weight its keys hold. A row whose
+            # part has no weight keeps what it has, and one that had none takes the part.
+            most = torch.maximum(lse, weight)
+            old, new = torch.exp(lse - most), torch.exp(weight - most)
+            total = (old + new).clamp_min(1e-30)
+            joined = (old.unsqueeze(-1) * out + new.unsqueeze(-1) * part) * (1.0 / total).unsqueeze(-1)
+            keep = ~torch.isfinite(weight)
+            take = ~torch.isfinite(lse) & ~keep
+            out = torch.where(keep.unsqueeze(-1), out, torch.where(take.unsqueeze(-1), part, joined))
+            lse = torch.where(keep, lse, torch.where(take, weight, most + torch.log(total)))
         del parts
         if out is None:
             return q.new_empty(q.shape)
