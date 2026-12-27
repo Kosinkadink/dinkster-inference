@@ -81,6 +81,43 @@ def _packed(tensor):
     return rows.contiguous()
 
 
+_SIDE = threading.local()
+
+
+def _side(device):
+    """The calling thread's stream beside the one it computes on, for `device`."""
+    streams = _SIDE.__dict__.setdefault("streams", {})
+    if device not in streams:
+        streams[device] = torch.cuda.Stream(device=device)
+    return streams[device]
+
+
+def _written(device):
+    """An event that passes once what the calling thread has queued on `device` has run."""
+    if device.type != "cuda":
+        return None
+    event = torch.cuda.Event()
+    event.record(torch.cuda.current_stream(device))
+    return event
+
+
+def _fetch(tensors, written, device):
+    """Starts copying a peer's tensors to `device` and returns them with the stream to
+    wait for before they are read.
+
+    The copy runs on streams of the calling thread's own beside both devices' work: it
+    waits for nothing but `written`, and neither device waits for it, so a rank computes
+    over its own keys while a peer's arrive.
+    """
+    source = tensors[0].device
+    if written is None or device.type != "cuda" or source == device:
+        return [tensor.to(device) for tensor in tensors], None
+    there, here = _side(source), _side(device)
+    there.wait_event(written)
+    with torch.cuda.stream(there), torch.cuda.stream(here):
+        return [tensor.to(device, non_blocking=True) for tensor in tensors], here
+
+
 def _shares(count, ranks):
     """The (start, end) of each rank's share of `count`, earlier ranks holding the larger."""
     base, extra = divmod(count, ranks)
@@ -290,7 +327,7 @@ class SequenceRank:
     def _ring(self, call, q, k, v, scale):
         exchange = self.exchange
         device = q.device
-        parts = exchange._meet(self.index, (call, "keys"), (k, v))
+        parts = exchange._meet(self.index, (call, "keys"), (k, v, _written(device)))
         self._same_layout(call, [(part[0].shape, part[0].dtype) for part in parts])
         del k, v
         if sum(part[0].shape[2] for part in parts) == 0:
@@ -301,6 +338,9 @@ class SequenceRank:
         # without tokens has no part.
         sources = [(self.index - step) % exchange.ranks for step in range(exchange.ranks)]
         sources = [source for source in sources if parts[source][0].shape[2] > 0]
+        # Every peer's keys start on their way before the rank computes over its own.
+        fetched = {source: _fetch(parts[source][:2], parts[source][2], device)
+                   for source in sources if source != self.index}
         out = lse = None
         if exchange.update is not None:
             b, h, rows, d = q.shape
@@ -308,8 +348,13 @@ class SequenceRank:
             lse = torch.empty((b, h, rows), dtype=torch.float32, device=device)
             joined = torch.empty((b, rows, h, d), dtype=q.dtype, device=device)
         for step, source in enumerate(sources):
-            keys, values = parts[source]
-            part, weight = exchange.partial(q, keys.to(device), values.to(device), scale)
+            if source == self.index:
+                keys, values = parts[source][:2]
+            else:
+                (keys, values), arriving = fetched.pop(source)
+                if arriving is not None:
+                    torch.cuda.current_stream(device).wait_stream(arriving)
+            part, weight = exchange.partial(q, keys, values, scale)
             del keys, values
             if exchange.update is not None:
                 last = step == len(sources) - 1
