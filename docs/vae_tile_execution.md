@@ -130,9 +130,12 @@ Admission and dispatched-worker failures always propagate.
 
 Checked encoders expose `encode_image_batch_size` so the ordinary node helper
 can materialize bounded groups rather than hiding every batch behind one-image
-calls. Each worker still runs the canonical one-image kernel. The helper's
-existing fixed-part operation pads and trims a partial final group; it never
-materializes the complete edited-image sequence just to select a split.
+calls. Each worker still runs the canonical one-image kernel. The helper opts
+into merging a short final group into its predecessor, bounded by twice the
+selected device count minus one. No duplicate rows execute or consume RNG, and
+a sole image cannot satisfy Require parallel work. Default fixed-part callers
+retain padding. The complete edited-image sequence is not materialized just
+to select a split.
 
 There is no independent temporal chunk adapter on this Python VAE entry.
 Require chunks refuses; Prefer chunks explains the fallback. Spatial tiling
