@@ -45,7 +45,8 @@ def test_shared_layers_keep_each_invocations_transfer_and_cleanup(monkeypatch, k
             layer.weight = torch.nn.Parameter(source.to("meta"), requires_grad=False)
             layer.bias = torch.nn.Parameter(bias.to("meta"), requires_grad=False)
     for index, layer in enumerate(layers):
-        layer._v = index
+        # A writable weight's allocation names its VBAR, which is told what saves the weight.
+        layer._v = (SimpleNamespace(set_writeback_complete=lambda complete: None), index, 0) if kind == "writable" else index
         layer._v_signature = None
         layer._pin_state = {"fast_disk": False}
     if kind == "group":
@@ -82,10 +83,10 @@ def test_shared_layers_keep_each_invocations_transfer_and_cleanup(monkeypatch, k
 
     # Only allocation, file transfer and device classification are replaced. The
     # prefetch, cast, group, writable access and scope cleanup paths run unchanged.
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_fault", fault)
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
-    monkeypatch.setattr(ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: torch.empty(2048, dtype=torch.uint8))
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: torch.empty(2048, dtype=torch.uint8))
     monkeypatch.setattr(ops, "materialize_meta_param", lambda *a: None)
     monkeypatch.setattr(management, "cast_to_gathered", gather)
     monkeypatch.setattr(management, "get_offload_stream", lambda device: None)
@@ -226,10 +227,10 @@ def test_unpublished_cast_failure_releases_only_after_completion(monkeypatch, co
     monkeypatch.setattr(management, "cast_to_gathered", transfer)
     monkeypatch.setattr(management, "sync_stream", wait)
     monkeypatch.setattr(ops, "resolve_cast_module_with_vbar", resolve)
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_fault", lambda allocation: "pinned")
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
-    monkeypatch.setattr(ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda *args: torch.empty(2048, dtype=torch.uint8))
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_fault", lambda allocation: "pinned")
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda *args: torch.empty(2048, dtype=torch.uint8))
     monkeypatch.setattr(ops, "materialize_meta_param", lambda *args: None)
     monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
@@ -308,7 +309,7 @@ def test_direct_success_handoff_releases_acquired_allocation_after_placement_cha
     monkeypatch.setattr(ops, "resolve_cast_module_with_vbar", resolve)
     monkeypatch.setattr(management, "sync_stream", lambda *args: None)
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
     result = ops.cast_bias_weight(layer, dtype=torch.float32, device=torch.device("cuda:0"), offloadable=True)
     output = torch.nn.functional.linear(torch.tensor([[1., 2., 3.]]), *result[:2])
     torch.testing.assert_close(output, torch.tensor([[40., 87.]]), rtol=0, atol=0)

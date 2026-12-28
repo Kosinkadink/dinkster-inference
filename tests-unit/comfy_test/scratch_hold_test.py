@@ -103,10 +103,10 @@ def streams(monkeypatch, request):
                         ("new_stream", Stream)):
         monkeypatch.setattr(mm, name, value)
     monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
-    monkeypatch.setattr(mm.comfy_aimdo.vram_buffer, "VRAMBuffer", Scratch)
-    monkeypatch.setattr(ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda range_, device: range_)
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_fault", lambda v: None)
-    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(mm.dinkster_aimdo.vram_buffer, "VRAMBuffer", Scratch)
+    monkeypatch.setattr(ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda range_, device: range_)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_fault", lambda v: None)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
     return request.param
@@ -273,7 +273,7 @@ def test_reset_leaves_a_live_jobs_pins_scratch_and_registered_state_alone(stream
 
     mapping = Mapping()
     monkeypatch.setattr(mm, "current_loaded_models", [SimpleNamespace(model=live), SimpleNamespace(model=idle)])
-    monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: object())
+    monkeypatch.setattr(mm.dinkster_aimdo.host_buffer, "HostBuffer", lambda *args: object())
     monkeypatch.setattr(mm, "soft_empty_cache", lambda: None)
     def sync(stream=None):
         assert not reservations.LOCK._is_owned()
@@ -631,7 +631,7 @@ def test_scratch_cleanup_proves_completion_before_retiring_invocation_records(st
     monkeypatch.setattr(mm, "current_stream", lambda device: current)
     monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
     monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "_QUARANTINED", {})
-    monkeypatch.setattr(mm.comfy_aimdo.model_vbar, "vbar_unpin", unpinned.append)
+    monkeypatch.setattr(mm.dinkster_aimdo.model_vbar, "vbar_unpin", unpinned.append)
 
     def unfinished(devices):
         waited.extend(devices)

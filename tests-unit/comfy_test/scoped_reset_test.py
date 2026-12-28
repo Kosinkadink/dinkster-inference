@@ -69,14 +69,14 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: process_trims.append(1))
     monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(mm, "current_stream", lambda device: local.stream)
-    monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object())
+    monkeypatch.setattr(mm.dinkster_aimdo.host_buffer, "HostBuffer", lambda *a: object())
     allocate = torch.empty
     def cpu_allocation(*a, **kw):
         if isinstance(kw.get("device"), torch.device) and kw["device"].type == "cuda":
             kw["device"] = cpu
         return allocate(*a, **kw)
     monkeypatch.setattr(torch, "empty", cpu_allocation)
-    monkeypatch.setattr(mm.comfy_aimdo.vram_buffer, "VRAMBuffer", lambda *a: allocate(16, dtype=torch.int8))
+    monkeypatch.setattr(mm.dinkster_aimdo.vram_buffer, "VRAMBuffer", lambda *a: allocate(16, dtype=torch.int8))
     cache = mm.STREAM_AIMDO_CAST_BUFFERS if aimdo else mm.STREAM_CAST_BUFFERS
     def get_buffer(target):
         return mm.get_aimdo_cast_buffer(None, target) if aimdo else mm.get_cast_buffer(None, target, 16, object())

@@ -100,7 +100,7 @@ def worker(options):
     if len(watts) != 2 or any(value > 350 for value in watts):
         raise RuntimeError("X570 both-card 350 W power-cap gate failed; do not change the limits")
     os.environ["PYTORCH_ALLOC_CONF"] = "backend:cudaMallocAsync"
-    import comfy_aimdo.control as aimdo
+    import dinkster_aimdo.control as aimdo
 
     if not aimdo.init("cuda"):
         raise RuntimeError("AIMDO initialization failed")

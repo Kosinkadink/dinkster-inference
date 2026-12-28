@@ -140,7 +140,7 @@ def test_shared_clone_layout_switch_preserves_storage_and_declines_stale_spans(m
         return bars.get(patcher.load_device)
 
     monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "_vbar_get", get_vbar)
-    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: SimpleNamespace(size=0))
+    monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", lambda *args: SimpleNamespace(size=0))
     monkeypatch.setattr(model_management, "in_training", False)
     monkeypatch.setattr(model_management, "is_device_cpu", lambda device: False)
     monkeypatch.setattr(model_management, "is_device_cuda", lambda device: True)

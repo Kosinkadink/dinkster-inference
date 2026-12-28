@@ -129,14 +129,14 @@ def _incomplete_safetensors_error(message, ckpt):
 
 
 def load_safetensors(ckpt):
-    import comfy_aimdo.model_mmap
+    import dinkster_aimdo.model_mmap
 
     file_size = os.path.getsize(ckpt)
     if file_size < 8:
         raise _incomplete_safetensors_error("The safetensors header is incomplete.", ckpt)
 
     file_lock = threading.Lock()
-    model_mmap = comfy_aimdo.model_mmap.ModelMMAP(ckpt)
+    model_mmap = dinkster_aimdo.model_mmap.ModelMMAP(ckpt)
     f = model_mmap.get_file_handle()
     mv = memoryview((ctypes.c_uint8 * file_size).from_address(model_mmap.get()))
 
