@@ -356,6 +356,57 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     b.end()
 
 
+def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
+    part, control, larger = Patcher(world, 8 * GIB, dynamic=True), Patcher(world, 1 * GIB), Patcher(world, 1 * GIB)
+    a, b, c = Job(), Job(), Job()
+    other = b.run(memory_reservations.current)
+    other.place(working={DEVICE: 5 * GIB})
+    job = a.run(memory_reservations.current)
+    job.place(working={DEVICE: 4 * GIB})
+
+    # The job has allocated none of its 4 GiB, and 5 GiB are not the other job's. More working
+    # memory is checked whole, and so is the working memory beside weights that are to come:
+    # 2 GiB more of either do not fit, though 2 GiB are less than the 5.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="has 5120 MiB .* needs 6144 MiB") as refused:
+        job.place(working={DEVICE: 6 * GIB})
+    assert refused.value.reason == memory_reservations.PLACEMENT and refused.value.temporary
+    with pytest.raises(memory_reservations.AdmissionRefused, match="has 5120 MiB .* needs 6144 MiB"):
+        job.place(weights={part: 2 * GIB})
+    assert b.run(memory_reservations.reserved, DEVICE) == 4 * GIB, "a refusal reserves nothing"
+    job.place(weights={part: 1 * GIB})
+    assert b.run(memory_reservations.reserved, DEVICE) == 4 * GIB + 1 * GIB
+
+    # The job allocates 3 GiB. What it was admitted for it is not asked again, in a placement
+    # or in a load made during its forward, which is sized from what is left.
+    allocated = Scratch(world, 3 * GIB)
+    assert a.run(memory_reservations.unreserved, DEVICE) == 2 * GIB
+    job.place(working={DEVICE: 4 * GIB}, weights={part: 1 * GIB})
+    a.run(mm.load_models_gpu, [control], memory_required=2 * GIB)
+    assert control.loads == 1 and world.free() >= 5 * GIB, "the other job can still allocate what it reserved"
+    # A load that needs more working memory than that is checked for all of it.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="has 2048 MiB") as refused:
+        a.run(mm.load_models_gpu, [larger], memory_required=5 * GIB)
+    assert refused.value.reason == memory_reservations.WORKING_MEMORY and larger.loads == 0
+
+    # The other job allocates all it reserved, which is then counted twice: there is less than
+    # no room. The job still has its share, and a job that comes now has none.
+    theirs = Scratch(world, 5 * GIB)
+    assert world.free() == 2 * GIB and a.run(memory_reservations.unreserved, DEVICE) == 0
+    job.place(working={DEVICE: 4 * GIB})
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        c.run(memory_reservations.current).place(working={DEVICE: 1 * GIB})
+    assert (refused.value.requested, refused.value.available, refused.value.temporary) == (1 * GIB, 0, True)
+
+    # A placement that one device refuses reserves on none, whichever device is checked first.
+    for working in ({DEVICE: 4 * GIB, OTHER: 11 * GIB}, {OTHER: 1 * GIB, DEVICE: 6 * GIB}):
+        with pytest.raises(memory_reservations.AdmissionRefused):
+            job.place(working=working)
+        assert memory_reservations.reserved(OTHER) == 0 and b.run(memory_reservations.reserved, DEVICE) == 4 * GIB + 1 * GIB
+    del allocated, theirs
+    for ended in (a, b, c):
+        ended.end()
+
+
 def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(world):
     bystander = Patcher(world, 6 * GIB)
     mm.load_models_gpu([bystander])
@@ -383,7 +434,7 @@ def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(w
     part.model.staged = 5 * GIB
     assert memory_reservations.reserved(DEVICE) == 2 * GIB
     assert a.run(memory_reservations.unreserved, DEVICE) == world.free() + 2 * GIB
-    assert memory_reservations.unreserved(DEVICE) == world.free() - 2 * GIB
+    assert world.free() < 2 * GIB and memory_reservations.unreserved(DEVICE) == 0
     a.end()
     assert memory_reservations.unreserved(DEVICE) == world.free() + 5 * GIB
 

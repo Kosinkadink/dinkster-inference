@@ -141,6 +141,11 @@ class MemoryJob:
         Raises `AdmissionRefused`, with nothing reserved, when a device has no room for
         its share beside what other jobs hold, after everything a load may unload is
         counted as room. Nothing is unloaded here; the load does that.
+
+        A share the job was admitted for before is its own and is not checked again,
+        however much of it the job has allocated since. A share that adds to it, in
+        working memory or in weights that are not there, is checked whole: the room must
+        hold all the job's working memory on the device, as if it had allocated none.
         """
         working = dict(working or {})
         placed = {}
@@ -151,13 +156,19 @@ class MemoryJob:
             if not self.active():
                 raise RuntimeError("this memory job has ended")
             for device in devices:
-                mine = _kept(device, [self])
+                admitted, before = self.working.get(device, 0), _kept(device, [self])
+                mine = dict(before)
                 for module, amount in placed.get(device, {}).items():
                     mine[id(module)] = max(mine.get(id(module), 0), amount)
                 patchers = _patchers(device)
-                need = working.get(device, 0) + sum(
-                    max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
-                    for module, amount in mine.items())
+
+                def to_come(kept):
+                    return sum(max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
+                               for module, amount in kept.items())
+
+                if working.get(device, 0) <= admitted and to_come(mine) <= to_come(before):
+                    continue
+                need = max(working.get(device, 0), admitted) + to_come(mine)
                 room = _room(device, self, mine, unloadable=True)
                 if room < need:
                     raise _refusal(PLACEMENT, device, need, room, self, "this placement needs {} MiB there")
@@ -379,10 +390,11 @@ def unreserved(device, unloadable=False):
     weights that are evicted when an allocation needs their place, less what other jobs
     reserved. Models other jobs hold stay, and so does the part of a model the job keeps
     there. With `unloadable`, what a plan made before a load can count on: also the
-    models the load would unload, those no other job holds."""
+    models the load would unload, those no other job holds. Never less than nothing,
+    though jobs that allocated what they reserved are counted for both."""
     me = _CURRENT.get()
     with LOCK:
-        return _room(device, me, _kept(device, [me] if me is not None else []), unloadable)
+        return max(0, _room(device, me, _kept(device, [me] if me is not None else []), unloadable))
 
 
 def weights_to_load(loaded_model):
@@ -439,10 +451,14 @@ def join_held(models_to_load):
 def ensure_room(device, minimum):
     """Refuses a load whose `minimum` bytes of working memory do not fit on `device`
     beside what other jobs reserved. A device no other job has a claim on refuses
-    nothing: the load is sized as without this module."""
+    nothing: the load is sized as without this module. Nor is a job refused working
+    memory it was admitted for there before: it may have allocated it since, and the
+    load is sized from what is left."""
     me = _CURRENT.get()
     with LOCK:
         if not any(device in active.working for active in _JOBS if active is not me):
+            return
+        if me is not None and minimum - dinkster_inference.model_management.extra_reserved_memory() <= me.working.get(device, 0):
             return
         room = _room(device, me, _kept(device, [me] if me is not None else []))
         if room < minimum:
