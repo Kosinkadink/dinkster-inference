@@ -570,15 +570,15 @@ def _left(left, marks, unmarked=None):
             left.streams.clear()
             left.queued.clear()
             left._release.clear()
-        # The job no longer runs its models: patchers of them that have gone, and that
-        # waited for work the job had queued, do their work.
-        settle()
-    # A reset may have left this job's live pins alone. Its completion is now
-    # proven and its ownership is gone, so retry deferred reclaim outside LOCK.
-    for reclaim in (lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
-                    dinkster_inference.model_management.reclaim_reset_backing):
+    # The job's completion is proven and its ownership is gone. Outside LOCK, patchers of
+    # its models that have gone, and that waited for work the job had queued, do their
+    # work, and the reclaim a reset deferred because it left this job's live pins alone is
+    # retried. Each is tried whatever the one before it did.
+    for step in (settle,
+                 lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
+                 dinkster_inference.model_management.reclaim_reset_backing):
         try:
-            reclaim()
+            step()
         except BaseException as error:
             if first_error is None:
                 first_error = error
