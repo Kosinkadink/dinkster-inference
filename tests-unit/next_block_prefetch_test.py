@@ -36,6 +36,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     for i, s in enumerate(modules):
         s.weight.data.fill_(i + 1)
         s._v = (vbar, i * (32 << 20), 1024)
+        s._v_signature = None
         s._pin_state = {"fast_disk": False}
 
     def stream(device):
