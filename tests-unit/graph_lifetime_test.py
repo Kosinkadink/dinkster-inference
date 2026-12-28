@@ -62,28 +62,33 @@ def test_cleanup_does_not_release_another_threads_queue(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", [None, RuntimeError, management.InterruptProcessingException])
-def test_persistent_worker_releases_each_submission_before_return(monkeypatch, failure):
+@pytest.mark.parametrize("memory_job", [False, True])
+def test_persistent_worker_releases_each_submission_before_return(monkeypatch, failure, memory_job):
     released = []
     monkeypatch.setattr(management, "set_torch_device", lambda device: None)
     monkeypatch.setattr(management, "cleanup_vbar_casts", lambda: None)
     monkeypatch.setattr(prefetch, "cleanup_prefetched_modules", lambda module, _: released.append(module))
     device = torch.device("cpu")
     pool = MultiGPUThreadPool([device])
+    queue = prefetch._PrefetchQueue([(None, ("first", [])), "next", None])
+    queue.staged = (SimpleNamespace(synchronize=lambda: released.append("staged_complete")), ("next", []), False)
 
     def work():
-        prefetch.PREFETCH_QUEUES.append([(None, ("first", []))])
+        prefetch.PREFETCH_QUEUES.append(queue)
         if failure:
             raise failure()
         return 37
 
     try:
-        pool.submit(device, work)
-        result, error = pool.get_result(device)
-        assert released == ["first"]
-        assert result == (37 if failure is None else None)
-        assert error is None if failure is None else isinstance(error, failure)
-        pool.submit(device, lambda: len(prefetch.PREFETCH_QUEUES))
-        assert pool.get_result(device) == (0, None)
+        with reservations.job() if memory_job else contextlib.nullcontext():
+            pool.submit(device, work)
+            result, error = pool.get_result(device)
+            assert released == ["staged_complete", "next", "first"]
+            assert queue == [None, "next", None] and queue.staged is None
+            assert result == (37 if failure is None else None)
+            assert error is None if failure is None else isinstance(error, failure)
+            pool.submit(device, lambda: len(prefetch.PREFETCH_QUEUES))
+            assert pool.get_result(device) == (0, None)
     finally:
         pool.shutdown()
 
