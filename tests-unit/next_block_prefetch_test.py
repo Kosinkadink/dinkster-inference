@@ -66,6 +66,19 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
 
     compute_stream = ComputeStream()
 
+    if stop == "default":
+        class Completion:
+            def __init__(self):
+                self.readers = set(computed)
+
+            def query(self):
+                return self.readers <= completed
+
+            def synchronize(self):
+                completed.update(self.readers)
+
+        compute_stream.record_event = Completion
+
     class Stream:
         def __init__(self):
             self.device = device
@@ -130,6 +143,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         return next(cursor)
 
     def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False, scratch_hold=None):
+        if stop == "default" and copied:
+            assert copied[-1] not in completed, "demand copy waited for the previous block's compute"
         selected = offload_stream or mm.get_offload_stream(device)
         assert all(s in computed or s not in mm.PREFETCHED_CASTS for s in pending.get(selected, ()))
         pending[selected] = list(unit)

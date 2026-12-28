@@ -497,6 +497,33 @@ def cleanup_prefetched_modules(module, comfy_modules):
     if first_error is not None:
         raise first_error
 
+def _reap_retired_prefetches(*, wait=False, keep=0, streams_done=False):
+    state = _graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("prefetch owner has unproven completion") from state.resources.completion_error
+    while len(state.retired_prefetches) > keep:
+        completion, consumer, transfer, module, modules = state.retired_prefetches[0]
+        if not streams_done:
+            try:
+                if wait:
+                    completion.synchronize()
+                elif not completion.query():
+                    break
+            except BaseException as error:
+                dinkster_inference.model_management.completion_fallback(state.devices, error=error)
+                raise
+        # The event proves these readers complete, not later compute submitted
+        # on the same stream. Do not add a dependency on that newer work.
+        for child in modules:
+            record = state.prefetches.get(child)
+            if record is not None:
+                record["reader_complete"] = True
+        try:
+            cleanup_prefetched_modules(module, modules)
+        finally:
+            if state.resources.completion_error is None:
+                state.retired_prefetches.pop(0)
+
 def fault_graph_blocks(module, blocks):
     state = _graph_state()
     if state.resources.completion_error is not None:
@@ -568,6 +595,11 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     queues = list(PREFETCH_QUEUES)
     devices = set(state.devices) | set(GRAPH_CAPTURE_STREAMS)
     waits = []
+    for _, consumer, transfer, _, _ in state.retired_prefetches:
+        for stream in (consumer, transfer):
+            if stream is not None and all(stream is not other for other in waits):
+                waits.append(stream)
+                devices.add(getattr(stream, "device", None))
     for queue in queues:
         consumer = getattr(queue, "consumer_stream", None)
         staged = getattr(queue, "staged", None)
@@ -639,6 +671,14 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
         GRAPH_CAPTURE_STREAMS.clear()
     # Only proven completion permits detaching ownership. Release errors still
     # attempt the remaining completed entries, but wait errors never do.
+    while state.retired_prefetches:
+        try:
+            _reap_retired_prefetches(streams_done=True)
+        except BaseException as error:
+            if state.resources.completion_error is not None:
+                raise first_error if first_error is not None else error
+            if first_error is None:
+                first_error = error
     PREFETCH_QUEUES.clear()
     state.devices.clear()
     for queue in queues:
@@ -785,19 +825,41 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     # Retire the previous use before acquiring this use's graph pins. The same
     # root can transition from an eager queue head with no graph pins to replay.
+    state = _graph_state()
+    _reap_retired_prefetches()
+    if (enable_graph or malloc_graph is not None or prefetch is None
+            or any(root is retired[3] or any(s in retired[4] for s in comfy_modules)
+                   for retired in state.retired_prefetches for root in prefetch_modules)):
+        _reap_retired_prefetches(wait=True)
     consumed = queue[0]
     if consumed is not None:
         consumer_stream = getattr(queue, "consumer_stream", None)
-        if consumer_stream is not None:
-            # Native unpin has no deferred-release event. A queued offload wait
-            # cannot protect a host-side unpin/remap of the previous consumer.
-            consumer_stream.synchronize()
         offload_stream, prefetch_state = consumed
-        if offload_stream is not None:
-            offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
         prefetched_module, consumed_modules = prefetch_state
-        if consumed_modules is not None:
-            cleanup_prefetched_modules(prefetched_module, consumed_modules)
+        deferred = (isinstance(queue, _PrefetchQueue) and not queue.block_streaming
+                    and not enable_graph and malloc_graph is None and prefetch is not None
+                    and dinkster_inference.model_management.NUM_STREAMS > 1
+                    and callable(getattr(consumer_stream, "record_event", None))
+                    and consumed_modules is not None and not state.block_pins.get(prefetched_module)
+                    and all(root is not prefetched_module for root in prefetch_modules)
+                    and not any(s in consumed_modules for s in comfy_modules))
+        if deferred:
+            # Leave at most one retired use per other offload stream. Waiting
+            # for an older event still allows this copy to overlap the last use.
+            _reap_retired_prefetches(wait=True, keep=dinkster_inference.model_management.NUM_STREAMS - 2)
+            completion = dinkster_inference.model_management.record_cast_completion(device, consumer_stream)
+            state.retired_prefetches.append((completion, consumer_stream, offload_stream, prefetched_module, consumed_modules))
+            for child in consumed_modules:
+                record = state.prefetches.get(child)
+                if record is not None:
+                    record["retired_prefetch"] = True
+        else:
+            if consumer_stream is not None:
+                consumer_stream.synchronize()
+            if offload_stream is not None:
+                offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
+            if consumed_modules is not None:
+                cleanup_prefetched_modules(prefetched_module, consumed_modules)
     queue.pop(0)
 
     signatures = None
