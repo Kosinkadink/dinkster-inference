@@ -107,12 +107,6 @@ class MemoryJob:
     def active(self):
         return any(self is active for active in _JOBS)
 
-    def reserve(self, device, working, models):
-        """Reserves without asking whether there is room: for a load, which has asked."""
-        working = int(min(working, dinkster_inference.model_management.get_total_memory(device)))
-        self.working[device] = max(self.working.get(device, 0), working)
-        self.models.update(models)
-
     def unspent(self, device):
         """Bytes of working memory the job reserved on `device` and has not said it
         allocated. Scratch beyond what it reserved uses up no other job's reservation."""
@@ -165,7 +159,7 @@ class MemoryJob:
                 if room < need:
                     raise _refusal(PLACEMENT, device, need, room, self, "this placement needs {} MiB there")
             for device in devices:
-                self.reserve(device, working.get(device, 0), placed.get(device, ()))
+                _reserve(self, device, working.get(device, 0), placed.get(device, ()))
                 kept = self.weights.setdefault(device, weakref.WeakKeyDictionary())
                 for module, amount in placed.get(device, {}).items():
                     kept[module] = max(kept.get(module, 0), amount)
@@ -174,6 +168,14 @@ class MemoryJob:
         """Joins the job for the length of a `with` block: it is the job of the calling
         thread or task inside the block, and it does not end before the block is left."""
         return _joined(self)
+
+
+def _reserve(reserving, device, working, models):
+    """Records a reservation that has been admitted: by `MemoryJob.place`, or by a load,
+    which checked every device before it loaded."""
+    working = int(min(working, dinkster_inference.model_management.get_total_memory(device)))
+    reserving.working[device] = max(reserving.working.get(device, 0), working)
+    reserving.models.update(models)
 
 
 @contextlib.contextmanager
@@ -395,4 +397,4 @@ def reserve_loaded(devices, working, loaded_models):
             return
         models = [loaded.model.model for loaded in loaded_models if loaded.model is not None]
         for device in devices:
-            me.reserve(device, working if device.type != "cpu" else 0, models)
+            _reserve(me, device, working if device.type != "cpu" else 0, models)
