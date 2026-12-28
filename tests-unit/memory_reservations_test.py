@@ -1785,6 +1785,16 @@ def test_a_caller_with_no_job_samples_a_model_as_a_job_does(world):
     # Its sampling is over, and it holds nothing: the model is anyone's.
     assert memory_reservations._JOBS == [b.run(memory_reservations.current)]
     assert torch.equal(b.run(sample, patcher.clone()), alone) and torch.equal(sample(patcher.clone()), alone)
+
+    # A sampling that fails is over too, a job's and a caller's with no job: the model is anyone's.
+    def fails(*arguments):
+        raise RuntimeError("the step failed")
+
+    for use in (b.run, contextvars.Context().run):
+        with pytest.raises(RuntimeError, match="the step failed"):
+            use(sample, patcher.clone(), fails)
+        assert memory_reservations._JOBS == [b.run(memory_reservations.current)] and patcher.model.current_patcher is None
+        assert torch.equal(contextvars.Context().run(sample, patcher.clone()), alone)
     b.end()
 
 
