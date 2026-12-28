@@ -3,6 +3,7 @@ import copy
 import concurrent.futures
 import contextlib
 import threading
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -205,6 +206,187 @@ def hook_group(patcher, patches, strength_patch, keyframe_strength):
     group = dinkster_inference.hooks.HookGroup()
     group.add(hook)
     return group, hook
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("scheduled", [(False, False), (False, True), (True, False), (True, True)])
+@pytest.mark.parametrize("sliced", [False, True])
+def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(monkeypatch, reverse, scheduled, sliced):
+    assert samplers.CFGGuider.supports_model_hooks is True
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = dinkster_inference.ops.manual_cast.Linear(1, 1, bias=False)
+            self.projection.weight.data.fill_(2 ** 24)
+            self.current_patcher = None
+            self.model_sampling = SimpleNamespace(percent_to_sigma=lambda p: 10 * (1 - p))
+
+        def apply_model(self, x, timestep, transformer_options):
+            return self.projection(x.movedim(1, -1)).movedim(-1, 1)
+
+        def memory_required(self, *args, **kwargs):
+            return 0
+
+    def weight_hook(value, scheduled=False):
+        hook = hooks.WeightHook()
+        hook.need_weight_init = False
+        hook.weights = {"projection.weight": LoRAAdapter(set(), (
+            torch.tensor([[float(value)]]), torch.ones(1, 1), 1.0, None, None, None))}
+        if scheduled:
+            for strength, start in ((0.0, 0.0), (1.0, 0.5)):
+                hook.hook_keyframe.add(hooks.HookKeyframe(strength, start_percent=start, guarantee_steps=0))
+        return hook
+
+    model = Model()
+    patcher = dynamic_patcher(model, monkeypatch)
+    global_group = hooks.HookGroup()
+    global_hooks = [weight_hook(-(2 ** 24), scheduled[0]), weight_hook(1, scheduled[1])]
+    if sliced:
+        global_hooks[1].weights = {("projection.weight", (0, 0, 1)): global_hooks[1].weights["projection.weight"]}
+    for hook in reversed(global_hooks) if reverse else global_hooks:
+        global_group.add(hook)
+    patcher.set_attachments("model_hooks", global_group)
+    branch = patcher.clone()
+    branch.remove_attachments("model_hooks")
+    assert patcher.get_attachment("model_hooks") is global_group
+    region = hooks.HookGroup()
+    regional_hook = weight_hook(4)
+    region.add(regional_hook)
+    mask = torch.tensor([[[0.25, 0.75]]])
+    positive = [[None, {"hooks": region, "mask": mask}], [None, {"default": True}]]
+    x = torch.tensor([[[[1.0, 2.0]]]])
+    plain = x * (2 ** 24)
+    active = x * (0 if reverse else 1)
+    # At sigma 10 scheduled rows are off. A constant -2**24 cancels the base;
+    # a constant +1 rounds away unless the cancellation has already happened.
+    inactive = active if not any(scheduled) else plain if scheduled[0] else torch.zeros_like(x)
+
+    class Guider(samplers.CFGGuider):
+        def outer_sample(self, noise, latent_image, sampler, sigmas, *args, **kwargs):
+            for conds in self.conds.values():
+                for cond in conds:
+                    if cond.get("hooks") is not None:
+                        for hook in cond["hooks"].hooks:
+                            hook.initialize_timesteps(model)
+            patcher.pre_run()
+            try:
+                for sigma, global_prediction in ((10.0, inactive), (5.0, active)):
+                    options = {**self.model_options, "transformer_options": {"sample_sigmas": sigmas}}
+                    positive_out, negative_out, auxiliary_out = samplers.calc_cond_batch(
+                        model, list(self.conds.values()), x, torch.tensor([sigma]), options)
+                    regional_prediction = global_prediction + x * 4
+                    expected = regional_prediction * mask + global_prediction * (1 - mask)
+                    torch.testing.assert_close(positive_out, expected, rtol=0, atol=0)
+                    torch.testing.assert_close(negative_out, global_prediction, rtol=0, atol=0)
+                    torch.testing.assert_close(auxiliary_out, global_prediction, rtol=0, atol=0)
+            finally:
+                patcher.clean_hooks()
+            return latent_image
+
+    guider = Guider(patcher)
+    guider.inner_set_conds({"positive": positive, "negative": [[None, {}]], "auxiliary": [[None, {}]]})
+    assert guider.model_patcher is patcher
+    for _ in range(2):
+        guider.sample(x, x, None, torch.tensor([10.0, 5.0, 0.0]))
+    assert all(hook.strength == (0.0 if is_scheduled else 1.0)
+               for hook, is_scheduled in zip(global_hooks, scheduled))
+    assert positive[0][1]["hooks"] is region and "hooks" not in positive[1][1]
+    torch.testing.assert_close(model.apply_model(x, None, {}), plain, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("half,start", [("gate_layer", 0), ("proj", 2)])
+@pytest.mark.parametrize("registration", ["raw", "parsed", "registered"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_model_carried_qwen_output_slices_preserve_other_rows_and_cleanup(monkeypatch, half, start, registration, reverse):
+    from dinkster_inference import lora as lora_loader, model_base
+
+    class Model(model_base.QwenImage):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.model_config = SimpleNamespace(unet_config={})
+            self.diffusion_model = torch.nn.Module()
+            self.diffusion_model.block = torch.nn.Module()
+            self.diffusion_model.block.img_mlp = torch.nn.Module()
+            self.diffusion_model.block.img_mlp.gate_up = dinkster_inference.ops.manual_cast.Linear(2, 4, bias=False)
+            self.current_patcher = None
+            self.model_sampling = SimpleNamespace(percent_to_sigma=lambda p: 10 * (1 - p))
+
+        def apply_model(self, x, timestep, transformer_options):
+            return self.diffusion_model.block.img_mlp.gate_up(x[:, :2].movedim(1, -1)).movedim(-1, 1)
+
+        def memory_required(self, *args, **kwargs):
+            return 0
+
+    model = Model()
+    weight = model.diffusion_model.block.img_mlp.gate_up.weight
+    weight.data.copy_(torch.tensor([[2., -1.], [3., 4.], [-5., 2.], [7., -3.]]))
+    before, pointer, version = weight.detach().clone(), weight.data_ptr(), weight._version
+    prefix = "block.img_mlp." + half
+    up, down = torch.tensor([[1.], [-2.]]), torch.tensor([[3., -4.]])
+    raw = {prefix + ".lora_up.weight": up, prefix + ".lora_down.weight": down}
+    parsed = lora_loader.load_lora(raw, lora_loader.model_lora_keys_unet(model, {}))
+    key = "diffusion_model.block.img_mlp.gate_up.weight"
+    assert list(parsed) == [(key, (0, start, 2))]
+    patcher = dynamic_patcher(model, monkeypatch)
+    sliced = hooks.WeightHook()
+    sliced.weights = raw if registration == "raw" else parsed
+    sliced.need_weight_init = registration == "raw"
+    for strength, percent in ((0., 0.), (1., .5), (-.5, .75)):
+        sliced.hook_keyframe.add(hooks.HookKeyframe(strength, start_percent=percent, guarantee_steps=0))
+    if registration == "registered":
+        patcher.add_hook_patches(sliced, parsed)
+    full = hooks.WeightHook()
+    full.need_weight_init = False
+    full_up, full_down = torch.tensor([[1.], [2.], [-1.], [3.]]), torch.tensor([[-.5, .25]])
+    full.weights = {key: LoRAAdapter(set(), (full_up, full_down, 1., None, None, None))}
+    group = hooks.HookGroup()
+    for hook in ([sliced, full] if reverse else [full, sliced]):
+        group.add(hook)
+    patcher.set_attachments("model_hooks", group)
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[None, {}]], [[None, {}]])
+    assert guider.model_patcher is patcher
+    sampler_helpers.prepare_model_patcher(patcher, guider.original_conds, guider.model_options)
+    # The sampler predicts four latent channels, while the fused fixture reads two.
+    x = torch.tensor([[[[1., -2.]], [[3., .5]], [[9., -7.]], [[4., 8.]]]])
+    inputs = x[:, :2].movedim(1, -1)
+    plain = torch.nn.functional.linear(inputs, before).movedim(-1, 1)
+    full_delta = torch.nn.functional.linear(inputs, full_up @ full_down).movedim(-1, 1)
+    slice_delta = torch.nn.functional.linear(inputs, up @ down).movedim(-1, 1)
+    patcher.pre_run()
+    try:
+        for _ in range(2):
+            for hook in group.hooks:
+                hook.initialize_timesteps(model)
+            for sigma, strength in ((10., 0.), (5., 1.), (2.5, -.5)):
+                expected = plain + full_delta
+                expected[:, start:start + 2] += slice_delta * strength
+                actual = samplers.calc_cond_batch(model, list(guider.original_conds.values()), x,
+                    torch.tensor([sigma]), {**guider.model_options, "transformer_options": {
+                        "sample_sigmas": torch.tensor([10., 5., 2.5, 0.])}})
+                for output in actual:
+                    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+                    other = slice(2, 4) if start == 0 else slice(0, 2)
+                    assert torch.equal(output[:, other], (plain + full_delta)[:, other])
+            original_h = LoRAAdapter.h
+
+            def fail_slice(adapter, inputs, output):
+                if adapter.weights[0].shape[0] == 2:
+                    raise RuntimeError("failed sliced forward")
+                return original_h(adapter, inputs, output)
+
+            with monkeypatch.context() as failure:
+                failure.setattr(LoRAAdapter, "h", fail_slice)
+                with pytest.raises(RuntimeError, match="failed sliced forward"):
+                    model.apply_model(x, None, {})
+            assert next(iter(parsed.values())).weights[0] is up
+            patcher.clean_hooks()
+            assert torch.equal(model.apply_model(x, None, {}), plain)
+    finally:
+        patcher.clean_hooks()
+    assert torch.equal(weight, before) and weight.data_ptr() == pointer and weight._version == version
+    assert not model.dynamic_hook_adapters.device_weights
 
 
 def test_hooks_match_patched_weights_and_leave_the_model_as_it_was(monkeypatch):
@@ -468,18 +650,76 @@ def test_mixed_adapter_and_configuration_hooks_sample_once_and_restore(
         assert not model.dynamic_hook_adapters.device_weights
 
 
+def test_reused_guider_validates_source_after_configuration_delegation(monkeypatch):
+    model = network()
+    patcher = dynamic_patcher(model, monkeypatch)
+
+    def factory(disable_dynamic=False):
+        return dinkster_inference.model_patcher.ModelPatcher(copy.deepcopy(model), CPU, CPU)
+
+    patcher.cached_patcher_init = (factory, ())
+
+    class CustomOptionsHook(hooks.TransformerOptionsHook):
+        pass
+
+    custom = hooks.HookGroup()
+    custom.add(CustomOptionsHook({}))
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[None, {}]], [[None, {"hooks": custom}]])
+    delegate, previous = guider.model_patcher, guider.original_conds.copy()
+    assert not delegate.is_dynamic()
+    unsupported = hooks.WeightHook()
+    unsupported.need_weight_init = False
+    unsupported.weights = {"0.weight": ("diff", (torch.ones(20, 12),))}
+    group = hooks.HookGroup()
+    group.add(unsupported)
+    with pytest.raises(ValueError, match="Unsupported scheduled bypass: 0.weight.*diff"):
+        guider.set_conds([[None, {"hooks": group}]], [[None, {}]])
+    assert guider.model_patcher is delegate
+    assert guider.original_conds == previous
+
+    supported = hooks.WeightHook()
+    supported.need_weight_init = False
+    supported.weights = {"0.weight": lora(20, 12)}
+    supported_group = hooks.HookGroup()
+    supported_group.add(supported)
+    # Updating one role must still account for the retained custom-hook role.
+    with pytest.raises(ValueError, match="Unsupported scheduled bypass: CustomOptionsHook"):
+        guider.inner_set_conds({"positive": [[None, {"hooks": supported_group}]]})
+    assert guider.model_patcher is delegate
+    assert guider.original_conds == previous
+    guider.set_conds([[None, {"hooks": supported_group}]], [[None, {}]])
+    assert guider.model_patcher is patcher
+    assert guider.original_conds["positive"][0]["hooks"] is supported_group
+
+    # Ordinary CPU patching still accepts hooks that dynamic adapters cannot run.
+    static_guider = samplers.CFGGuider(factory())
+    static_guider.set_conds([[None, {"hooks": group}]], [[None, {}]])
+    sampler_helpers.prepare_model_patcher(
+        static_guider.model_patcher, static_guider.original_conds, static_guider.model_options
+    )
+    assert unsupported.hook_ref in static_guider.model_patcher.hook_patches
+
+
 @pytest.mark.parametrize("location", ["direct", "previous_control"])
 @pytest.mark.parametrize(
     "kind",
     [
         "supported",
         "diff",
+        "dora",
+        "conv",
         "registered_diff",
         "registered_scale",
         "restored_supported",
         "restored_diff",
         "custom",
         "incapable",
+        "slice_bounds",
+        "slice_shape",
+        "slice_rank",
+        "slice_axis",
+        "slice_transform",
     ],
 )
 def test_mixed_group_routing_uses_actual_patcher_capabilities(
@@ -499,20 +739,43 @@ def test_mixed_group_routing_uses_actual_patcher_capabilities(
         patcher.non_dynamic_delegate_model = None
 
     def factory(disable_dynamic=False):
-        return dinkster_inference.model_patcher.ModelPatcher(
-            copy.deepcopy(model), CPU, CPU
-        )
+        raise AssertionError("scheduled bypass must not create a static delegate")
 
     patcher.cached_patcher_init = (factory, ())
+    global_hook = hooks.WeightHook()
+    global_hook.need_weight_init = False
+    global_hook.weights = {"0.weight": lora(20, 12)}
+    global_hook.hook_keyframe.add(hooks.HookKeyframe(0.0, guarantee_steps=0))
+    global_hook.hook_keyframe.add(hooks.HookKeyframe(1.0, start_percent=0.5, guarantee_steps=0))
+    global_group = hooks.HookGroup()
+    global_group.add(global_hook)
+    patcher.set_attachments("model_hooks", global_group)
     hook = hooks.WeightHook()
     hook.need_weight_init = False
     hook.weights = {"0.weight": lora(20, 12)}
     if kind == "diff":
         hook.weights = {"0.weight": ("diff", (torch.ones(20, 12),))}
+    elif kind == "dora":
+        hook.weights = {"0.weight": lora(20, 12, dora_scale=torch.ones(20))}
+    elif kind == "conv":
+        model.add_module("conv", dinkster_inference.ops.manual_cast.Conv2d(2, 3, 1))
+        hook.weights = {"conv.weight": lora(3, 2)}
     elif kind == "registered_diff":
         patcher.add_hook_patches(hook, {"0.weight": ("diff", (torch.ones(20, 12),))})
     elif kind == "registered_scale":
         patcher.add_hook_patches(hook, hook.weights, strength_model=0.5)
+    elif kind == "slice_bounds":
+        hook.weights = {("0.weight", (0, 19, 2)): lora(2, 12)}
+    elif kind == "slice_shape":
+        hook.weights = {("0.weight", (0, 0, 10)): lora(20, 12)}
+    elif kind == "slice_rank":
+        adapter = lora(10, 12)
+        adapter.weights = (adapter.weights[0][:, :1], *adapter.weights[1:])
+        hook.weights = {("0.weight", (0, 0, 10)): adapter}
+    elif kind == "slice_axis":
+        hook.weights = {("0.weight", (1, 0, 2)): lora(2, 12)}
+    elif kind == "slice_transform":
+        hook.weights = {("0.weight", (0, 0, 2), lambda weight: weight): lora(2, 12)}
     mixed = hooks.HookGroup()
     mixed.add(hooks.TransformerOptionsHook({}))
     mixed.add(hook)
@@ -543,7 +806,29 @@ def test_mixed_group_routing_uses_actual_patcher_capabilities(
         previous.extra_hooks = mixed
         options = {"control": control, "hooks": None}
     guider = samplers.CFGGuider(patcher)
-    guider.set_conds([[None, options]], [[None, {"hooks": None}]])
-    assert (guider.model_patcher is patcher) == (
-        kind in ("supported", "restored_supported")
-    )
+    if kind in ("supported", "restored_supported"):
+        guider.set_conds([[None, {}]], [[None, options]])
+        assert guider.model_patcher is patcher
+    else:
+        reasons = {
+            "diff": "0.weight.*diff",
+            "dora": "0.weight.*DoRA",
+            "conv": "conv.weight.*linear",
+            "registered_diff": "0.weight.*diff",
+            "registered_scale": "0.weight.*scales",
+            "restored_diff": "0.weight.*diff",
+            "custom": "CustomOptionsHook",
+            "incapable": "the patcher does not support",
+            "slice_bounds": "0.weight.*slice.*width",
+            "slice_shape": "0.weight.*shape",
+            "slice_rank": "0.weight.*shape",
+            "slice_axis": ".*output",
+            "slice_transform": ".*transform",
+        }
+        patches, backup = patcher.hook_patches, patcher.hook_patches_backup
+        with pytest.raises(ValueError, match="Unsupported scheduled bypass: " + reasons[kind]):
+            guider.set_conds([[None, {}]], [[None, options]])
+        assert guider.model_patcher is patcher
+        assert guider.original_conds == {}
+        assert patcher.hook_patches is patches and patcher.hook_patches_backup is backup
+        assert patcher.non_dynamic_delegate_model is None

@@ -72,6 +72,8 @@ def convert_cond(cond):
     return out
 
 def cond_requires_static_patcher(cond, patcher: ModelPatcher):
+    static_hook = None
+    has_weight_hooks = False
     for c in cond:
         temp = c[1]
         groups = []
@@ -87,12 +89,21 @@ def cond_requires_static_patcher(cond, patcher: ModelPatcher):
                 # Custom classes may do more, so leave their delegate behavior unchanged.
                 if type(hook) in (dinkster_inference.hooks.TransformerOptionsHook, dinkster_inference.hooks.AdditionalModelsHook):
                     continue
-                if (type(hook) is dinkster_inference.hooks.WeightHook
-                        and isinstance(patcher, dinkster_inference.model_patcher.ModelPatcherDynamic)
-                        and dinkster_inference.hook_bypass.hook_runs_as_adapter(patcher, hook)):
+                if isinstance(hook, dinkster_inference.hooks.WeightHook) and patcher.is_dynamic():
+                    has_weight_hooks = True
+                    if type(hook) is not dinkster_inference.hooks.WeightHook:
+                        reason = f"custom weight hook {type(hook).__name__}"
+                    elif not isinstance(patcher, dinkster_inference.model_patcher.ModelPatcherDynamic):
+                        reason = "the patcher does not support forward adapters"
+                    else:
+                        reason = dinkster_inference.hook_bypass.hook_adapter_reason(patcher, hook)
+                    if reason is not None:
+                        raise ValueError(f"Unsupported scheduled bypass: {reason}. Static fallback would change its execution semantics.")
                     continue
-                return True
-    return False
+                static_hook = type(hook).__name__
+    if has_weight_hooks and static_hook is not None:
+        raise ValueError(f"Unsupported scheduled bypass: {static_hook} requires static patching in the same run. Static fallback would change its execution semantics.")
+    return static_hook is not None
 
 def get_additional_models(conds, dtype):
     """loads additional models in conditioning"""
