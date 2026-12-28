@@ -277,3 +277,103 @@ def test_standard_t5_gguf_keeps_bundled_tokenizer_and_embedding_values(tmp_path,
         torch.tensor(values.astype(np.float32) * np.array([0.5, -1.25])[:, None], dtype=torch.float32),
         rtol=0, atol=0,
     )
+
+
+def test_mixed_gguf_stays_packed_and_matches_reference_operations(tmp_path):
+    from dinkster_inference.gguf import GGUFWeightTensor, decode_gguf_tensor
+
+    path = tmp_path / "mixed.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    rng = np.random.default_rng(2374)
+    references = {}
+    # Independent GGML geometry, not taken from the decoder under test.
+    for name, elements, size, scale_offsets in (
+        ("Q4_0", 32, 18, (0,)),
+        ("Q5_0", 32, 22, (0,)),
+        ("Q8_0", 32, 34, (0,)),
+        ("Q2_K", 256, 84, (80, 82)),
+        ("Q3_K", 256, 110, (108,)),
+        ("Q4_K", 256, 144, (0, 2)),
+        ("Q5_K", 256, 176, (0, 2)),
+        ("Q6_K", 256, 210, (208,)),
+        ("IQ4_XS", 256, 136, (0,)),
+    ):
+        blocks = rng.integers(0, 256, size=(3, size), dtype=np.uint8)
+        for offset in scale_offsets:
+            blocks[:, offset:offset + 2] = np.array([0.125, -0.375, 0.75], dtype="<f2").view(np.uint8).reshape(3, 2)
+        qtype = gguf.GGMLQuantizationType[name]
+        writer.add_tensor(name + ".weight", blocks, raw_dtype=qtype)
+        references[name] = torch.from_numpy(gguf.quants.dequantize(blocks, qtype).copy()).reshape(3, elements)
+    writer.add_tensor("ordinary.weight", np.array([[1.25, -2.5]], dtype=np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, _ = load_gguf_state_dict(path, dequant_dtype=torch.float32)
+    torch.testing.assert_close(state["ordinary.weight"], torch.tensor([[1.25, -2.5]]))
+    for name, expected in references.items():
+        weight = state[name + ".weight"]
+        assert isinstance(weight, GGUFWeightTensor)
+        packed = weight.as_subclass(torch.Tensor).clone()
+        torch.testing.assert_close(decode_gguf_tensor(weight), expected, rtol=0, atol=0)
+        linear = GGUFOps.Linear(expected.shape[1], 3, bias=False, dtype=torch.float32)
+        embedding = GGUFOps.Embedding(3, expected.shape[1], dtype=torch.float32)
+        linear.load_state_dict({"weight": weight})
+        embedding.load_state_dict({"weight": weight})
+        inputs = torch.linspace(-1.25, 0.75, 2 * expected.shape[1]).reshape(2, -1)
+        tokens = torch.tensor([[2, 0, 2, 1]])
+        torch.testing.assert_close(linear(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)
+        torch.testing.assert_close(embedding(tokens, out_dtype=torch.float32), expected[tokens], rtol=0, atol=0)
+        torch.testing.assert_close(weight.as_subclass(torch.Tensor), packed, rtol=0, atol=0)
+
+
+def test_qwen_gguf_maps_decoder_weights_without_expansion(tmp_path):
+    from dinkster_inference.gguf import GGUFWeightTensor, decode_gguf_tensor
+
+    names = {
+        "token_embd.weight": "model.embed_tokens.weight",
+        "output.weight": "lm_head.weight",
+        "output_norm.weight": "model.norm.weight",
+        "blk.13.attn_norm.weight": "model.layers.13.input_layernorm.weight",
+        "blk.13.attn_q_norm.weight": "model.layers.13.self_attn.q_norm.weight",
+        "blk.13.attn_k_norm.weight": "model.layers.13.self_attn.k_norm.weight",
+        "blk.13.attn_q.weight": "model.layers.13.self_attn.q_proj.weight",
+        "blk.13.attn_k.weight": "model.layers.13.self_attn.k_proj.weight",
+        "blk.13.attn_v.weight": "model.layers.13.self_attn.v_proj.weight",
+        "blk.13.attn_output.weight": "model.layers.13.self_attn.o_proj.weight",
+        "blk.13.ffn_norm.weight": "model.layers.13.post_attention_layernorm.weight",
+        "blk.13.ffn_gate.weight": "model.layers.13.mlp.gate_proj.weight",
+        "blk.13.ffn_up.weight": "model.layers.13.mlp.up_proj.weight",
+        "blk.13.ffn_down.weight": "model.layers.13.mlp.down_proj.weight",
+    }
+    path = tmp_path / "qwen.gguf"
+    writer = gguf.GGUFWriter(path, "qwen3")
+    writer.add_uint32("qwen3.block_count", 14)
+    writer.add_uint64("general.quantization_version", 2**32 + 7)
+    writer.add_float64("test.precision", 1.0000000001)
+    references = {}
+    for index, (source, target) in enumerate(names.items()):
+        if "norm" in source:
+            values = np.arange(32, dtype=np.float32) * (index + 1)
+            writer.add_tensor(source, values)
+            references[target] = torch.from_numpy(values)
+        else:
+            blocks = np.arange(66, dtype=np.uint8).reshape(3, 22) + index
+            blocks[:, :2] = np.array([0.5, -0.25, 0.125], dtype="<f2").view(np.uint8).reshape(3, 2)
+            writer.add_tensor(source, blocks, raw_dtype=gguf.GGMLQuantizationType.Q5_0)
+            references[target] = torch.from_numpy(gguf.quants.dequantize(blocks, gguf.GGMLQuantizationType.Q5_0).copy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, info = load_gguf_state_dict(path, text_model=True)
+    assert set(state) == set(references)
+    assert info.metadata["qwen3.block_count"] == 14
+    assert info.metadata["general.quantization_version"] == 2**32 + 7
+    assert info.metadata["test.precision"] == 1.0000000001
+    for key, expected in references.items():
+        if expected.ndim == 2:
+            assert isinstance(state[key], GGUFWeightTensor) and state[key].dtype == torch.uint8
+        torch.testing.assert_close(decode_gguf_tensor(state[key]), expected, rtol=0, atol=0)

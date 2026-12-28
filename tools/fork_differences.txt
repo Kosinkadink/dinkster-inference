@@ -16,6 +16,8 @@ dinkster_inference/utils.py
 # Checkpoint callers can report missing components without filtering global logs.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
+# Batch-one generation excludes tokenizer padding from the autoregressive prompt.
+dinkster_inference/sd1_clip.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.

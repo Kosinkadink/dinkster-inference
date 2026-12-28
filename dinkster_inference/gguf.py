@@ -23,10 +23,14 @@ GGUF_RESIDENCY_MODES = ("memory", "balanced", "eager")
 GGUF_BLOCK_SHAPES = MappingProxyType(
     {
         "Q4_0": (32, 18),
+        "Q5_0": (32, 22),
         "Q8_0": (32, 34),
+        "Q2_K": (256, 84),
+        "Q3_K": (256, 110),
         "Q4_K": (256, 144),
         "Q5_K": (256, 176),
         "Q6_K": (256, 210),
+        "IQ4_XS": (256, 136),
     }
 )
 
@@ -46,6 +50,56 @@ def decode_q4_0_blocks(blocks, logical_shape, dtype=torch.float32):
     packed = blocks[:, 2:]
     quants = torch.cat((packed & 0x0F, packed >> 4), dim=1).to(dtype)
     return quants.sub_(8.0).mul_(scales).reshape(logical_shape)
+
+
+def decode_q5_0_blocks(blocks, logical_shape, dtype=torch.float32):
+    bits = torch.arange(32, device=blocks.device)
+    high = (blocks[:, 2:6][:, bits // 8] >> (bits % 8)) & 1
+    packed = blocks[:, 6:]
+    low = torch.cat((packed & 15, packed >> 4), dim=1)
+    quants = (low | (high << 4)).to(dtype) - 16
+    return quants.mul_(_fp16_column(blocks, 0, dtype)).reshape(logical_shape)
+
+
+def decode_q2_k_blocks(blocks, logical_shape, dtype=torch.float32):
+    scales = blocks[:, :16]
+    d = _fp16_column(blocks, 80, dtype)
+    dmin = _fp16_column(blocks, 82, dtype)
+    shifts = torch.arange(0, 8, 2, dtype=torch.uint8, device=blocks.device).reshape(1, 1, 4, 1)
+    q = ((blocks[:, 16:80].reshape(-1, 2, 1, 32) >> shifts) & 3).reshape(-1, 16, 16).to(dtype)
+    factors = (d * (scales & 15).to(dtype)).reshape(-1, 16, 1)
+    mins = (dmin * (scales >> 4).to(dtype)).reshape(-1, 16, 1)
+    return q.mul_(factors).sub_(mins).reshape(logical_shape)
+
+
+def decode_q3_k_blocks(blocks, logical_shape, dtype=torch.float32):
+    scales = blocks[:, 96:108]
+    shifts = torch.arange(0, 8, 2, dtype=torch.uint8, device=blocks.device)
+    low_scales = torch.cat((scales[:, :8] & 15, scales[:, :8] >> 4), dim=1)
+    high_scales = ((scales[:, 8:].unsqueeze(1) >> shifts.reshape(1, 4, 1)) & 3).reshape(-1, 16)
+    signed_scales = ((low_scales | (high_scales << 4)).to(dtype) - 32).reshape(-1, 16, 1)
+    factors = signed_scales * _fp16_column(blocks, 108, dtype).reshape(-1, 1, 1)
+    low = ((blocks[:, 32:96].reshape(-1, 2, 1, 32) >> shifts.reshape(1, 1, 4, 1)) & 3)
+    high_shifts = torch.arange(8, dtype=torch.uint8, device=blocks.device).reshape(1, 8, 1)
+    high = ((blocks[:, :32].unsqueeze(1) >> high_shifts) & 1).reshape(-1, 16, 16)
+    q = low.reshape(-1, 16, 16).to(dtype) - ((high ^ 1) << 2).to(dtype)
+    return q.mul_(factors).reshape(logical_shape)
+
+
+def decode_iq4_xs_blocks(blocks, logical_shape, dtype=torch.float32):
+    high_bits = blocks[:, 2].to(torch.int32) | (blocks[:, 3].to(torch.int32) << 8)
+    shifts = torch.arange(0, 16, 2, dtype=torch.int32, device=blocks.device).reshape(1, 8)
+    high = ((high_bits.unsqueeze(1) >> shifts) & 3).to(torch.uint8)
+    low = torch.stack((blocks[:, 4:8] & 15, blocks[:, 4:8] >> 4), dim=2).reshape(-1, 8)
+    scales = (low | (high << 4)).to(dtype) - 32
+    factors = (scales * _fp16_column(blocks, 0, dtype)).reshape(-1, 8, 1)
+    packed = blocks[:, 8:].reshape(-1, 8, 16)
+    indices = torch.cat((packed & 15, packed >> 4), dim=2)
+    values = torch.tensor(
+        (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113),
+        dtype=dtype, device=blocks.device,
+    )
+    return values[indices.long()].mul_(factors).reshape(logical_shape)
 
 
 def _kquant_scale_mins(blocks, dtype):
@@ -105,10 +159,14 @@ def decode_q6_k_blocks(blocks, logical_shape, dtype=torch.float32):
 GGUF_BLOCK_DECODERS = MappingProxyType(
     {
         "Q4_0": decode_q4_0_blocks,
+        "Q5_0": decode_q5_0_blocks,
         "Q8_0": decode_q8_0_blocks,
+        "Q2_K": decode_q2_k_blocks,
+        "Q3_K": decode_q3_k_blocks,
         "Q4_K": decode_q4_k_blocks,
         "Q5_K": decode_q5_k_blocks,
         "Q6_K": decode_q6_k_blocks,
+        "IQ4_XS": decode_iq4_xs_blocks,
     }
 )
 
@@ -220,7 +278,7 @@ class GGUFLoadInfo:
     metadata: dict[str, object]
 
 
-_TEXT_ARCHITECTURES = frozenset({"t5", "t5encoder"})
+_TEXT_ARCHITECTURES = frozenset({"t5", "t5encoder", "qwen3"})
 _T5_REPLACEMENTS = {
     "enc.": "encoder.",
     ".blk.": ".block.",
@@ -236,6 +294,23 @@ _T5_REPLACEMENTS = {
     "ffn_down": "layer.1.DenseReluDense.wo",
     "ffn_gate": "layer.1.DenseReluDense.wi_0",
     "ffn_norm": "layer.1.layer_norm",
+}
+_DECODER_REPLACEMENTS = {
+    "blk.": "model.layers.",
+    "attn_q_norm": "self_attn.q_norm",
+    "attn_k_norm": "self_attn.k_norm",
+    "attn_output": "self_attn.o_proj",
+    "attn_norm": "input_layernorm",
+    "attn_q": "self_attn.q_proj",
+    "attn_k": "self_attn.k_proj",
+    "attn_v": "self_attn.v_proj",
+    "ffn_up": "mlp.up_proj",
+    "ffn_down": "mlp.down_proj",
+    "ffn_gate": "mlp.gate_proj",
+    "ffn_norm": "post_attention_layernorm",
+    "token_embd": "model.embed_tokens",
+    "output_norm": "model.norm",
+    "output.weight": "lm_head.weight",
 }
 
 
@@ -263,8 +338,16 @@ def _metadata(reader):
     output = {}
     scalar_types = {
         gguf.GGUFValueType.STRING: lambda value: str(value, "utf-8"),
+        gguf.GGUFValueType.UINT8: int,
+        gguf.GGUFValueType.INT8: int,
+        gguf.GGUFValueType.UINT16: int,
+        gguf.GGUFValueType.INT16: int,
+        gguf.GGUFValueType.UINT32: int,
         gguf.GGUFValueType.INT32: int,
+        gguf.GGUFValueType.UINT64: int,
+        gguf.GGUFValueType.INT64: int,
         gguf.GGUFValueType.FLOAT32: float,
+        gguf.GGUFValueType.FLOAT64: float,
         gguf.GGUFValueType.BOOL: bool,
     }
     for name in reader.fields:
@@ -322,13 +405,14 @@ def _logical_shape(reader, tensor):
     return torch.Size(int(field.parts[index][0]) for index in field.data)
 
 
-def _model_key(name, *, prefix, has_prefix, text_model):
+def _model_key(name, *, prefix, has_prefix, text_model, architecture):
     if has_prefix:
         if not name.startswith(prefix):
             return None
         name = name[len(prefix) :]
     if text_model:
-        for source, target in _T5_REPLACEMENTS.items():
+        replacements = _DECODER_REPLACEMENTS if architecture == "qwen3" else _T5_REPLACEMENTS
+        for source, target in replacements.items():
             name = name.replace(source, target)
     return name
 
@@ -479,7 +563,8 @@ def load_gguf_state_dict(
     encoded_total = 0
     for tensor in reader.tensors:
         key = _model_key(
-            tensor.name, prefix=prefix, has_prefix=has_prefix, text_model=text_model
+            tensor.name, prefix=prefix, has_prefix=has_prefix, text_model=text_model,
+            architecture=architecture,
         )
         if key is None:
             continue
