@@ -4,7 +4,7 @@ import torch
 from enum import Enum
 import logging
 
-from dinkster_inference import model_management
+from dinkster_inference import model_management, clip_execution
 from dinkster_inference.utils import ProgressBar
 from .ldm.models.autoencoder import AutoencoderKL, AutoencodingEngine
 from .ldm.cascade.stage_a import StageA
@@ -333,7 +333,11 @@ class CLIP:
         n.tokenizer_options = self.tokenizer_options.copy()
         n.use_clip_schedule = self.use_clip_schedule
         n.apply_hooks_to_conds = self.apply_hooks_to_conds
+        n._clip_execution = getattr(self, "_clip_execution", None)
         return n
+
+    def with_execution_preferences(self, *, devices=None, counts=None, max_gpus=None, strategy="auto"):
+        return clip_execution.preferences(self, devices=devices, counts=counts, max_gpus=max_gpus, strategy=strategy)
 
     def add_patches(self, patches, strength_patch=1.0, strength_model=1.0):
         return self.patcher.add_patches(patches, strength_patch, strength_model)
@@ -357,6 +361,7 @@ class CLIP:
             pooled_dict["hooks"] = self.apply_hooks_to_conds
         return pooled_dict
 
+    @clip_execution.encoding
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens_scheduled(self, tokens, unprojected=False, add_dict: dict[str]={}, show_pbar=True):
         all_cond_pooled: list[tuple[torch.Tensor, dict[str]]] = []
@@ -421,6 +426,7 @@ class CLIP:
             all_hooks.reset()
         return all_cond_pooled
 
+    @clip_execution.encoding
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens(self, tokens, return_pooled=False, return_dict=False):
         self.cond_stage_model.reset_clip_options()
