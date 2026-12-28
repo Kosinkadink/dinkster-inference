@@ -13,8 +13,8 @@ device with the reserved memory taken: its loads are sized without it, `free_mem
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
 `AdmissionRefused` instead of taking it. So are `unload_model_and_clones` of a model
-the job holds, whose caller is about to change the model, and a model state that would
-replace the values of one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
+the job holds, whose caller is about to change the model, and the selection of a model
+state into one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
 made in the middle of a forward takes nothing from the forward.
 
 The job is the calling context's: code after an await, and a thread or task that runs
@@ -48,7 +48,10 @@ where no byte is reserved, so a share is stated whole there.
 
 A caller that unloads models to copy them has them to itself with `exclusive`, from
 before it unloads the first until its copies are made: a job that loaded one in between
-would have it copied from its device, with the job's patches in it.
+would have it copied from its device, with the job's patches in it. `ModelState.load`
+has the same way the model it selects its values in and the place where that model is
+attached to its owner, from before it looks at either: a job that selected for the same
+owner meanwhile would attach a model of its own, or have its values replaced under it.
 
 Code that opens no job reserves nothing and is protected from nothing but that, and still
 leaves alone what jobs reserved. With no job open, loads and frees are sized as without
@@ -558,20 +561,28 @@ def _ensure_not_alone(patcher):
 
 
 @contextlib.contextmanager
-def exclusive(patchers):
+def exclusive(patchers, places=()):
     """Gives the calling context's job the models of `patchers` to itself for the length of
     a `with` block, in which it unloads them and copies or changes them: until the block
     is left, a job that would load one, plan for one, unload one or change one is refused
     with `MODEL_IN_USE`. What the caller copies is the models as it unloaded them.
 
-    Raises `AdmissionRefused`, with none of the models taken, where another job holds one
-    of them or has it to itself: the caller asks for all of them before it touches any. A
-    caller with no job has one for the block. Nothing waits for the block, and loads and
-    frees of other models go on beside it."""
+    `places` are objects that stand for where the caller puts a model that may not exist
+    yet, and it has them to itself as well: a job that asks for one of them is refused.
+
+    Raises `AdmissionRefused`, with nothing taken, where another job holds one of the
+    models or has it or one of the places to itself: the caller asks for all of them
+    before it touches any. A caller with no job has one for the block. Nothing waits for
+    the block, and loads and frees of other models go on beside it."""
     with job() as me:
         with LOCK:
             ensure_unheld(patchers)
-            taken = [patcher.model for patcher in patchers if patcher.model not in me.alone]
+            for place in places:
+                if any(place in active.alone for active in _JOBS if active is not me):
+                    raise AdmissionRefused(
+                        f"{place} is another job's alone while that job changes it; it may be changed when that is done",
+                        MODEL_IN_USE, None, 0, 0, True)
+            taken = [mine for mine in [*(patcher.model for patcher in patchers), *places] if mine not in me.alone]
             me.alone.update(taken)
         try:
             yield

@@ -509,14 +509,108 @@ def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monk
         earlier.load(Values(), DEVICE)
     assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
     assert state.tensors is None and state.patcher.attachments["model_state"] is state._values
-    # A state with the values the model has is selected beside the job: the model stays as it is.
+    # So is selecting the values the model has: whoever selects them goes on to write to them.
     same = state.copy()
-    assert same.load(Values(), DEVICE) is model
+    with pytest.raises(memory_reservations.AdmissionRefused):
+        same.load(Values(), DEVICE)
+    assert state.patcher.attachments["model_state"] is state._values
 
     a.end()
-    assert earlier.load(Values(), DEVICE) is model
+    assert same.load(Values(), DEVICE) is model and earlier.load(Values(), DEVICE) is model
     for selected in (state, same, earlier):
         selected.release()
+
+
+class StateOwner:
+    """The patcher of the model whose states are selected: what a state is given as its owner."""
+
+    def __init__(self):
+        self.model, self.parent, self.attachments = torch.nn.Identity(), None, {}
+
+    def get_attachment(self, key):
+        return self.attachments.get(key)
+
+    def set_attachments(self, key, value):
+        self.attachments[key] = value
+
+
+class StateValues(torch.nn.Module):
+    def __init__(self, before=lambda: None):
+        super().__init__()
+        self.register_buffer("k", torch.empty(4))
+        self.before = before
+
+    def state_dict(self, *arguments, **named):
+        before, self.before = self.before, lambda: None
+        before()
+        return super().state_dict(*arguments, **named)
+
+
+@pytest.mark.parametrize("selects", ["the first model", "other values", "the values in the model"])
+def test_no_other_job_selects_a_model_state_while_one_is_selected(world, selects):
+    cpu = torch.device("cpu")
+    owner = StateOwner()
+
+    def state(value):
+        made = dinkster_inference.model_state.ModelState({"k": torch.full((4,), float(value))})
+        made.owner = owner
+        return made
+
+    if selects == "the first model":
+        first, second, values = state(1), state(2), (1, 2)
+    else:
+        start = state(0)
+        start.load(StateValues(), cpu)
+        first, second, values = (state(1), state(2), (1, 2)) if selects == "other values" else (start.copy(), start.copy(), (0, 0))
+    reached, resume = threading.Event(), threading.Event()
+
+    def held_up():
+        reached.set()
+        assert resume.wait(10)
+
+    a, b, selected, into = Job(), Job(), [], second.patcher
+    selecting = threading.Thread(target=lambda: selected.append(a.run(first.load, StateValues(held_up), cpu)))
+    selecting.start()
+    assert reached.wait(10)
+    # One job has looked at what is attached to the owner and is putting its values there. Another
+    # that selected now would make a second model, or have its values replaced in the model it runs.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another job's alone") as refused:
+        b.run(second.load, StateValues(), cpu)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert second.patcher is into and second.tensors["k"].tolist() == [values[1]] * 4
+    # A model the selection has nothing to do with loads meanwhile.
+    b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+    resume.set()
+    selecting.join(10)
+    model = first.patcher.model
+    assert selected == [model] and owner.attachments["model_state_model"][1] is first.patcher
+    assert model.k.tolist() == [values[0]] * 4 and first.patcher.attachments["model_state"] is first._values
+
+    # The first job goes on to run the model, and its values stay in it until the job ends.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+        b.run(second.load, StateValues(), cpu)
+    assert model.k.tolist() == [values[0]] * 4 and first.patcher.attachments["model_state"] is first._values
+    a.end()
+    assert b.run(second.load, StateValues(), cpu) is model and model.k.tolist() == [values[1]] * 4
+    b.end()
+
+    # A selection that fails gives up what it had to itself, and its job holds nothing by it.
+    def fails():
+        raise RuntimeError("the values cannot be read")
+
+    other = StateOwner()
+    c = Job()
+    for value in (3, 4):  # before the owner has a model, and with one attached
+        failed, next = state(value), state(value + 2)
+        failed.owner = next.owner = other
+        with pytest.raises(RuntimeError, match="the values cannot be read"):
+            c.run(failed.load, StateValues(fails), cpu)
+        d = Job()
+        assert d.run(next.load, StateValues(), cpu).k.tolist() == [value + 2] * 4
+        d.end()
+    c.end()
+    for made in (first, second, next):
+        made.release()
 
 
 def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is_refused(world):
