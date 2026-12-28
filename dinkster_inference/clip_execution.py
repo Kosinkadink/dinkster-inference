@@ -43,7 +43,7 @@ def encoding(call):
                           "row-output reductions and rank-local loading; ordinary CLIP encoding has no such adapter")
             elif strategy == "pp":
                 reason = "concurrent pipeline scheduling is not implemented"
-            elif strategy == "layer_ranges":
+            elif strategy == "weights":
                 reason = "sequential CLIP ranges require the separately composed placement adapter"
             elif strategy == "auto":
                 reason = "ordinary CLIP encoding cannot enforce an exact GPU count without an explicit placement adapter"

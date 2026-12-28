@@ -21,7 +21,7 @@ stale `cond_stage_model` reference.
 
 This main-based contract does not claim pipeline or tensor-parallel execution.
 `pp` refuses absent concurrent pipeline scheduling. Sequential whole-block
-placement uses the separate `layer_ranges` method, which requires a composed
+placement uses the separate `weights` (Split weights) method, which requires a composed
 placement adapter. Its CPU correctness checks do not qualify GPU execution or
 performance. Qwen encoding needs its own checked intermediate-output contract;
 generation support alone does not qualify ordinary encoding.

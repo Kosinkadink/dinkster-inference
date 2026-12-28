@@ -42,7 +42,7 @@ TOKENS = {"l": [[(1, 1.0), (7, 1.3), (19, 0.6), (2, 1.0), (0, 1.0), (0, 1.0)]]}
 def test_prefer_falls_back_and_require_remains_local_to_clones(clip, caplog):
     with torch.inference_mode():
         expected = clip.encode_from_tokens(TOKENS, return_dict=True)
-    for method, reason in (("pp", "concurrent pipeline"), ("layer_ranges", "separately composed placement adapter"), ("tp", "rank-local Q/K/V")):
+    for method, reason in (("pp", "concurrent pipeline"), ("weights", "separately composed placement adapter"), ("tp", "rank-local Q/K/V")):
         required = clip.with_execution_preferences(strategy="require:" + method, max_gpus=2)
         for request in (required, required.clone()):
             with pytest.raises(RuntimeError, match=reason):
