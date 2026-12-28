@@ -169,17 +169,22 @@ class SequenceExchange:
         written with the rounded result.
     timeout: seconds a rank waits for its peers before it ends the exchange, or None
         to wait until they arrive or the exchange ends.
+    attend: optional Ulysses whole-attention callback `(q, k, v, scale=None) -> out`,
+        all [B,H,S,D]. Overrides the caller's attention without selecting a backend.
     """
 
-    def __init__(self, ranks, mode="ulysses", partial=None, update=None, timeout=None):
+    def __init__(self, ranks, mode="ulysses", partial=None, update=None, timeout=None, *, attend=None):
         if ranks < 1:
             raise ValueError("a sequence exchange needs at least one rank")
         if mode not in ("ulysses", "ring"):
             raise ValueError(f"unknown sequence exchange {mode!r}; expected 'ulysses' or 'ring'")
         if (mode == "ring") != (partial is not None) or (update is not None and mode != "ring"):
             raise ValueError("a Ring exchange, and no other, takes the kernel that attends over part of a row's keys")
+        if attend is not None and (mode != "ulysses" or not callable(attend)):
+            raise ValueError("only Ulysses takes a callable whole-attention backend")
         self.ranks = ranks
         self.mode = mode
+        self.attend = attend
         self.partial = partial
         self.update = update
         self.timeout = timeout
@@ -311,6 +316,8 @@ class SequenceRank:
             self.calls += 1
             if exchange.mode == "ring":
                 return self._ring(call, q, k, v, scale)
+            if exchange.attend is not None:
+                attend = lambda q, k, v: exchange.attend(q, k, v, scale=scale)
             if attend is None:
                 raise ValueError("a Ulysses exchange needs the attention function a rank runs")
             return self._ulysses(call, q, k, v, attend)
