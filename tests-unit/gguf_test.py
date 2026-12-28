@@ -1,4 +1,5 @@
 import struct
+from unittest.mock import patch
 
 import gguf
 import numpy as np
@@ -235,10 +236,13 @@ def test_native_loader_preserves_patch_precision_after_checkpoint_key_conversion
     writer.write_tensors_to_file()
     writer.close()
 
-    patcher = load_diffusion_model(str(path), model_options={
-        "dtype": torch.float32, "gguf_patch_dtype": torch.bfloat16,
-        "gguf_residency": mode, "gguf_decoded_budget_bytes": 128 * 256 * 4,
-    })
+    with patch("dinkster_inference.model_patcher.CoreModelPatcher",
+               side_effect=AssertionError("GGUF loader bypassed its dynamic guard")):
+        patcher = load_diffusion_model(str(path), model_options={
+            "dtype": torch.float32, "gguf_patch_dtype": torch.bfloat16,
+            "gguf_residency": mode, "gguf_decoded_budget_bytes": 128 * 256 * 4,
+        })
+    assert not patcher.is_dynamic()
     key = "diffusion_model.txt_in.t_embedder.in_layer.weight"
     down = torch.zeros(1, 256)
     down[0, 0] = 31

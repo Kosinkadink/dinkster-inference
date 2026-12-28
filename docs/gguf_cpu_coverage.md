@@ -100,10 +100,11 @@ shared dynamic residency remain unverified.
 
 ## Complete Qwen CPU smoke
 
-`tools/verify_qwen_gguf_cpu.py` loads the complete checkpoint strictly into the
-existing Qwen3_8BModel with GGUFOps and runs KleinTokenizer8B's ordinary chat
-caller, a direct forward and three greedy generation steps. It compares the
-first generated token with direct-forward argmax and rejects nonfinite logits:
+`tools/verify_qwen_gguf_cpu.py` loads the complete checkpoint through the public
+`sd.load_clip` path, including normal architecture detection, operations and
+tokenizer selection. It runs a direct forward and three greedy steps through
+managed `CLIP.generate`, compares the first generated token with direct-forward
+argmax and rejects nonfinite logits:
 
 ```sh
 CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verify_qwen_gguf_cpu.py /path/to/Qwen3-8B-Q4_K_M.gguf
@@ -158,6 +159,42 @@ CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verif
 
 The comparison rejects mismatched chat IDs or greedy continuations and reports
 raw logit errors without labeling numerical differences as a parity pass.
+
+## Packed residency composition checks
+
+The CPU composition combines coverage 861c6e66e23832fdeb56d32995f16a5204d6764d
+with packed residency 0116671a199288fbb69f3f2045a6aeaccd677caf. Both public
+GGUF loader guards remain unchanged. The full-file harness invokes the text
+loader with its default `disable_dynamic=False` while a rejecting sentinel
+occupies `CoreModelPatcher`. This proves that the text guard bypasses the
+dynamic selection path even though CPU's default core patcher is itself
+static. The existing native diffusion-loader regression applies the same
+sentinel in memory, balanced and eager modes.
+
+The harness records each original packed tensor's data pointer, storage
+identity, logical shape, quantization type and SHA256 before the public
+loader installs weights. It checks the complete packed set after loading,
+managed generation and unpatching, including the original source tensors.
+It also checks all padded-generation first logits against unpadded direct
+forward with zero tolerance. These are real CPU tensors and public loader
+calls, not simulated dynamic residency or accelerator evidence.
+
+Both complete official Qwen3-8B Q4_K_M and Q5_0 files passed: 399 source
+tensors, 254 original packed backings, 19 valid prompt tokens and 493 masked
+pads per file. Managed generation produced [785, 6722, 315] in both cases.
+The existing same-file native reference errors remain unchanged at the values
+above. An unguarded lower-level text-loader negative control reached the
+rejecting sentinel, confirming that the guard check distinguishes that path.
+The combined GGUF, Qwen generation, dynamic-buffer restore and prefetch
+regressions passed on CPU; no CUDA test ran for this composition.
+
+For a CUDA composition, retain these source-backing and padding checks around
+the existing constrained cold/warm/eviction/reload harness. CPU storage must
+stay unchanged, but an intentional device copy need not share the CPU data
+pointer. Compare cold, warm and post-eviction logits on the same CUDA device;
+do not substitute CPU-to-CUDA bitwise equality. Keep both public guards until
+the separate integration acceptance is proven. The CPU tool intentionally
+rejects visible CUDA and does not enable a dynamic backend.
 
 ## CPU arithmetic attribution
 
