@@ -2,6 +2,19 @@
 
 CPU preflight exercises real shared submission/trim exclusion with host barriers.
 Hardware cases use real CUDA graphs and the unchanged shared reclaim entry point.
+
+The successor has no hardware clearance. The ordinary race replays both owners;
+it does not qualify disposal of cancelled or refused work. Separate no-trim
+control design: in fresh processes capture one owner on a worker, then either
+replay once or never replay; reset/release on the main thread under either the
+target device or the original neighbor ambient device. Retain pointer/owner
+breadcrumbs and the same Torch pin, device mapping, allocation/time bounds and
+exclusive claims. Do not import AIMDO or call reclaim, empty_cache or unload.
+Stop on first failure. This covers model_prefetch interruption after capture
+before first replay and Qwen first-replay admission refusal without executing
+cancelled work. All-pass does not exonerate trim or two-owner race history.
+A matched ordinary two-owner trim-off/trim-on comparison is needed to separate
+those effects, with renewed approval before any hardware process.
 """
 
 import argparse
@@ -32,6 +45,7 @@ UUID_3090 = "GPU-c809aa00-974a-a2ab-8c91-8c53decff0c3"
 UUID_5060 = "GPU-d958ae5c-6055-5992-72cf-49a022f9615a"
 MIB = 2**20
 BUDGET = 128 * MIB
+QUEUE_CYCLES = 100_000_000
 THREAD = "T-01a2bb25-1ba1-7081-b9b6-f41b492c4437"
 
 
@@ -149,6 +163,7 @@ class Diagnostic:
         self.graph_calls = []
         self.default_calls = []
         self.trim_pause = None
+        self.pending_fence = None
         self.save()
 
     def save(self):
@@ -205,7 +220,7 @@ class Diagnostic:
 
     def setup(self):
         assert socket.gethostname().lower() == "lesserripperpc"
-        assert os.environ.get("GENERIC_GRAPH_CLEARANCE") == "three-once-only"
+        assert os.environ.get("GENERIC_GRAPH_CLEARANCE") == "successor-once-only"
         assert os.environ.get("PYTORCH_ALLOC_CONF") == "backend:cudaMallocAsync"
         assert not any(os.environ.get(key) for key in ("CUDA_MPS_PIPE_DIRECTORY", "CUDA_MPS_LOG_DIRECTORY",
                                                       "CUDA_INJECTION64_PATH", "LD_PRELOAD"))
@@ -266,16 +281,6 @@ class Diagnostic:
         self.control = control
         self.real_graph_trim, self.real_default_trim = control.trim_graph_pool, control.trim_pool
 
-        def graph_trim(index):
-            if self.trim_pause is not None:
-                self.trim_pause()
-            start = time.monotonic_ns()
-            status = self.real_graph_trim(index)
-            self.graph_calls.append((index, status))
-            self.event("native_graph_trim", index=index, status=status, elapsed_ns=time.monotonic_ns() - start)
-            assert status == "trimmed", f"native graph trim incomplete: {status}"
-            return status
-
         def default_trim(index, shortfall):
             result = self.real_default_trim(index, shortfall)
             self.default_calls.append((index, shortfall, result.released, result.status))
@@ -284,8 +289,25 @@ class Diagnostic:
             assert result.status not in ("failed", "wrong_context", "capturing", "inside_allocation", "unsupported")
             return result
 
-        control.trim_graph_pool, control.trim_pool = graph_trim, default_trim
+        control.trim_graph_pool, control.trim_pool = self.graph_trim, default_trim
         self.save()
+
+    def graph_trim(self, index):
+        if self.trim_pause is not None:
+            self.trim_pause()
+        if self.pending_fence is not None:
+            self.event("native_fence_entry", index=index, pending_required=True)
+            # Query last: logging must not consume the pending-work window.
+            assert not self.pending_fence.query(), "queued work completed before native fence entry"
+        start = time.monotonic_ns()
+        status = self.real_graph_trim(index)
+        if self.pending_fence is not None:
+            assert self.pending_fence.query(), "native fence left queued work incomplete"
+            self.event("native_fence_exit", index=index, complete=True)
+        self.graph_calls.append((index, status))
+        self.event("native_graph_trim", index=index, status=status, elapsed_ns=time.monotonic_ns() - start)
+        assert status == "trimmed", f"native graph trim incomplete: {status}"
+        return status
 
     def capture(self, device, pause=None):
         torch = self.torch
@@ -306,14 +328,19 @@ class Diagnostic:
                 if pause is not None:
                     pause()
             owner = {"graph": graph, "x": x, "y": y, "expected": expected, "stream": stream,
-                     "pointers": [x.data_ptr(), y.data_ptr()]}
+                     "pointers": [x.data_ptr(), y.data_ptr()], "id": len(self.graphs),
+                     "device": device, "replays": 0}
             self.graphs.append(owner)
+            self.event("owner_captured", owner=owner["id"], owning_device=str(device),
+                       current_device=torch.cuda.current_device(), stream=stream.cuda_stream,
+                       pointers=owner["pointers"], replays=0)
             return owner
 
     def replay(self, owner, device, pause=None):
         with self.torch.cuda.device(device), self.torch.cuda.stream(owner["stream"]):
             with self.reservations.cuda_graph_replay(device):
                 owner["graph"].replay()
+                owner["replays"] += 1
                 if pause is not None:
                     pause()
 
@@ -323,7 +350,8 @@ class Diagnostic:
             owner["stream"].synchronize()
             assert self.torch.equal(owner["y"].cpu(), owner["expected"])
             assert [owner["x"].data_ptr(), owner["y"].data_ptr()] == owner["pointers"]
-        self.event("exact_replays", device=str(device), count=count, pointer_identity=True)
+        self.event("exact_replays", owner=owner["id"], device=str(device), count=count,
+                   total_replays=owner["replays"], pointer_identity=True)
 
     def pressure(self, device, extra=MIB):
         with self.torch.cuda.device(device):
@@ -332,11 +360,49 @@ class Diagnostic:
 
     def teardown(self):
         for owner in self.graphs:
+            values = dict(owner=owner["id"], owning_device=str(owner["device"]),
+                          pointers=owner["pointers"], replays=owner["replays"])
+            self.event("owner_sync_before", current_device=self.torch.cuda.current_device(), **values)
             owner["stream"].synchronize()
+            self.event("owner_reset_before", current_device=self.torch.cuda.current_device(), **values)
             owner["graph"].reset()
+            self.event("owner_reset_after", current_device=self.torch.cuda.current_device(), **values)
+            for name in ("x", "y"):
+                tensor = dict(tensor=name, tensor_device=str(owner[name].device), pointer=owner[name].data_ptr())
+                self.event("tensor_release_before", **tensor,
+                           current_device=self.torch.cuda.current_device(), **values)
+                del owner[name]
+                self.event("tensor_release_after", **tensor,
+                           current_device=self.torch.cuda.current_device(), **values)
             owner.clear()
         self.graphs.clear()
         gc.collect()
+
+    def pending_work(self, owner, device):
+        """Fence queued work under the real shared exclusion, without a prior default trim."""
+        torch = self.torch
+        completion = torch.cuda.Event()
+        with torch.cuda.device(device), torch.cuda.stream(owner["stream"]):
+            with self.reservations.cuda_graph_replay(device):
+                # A single bounded delay, not an unbounded device spin or retry.
+                torch.cuda._sleep(QUEUE_CYCLES)
+                owner["graph"].replay()
+                owner["replays"] += 1
+                completion.record(owner["stream"])
+            with self.reservations.LOCK:
+                scope = self.reservations.pool_trim(device)
+                admitted = scope.__enter__()
+            try:
+                assert admitted, "pending-work fence exclusion refused"
+                self.event("queued_work", owner=owner["id"], cycles=QUEUE_CYCLES,
+                           owning_device=str(device), stream=owner["stream"].cuda_stream)
+                self.pending_fence = completion
+                self.control.trim_graph_pool(device.index)
+            finally:
+                self.pending_fence = None
+                with self.reservations.LOCK:
+                    scope.__exit__(None, None, None)
+        self.check(owner, device, 1)
 
     def generic(self):
         device = self.devices[0]
@@ -377,14 +443,14 @@ class Diagnostic:
         neighbor, target = self.devices
         owner = self.capture(target)
         self.check(owner, target, 1)
-        completion = self.torch.cuda.Event()
 
         def capture(pause):
-            self.capture(target, pause)
+            captured = self.capture(target, pause)
+            # This arm tests ordinary reusable owners, not cancelled capture.
+            self.check(captured, target, 1)
 
         def replay(pause):
             self.replay(owner, target)
-            completion.record(owner["stream"])
             pause()
 
         def trim(pause, expected):
@@ -404,12 +470,10 @@ class Diagnostic:
 
         self.snapshot("before_races")
         exclusions(self.reservations, target, neighbor, capture, replay, trim, progress)
-        # No host synchronization between enqueue and the real native fence.
-        self.replay(owner, target)
-        completion.record(owner["stream"])
-        self.event("queued_replay", complete_before_trim=completion.query())
         self.pressure(target)
-        assert completion.query(), "native context fence left queued replay incomplete"
+        # Ordinary pressure may fence in default-pool trim first. Qualify the
+        # graph fence separately so it must itself observe unfinished work.
+        self.pending_work(owner, target)
         with self.reservations.job():
             finish = self.reservations.hand_over(target, object())
             try:
@@ -425,7 +489,8 @@ class Diagnostic:
             progress(neighbor)
         finally:
             foreign.run(stack.close)
-        self.check(owner, target)
+        for captured in self.graphs:
+            self.check(captured, target)
         self.snapshot("after_races")
         self.teardown()
 

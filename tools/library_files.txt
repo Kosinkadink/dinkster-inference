@@ -487,6 +487,7 @@ tests tests-unit/hook_bypass_test.py
 tests tests-unit/hook_schedule_test.py
 tests tests-unit/graph_lifetime_test.py
 tests tests-unit/generic_graph_reclaim_cuda.py
+tests tests-unit/generic_graph_reclaim_test.py
 tests tests-unit/comfy_test/grouped_diffusion_test.py
 tests tests-unit/comfy_test/scoped_reset_test.py
 tests tests-unit/library_files_test.py

@@ -63,7 +63,7 @@ def claimed(args):
     receipt["claimed_baseline"] = before
     (args.output_dir / f"{args.case}.claimed.json").write_text(json.dumps(receipt, indent=2) + "\n")
     env = os.environ.copy()
-    env.update(GENERIC_GRAPH_CLEARANCE="three-once-only", GENERIC_GRAPH_HARNESS_PIN=args.pin,
+    env.update(GENERIC_GRAPH_CLEARANCE=args.clearance, GENERIC_GRAPH_HARNESS_PIN=args.pin,
                GENERIC_GRAPH_NATIVE_WHEEL=str(args.wheel), PYTORCH_ALLOC_CONF="backend:cudaMallocAsync",
                DINKSTER_ACCELERATOR="cuda", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
     env.pop("PYTHONPATH", None)
@@ -95,6 +95,8 @@ def main():
     parser.add_argument("--claim-tool", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--pin", required=True)
+    # The previous three-once-only clearance was consumed. Never inherit it.
+    parser.add_argument("--clearance", required=True, choices=("successor-once-only",))
     parser.add_argument("--claimed", action="store_true")
     args = parser.parse_args()
     if args.claimed:
