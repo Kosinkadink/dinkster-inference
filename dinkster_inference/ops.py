@@ -22,6 +22,7 @@ import contextlib
 import dataclasses
 import inspect
 import dinkster_inference.model_management
+import dinkster_inference.graph_memory
 from dinkster_inference.cli_args import args, PerformanceFeature
 import dinkster_inference.float
 import json
@@ -30,8 +31,8 @@ import dinkster_inference.pinned_memory
 import dinkster_inference.rmsnorm
 import dinkster_inference.utils
 
-import comfy_aimdo.model_vbar
-import comfy_aimdo.torch
+import dinkster_aimdo.model_vbar
+import dinkster_aimdo.torch
 
 def run_every_op():
     if torch.compiler.is_compiling():
@@ -147,17 +148,29 @@ def materialize_meta_param(s, param_keys):
 
 def vbar_above_watermark(s):
     # prefetch ring manages residency itself, hands off
-    if getattr(s, "_prefetch", None) is not None:
+    if s in dinkster_inference.model_management.PREFETCHED_CASTS:
         return False
     vbar, alloc, size = s._v
     return alloc - vbar.base_addr + size > vbar.get_watermark() * (32 << 20)  # watermark is in VBAR pages
 
 
 # FIXME: add n=1 cache hit fast path
-def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False):
-    offload_stream = None
+def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False, scratch=True, scratch_hold=None):
+    """A weight without a place of its own is written into the scratch of the offload
+    stream only under a hold (model_management.claim_scratch), recorded as "scratch" in
+    the PREFETCHED_CASTS entry of every module that reads it; cleanup_cast_module gives
+    each module's use back. Without a given `offload_stream` the hold is claimed here,
+    and a module that finds the scratch held gets memory of its own. `scratch` is
+    whether the caller cleans the modules up, or gives the cast back, when it has used
+    the weights: a caller that does not never gets stream scratch. With a given
+    `offload_stream`, `scratch_hold` is the hold its caller claimed for it."""
+    dinkster_inference.graph_memory.ensure_device_available(device)
+    dinkster_inference.graph_memory.graph_state().devices.add(torch.device(device))
+    fixed_stream = offload_stream is not None
     cast_buffer = None
     cast_buffer_offset = 0
+    hold = scratch_hold if fixed_stream else None
+    claim_refused = not scratch
     if return_faulted:
         fully_faulted = all(not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias"))
 
@@ -167,7 +180,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
         if offload_stream is None:
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-        if offload_stream is None or not check_largest or len(comfy_modules) != 1:
+        if fixed_stream or offload_stream is None or not check_largest or len(comfy_modules) != 1:
             return
 
         current_size = 0 if cast_buffer is None else cast_buffer.size()
@@ -181,6 +194,8 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         nonlocal offload_stream
         nonlocal cast_buffer
         nonlocal cast_buffer_offset
+        nonlocal hold
+        nonlocal claim_refused
 
         if buffer_size == 0:
             return None
@@ -188,138 +203,177 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         if offload_stream is None:
             return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
 
-        cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
-        buffer = comfy_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
+        if fixed_stream and (hold is None or hold.stream is not offload_stream):
+            raise RuntimeError("Prefetch requires its admitted scratch hold")
+        if not fixed_stream:
+            if hold is None and not claim_refused:
+                hold = dinkster_inference.model_management.claim_scratch(offload_stream, device, s)
+                claim_refused = hold is None
+            if hold is None:
+                # Other bytes are live in the scratch of this stream, or the caller keeps
+                # the weight for as long as it likes.
+                return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
+        if hold is not None:
+            hold.add(s)
+            hold.submitted = True
+            dinkster_inference.model_management.PREFETCHED_CASTS[s]["scratch"] = hold
+
+        if fixed_stream:
+            cast_buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(offload_stream)
+            if cast_buffer is None or cast_buffer_offset + buffer_size > cast_buffer.size():
+                raise RuntimeError("Prefetch exceeds admitted cast buffer capacity")
+        else:
+            cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
+        buffer = dinkster_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
         cast_buffer_offset += buffer_size
         return buffer
 
     group_faults = set()
     dropped_groups = []
-    for s in comfy_modules:
-        group = s._combined_linear
-        if group is not None and group._v_weight is not None and len(comfy_modules) == 1:
-            group._v_weight = None
-            for m in group.linears:
-                m._v_signature = None
-        if group is None or group._v_weight is None:
-            signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
-            s._prefetch = {
-                "signature": signature,
-                "resident": comfy_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature),
-            }
-        else:
-            # A combined group's members hold each other's bytes, so one member's miss
-            # is a miss for all of them. Fault the peers now; each keeps that fault's
-            # pin as its own, so every member must be in comfy_modules. An uncombined
-            # group's members fault individually above, which also keeps the
-            # single-module cast path from pinning peers it never releases.
-            if s not in group_faults:
+    try:
+        for s in comfy_modules:
+            group = s._combined_linear
+            if group is not None and group._v_weight is not None and len(comfy_modules) == 1:
+                group._v_weight = None
                 for m in group.linears:
-                    signature = comfy_aimdo.model_vbar.vbar_fault(m._v)
-                    m._prefetch = {
-                        "signature": signature,
-                        "resident": comfy_aimdo.model_vbar.vbar_signature_compare(signature, m._v_signature),
-                    }
-                    group_faults.add(m)
-                if not all(m._prefetch["resident"] for m in group.linears):
-                    # Dropped after the loop: a member that already holds its group fault
-                    # must not fall into the uncombined branch and take a second pin.
-                    dropped_groups.append(group)
+                    m._v_signature = None
+                if prefaulted:
+                    dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = False
+            if prefaulted:
+                # Speculation owns every actual span before its first copy. Reuse
+                # those faults exactly once, including the group's all-or-none hit.
+                if group is not None and group._v_weight is not None and not all(dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] for m in group.linears):
+                    if group not in dropped_groups:
+                        dropped_groups.append(group)
                     for m in group.linears:
-                        m._prefetch["resident"] = False
-            group_faults.remove(s)
-        prefetch = s._prefetch
-        signature = prefetch["signature"]
-        resident = prefetch["resident"]
-        if return_faulted and (signature is None or not resident):
-            fully_faulted = False
+                        dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
+            elif group is None or group._v_weight is None:
+                allocation = s._v
+                signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
+                dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
+                    "signature": signature,
+                    "resident": dinkster_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature),
+                    "allocation": allocation,
+                }
+            else:
+                # A combined group's members hold each other's bytes, so one member's miss
+                # is a miss for all of them. Fault the peers now; each keeps that fault's
+                # pin as its own, so every member must be in comfy_modules. An uncombined
+                # group's members fault individually above, which also keeps the
+                # single-module cast path from pinning peers it never releases.
+                if s not in group_faults:
+                    for m in group.linears:
+                        allocation = m._v
+                        signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
+                        dinkster_inference.model_management.PREFETCHED_CASTS[m] = {
+                            "signature": signature,
+                            "resident": dinkster_aimdo.model_vbar.vbar_signature_compare(signature, m._v_signature),
+                            "allocation": allocation,
+                        }
+                        group_faults.add(m)
+                    if not all(dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] for m in group.linears):
+                        # Dropped after the loop: a member that already holds its group fault
+                        # must not fall into the uncombined branch and take a second pin.
+                        dropped_groups.append(group)
+                        for m in group.linears:
+                            dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
+                group_faults.remove(s)
+            prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
+            signature = prefetch["signature"]
+            resident = prefetch["resident"]
+            if return_faulted and (signature is None or not resident):
+                fully_faulted = False
 
-        if resident:
-            continue
-
-        materialize_meta_param(s, ["weight", "bias"])
-        xfer_dest = comfy_aimdo.torch.aimdo_to_tensor(s._v, device) if signature is not None else None
-        cast_geometry = dinkster_inference.memory_management.tensors_to_geometries([ s.weight, s.bias ])
-        cast_dest = None
-        needs_cast = False
-
-        xfer_source = [ s.weight, s.bias ]
-        fast_disk = s._pin_state["fast_disk"]
-        subset = "weights-fast" if fast_disk else "weights"
-        pin = dinkster_inference.pinned_memory.get_pin(s, subset=subset)
-        if pin is None and not fast_disk:
-            loaded_pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded")
-            if loaded_pin is not None or signature is not None:
-                subset = "weights-loaded"
-                pin = loaded_pin
-        if pin is not None:
-            xfer_source = [ pin ]
-
-        for data, geometry in zip([ s.weight, s.bias ], cast_geometry):
-            if data is None:
+            if resident:
                 continue
-            if data.dtype != geometry.dtype:
-                needs_cast = True
-                cast_dest = xfer_dest
-                xfer_dest = None
-                break
 
-        dest_size = dinkster_inference.memory_management.vram_aligned_size(xfer_source)
-        ensure_offload_stream(s, dest_size if xfer_dest is None else 0, True)
-        if xfer_dest is None:
-            xfer_dest = get_cast_buffer(dest_size)
+            materialize_meta_param(s, ["weight", "bias"])
+            xfer_dest = dinkster_aimdo.torch.aimdo_to_tensor(s._v, device) if signature is not None else None
+            cast_geometry = dinkster_inference.memory_management.tensors_to_geometries([ s.weight, s.bias ])
+            cast_dest = None
+            needs_cast = False
 
-        def cast_maybe_lowvram_patch(xfer_source, xfer_dest, stream, xfer_dest2=None):
-            if xfer_source is not None:
-                if getattr(xfer_source, "is_lowvram_patch", False):
-                    if xfer_dest is not None:
-                        xfer_source.prepare(xfer_dest, stream, copy=True, commit=False)
-                        xfer_source = [ xfer_dest ]
-                        xfer_dest = xfer_dest2
-                        xfer_dest2 = None
-                    elif xfer_dest2 is not None:
-                        xfer_source.prepare(xfer_dest2, stream, copy=True, commit=False)
-                        return
-                    else:
-                        return
-                dinkster_inference.model_management.cast_to_gathered(xfer_source, xfer_dest, non_blocking=non_blocking, stream=stream, r2=xfer_dest2)
-
-        def handle_pin(m, pin, source, dest, subset="weights", size=None):
+            xfer_source = [ s.weight, s.bias ]
+            fast_disk = s._pin_state["fast_disk"]
+            subset = "weights-fast" if fast_disk else "weights"
+            pin = dinkster_inference.pinned_memory.get_pin(s, subset=subset)
+            if pin is None and not fast_disk:
+                loaded_pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded")
+                if loaded_pin is not None or signature is not None:
+                    subset = "weights-loaded"
+                    pin = loaded_pin
             if pin is not None:
-                cast_maybe_lowvram_patch([pin], dest, offload_stream)
-                return
-            if signature is None or not fast_disk or args.high_ram:
-                dinkster_inference.pinned_memory.pin_memory(m, subset=subset, size=size)
-                pin = dinkster_inference.pinned_memory.get_pin(m, subset=subset)
-            cast_maybe_lowvram_patch(source, pin, offload_stream, xfer_dest2=dest)
+                xfer_source = [ pin ]
 
-        if not isinstance(s, WritableWeight) or s.read_before_write:
-            handle_pin(s, pin, xfer_source, xfer_dest, subset=subset, size=dest_size)
+            for data, geometry in zip([ s.weight, s.bias ], cast_geometry):
+                if data is None:
+                    continue
+                if data.dtype != geometry.dtype:
+                    needs_cast = True
+                    cast_dest = xfer_dest
+                    xfer_dest = None
+                    break
 
-        for param_key in ("weight", "bias"):
-            lowvram_source = getattr(s, param_key + "_lowvram_function", None)
-            if lowvram_source is not None:
-                ensure_offload_stream(s, cast_buffer_offset, False)
-                lowvram_size = lowvram_source.memory_required()
-                lowvram_dest = get_cast_buffer(lowvram_size)
-                lowvram_source.prepare(lowvram_dest, None, copy=False, commit=True)
+            dest_size = dinkster_inference.memory_management.vram_aligned_size(xfer_source)
+            ensure_offload_stream(s, dest_size if xfer_dest is None else 0, True)
+            if xfer_dest is None:
+                xfer_dest = get_cast_buffer(dest_size)
+            prefetch["xfer_dest"] = xfer_dest
+            prefetch["cast_dest"] = cast_dest
+            prefetch["cast_geometry"] = cast_geometry
+            prefetch["needs_cast"] = needs_cast
 
-                subset = "patches-fast" if fast_disk else "patches"
-                pin = dinkster_inference.pinned_memory.get_pin(lowvram_source, subset=subset)
-                if pin is None and not fast_disk:
-                    loaded_pin = dinkster_inference.pinned_memory.get_pin(lowvram_source, subset="patches-loaded")
-                    if loaded_pin is not None:
-                        subset = "patches-loaded"
-                        pin = loaded_pin
-                    elif signature is not None:
-                        subset = "patches-loaded"
-                handle_pin(lowvram_source, pin, lowvram_source, lowvram_dest, subset=subset, size=lowvram_size)
+            def cast_maybe_lowvram_patch(xfer_source, xfer_dest, stream, xfer_dest2=None):
+                if xfer_source is not None:
+                    if getattr(xfer_source, "is_lowvram_patch", False):
+                        if xfer_dest is not None:
+                            xfer_source.prepare(xfer_dest, stream, copy=True, commit=False)
+                            xfer_source = [ xfer_dest ]
+                            xfer_dest = xfer_dest2
+                            xfer_dest2 = None
+                        elif xfer_dest2 is not None:
+                            xfer_source.prepare(xfer_dest2, stream, copy=True, commit=False)
+                            return
+                        else:
+                            return
+                    dinkster_inference.model_management.cast_to_gathered(xfer_source, xfer_dest, non_blocking=non_blocking, stream=stream, r2=xfer_dest2)
 
+            def handle_pin(m, pin, source, dest, subset="weights", size=None):
+                if pin is not None:
+                    cast_maybe_lowvram_patch([pin], dest, offload_stream)
+                    return
+                if signature is None or not fast_disk or args.high_ram:
+                    dinkster_inference.pinned_memory.pin_memory(m, subset=subset, size=size)
+                    pin = dinkster_inference.pinned_memory.get_pin(m, subset=subset)
+                cast_maybe_lowvram_patch(source, pin, offload_stream, xfer_dest2=dest)
 
-        prefetch["xfer_dest"] = xfer_dest
-        prefetch["cast_dest"] = cast_dest
-        prefetch["cast_geometry"] = cast_geometry
-        prefetch["needs_cast"] = needs_cast
+            if not isinstance(s, WritableWeight) or s.read_before_write:
+                handle_pin(s, pin, xfer_source, xfer_dest, subset=subset, size=dest_size)
+
+            for param_key in ("weight", "bias"):
+                lowvram_source = getattr(s, param_key + "_lowvram_function", None)
+                if lowvram_source is not None:
+                    ensure_offload_stream(s, cast_buffer_offset, False)
+                    lowvram_size = lowvram_source.memory_required()
+                    lowvram_dest = get_cast_buffer(lowvram_size)
+                    lowvram_source.prepare(lowvram_dest, None, copy=False, commit=True)
+
+                    subset = "patches-fast" if fast_disk else "patches"
+                    pin = dinkster_inference.pinned_memory.get_pin(lowvram_source, subset=subset)
+                    if pin is None and not fast_disk:
+                        loaded_pin = dinkster_inference.pinned_memory.get_pin(lowvram_source, subset="patches-loaded")
+                        if loaded_pin is not None:
+                            subset = "patches-loaded"
+                            pin = loaded_pin
+                        elif signature is not None:
+                            subset = "patches-loaded"
+                    handle_pin(lowvram_source, pin, lowvram_source, lowvram_dest, subset=subset, size=lowvram_size)
+        dinkster_inference.model_management.record_cast_completion(device, offload_stream)
+    except BaseException as error:
+        devices = (device, getattr(offload_stream, "device", device))
+        if not dinkster_inference.model_management.completion_fallback(devices, error=error, modules=[*comfy_modules, hold]):
+            dinkster_inference.model_management.keep_scratch(hold, error)
+        raise
 
     for group in dropped_groups:
         group._v_weight = None
@@ -330,7 +384,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
 def resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant, return_weights=True):
 
-    prefetch = getattr(s, "_prefetch", None)
+    prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
     resident = prefetch["resident"]
 
     if resident:
@@ -418,6 +472,7 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
         weight, bias, offload_stream = result
         return (weight, bias, offload_stream) if offloadable else (weight, bias)
 
+    dinkster_inference.graph_memory.ensure_device_available(device)
     non_blocking = dinkster_inference.model_management.device_supports_non_blocking(device)
 
     if hasattr(s, "_v") and dinkster_inference.model_management.is_device_cpu(device):
@@ -435,77 +490,150 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
         return format_return((weight, bias, (None, None, None)), offloadable)
 
     elif hasattr(s, "_v") and s.weight.device != device:
-        prefetched = hasattr(s, "_prefetch")
+        prefetched = s in dinkster_inference.model_management.PREFETCHED_CASTS
+        allocation = s._v
         offload_stream = None
+        cast_returned = False
         try:
+            shared = None
             if not prefetched:
-                offload_stream = cast_modules_with_vbar([s], dtype, device, bias_dtype, non_blocking)
+                # A caller that does not give the cast back keeps its weight for as long
+                # as it likes: it gets memory of its own, not the stream's scratch.
+                offload_stream = cast_modules_with_vbar([s], dtype, device, bias_dtype, non_blocking, scratch=offloadable)
+                cast_returned = True
                 dinkster_inference.model_management.sync_stream(device, offload_stream)
-            weight, bias = resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant)
-        except BaseException:
+            elif not offloadable:
+                # The same holds for a weight a prefetch staged into scratch, which is the
+                # group's only until the group is cleaned up: this caller gets a copy.
+                prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
+                if (prefetch.get("scratch") is not None and not prefetch["resident"]
+                        and prefetch["signature"] is None and not prefetch["needs_cast"]):
+                    shared = prefetch["xfer_dest"]
+                    prefetch["xfer_dest"] = shared.clone()
+                    prefetch["private_dest"] = prefetch["xfer_dest"]
+            try:
+                weight, bias = resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant)
+            finally:
+                if shared is not None:
+                    prefetch["xfer_dest"] = shared
+            offload_state = (offload_stream, None, None)
             if not prefetched:
-                dinkster_inference.model_management.cleanup_cast_module(s)
+                prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
+                for param_key in ("weight", "bias"):
+                    lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
+                    if lowvram_fn is not None:
+                        lowvram_fn.clear_prepared()
+                hold = prefetch.get("scratch")
+                if prefetch["signature"] is not None or hold is not None:
+                    # The token is the cast's pin, its scratch, or both, until it is given back.
+                    offload_state = (offload_stream, device, object())
+                    dinkster_inference.model_management.PENDING_VBAR_CASTS[offload_state[2]] = (
+                        prefetch.get("allocation", allocation) if prefetch["signature"] is not None else None, offload_state)
+                    if hold is not None:
+                        hold.add(offload_state[2])
+                        dinkster_inference.model_management.release_scratch(hold, s)
+                dinkster_inference.model_management.PREFETCHED_CASTS.pop(s)
+        except BaseException as error:
+            if dinkster_inference.graph_memory.graph_state().resources.completion_error is None:
+                prefetch = dinkster_inference.model_management.PREFETCHED_CASTS.get(s)
+                if prefetch is not None:
+                    prefetch.setdefault("allocation", allocation)
+                hold = prefetch.get("scratch") if prefetch is not None else None
+                devices = (device, getattr(hold.stream if hold is not None else offload_stream, "device", device))
+                # The caster can fail after queuing a copy, before returning its
+                # stream. Prove device completion before releasing its pin/views.
+                proven = not prefetched and not cast_returned
+                if not proven:
+                    proven = dinkster_inference.model_management.completion_fallback(devices, error=error, modules=[s, hold])
+                if not proven:
+                    dinkster_inference.model_management.keep_scratch(hold, error)
+                elif not prefetched:
+                    try:
+                        dinkster_inference.model_management.cleanup_cast_module(s)
+                    except BaseException:
+                        logging.exception("Failed to clean up an unpublished cast")
             raise
-
-        offload_state = (offload_stream, None, None)
-        if not prefetched:
-            prefetch = s._prefetch
-            for param_key in ("weight", "bias"):
-                lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
-                if lowvram_fn is not None:
-                    lowvram_fn.clear_prepared()
-            delattr(s, "_prefetch")
-            if prefetch["signature"] is not None:
-                offload_state = (offload_stream, device, object())
-                dinkster_inference.model_management.PENDING_VBAR_CASTS[offload_state[2]] = (s._v, offload_state)
         return format_return((weight, bias, offload_state), offloadable)
 
 
-    if offloadable and (device != s.weight.device or
-                        (s.bias is not None and device != s.bias.device)):
-        offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-    else:
-        offload_stream = None
-
+    offload_stream = None
     bias = None
     weight = None
-
-    if offload_stream is not None and not args.cuda_malloc:
-        cast_buffer_size = dinkster_inference.memory_management.vram_aligned_size([ s.weight, s.bias ])
-        cast_buffer = dinkster_inference.model_management.get_cast_buffer(offload_stream, device, cast_buffer_size, s)
-        #The streams can be uneven in buffer capability and reject us. Retry to get the other stream
-        if cast_buffer is None:
+    bias_a = None
+    weight_a = None
+    hold = None
+    try:
+        if offloadable and (device != s.weight.device or
+                            (s.bias is not None and device != s.bias.device)):
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-            cast_buffer = dinkster_inference.model_management.get_cast_buffer(offload_stream, device, cast_buffer_size, s)
-        params = dinkster_inference.memory_management.interpret_gathered_like([ s.weight, s.bias ], cast_buffer)
-        weight = params[0]
-        bias = params[1]
 
-    weight_has_function = len(s.weight_function) > 0
-    bias_has_function = len(s.bias_function) > 0
+        if offload_stream is not None and not args.cuda_malloc:
+            cast_buffer_size = dinkster_inference.memory_management.vram_aligned_size([ s.weight, s.bias ])
+            cast_buffer = None
+            # A stream's scratch can hold another cast's bytes, and the streams can be uneven in
+            # buffer capability and reject us. Try each stream once; a cast that finds no
+            # scratch gets memory of its own below.
+            for _ in range(max(1, dinkster_inference.model_management.NUM_STREAMS)):
+                hold = dinkster_inference.model_management.claim_scratch(offload_stream, device, s)
+                if hold is not None:
+                    cast_buffer = dinkster_inference.model_management.get_cast_buffer(offload_stream, device, cast_buffer_size, s)
+                    if cast_buffer is not None:
+                        break
+                    # Nothing was written: the scratch is free at once.
+                    dinkster_inference.model_management.release_scratch(hold, s)
+                    hold = None
+                offload_stream = dinkster_inference.model_management.get_offload_stream(device)
+            if cast_buffer is not None:
+                hold.submitted = True
+                params = dinkster_inference.memory_management.interpret_gathered_like([ s.weight, s.bias ], cast_buffer)
+                weight = params[0]
+                bias = params[1]
 
-    weight = dinkster_inference.model_management.cast_to(s.weight, None, device, non_blocking=non_blocking, copy=weight_has_function, stream=offload_stream, r=weight)
+        weight_has_function = len(s.weight_function) > 0
+        bias_has_function = len(s.bias_function) > 0
 
-    if s.bias is not None:
-        bias = dinkster_inference.model_management.cast_to(s.bias, None, device, non_blocking=non_blocking, copy=bias_has_function, stream=offload_stream, r=bias)
+        weight = dinkster_inference.model_management.cast_to(s.weight, None, device, non_blocking=non_blocking, copy=weight_has_function, stream=offload_stream, r=weight)
 
-    dinkster_inference.model_management.sync_stream(device, offload_stream)
+        if s.bias is not None:
+            bias = dinkster_inference.model_management.cast_to(s.bias, None, device, non_blocking=non_blocking, copy=bias_has_function, stream=offload_stream, r=bias)
 
-    bias_a = bias
-    weight_a = weight
+        dinkster_inference.model_management.sync_stream(device, offload_stream)
 
-    if s.bias is not None:
-        bias = bias.to(dtype=bias_dtype)
-        for f in s.bias_function:
-            bias = f(bias)
+        bias_a = bias
+        weight_a = weight
 
-    if weight_has_function or weight.dtype != dtype:
-        weight = weight.to(dtype=dtype)
-        if isinstance(weight, QuantizedTensor):
-            weight = weight.dequantize()
-        for f in s.weight_function:
-            weight = f(weight)
+        if s.bias is not None:
+            bias = bias.to(dtype=bias_dtype)
+            for f in s.bias_function:
+                bias = f(bias)
 
+        if weight_has_function or weight.dtype != dtype:
+            weight = weight.to(dtype=dtype)
+            if isinstance(weight, QuantizedTensor):
+                weight = weight.dequantize()
+            for f in s.weight_function:
+                weight = f(weight)
+    except BaseException as error:
+        cuda = dinkster_inference.model_management.is_device_cuda(device)
+        if cuda or hold is not None:
+            # Keep unpublished transfer views and their source module alive until
+            # completion is proven, and prevent reuse of the shared stream buffer.
+            dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
+                "signature": None, "tensors": (weight, bias, weight_a, bias_a),
+                "scratch": hold,
+            }
+            devices = (device, getattr(offload_stream, "device", device))
+            if dinkster_inference.model_management.completion_fallback(devices, error=error, modules=[s, hold]):
+                dinkster_inference.model_management.PREFETCHED_CASTS.pop(s)
+                dinkster_inference.model_management.release_scratch(hold, s, ordered=True)
+            else:
+                dinkster_inference.model_management.keep_scratch(hold, error)
+        raise
+
+    if hold is not None:
+        # The cast state has the device weight; from here it is what gives the scratch back.
+        hold.add(weight_a)
+        dinkster_inference.model_management.release_scratch(hold, s)
     return format_return((weight, bias, (offload_stream, weight_a, bias_a)), offloadable)
 
 
@@ -557,7 +685,7 @@ class WritableWeight(torch.nn.Module, CastWeightBiasOp):
         if not self.comfy_cast_weights:
             yield self.weight, None
             return
-        assert hasattr(self, "_prefetch"), "Writable weights require prefetch"
+        assert self in dinkster_inference.model_management.PREFETCHED_CASTS, "Writable weights require prefetch"
         with CastBiasWeightContext(self, dtype=self.weight.dtype, device=device, offloadable=True) as values:
             try:
                 yield values
@@ -1163,7 +1291,7 @@ class CombinedLinear:
             weights.append(s._v_weight)
         # Members are loaded back to back, so their VBAR allocations are consecutive in member order.
         v = (self.linears[0]._v[0], min(s._v[1] for s in self.linears), sum(s._v[2] for s in self.linears))
-        weight = dinkster_inference.memory_management.cat_gathered(weights, comfy_aimdo.torch.aimdo_to_tensor(v, device))
+        weight = dinkster_inference.memory_management.cat_gathered(weights, dinkster_aimdo.torch.aimdo_to_tensor(v, device))
         if weight is None:
             return
         self._v = v
@@ -1177,7 +1305,7 @@ class CombinedLinear:
     def linear_input_act(self, x, input_act, act_weight=None, act_eps=0.0,
                          residual=None, residual_scale=None):
         run_every_op()
-        if self._v_weight is None or (self._v is not None and not hasattr(self.linears[0], "_prefetch")):
+        if self._v_weight is None or (self._v is not None and self.linears[0] not in dinkster_inference.model_management.PREFETCHED_CASTS):
             return NotImplemented
         if self._full_precision_mm:
             x = _eager_input_act(x, input_act, act_weight, act_eps)
@@ -1191,7 +1319,7 @@ def _has_linear_cast_hooks(linear):
     if linear.weight_function or linear.bias_function:
         return True
     # Low-VRAM patches have already been applied to resident weights.
-    if hasattr(linear, "_prefetch") and linear._prefetch["resident"]:
+    if dinkster_inference.model_management.PREFETCHED_CASTS.get(linear, {}).get("resident", False):
         return False
     return (getattr(linear, "weight_lowvram_function", None) is not None
             or getattr(linear, "bias_lowvram_function", None) is not None)
@@ -1204,9 +1332,11 @@ def linear_input_act(linear, x, input_act, act_weight=None, act_eps=0.0,
     run_every_op()
     weight = linear.weight
     quantized = isinstance(weight, QuantizedTensor)
+    hook_adapters = getattr(linear, "_dynamic_hook_adapters", None)
     # A plain dtype change would dequantize the weight, fail the fused op's
     # layout check and repeat the cast in the module's forward.
     if (dinkster_inference.model_management.in_training or getattr(linear, "comfy_force_forward", False) or getattr(linear, "_full_precision_mm", False)
+            or (hook_adapters is not None and hook_adapters.selected(linear) is not None)
             or (quantized and weight.dtype != x.dtype and not _has_linear_cast_hooks(linear))
             or not (quantized or _fp16_linear_wanted(x))):
         out = linear(_eager_input_act(x, input_act, act_weight, act_eps))

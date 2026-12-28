@@ -60,7 +60,7 @@ class MultiGPUThreadPool:
                 context, joined, done, fn, args, kwargs = item
                 try:
                     try:
-                        result = context.run(fn, *args, **kwargs)
+                        result = context.run(dinkster_inference.model_prefetch.graph_execution()(fn), *args, **kwargs)
                     finally:
                         # Left on this thread: what it queued on its stream is the job's.
                         try:
@@ -88,18 +88,46 @@ class MultiGPUThreadPool:
 
         Where one job at a time uses a device, the work is refused, with nothing queued,
         while another job uses `device` or the thread of another pool has unfinished work
-        there (`memory_reservations.hand_over`)."""
+        there (`memory_reservations.hand_over`).
+
+        The work says in its context which device it is for, so the job's other threads
+        take no pinned memory from the job's models there while it runs."""
+        self._work_queues[device].put(self._admit(device, fn, args, kwargs))
+
+    def submit_each(self, calls: dict):
+        """Queues a call for each device of `calls`, which maps a device to `(fn, *args)`, as
+        `submit` does, or queues none: the work is admitted for every device before the
+        thread of any of them is given its own. So no work of a step runs where another
+        device's is refused, and no thread that already runs takes for itself what a device
+        that is yet to get its work is about to use."""
+        admitted = {}
+        try:
+            for device, (fn, *args) in calls.items():
+                admitted[device] = self._admit(device, fn, args, {})
+        except BaseException:
+            for context, joined, done, *_ in admitted.values():
+                try:
+                    context.run(joined.__exit__, None, None, None)
+                finally:
+                    done()
+            raise
+        for device, work in admitted.items():
+            self._work_queues[device].put(work)
+
+    def _admit(self, device: torch.device, fn, args, kwargs):
+        """Admits a call for the thread of `device`, and returns what that thread is given."""
         fn = dinkster_inference.model_management.capture_worker_call(fn)
         done = dinkster_inference.memory_reservations.hand_over(device, self)
         try:
             context = contextvars.copy_context()
+            context.run(dinkster_inference.memory_reservations.work_on, device)
             job = dinkster_inference.memory_reservations.current()
             joined = job.attach() if job is not None else contextlib.nullcontext()
             context.run(joined.__enter__)
         except BaseException:
             done()
             raise
-        self._work_queues[device].put((context, joined, done, fn, args, kwargs))
+        return context, joined, done, fn, args, kwargs
 
     def get_result(self, device: torch.device):
         return self._result_queues[device].get()

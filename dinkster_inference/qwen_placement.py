@@ -172,7 +172,10 @@ class _RangeReplay:
                     )
                     started = time.perf_counter()
                     self.graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(self.graph, stream=stream):
+                    with (
+                        memory_reservations.cuda_graph_capture(self.device),
+                        torch.cuda.graph(self.graph, stream=stream),
+                    ):
                         # RoPE reads the device-side length BEFORE the existing
                         # forward prepares its shared position/seqlen counters.
                         self.output = self.view(

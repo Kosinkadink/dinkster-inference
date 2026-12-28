@@ -1,8 +1,11 @@
 """Actual Qwen forwards must preserve outputs and KV across resident ranges."""
 
+import asyncio
 import contextlib
 import contextvars
 import copy
+import threading
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -492,4 +495,160 @@ def test_asymmetric_device_admission_is_atomic_and_room_only_caps(model, monkeyp
     finally:
         competitor.run(held.close)
     assert all(reservations.reserved(device) == 0 for device in devices)
+    assert not torch.cuda.is_initialized()
+
+
+@pytest.mark.parametrize(
+    "order", ["capture-first", "trim-first", "capture-error", "capture-cancel"]
+)
+def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, order):
+    from dinkster_inference import memory_reservations as reservations
+    from dinkster_inference import qwen_placement
+    from dinkster_inference.text_encoders.llama import FixedKV
+
+    device, other = torch.device("cuda", 0), torch.device("cuda", 1)
+    entered, release = threading.Event(), threading.Event()
+    errors, results, graphs = [], [], []
+    active = False
+    attempt = 0
+    failure = (
+        asyncio.CancelledError("cancelled capture")
+        if order == "capture-cancel"
+        else RuntimeError("failed capture")
+    )
+    stats = dict(
+        captures=0,
+        replays=0,
+        live_graphs=0,
+        capture_failures=0,
+        setup_forwards=0,
+        warmup_seconds=0.0,
+        capture_seconds=0.0,
+        captures_by_device={},
+        replays_by_device={},
+        fallbacks={},
+    )
+    placement = SimpleNamespace(replay_enabled=True, replay_stats=stats)
+    cache = FixedKV(
+        torch.zeros(1, 4, 2), torch.zeros(1, 4, 2), 1, torch.tensor(0), torch.tensor(1)
+    )
+    embeds = torch.ones(1, 1, 2, dtype=torch.bfloat16)
+
+    class Stream:
+        def synchronize(self):
+            pass
+
+        def wait_stream(self, stream):
+            pass
+
+    class Graph:
+        def __init__(self):
+            self.resets = self.replays = 0
+            graphs.append(self)
+
+        def reset(self):
+            self.resets += 1
+
+        def replay(self):
+            self.replays += 1
+            cache.prepare(1)
+
+    @contextlib.contextmanager
+    def capture(graph, **kwargs):
+        nonlocal active
+        # The fence must cover capture_begin and capture_end, not only forward.
+        assert not reservations.idle_for_pool_trim(device)
+        active = True
+        try:
+            if attempt == 0:
+                entered.set()
+                assert release.wait(5)
+            yield
+        finally:
+            assert not reservations.idle_for_pool_trim(device)
+            active = False
+
+    def view(*args, **kwargs):
+        cache.prepare(1)
+        if active and attempt == 0 and order in ("capture-error", "capture-cancel"):
+            raise failure
+        return (kwargs["embeds"] + 2,)
+
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: Stream())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    monkeypatch.setattr(
+        reservations.MemoryJob, "queues_on", lambda self, *streams: None
+    )
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+    span = SimpleNamespace(first=0, device=device)
+
+    def run():
+        try:
+            with reservations.job(), torch.inference_mode():
+                request = qwen_placement._StepReplay(placement)
+                try:
+                    results.append(
+                        request.run_range(span, view, embeds, [cache], None, None)
+                    )
+                finally:
+                    request.close()
+        except BaseException as error:
+            errors.append(error)
+
+    def other_device_progresses():
+        with reservations.LOCK:
+            with reservations.pool_trim(other) as admitted:
+                assert admitted
+        with reservations.cuda_graph_capture(other):
+            pass
+
+    worker = threading.Thread(target=run)
+    try:
+        if order == "trim-first":
+            with reservations.LOCK:
+                scope = reservations.pool_trim(device)
+                assert scope.__enter__()
+            try:
+                worker.start()
+                worker.join(5)
+                assert not worker.is_alive(), "capture waited for a native trim"
+                assert not entered.is_set()
+                assert stats["capture_failures"] == 1, errors
+                assert "reclaiming cached memory" in stats["capture_error"]
+                other_device_progresses()
+            finally:
+                with reservations.LOCK:
+                    scope.__exit__(None, None, None)
+        else:
+            worker.start()
+            assert entered.wait(5), errors
+            with reservations.LOCK:
+                with reservations.pool_trim(device) as admitted:
+                    assert not admitted
+            other_device_progresses()
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert errors == ([failure] if order == "capture-cancel" else [])
+    assert stats["live_graphs"] == 0
+    assert all(graph.resets == 1 for graph in graphs)
+    assert cache.index == (2 if order == "capture-first" else 1)
+    assert cache.seqlen.item() == cache.index
+    with reservations.LOCK:
+        with reservations.pool_trim(device) as admitted:
+            assert admitted
+    # A new request can capture and replay on the same device after every exit.
+    attempt = 1
+    run()
+    assert errors == ([failure] if order == "capture-cancel" else [])
+    torch.testing.assert_close(results[-1][0], embeds + 2)
+    assert stats["captures"] == (2 if order == "capture-first" else 1)
+    assert stats["replays"] == stats["captures"]
+    assert stats["live_graphs"] == 0
+    assert all(graph.resets == 1 for graph in graphs)
     assert not torch.cuda.is_initialized()

@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import safetensors.torch
 import torch
-import comfy_aimdo.control as aimdo
+import dinkster_aimdo.control as aimdo
 
 assert aimdo.init("cuda") and aimdo.init_device(0)
 from dinkster_inference.cli_args import args

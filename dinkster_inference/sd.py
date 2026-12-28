@@ -32,6 +32,7 @@ import dinkster_inference.ldm.minimax_music.dav
 import dinkster_inference.ldm.modules.diffusionmodules.model
 import dinkster_inference.pixel_space_convert
 import dinkster_inference.weight_adapter
+from dinkster_inference.weight_adapter.bypass import parse_bypass_target
 import yaml
 import math
 import os
@@ -205,7 +206,8 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         model_sd_keys = set(new_modelpatcher.model.state_dict().keys())
 
         for key, adapter in bypass_patches.items():
-            if key in model_sd_keys:
+            weight_key, _ = parse_bypass_target(key)
+            if weight_key in model_sd_keys:
                 manager.add_adapter(key, adapter, strength=strength_model)
                 k.add(key)
             else:
@@ -214,7 +216,7 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         injections = manager.create_injections(new_modelpatcher.model)
 
         if manager.get_hook_count() > 0:
-            new_modelpatcher.set_injections("bypass_lora", injections)
+            new_modelpatcher.set_injections("bypass_lora", [*(new_modelpatcher.get_injections("bypass_lora") or []), *injections])
     else:
         new_modelpatcher = None
 
@@ -231,13 +233,14 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         clip_sd_keys = set(new_clip.cond_stage_model.state_dict().keys())
 
         for key, adapter in bypass_patches.items():
-            if key in clip_sd_keys:
+            weight_key, _ = parse_bypass_target(key)
+            if weight_key in clip_sd_keys:
                 clip_manager.add_adapter(key, adapter, strength=strength_clip)
                 k1.add(key)
 
         clip_injections = clip_manager.create_injections(new_clip.cond_stage_model)
         if clip_manager.get_hook_count() > 0:
-            new_clip.patcher.set_injections("bypass_lora", clip_injections)
+            new_clip.patcher.set_injections("bypass_lora", [*(new_clip.patcher.get_injections("bypass_lora") or []), *clip_injections])
     else:
         new_clip = None
 
@@ -353,6 +356,7 @@ class CLIP:
             pooled_dict["hooks"] = self.apply_hooks_to_conds
         return pooled_dict
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens_scheduled(self, tokens, unprojected=False, add_dict: dict[str]={}, show_pbar=True):
         all_cond_pooled: list[tuple[torch.Tensor, dict[str]]] = []
         all_hooks = self.patcher.forced_hooks
@@ -416,6 +420,7 @@ class CLIP:
             all_hooks.reset()
         return all_cond_pooled
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens(self, tokens, return_pooled=False, return_dict=False):
         self.cond_stage_model.reset_clip_options()
 
@@ -1428,6 +1433,7 @@ class VAE:
             args["overlap_t"] = overlap_t
         return args
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def decode(self, samples_in, vae_options={}):
         self.throw_exception_if_invalid()
         samples_in = self.seamless_pad(samples_in, (-2, -1), 1)
@@ -1550,6 +1556,7 @@ class VAE:
             s[-1] = min(s[-1], tile_x)
         return tuple(s)
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
         self.throw_exception_if_invalid()
         samples = self.seamless_pad(samples, (-2, -1), 1)
@@ -1583,6 +1590,7 @@ class VAE:
                 output = self.decode_tiled_3d(samples, **args)
         return self.seamless_crop(output.movedim(1, -1), (-3, -2), self.spacial_compression_decode())
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode(self, pixel_samples, *, on_tiled_fallback=None):
         """Encode pixels, optionally reporting the settings of an OOM tile retry."""
         self.throw_exception_if_invalid()
@@ -1652,6 +1660,7 @@ class VAE:
             samples = self.format_encoded(samples)
         return samples
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode_tiled(self, pixel_samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
         self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
