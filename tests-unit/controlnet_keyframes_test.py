@@ -110,13 +110,22 @@ def test_unscheduled_shared_residuals_remain_unchanged(strength_type, expected):
     assert [x.item() for x in previous['output']] == [7., 11.]
 
 
-def test_keyframe_defaults_duplicates_and_invalid_weights():
+@pytest.mark.parametrize('dtype', [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_keyframe_defaults_duplicates_and_invalid_weights(dtype):
     control = ControlBase().set_keyframes([
         ControlKeyframe(0.5, strength=3), ControlKeyframe(0.5, strength=4),
     ])
     control.pre_run(None, lambda p: 10 * (1 - p))
-    for t, expected in ((5.01, 2), (5, 8), (0, 8)):
-        out = control.control_merge({'middle': [torch.tensor([2.])]}, None, None, torch.tensor([t]))
+    for t, expected in ((5.1, 2), (5, 8), (0, 8)):
+        out = control.control_merge({'middle': [torch.tensor([2.])]}, None, None, torch.tensor([t], dtype=dtype))
+        assert out['middle'][0].item() == expected
+    control.set_keyframes([ControlKeyframe(0.9, strength=3)])
+    control.pre_run(None, lambda p: 100 * (1 - p))
+    boundary = torch.tensor([100 * (1 - 0.9)], dtype=dtype)
+    before = torch.nextafter(boundary, torch.full_like(boundary, float('inf')))
+    after = torch.nextafter(boundary, torch.full_like(boundary, -float('inf')))
+    for timestep, expected in ((before, 2), (boundary, 6), (after, 6), (before, 2), (boundary, 6)):
+        out = control.control_merge({'middle': [torch.tensor([2.])]}, None, None, timestep)
         assert out['middle'][0].item() == expected
     control.set_keyframes([ControlKeyframe(0, weights={'middle': (1, 2)})])
     control.pre_run(None, lambda p: 1 - p)

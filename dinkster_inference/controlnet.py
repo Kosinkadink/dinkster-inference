@@ -23,6 +23,7 @@ import math
 import os
 import logging
 import copy
+from bisect import bisect_right
 from dataclasses import dataclass
 from types import MappingProxyType
 import dinkster_inference.utils
@@ -129,12 +130,12 @@ class ControlBase:
         self.preprocess_image = lambda a: a
         self.multigpu_clones: dict[torch.device, ControlBase] = {}
         self.keyframes = ()
-        self._keyframe_timesteps = None
+        self._keyframe_schedule = None
 
     def set_keyframes(self, keyframes):
         """Set a schedule before pre_run; equal starts use the last keyframe."""
         self.keyframes = tuple(sorted(keyframes, key=lambda frame: frame.start_percent))
-        self._keyframe_timesteps = None
+        self._keyframe_schedule = None
         return self
 
     def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
@@ -152,7 +153,17 @@ class ControlBase:
 
     def pre_run(self, model, percent_to_timestep_function):
         self.timestep_range = (percent_to_timestep_function(self.timestep_percent_range[0]), percent_to_timestep_function(self.timestep_percent_range[1]))
-        self._keyframe_timesteps = tuple(float(percent_to_timestep_function(frame.start_percent)) for frame in self.keyframes)
+        self._keyframe_schedule = None
+        if self.keyframes:
+            starts = tuple(float(percent_to_timestep_function(frame.start_percent)) for frame in self.keyframes)
+            weights = {}
+            values = [(1.0, MappingProxyType({}))]
+            for frame in self.keyframes:
+                if not frame.inherit_missing:
+                    weights = {}
+                weights.update(frame.weights)
+                values.append((frame.strength, MappingProxyType(weights.copy())))
+            self._keyframe_schedule = (starts, tuple(values), {})
         if self.previous_controlnet is not None:
             self.previous_controlnet.pre_run(model, percent_to_timestep_function)
 
@@ -169,7 +180,7 @@ class ControlBase:
         self.cond_hint = None
         self.extra_concat = None
         self.timestep_range = None
-        self._keyframe_timesteps = None
+        self._keyframe_schedule = None
 
     def get_models(self):
         out = []
@@ -221,7 +232,7 @@ class ControlBase:
         c.extra_hooks = self.extra_hooks.clone() if self.extra_hooks else None
         c.preprocess_image = self.preprocess_image
         c.keyframes = self.keyframes
-        c._keyframe_timesteps = None
+        c._keyframe_schedule = None
 
     def inference_memory_requirements(self, dtype):
         if self.previous_controlnet is not None:
@@ -233,17 +244,17 @@ class ControlBase:
         scheduled_strength = 1.0
         weights = {}
         if self.keyframes:
-            if self._keyframe_timesteps is None or timestep is None:
+            if self._keyframe_schedule is None or timestep is None:
                 raise RuntimeError("Scheduled control requires pre_run and a current timestep")
-            # Compare in sampling dtype, just like the active timestep range.
-            current_timestep = timestep[0]
-            for frame, start in zip(self.keyframes, self._keyframe_timesteps):
-                if current_timestep > start:
-                    break
-                scheduled_strength = frame.strength
-                if not frame.inherit_missing:
-                    weights = {}
-                weights.update(frame.weights)
+            starts, values, boundaries_by_dtype = self._keyframe_schedule
+            boundaries = boundaries_by_dtype.get(timestep.dtype)
+            if boundaries is None:
+                # Round on CPU like tensor/scalar comparisons in the sampling dtype.
+                boundaries = tuple(-start for start in torch.tensor(starts, dtype=timestep.dtype, device='cpu').tolist())
+                boundaries_by_dtype[timestep.dtype] = boundaries
+            # One device-to-host scalar read, independent of schedule length.
+            index = bisect_right(boundaries, -float(timestep[0]))
+            scheduled_strength, weights = values[index]
             for key, values in weights.items():
                 if len(values) != len(control.get(key, ())):
                     raise ValueError(f"Control weights for {key} require {len(control.get(key, ()))} values, got {len(values)}")

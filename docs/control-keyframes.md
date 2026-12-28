@@ -18,6 +18,11 @@ effect at its exact start and remains active until the next start. Evaluation
 is stateless: repeated and out-of-order timesteps select the same values.
 Starts are sorted; equal starts apply in insertion order, with the last
 strength winning. Before the first start, strength and weights are one.
+`pre_run` resolves inheritance once. Selection reads one incoming timestep scalar
+on the host and uses binary search, independent of schedule length for device
+reads. Boundaries are rounded on CPU once per encountered sampling dtype and
+run, matching tensor/scalar comparison at exact boundaries without retaining
+device tensors. The existing active-range checks are unchanged.
 
 Keyframe strength multiplies the ordinary apply strength, including its existing
 `LINEAR_UP` progression. Weights name `input`, `middle`, or `output` residual
