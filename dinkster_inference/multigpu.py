@@ -78,6 +78,7 @@ class MultiGPUThreadPool:
         """Queues `fn` for the worker of `device`, in the caller's context. The work joins
         the caller's memory job here and leaves it when it is done, so the job keeps what
         it reserved until then, also where the caller leaves it without the result."""
+        fn = dinkster_inference.model_management.capture_worker_call(fn)
         context = contextvars.copy_context()
         job = dinkster_inference.memory_reservations.current()
         joined = job.attach() if job is not None else contextlib.nullcontext()
