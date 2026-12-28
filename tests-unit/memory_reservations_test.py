@@ -890,6 +890,33 @@ def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
         ended.end()
 
 
+@pytest.mark.parametrize("weights_first", [False, True])
+def test_a_load_admitted_for_its_minimum_reserves_no_more_than_the_device_has_for_it(world, monkeypatch, weights_first):
+    first, second = Job(), Job()
+    first.run(lambda: memory_reservations.current().place(working={DEVICE: 6 * GIB}))
+    # Sampling asks for the memory of its whole batch and names the least it can run with.
+    if not weights_first:
+        # 10 GiB, 6 GiB of them the first job's, 1 GiB of weights: 3 GiB of the 5 GiB asked for are there.
+        model, share = Patcher(world, GIB), 3 * GIB
+    else:
+        # A load that gives weights part of the minimum leaves less than it: the job was admitted for the minimum.
+        monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.9)
+        model, share = Patcher(world, 8 * GIB), 2 * GIB
+    second.run(mm.load_models_gpu, [model], memory_required=5 * GIB, minimum_memory_required=2 * GIB)
+    assert first.run(memory_reservations.reserved, DEVICE) == share
+    if not weights_first:
+        # The first job can still spend what it was admitted for.
+        assert model.loaded_size() == GIB and first.run(memory_reservations.spendable, DEVICE, world.free()) == 6 * GIB
+    else:
+        assert world.free() - 6 * GIB < share
+    # The rest of what it asked for was never there, so it is not a share the job was admitted for.
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        second.run(lambda: memory_reservations.current().place(working={DEVICE: 5 * GIB}))
+    assert refused.value.reason == memory_reservations.PLACEMENT
+    first.end()
+    second.end()
+
+
 def test_a_job_that_plans_again_states_less_of_a_model_for_a_device(world):
     model = Patcher(world, 7 * GIB, dynamic=True)
     a = Job()
