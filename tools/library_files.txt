@@ -48,6 +48,7 @@ library dinkster_inference/float.py
 library dinkster_inference/gguf.py
 library dinkster_inference/gguf_ops.py
 library dinkster_inference/gligen.py
+library dinkster_inference/hook_bypass.py
 library dinkster_inference/hooks.py
 library dinkster_inference/image_encoders/dino2.py
 library dinkster_inference/image_encoders/dino2_giant.json
@@ -462,6 +463,7 @@ tests tests-unit/comfy_test/vbar_cast_failure_test.py
 tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/dependencies_test.py
 tests tests-unit/gguf_test.py
+tests tests-unit/hook_bypass_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
