@@ -51,7 +51,10 @@ def _picture_mask(model, mask, shape, expand_frames, per_frame):
     `per_frame` says the mask's frames are weights for single frames, so one frame is not a picture for all of them.
     """
     height, width = shape[-2], shape[-1]
-    if mask.shape[-2:] != (height, width):
+    if mask.shape[-2:] == (1, 1):
+        # one weight for a whole picture is that weight on every element; interpolation is off by a last place on some
+        mask = mask.expand(-1, -1, height, width)
+    elif mask.shape[-2:] != (height, width):
         mask = dinkster_inference.utils.common_upscale(mask, width, height, 'bilinear', 'none')
     frames = mask.shape[1]
     if len(shape) == 4:
@@ -91,11 +94,17 @@ def resolve_masks(model, conditions, noise, latent_shapes, device):
     elif noise.ndim == 5:
         shapes = [tuple(noise.shape)]
     else:
-        for cond in conditions:
+        for i, cond in enumerate(conditions):
             mask = cond.get('mask', None)
-            if mask is not None and cond.get('mask_per_frame', False) and mask.shape[0] != noise.shape[0]:
+            if mask is None or not cond.get('mask_per_frame', False):
+                continue
+            if mask.shape[0] != noise.shape[0]:
                 raise ValueError(f"Frame weights for {mask.shape[0]} frames cannot weight a latent of shape {tuple(noise.shape)}: "
                                  "without a frame dimension its frames are its batch, and the counts differ.")
+            if mask.shape[1:] == (1, 1):
+                modified = cond.copy()
+                modified['mask'] = mask.expand(-1, *noise.shape[2:])
+                conditions[i] = modified
         return
     for i, cond in enumerate(conditions):
         mask = cond.get('mask', None)

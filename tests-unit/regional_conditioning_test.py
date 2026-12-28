@@ -201,6 +201,16 @@ def test_frame_strengths_weight_a_lora_on_their_own_frames_through_overlapping_a
         torch.testing.assert_close(out[..., 24:], torch.full((1, 1, 36), BASE))
 
 
+@pytest.mark.parametrize("x", [torch.zeros(1, 1, 6, 32, 20), torch.zeros(6, 1, 32, 20)])
+def test_full_frame_strengths_leave_nothing_to_the_base(x):
+    # a frame strength is the weight of every element of its frame exactly, at a size where resizing a mask is not exact
+    model = make_model(model_base.BaseModel)
+    region = {"frame_strengths": [1.0] * 6, "hooks": lora([(0.0, 1.0)])}
+    out = predict(model, regional_conditioning.regions_over_base(prompt(BASE), [region]), x)
+    assert torch.equal(out, torch.full_like(x, BASE + 100.0))
+    assert model.calls == [BASE + 100.0]
+
+
 @pytest.mark.parametrize("layout,region", [
     # neither one weight per latent frame nor one per source frame
     ("video", lambda: {"frame_strengths": [1.0] * 5}),
