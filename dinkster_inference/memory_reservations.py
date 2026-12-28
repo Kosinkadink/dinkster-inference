@@ -933,7 +933,7 @@ def leaving(patcher, work):
     settle()
 
 
-def _claimed():
+def _claim_work():
     """Claims the work of the patchers that have gone and whose model no job runs, and
     returns them for `_do`. Waits for nothing and calls nothing.
 
@@ -943,21 +943,21 @@ def _claimed():
     and a run never both go ahead. A claim that sees a run is given back. Whoever takes a
     run off again looks here afterwards, so the work is left only to a run that is there
     after the claim was given back."""
-    claimed = []
+    taken = []
     for entry in list(_LEFT):
         while not entry.done and entry.claim.acquire(blocking=False):
             if not _run_by_a_job(entry.model):
-                claimed.append(entry)
+                taken.append(entry)
                 break
             entry.claim.release()
             if _run_by_a_job(entry.model):
                 break
-    return claimed
+    return taken
 
 
-def _do(claimed):
-    """Does the work `_claimed` returned. Called with no lock taken for it."""
-    for entry in claimed:
+def _do(taken):
+    """Does the work `_claim_work` returned. Called with no lock taken for it."""
+    for entry in taken:
         patcher = entry.patcher
         try:
             entry.work()
@@ -980,7 +980,7 @@ def _left_at_work(model):
 
 def settle():
     """Does the finalizer work of the patchers that have gone and whose model no job runs."""
-    _do(_claimed())
+    _do(_claim_work())
 
 
 def join_held(models_to_load):
@@ -1155,7 +1155,7 @@ def executing(patchers):
             started = [patcher for patcher, (_, run) in zip(patchers, runs) if run.blocks == 0]
             for _, run in runs:
                 run.blocks += 1
-            # Read after the runs are put down (`_claimed`). A run that is under way has
+            # Read after the runs are put down (`_claim_work`). A run that is under way has
             # nothing to ask: the work waits for it.
             at_work = next((patcher for patcher in started if _left_at_work(patcher.model)), None)
             if at_work is not None:
@@ -1175,7 +1175,7 @@ def executing(patchers):
                 _over(me, runs)
                 # Patchers that went during the run do their work on the model now. It is
                 # claimed before another run of the model can start, and done outside the lock.
-                left = _claimed()
+                left = _claim_work()
             _do(left)
 
 
