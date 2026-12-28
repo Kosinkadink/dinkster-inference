@@ -3316,3 +3316,37 @@ class CogVideoX(BaseModel):
                 ofs = torch.full((noise.shape[0],), 2.0, device=noise.device, dtype=noise.dtype)
             out['ofs'] = dinkster_inference.conds.CONDRegular(ofs)
         return out
+
+
+class MAGI2(BaseModel):
+    """Packed joint AV velocities with an explicitly scoped expert source."""
+
+    def __init__(self, model_config, device=None):
+        from dinkster_inference.ldm.magi2.model import Magi2Transformer
+
+        super().__init__(
+            model_config, ModelType.FLOW, device=device,
+            unet_model=lambda image_model, **kwargs: Magi2Transformer(**kwargs),
+        )
+
+    def get_dynamic_vram__units(self):
+        return self.diffusion_model.get_dynamic_vram__units()
+
+    def _apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None,
+                     transformer_options=None, **kwargs):
+        if c_concat is not None or control is not None:
+            raise ValueError("MAGI-2 requires packed conditioning, not concat or ControlNet inputs")
+        options = {} if transformer_options is None else transformer_options.copy()
+        options["prefetch_dynamic_vbars"] = (
+            self.current_patcher is not None and self.current_patcher.is_dynamic()
+        )
+        source = options.get("magi2_source")
+        if source is None:
+            raise ValueError("MAGI-2 requires a per-call magi2_source")
+        missing = [key for key in ("coords", "modality", "time_features") if kwargs.get(key) is None]
+        if c_crossattn is None or missing:
+            raise ValueError("MAGI-2 requires text, coords, modality and time_features")
+        return self.diffusion_model(
+            x, c_crossattn, kwargs["coords"], kwargs["modality"], kwargs["time_features"],
+            source=source, transformer_options=options,
+        )

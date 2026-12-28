@@ -2783,7 +2783,18 @@ class CogVideoX_Inpaint(CogVideoX_T2V):
         return out
 
 
+class MAGI2(supported_models_base.BASE):
+    unet_config = {"image_model": "magi2"}
+    unet_extra_config = {}
+    supported_inference_dtypes = [torch.bfloat16]
+    latent_format = latent_formats.LatentFormat
+
+    def get_model(self, state_dict, prefix="", device=None):
+        return model_base.MAGI2(self, device=device)
+
+
 models = [
+    MAGI2,
     LotusD,
     Stable_Zero123,
     SD15_instructpix2pix,

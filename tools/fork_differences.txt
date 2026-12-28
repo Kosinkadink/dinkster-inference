@@ -5,6 +5,9 @@
 dinkster_inference/model_management.py
 # Recognize the released MAGI-2 logical expert banks before generic DiT signatures.
 dinkster_inference/model_detection.py
+# Packed MAGI-2 velocities keep expert sources per call and reuse dense prefetch.
+dinkster_inference/model_base.py
+dinkster_inference/supported_models.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
