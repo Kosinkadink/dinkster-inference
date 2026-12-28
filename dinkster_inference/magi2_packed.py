@@ -336,7 +336,9 @@ class PackedCheckpoint:
                 raise ValueError(f"Logical tensor differs from source inventory: {key}")
             if tensor["dtype"] not in _SIZES or not all(type(d) is int and d > 0 for d in shape):
                 raise ValueError(f"Invalid logical tensor: {key}")
-            if encoding not in ("raw", "int8-row", "nvfp4") or (encoding != "raw" and (not _routed(key) or len(shape) != 3)):
+            if (encoding not in ("raw", "int8-row", "nvfp4")
+                    or (_routed(key) and encoding == "raw")
+                    or (encoding != "raw" and (not _routed(key) or len(shape) != 3))):
                 raise ValueError(f"Unsupported tensor encoding: {key}")
             end = 0
             for part in tensor["parts"]:
@@ -365,16 +367,58 @@ class PackedCheckpoint:
             if end != (shape[0] if shape else 1):
                 raise ValueError(f"Incomplete logical tensor: {key}")
 
+    @property
+    def logical_shapes(self):
+        """Original tensor dimensions for detection, independent of packing."""
+        return {key: tuple(tensor["shape"]) for key, tensor in self.manifest["tensors"].items()}
+
+    def _expert_range(self, key, start, stop):
+        tensor = self.manifest["tensors"][key]
+        layer = key.split(".")[2] if key.startswith("block.layers.") else ""
+        if (tensor["encoding"] == "raw" or not layer.isdecimal() or not 2 <= int(layer) <= 37
+                or type(start) is not int or type(stop) is not int
+                or not 0 <= start < stop <= min(tensor["shape"][0], 4096)
+                or stop - start > 16 or start // 256 != (stop - 1) // 256):
+            raise ValueError("Expected layer 2..37 and 1..16 consecutive experts within one head")
+        return tensor
+
+    def iter_expert_parts(self, key, start, stop):
+        """Yield (global start, stop, CPU packed components) for a bounded range.
+
+        IDs are head*256+local. Unaligned ranges may cross physical parts;
+        each yield clones only its intersection, including every scale level.
+        File mappings close before yielding. Callers own components, transfers,
+        interruption checks and compute-stream fences, and should release each
+        tile before requesting the next. No tensors are cached by the reader.
+        """
+        tensor = self._expert_range(key, start, stop)
+        for part in tensor["parts"]:
+            lo, hi = max(start, part["start"]), min(stop, part["end"])
+            if lo >= hi:
+                continue
+            offset, end = lo - part["start"], hi - part["start"]
+            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
+                packed = {name: stream.get_slice(component)[offset:end].clone()
+                          for name, component in part["keys"].items()}
+            yield lo, hi, packed
+            del packed
+
+    def read_experts(self, key, start, stop, *, dtype=torch.bfloat16):
+        """Return CPU [stop-start,N,K] for an arbitrary head-local <=16 range."""
+        tensor = self._expert_range(key, start, stop)
+        if dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+            raise ValueError("Expected floating expert compute dtype")
+        result = torch.empty((stop - start, *tensor["shape"][1:]), dtype=dtype, device="cpu")
+        for lo, hi, packed in self.iter_expert_parts(key, start, stop):
+            result[lo - start:hi - start].copy_(dequantize_experts(packed, tensor["encoding"], dtype=dtype))
+            del packed
+        return result
+
     def read_expert(self, key, expert_id, *, dtype=torch.bfloat16):
         """Return one [N,K] expert, never the whole bank, on CPU."""
-        tensor = self.manifest["tensors"][key]
-        if tensor["encoding"] == "raw" or type(expert_id) is not int or not 0 <= expert_id < tensor["shape"][0]:
-            raise ValueError("Expected a quantized bank and valid global expert ID")
-        part = next(p for p in tensor["parts"] if p["start"] <= expert_id < p["end"])
-        offset = expert_id - part["start"]
-        with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
-            packed = {name: stream.get_slice(key)[offset:offset + 1].clone() for name, key in part["keys"].items()}
-        return dequantize_experts(packed, tensor["encoding"], dtype=dtype)[0]
+        if type(expert_id) is not int:
+            raise ValueError("Expected an integer global expert ID")
+        return self.read_experts(key, expert_id, expert_id + 1, dtype=dtype)[0]
 
     def iter_raw_parts(self, key):
         """Yield (leading-axis start, end, tensor) without assembling the tensor."""

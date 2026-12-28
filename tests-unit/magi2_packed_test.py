@@ -11,6 +11,8 @@ from dinkster_inference import magi2_packed as packed
 
 GATE = "block.layers.2.mlp.moe_mlp.W_gate_up"
 DOWN = "block.layers.2.mlp.moe_mlp.W_down"
+ROUTER = "block.layers.2.mlp.moe_mlp.router.weight"
+BIAS = "block.layers.2.mlp.moe_mlp.router.expert_bias"
 
 
 @pytest.mark.parametrize("encoding", ["int8-row", "nvfp4"])
@@ -19,7 +21,8 @@ def test_conversion_restart_and_nonzero_expert_reads(tmp_path, monkeypatch, enco
     tensors = {
         GATE: torch.randn(5, 6, 32, generator=generator).bfloat16(),
         DOWN: torch.randn(5, 3, 16, generator=generator).bfloat16(),
-        "block.layers.2.mlp.router.weight": torch.randn(27, 8, generator=generator),
+        ROUTER: torch.randn(27, 8, generator=generator),
+        BIAS: torch.linspace(-.5, .5, 27),
         "adapter.scalar": torch.tensor(1.25),
     }
     tensors[GATE][1] = 0
@@ -63,7 +66,7 @@ def test_conversion_restart_and_nonzero_expert_reads(tmp_path, monkeypatch, enco
                 assert (actual - reference).square().sum() <= reference.square().sum() * 0.025
         with pytest.raises(ValueError):
             reader.read_expert(key, 5)
-    for key in ("block.layers.2.mlp.router.weight", "adapter.scalar"):
+    for key in (ROUTER, BIAS, "adapter.scalar"):
         parts = [part for _, _, part in reader.iter_raw_parts(key)]
         actual = torch.cat(parts) if tensors[key].ndim else parts[0]
         assert torch.equal(actual, tensors[key])
@@ -92,6 +95,62 @@ def test_conversion_restart_and_nonzero_expert_reads(tmp_path, monkeypatch, enco
     source.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(ValueError, match="Source payload changed"):
         packed.convert_checkpoint(index, output, **options)
+
+
+@pytest.mark.parametrize("encoding", ["int8-row", "nvfp4"])
+def test_head_local_ranges_cross_different_projection_part_boundaries(tmp_path, encoding):
+    gate = GATE.replace("layers.2.", "layers.37.")
+    down = DOWN.replace("layers.2.", "layers.37.")
+    generator = torch.Generator().manual_seed(439)
+    tensors = {gate: torch.randn(512, 32, 16, generator=generator).bfloat16(),
+               down: torch.randn(512, 16, 16, generator=generator).bfloat16()}
+    factors = torch.tensor([2. ** (i % 12 - 6) for i in range(512)]).reshape(-1, 1, 1)
+    for key in tensors:
+        tensors[key] = (tensors[key] * factors).bfloat16()
+        tensors[key][270] = 0
+    source = tmp_path / "source.safetensors"
+    save_file(tensors, str(source))
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"weight_map": dict.fromkeys(tensors, source.name)}))
+    manifest = packed.convert_checkpoint(index, tmp_path / "packed", encoding=encoding,
+                                          experts_per_part=7, max_part_bytes=6144,
+                                          max_working_bytes=32768)
+    reader = packed.PackedCheckpoint(manifest)
+    assert reader.logical_shapes == {gate: (512, 32, 16), down: (512, 16, 16)}
+    boundaries = []
+    for key, reference in tensors.items():
+        # Head 1, local IDs 9..20, unaligned at both ends, preserving row 270.
+        ranges = []
+        decoded = []
+        expected = packed.quantize_experts(reference[265:277], encoding)
+        for lo, hi, components in reader.iter_expert_parts(key, 265, 277):
+            ranges.append((lo, hi))
+            for name, value in components.items():
+                assert torch.equal(value.view(torch.uint8), expected[name][lo - 265:hi - 265].view(torch.uint8))
+            decoded.append(packed.dequantize_experts(components, encoding, torch.float32))
+        assert ranges[0][0] == 265 and ranges[-1][1] == 277 and len(ranges) > 1
+        assert all(left[1] == right[0] for left, right in zip(ranges, ranges[1:]))
+        boundaries.append(ranges)
+        actual = reader.read_experts(key, 265, 277, dtype=torch.float32)
+        assert torch.equal(actual, torch.cat(decoded))
+        assert actual.shape == (12, *reference.shape[1:])
+        assert not actual[5].count_nonzero()
+        expected_float = reference[265:277].float()
+        if encoding == "int8-row":
+            assert ((actual - expected_float).abs() <= expected_float.abs().amax(-1, keepdim=True) / 254 + 1e-5).all()
+        else:
+            assert (actual - expected_float).square().sum() < expected_float.square().sum() * .025
+        for start, stop in ((0, 16), (255, 256), (256, 272), (511, 512)):
+            assert reader.read_experts(key, start, stop).shape[0] == stop - start
+        for start, stop in ((-1, 1), (255, 257), (0, 17), (512, 513), (265, 265), (True, 2)):
+            with pytest.raises(ValueError, match="within one head"):
+                reader.read_experts(key, start, stop)
+    assert boundaries[0] != boundaries[1]
+    content = json.loads(manifest.read_bytes())
+    content["tensors"][gate]["encoding"] = "raw"
+    manifest.write_text(json.dumps(content))
+    with pytest.raises(ValueError, match="Unsupported tensor encoding"):
+        packed.PackedCheckpoint(manifest)
 
 
 def test_nvfp4_physical_codes_scales_and_zero_blocks():

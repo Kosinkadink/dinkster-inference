@@ -16,8 +16,9 @@ relative to it and cannot leave its directory. Use a dedicated OUTPUT directory.
 The default encoding is `int8-row`; `--encoding nvfp4` selects NVFP4.
 
 Only `block.layers.L.mlp.moe_mlp.W_gate_up` and `W_down` are quantized.
-All other tensors retain their exact bytes and dtype, including FP32 adapters,
-routers and mHC projections. Source header keys must match the complete local
+These logical names have no `.weight` suffix. All other tensors retain their
+exact bytes and dtype, including FP32 `router.weight`, `router.expert_bias`,
+adapters and mHC projections. Source header keys must match the complete local
 index. The released source pin is `sand-ai/MAGI-2` revision
 `43a3c128df8df62625dde2742306ce401c3cef34`; the revision field records the
 caller's provenance claim, not a network verification. Index, header and
@@ -82,8 +83,35 @@ checksums before allocating tensors. Verification reads all packed bytes but
 retains metadata only. It does not authenticate a manifest from an untrusted
 publisher; obtain manifests and expected digests through a trusted channel.
 
-`read_expert(key, expert_id, dtype=torch.bfloat16)` returns one CPU [N,K]
-matrix. It reads just that expert's codes and scales and then dequantizes it.
+`logical_shapes` exposes original key-to-shape tuples for packed detection;
+physical NVFP4 dimensions never replace the logical source dimensions.
+Raw-encoded routed banks are rejected at construction, before dense loading.
+
+`read_experts(key, start, stop, dtype=torch.bfloat16)` returns CPU [stop-start,N,K].
+`read_expert(key, expert_id, dtype=torch.bfloat16)` returns one CPU [N,K].
+Both read only requested codes and scales, then decode them. Requests use
+absolute layers 2 through 37 and flattened global IDs `head*256+local`, with
+1 through 16 consecutive experts entirely within one head. There is no
+16-expert alignment requirement. Physical parts may split a requested range;
+the reader preserves every row and scale, including inactive rows between
+active experts, in global expert order.
+
+For a residency provider, `iter_expert_parts(key, start, stop)` yields
+`(global_start, global_stop, components)` for each intersected physical part.
+`components` contains CPU clones of just that intersection's packed weight and
+all scale levels. File mappings close before yielding. The consumer owns each
+yielded tile and should release it before advancing the iterator. Closing the
+iterator early releases its references; no decoded or packed cache is retained.
+
+An `ExpertSource.acquire(layer, start, stop, device=..., dtype=...)` provider
+uses these ranges independently for the fused gate/up and down keys, whose
+physical boundaries need not match. It yields the paired compute tensors
+[count,4096,512] and [count,512,2048] inside its lease. The provider owns
+interruption checks between reads/transfers, transfer and dequantization
+budgets, one-live-lease enforcement, and stream fencing on normal and
+exceptional exits. The reader itself is metadata-only and does not implement
+device residency or stream fencing.
+
 `iter_raw_parts(key)` yields `(start, end, tensor)` without assembling a full
 preserved tensor. Callers own device placement, tensor lifetimes and bounded
 GPU residency. The format can feed single-GPU weight-only execution without
