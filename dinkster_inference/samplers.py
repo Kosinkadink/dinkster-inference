@@ -1256,6 +1256,7 @@ def _runs_its_model(sample):
 
 class CFGGuider:
     def __init__(self, model_patcher: ModelPatcher):
+        self._source_model_patcher = model_patcher
         self.model_patcher = model_patcher
         self.model_options = model_patcher.model_options
         self.original_conds = {}
@@ -1268,10 +1269,30 @@ class CFGGuider:
         self.cfg = cfg
 
     def inner_set_conds(self, conds):
-        for k in conds:
-            if self.model_patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_requires_static_patcher(conds[k], self.model_patcher):
-                self.model_patcher = self.model_patcher.get_non_dynamic_delegate()
-            self.original_conds[k] = dinkster_inference.sampler_helpers.convert_cond(conds[k])
+        patcher = self._source_model_patcher
+        # Model bindings apply to every role, before capability routing sees the run.
+        model_hooks = patcher.get_attachment("model_hooks")
+        if model_hooks is not None:
+            combined = {}
+            attached = {}
+            for role, entries in conds.items():
+                attached[role] = []
+                for tensor, metadata in entries:
+                    local = metadata.get("hooks")
+                    if local not in combined:
+                        combined[local] = dinkster_inference.hooks.HookGroup.combine_all_hooks([model_hooks, local])
+                    attached[role].append([tensor, {**metadata, "hooks": combined[local]}])
+            conds = attached
+        # Revalidate against the source even after a previous call selected a delegate.
+        # Roles omitted by this call remain part of the run.
+        updated = {**self.original_conds, **{
+            k: dinkster_inference.sampler_helpers.convert_cond(entries) for k, entries in conds.items()
+        }}
+        if patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_requires_static_patcher(
+                [[None, entry] for entries in updated.values() for entry in entries], patcher):
+            patcher = patcher.get_non_dynamic_delegate()
+        self.model_patcher = patcher
+        self.original_conds.update(updated)
 
     def __call__(self, *args, **kwargs):
         return self.outer_predict_noise(*args, **kwargs)
