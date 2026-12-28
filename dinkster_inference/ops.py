@@ -178,7 +178,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         planned = dinkster_inference.model_management.PREFETCHED_CASTS.get(module, {})
         if planned.get("planned_scratch") and (
                 not prefaulted or not fixed_stream or hold is None or hold.stream is not offload_stream
-                or planned["signature"] is not None or planned["resident"]):
+                or hold.submitted or planned["signature"] is not None or planned["resident"]):
             raise RuntimeError("Planned scratch requires an admitted fixed-stream destination")
 
     def ensure_offload_stream(module, required_size, check_largest):
@@ -353,6 +353,11 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                 if pin is not None:
                     cast_maybe_lowvram_patch([pin], dest, offload_stream)
                     return
+                if prefetch.get("planned_scratch"):
+                    # Admission sized these existing sources. Do not create or
+                    # steal host storage while speculating about the next block.
+                    cast_maybe_lowvram_patch(source, dest, offload_stream)
+                    return
                 if signature is None or not fast_disk or args.high_ram:
                     dinkster_inference.pinned_memory.pin_memory(m, subset=subset, size=size)
                     pin = dinkster_inference.pinned_memory.get_pin(m, subset=subset)
@@ -403,6 +408,8 @@ def resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, w
     else:
         xfer_dest = prefetch["xfer_dest"]
         if prefetch["needs_cast"]:
+            if prefetch.get("planned_scratch") and prefetch["cast_dest"] is None:
+                raise RuntimeError("Planned scratch conversion is missing its admitted destination")
             cast_dest = prefetch["cast_dest"] if prefetch["cast_dest"] is not None else torch.empty((dinkster_inference.memory_management.vram_aligned_size(prefetch["cast_geometry"]),), dtype=torch.uint8, device=device)
             for pre_cast, post_cast in zip(dinkster_inference.memory_management.interpret_gathered_like([s.weight, s.bias ], xfer_dest),
                                            dinkster_inference.memory_management.interpret_gathered_like(prefetch["cast_geometry"], cast_dest)):
