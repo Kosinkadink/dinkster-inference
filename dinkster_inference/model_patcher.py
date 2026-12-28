@@ -2085,6 +2085,10 @@ class ModelPatcherDynamic(ModelPatcher):
             for x in loading:
                 *_, module_mem, n, m, params, end_of_block = x
                 packed_module = any(dinkster_inference.gguf.is_encoded_gguf_tensor(p) for p in params.values())
+                resizing_module = packed_module and any(
+                    key_param_name_to_key(n, name) in self.patches
+                    and dinkster_inference.lora.calculate_shape(self.patches[key_param_name_to_key(n, name)], p, key_param_name_to_key(n, name)) != p.shape
+                    for name, p in params.items())
 
                 def set_dirty(item, dirty):
                     if dirty or not hasattr(item, "_v_signature"):
@@ -2112,12 +2116,10 @@ class ModelPatcherDynamic(ModelPatcher):
                     if key in self.weight_wrapper_patches:
                         weight_function.extend(self.weight_wrapper_patches[key])
                     setattr(m, param_key + "_function", weight_function)
-                    # Logical GGUF shape is not the geometry of its packed byte storage.
-                    # Keep that storage in the existing backup/preload lifetime instead.
-                    if resizing or dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+                    if resizing:
                         return (True, 0)
                     geometry = weight
-                    if not isinstance(weight, QuantizedTensor):
+                    if not isinstance(weight, QuantizedTensor) and not dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
                         model_dtype = getattr(m, param_key + "_comfy_model_dtype", None) or weight.dtype
                         weight._model_dtype = model_dtype
                         geometry = dinkster_inference.memory_management.TensorGeometry(shape=weight.shape, dtype=model_dtype)
@@ -2130,9 +2132,10 @@ class ModelPatcherDynamic(ModelPatcher):
                         return
                     if key in self.backup:
                         dinkster_inference.utils.set_attr_param(self.model, key, self.backup[key].weight)
+                        weight, _, _ = get_key_weight(self.model, key)
                     encoded_gguf = dinkster_inference.gguf.is_encoded_gguf_tensor(weight)
                     resizing = key in self.patches and dinkster_inference.lora.calculate_shape(self.patches[key], weight, key) != weight.shape
-                    if (encoded_gguf or packed_module and param_key in ("weight", "bias")) and not resizing:
+                    if (encoded_gguf or packed_module and param_key in ("weight", "bias")) and not resizing and not resizing_module:
                         if key not in self.backup:
                             self.backup[key] = collections.namedtuple('Dimension', ['weight', 'inplace_update'])(weight, False)
                         dinkster_inference.utils.set_attr_param(self.model, key, weight.to(device=device_to))

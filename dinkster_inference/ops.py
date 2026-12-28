@@ -362,6 +362,13 @@ def resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, w
         if x is None:
             return None
 
+        if getattr(s, "is_gguf_quantized", lambda: False)():
+            # VBAR retains packed originals. Decode and patch only call-local values,
+            # including on resident hits; prefetch must never decode or patch them.
+            if not return_weights:
+                return x
+            return s._gguf_weight(x, dtype, device, fns, lowvram_fn)
+
         orig = x
 
         def to_dequant(tensor, dtype):
