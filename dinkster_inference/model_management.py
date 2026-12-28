@@ -1490,7 +1490,7 @@ def cleanup_cast_module(s):
     finally:
         # A failed patch cleanup must still release this invocation's pin.
         if prefetch["signature"] is not None:
-            comfy_aimdo.model_vbar.vbar_unpin(s._v)
+            comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
 
 def uncast_weights(offload_state):
     if offload_state is None:

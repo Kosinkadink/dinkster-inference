@@ -3,6 +3,7 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 # Pending graph casts belong to the execution whose cleanup unpins them.
+# Staged casts release their original allocation after placement changes.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py

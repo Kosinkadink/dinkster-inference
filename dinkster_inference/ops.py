@@ -154,7 +154,7 @@ def vbar_above_watermark(s):
 
 
 # FIXME: add n=1 cache hit fast path
-def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None):
+def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False):
     fixed_stream = offload_stream is not None
     cast_buffer = None
     cast_buffer_offset = 0
@@ -206,7 +206,17 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             group._v_weight = None
             for m in group.linears:
                 m._v_signature = None
-        if group is None or group._v_weight is None:
+            if prefaulted:
+                dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = False
+        if prefaulted:
+            # Speculation owns every actual span before its first copy. Reuse
+            # those faults exactly once, including the group's all-or-none hit.
+            if group is not None and group._v_weight is not None and not all(dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] for m in group.linears):
+                if group not in dropped_groups:
+                    dropped_groups.append(group)
+                for m in group.linears:
+                    dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
+        elif group is None or group._v_weight is None:
             signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
             dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
                 "signature": signature,
