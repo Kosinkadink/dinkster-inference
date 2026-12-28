@@ -3760,3 +3760,206 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+PIN = 8  # the bytes of each pin of `Pinned`
+
+
+class HostBuffer:
+    """A host buffer of which only the size is kept: what is unpinned is cut off its end."""
+
+    def __init__(self, *sizes):
+        self.size = 0
+
+    def truncate(self, offset, do_unregister=False):
+        self.size = offset
+
+
+class Pinned:
+    """A model whose weights AIMDO places, loaded by its only patcher and used by nobody,
+    with each of its four layers pinned in one subset as a forward pins them. The staging
+    of a load is left out, there is no device here to stage on, and the pins are taken off
+    by `ModelPatcherDynamic.partially_unload_ram` as it is."""
+
+    def __init__(self, monkeypatch, subset="weights"):
+        def stage(patcher, device, extra_memory=0, force_patch_weights=False):
+            patcher.model.current_weight_patches_uuid = patcher.patches_uuid
+
+        monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", HostBuffer)
+        monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_load", stage)
+        monkeypatch.setattr(mm, "RESET_PINS", {})
+        self.subset = subset
+        self.model = torch.nn.Sequential(*(torch.nn.Linear(2, 2) for _ in range(4)))
+        self.patchers = [model_patcher.ModelPatcherDynamic(self.model, DEVICE, torch.device("cpu"))]
+        job = Job()
+        job.run(mm.load_models_gpu, [self.patchers[0]])
+        job.end()
+        hostbuf, stack, split, *_ = self.model.dynamic_pins[DEVICE][subset]
+        for layer in self.model:
+            layer._pins = {subset: {"pin": torch.zeros(PIN, dtype=torch.uint8), "registered": False,
+                                    "balancer_entry": [0, 0, layer], "stack_index": len(stack)}}
+            stack.append((layer, hostbuf.size))
+            hostbuf.size += PIN
+        split[0] = len(stack) - 1
+
+    def pins(self):
+        """The layers that are pinned, the pins on the stack, and the layers that are
+        pinned with their pin off the stack: nothing takes such a pin off again, and the
+        buffer under it is cut when a pin below it goes."""
+        stacked = [layer for layer, _ in self.model.dynamic_pins[DEVICE][self.subset][1]]
+        pinned = [layer for layer in self.model if "pin" in layer._pins[self.subset]]
+        return len(pinned), len(stacked), sum(all(layer is not other for other in stacked) for layer in pinned)
+
+    def named(self):
+        """Whether each loaded model names a patcher, which is how a thread that takes
+        pins finds a model."""
+        return [loaded.model is not None for loaded in mm.current_loaded_models]
+
+    def take(self, kind):
+        """What a thread short of pinned memory does for the size of one pin, or what the
+        end of a job does after a reset has put down the loaded models for it."""
+        if kind == "eviction":
+            return mm.free_model_pins(PIN, mm.PIN_SUBSETS, None, None)
+        found = [loaded.model for loaded in mm.current_loaded_models]
+        with mm.RESET_LOCK:
+            mm.RESET_PINS.update({id(patcher.model): patcher for patcher in found if patcher is not None and patcher.is_dynamic()})
+        del found
+        return mm.reclaim_reset_pins([self.model])
+
+
+class HeldAtAPin:
+    """Holds one thread up where the walk of a pin stack has read the pin on top and has
+    not taken it off: in `flush_pin`, the first time the thread `who()` calls it."""
+
+    def __init__(self, monkeypatch, who):
+        self.reached, self.resume = threading.Event(), threading.Event()
+        pinned_memory = model_patcher.dinkster_inference.pinned_memory
+        flush = pinned_memory.flush_pin
+
+        def held_up(module, module_pin):
+            if threading.current_thread() is who() and not self.reached.is_set():
+                self.reached.set()
+                assert self.resume.wait(10)
+            return flush(module, module_pin)
+
+        monkeypatch.setattr(pinned_memory, "flush_pin", held_up)
+
+
+def finalizers_that_failed(caplog):
+    return [record.exc_info[0].__name__ for record in caplog.records if "finalizer of a patcher failed" in record.getMessage()]
+
+
+@pytest.mark.parametrize("taking", ["eviction", "reset"])
+def test_no_thread_takes_the_pins_of_a_model_while_its_last_patcher_gives_them_up(world, monkeypatch, caplog, taking):
+    """The only patcher of a dynamic model goes while nobody uses the model, and its
+    finalizer is held up at the first pin it gives up. The loaded model names the patcher
+    until its work is done, so a thread that takes pins finds the model meanwhile."""
+    pinned = Pinned(monkeypatch, "weights" if taking == "eviction" else "patches")
+    dropping = dropped_on_a_thread(pinned.patchers)
+    held = HeldAtAPin(monkeypatch, lambda: dropping)
+    dropping.start()
+    assert held.reached.wait(10), "the finalizer of the only patcher gave up no pin"
+    try:
+        named, before = pinned.named(), pinned.pins()
+        pinned.take(taking)
+        meanwhile = pinned.pins()
+    finally:
+        held.resume.set()
+        dropping.join(10)
+    assert not dropping.is_alive() and before == (4, 4, 0)
+    assert named == [True], "no thread finds the model while its last patcher does its work"
+    # Nothing was taken meanwhile, the finalizer gave up every pin, and none is left off the stack.
+    assert (meanwhile, finalizers_that_failed(caplog), pinned.pins()) == (before, [], (0, 0, 0))
+    assert memory_reservations._TAKING_PINS == {}
+
+
+@pytest.mark.parametrize("taking", ["eviction", "reset"])
+def test_the_last_patcher_of_a_model_gives_up_no_pin_while_a_thread_takes_pins_of_the_model(world, monkeypatch, caplog, taking):
+    """The only patcher of a dynamic model goes while a job runs the model, so its work
+    waits. The run is over when what it queued has run, which nobody says. A thread then
+    takes pins of the model and is held up at the first, and another thread looks for the
+    work of patchers that have gone, as one does that leaves a run."""
+    pinned = Pinned(monkeypatch, "weights" if taking == "eviction" else "patches")
+    running, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: running[0] or run_by_a_job(model))
+    dropping = dropped_on_a_thread(pinned.patchers)
+    dropping.start()
+    dropping.join(10)
+    assert not dropping.is_alive() and pinned.pins() == (4, 4, 0), "the work did not wait for the run"
+    named = pinned.named()
+    running[0] = False
+    errors = []
+
+    def take():
+        try:
+            pinned.take(taking)
+        except Exception as error:
+            errors.append(type(error).__name__)
+
+    taker = threading.Thread(target=take)
+    held = HeldAtAPin(monkeypatch, lambda: taker)
+    taker.start()
+    while taker.is_alive() and not held.reached.wait(0.01):
+        pass
+    # A thread that was given no pins of the model is at none, and the work goes ahead.
+    at_a_pin = held.reached.is_set()
+    try:
+        before = pinned.pins()
+        memory_reservations.settle()
+        meanwhile = pinned.pins()
+    finally:
+        held.resume.set()
+        taker.join(10)
+    assert not taker.is_alive()
+    # Whoever looks next does the work that waited for the pins to be taken.
+    memory_reservations.settle()
+    assert named == [True], "no thread finds the model while the work of its last patcher waits"
+    # The finalizer gave up nothing while the pins were being taken, neither failed, and
+    # no pin is left.
+    assert (meanwhile if at_a_pin else before, errors, finalizers_that_failed(caplog), pinned.pins()) == (before, [], [], (0, 0, 0))
+    assert memory_reservations._TAKING_PINS == {}
+
+
+@pytest.mark.parametrize("first", ["the finalizer", "the thread that takes pins"])
+def test_a_clone_that_goes_beside_another_patcher_leaves_the_pins_of_their_model_alone(world, monkeypatch, caplog, first):
+    """A dynamic patcher gives up the pins of its model only when no other dynamic patcher
+    of the model is left. One that goes beside another calls the callbacks of a detach and
+    touches no pin, so its work and a thread that takes pins have nothing in common."""
+    pinned = Pinned(monkeypatch)
+    going = [pinned.patchers[0].clone()]
+    at_work, go_on = threading.Event(), threading.Event()
+
+    def held_up(*arguments):
+        if threading.current_thread() is dropping and not at_work.is_set():
+            at_work.set()
+            assert go_on.wait(10)
+
+    going[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe", held_up)
+    dropping = dropped_on_a_thread(going)
+    taker = threading.Thread(target=pinned.take, args=("eviction",))
+    held = HeldAtAPin(monkeypatch, lambda: taker)
+    try:
+        if first == "the finalizer":
+            dropping.start()
+            assert at_work.wait(10), "the finalizer of the clone called no callback of a detach"
+            pinned.take("eviction")
+            meanwhile = pinned.pins()
+        else:
+            taker.start()
+            assert held.reached.wait(10)
+            go_on.set()
+            dropping.start()
+            dropping.join(10)
+            meanwhile = pinned.pins()
+    finally:
+        go_on.set()
+        held.resume.set()
+        for thread in (dropping, taker):
+            if thread.ident is not None:
+                thread.join(10)
+    assert not dropping.is_alive() and not taker.is_alive()
+    memory_reservations.settle()
+    # Whether or not the two were let in together, the pins are those that were taken
+    # whole: every pinned layer has its pin on the stack.
+    assert meanwhile in ((4, 4, 0), (3, 3, 0)) and pinned.pins() in ((4, 4, 0), (3, 3, 0))
+    assert finalizers_that_failed(caplog) == [] and memory_reservations._TAKING_PINS == {}
