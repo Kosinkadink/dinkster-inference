@@ -16,6 +16,7 @@ This is useful for:
 """
 
 import logging
+import weakref
 from typing import Optional, Union
 
 import torch
@@ -420,22 +421,35 @@ class BypassInjectionManager:
 
         logging.debug(f"[BypassManager] Created {len(self.hooks)} hooks")
 
+        installed_hooks = weakref.WeakKeyDictionary()
+
         # Create single injection that manages all hooks
         def inject_all(model_patcher):
             logging.debug(
                 f"[BypassManager] inject_all called, injecting {len(self.hooks)} hooks"
             )
-            for hook in self.hooks:
-                hook.inject()
-                logging.debug(
-                    f"[BypassManager] Injected hook for {type(hook.module).__name__}"
-                )
+            installed = []
+            try:
+                for hook in self.hooks:
+                    # An inherited manager may already belong to an active source.
+                    if hook.original_forward is None:
+                        installed.append(hook)
+                    hook.inject()
+            except BaseException:
+                for hook in reversed(installed):
+                    try:
+                        hook.eject()
+                    except BaseException:
+                        logging.exception("Failed to roll back a bypass hook")
+                raise
+            if installed:
+                installed_hooks.setdefault(model_patcher, []).extend(installed)
 
         def eject_all(model_patcher):
             logging.debug(
                 f"[BypassManager] eject_all called, ejecting {len(self.hooks)} hooks"
             )
-            for hook in reversed(self.hooks):
+            for hook in reversed(installed_hooks.pop(model_patcher, ())):
                 hook.eject()
 
         return [PatcherInjection(inject=inject_all, eject=eject_all)]
