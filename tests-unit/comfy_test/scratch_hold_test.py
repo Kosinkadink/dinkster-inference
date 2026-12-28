@@ -1970,7 +1970,7 @@ def test_the_device_scripts_delays_alone_tells_what_was_not_as_asked(monkeypatch
     clock.compute = clock.key(default)
     mm, amax, first, seen = torch.mm, torch.amax, [], []
 
-    # The second product of the third delay of the thread that is first to make one is
+    # The sixth product of the third delay of the thread that is first to make one is
     # not a product of ones in one value; or its greatest value is never taken.
     def product(one, other, out):
         with lock:
@@ -1978,14 +1978,14 @@ def test_the_device_scripts_delays_alone_tells_what_was_not_as_asked(monkeypatch
             products.append(threading.get_ident() == first[0])
             mine = sum(products)
         mm(one, other, out=out)
-        if wrong == "a value" and threading.get_ident() == first[0] and mine == 2 * lag.repeats + 2:
+        if wrong == "a value" and threading.get_ident() == first[0] and mine == 2 * lag.repeats + 6:
             out[1, 2] = 3.5
 
     def greatest(given, dims, out):
         with lock:
             mine = threading.get_ident() == first[0]
             seen.append(mine)
-            skip = wrong == "never looked at" and mine and sum(seen) == 2 * lag.repeats + 2
+            skip = wrong == "never looked at" and mine and sum(seen) == 2 * lag.repeats + 6
         return out if skip else amax(given, dims, out=out)
 
     monkeypatch.setattr(torch, "mm", product)
@@ -2020,7 +2020,7 @@ def test_the_device_scripts_delays_alone_tells_what_was_not_as_asked(monkeypatch
     if wrong in ("a value", "never looked at"):
         assert sorted(told["with_another_value"]) == [0, 1] and sorted(told["checked"]) == [12 * lag.repeats - (wrong != "a value"), 12 * lag.repeats]
         (found,) = [each for mine in told["the_first_of_them"] for each in mine]
-        assert found == {"round": 0, "layer": 2, "product": 1, "least": 3.5 if wrong == "a value" else 4.0, "greatest": 4.0 if wrong == "a value" else None}
+        assert lag.repeats == 8 and found == {"round": 0, "layer": 2, "product": 5, "least": 3.5 if wrong == "a value" else 4.0, "greatest": 4.0 if wrong == "a value" else None}
         assert sorted(told["outputs_right_at_the_end"]) == [True, True]
     elif wrong == "another stream":
         assert report["streams"]["ran_in"] == [[str(id(made[0]))]] * 2 and told["with_another_value"] == [0, 0]
