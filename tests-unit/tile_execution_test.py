@@ -1,7 +1,9 @@
 """Replica scheduling preserves the shared tiler's numeric and lifetime contract."""
 
-from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy, deepcopy
 from contextvars import Context
+import threading
 
 import pytest
 import torch
@@ -177,6 +179,85 @@ def test_vae_caller_replicas_preserve_full_decode_and_release_after_failure(pool
                     Context().run(vae.decode_tiled, samples, tile_pool=pool, **settings)
                 assert memory_reservations.reserved(pool.devices[0]) == 0
                 assert Context().run(memory_reservations.reserved, pool.devices[1]) == 100 * 1024
+
+
+def test_selected_vae_replicas_are_exclusive_until_failed_workers_drain(pool, monkeypatch):
+    model = torch.nn.Conv2d(2, 3, 1)
+    model.decode = model.forward
+    vae = wrapped_vae(model, pool)
+    secondary, = vae.patcher.get_additional_models_with_key("multigpu")
+    unused = model_patcher.ModelPatcher(deepcopy(model), torch.device("cpu", 2), torch.device("cpu"))
+    vae.patcher.set_additional_models("multigpu", [secondary, unused])
+    samples = torch.arange(2 * 2 * 9 * 13).reshape(2, 2, 9, 13).float() / 100
+    settings = dict(tile_x=6, tile_y=6, overlap=2, tile_pool=pool)
+    with torch.inference_mode():
+        expected = vae.decode_tiled(samples, **{key: value for key, value in settings.items() if key != "tile_pool"})
+
+    # Taking the set is atomic: a busy secondary must refuse before placement or loading.
+    with memory_reservations.job(), memory_reservations.executing([secondary]):
+        with monkeypatch.context() as guard:
+            def forbidden(*args, **kwargs):
+                pytest.fail("replica admission changed state before execution refusal")
+
+            guard.setattr(memory_reservations.MemoryJob, "place", forbidden)
+            guard.setattr(sd.model_management, "load_models_gpu", forbidden)
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                Context().run(vae.decode_tiled, samples, **settings)
+            assert refused.value.reason == memory_reservations.MODEL_IN_USE
+            assert refused.value.temporary
+
+    entered, release, draining = threading.Event(), threading.Event(), threading.Event()
+    secondary_decode = secondary.model.decode
+    get_result = pool.get_result
+
+    def fail(tile):
+        assert entered.wait(30)
+        raise RuntimeError("primary decode failed")
+
+    def held(tile):
+        entered.set()
+        assert release.wait(30)
+        return secondary_decode(tile)
+
+    def result(device):
+        if device == secondary.load_device:
+            draining.set()
+        return get_result(device)
+
+    def decode():
+        with torch.inference_mode():
+            return vae.decode_tiled(samples, **settings)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(model, "decode", fail)
+        patch.setattr(secondary.model, "decode", held)
+        patch.setattr(pool, "get_result", result)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(decode)
+            try:
+                assert draining.wait(30)
+                # The primary failed, but the secondary still runs while the caller drains.
+                other = copy(vae)
+                other.patcher, other.first_stage_model, other.device = secondary, secondary.model, secondary.load_device
+                with monkeypatch.context() as guard:
+                    guard.setattr(sd.model_management, "load_models_gpu", forbidden)
+                    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                        other.decode(samples)
+                assert refused.value.reason == memory_reservations.MODEL_IN_USE
+                assert not pending.done()
+                # Prepared replicas not selected by the pool stay usable by a different job.
+                other.patcher, other.first_stage_model, other.device = unused, unused.model, unused.load_device
+                with torch.inference_mode():
+                    output = other.decode(samples)
+                torch.testing.assert_close(output, expected, rtol=1e-6, atol=1e-6)
+            finally:
+                release.set()
+            with pytest.raises(RuntimeError, match="primary decode failed"):
+                pending.result(timeout=30)
+    assert memory_reservations.current() is None
+    assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
+    with torch.inference_mode():
+        torch.testing.assert_close(decode(), expected, rtol=0, atol=0)
 
 
 def test_loader_backed_replica_preserves_source_and_requires_a_reload_factory(pool, tmp_path, monkeypatch):

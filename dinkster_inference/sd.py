@@ -1364,7 +1364,8 @@ class VAE:
         replicas = {device: replicas[device] for device in pool.devices}
         if len({id(patcher.model) for patcher in replicas.values()}) != len(replicas):
             raise ValueError("VAE tile workers require independent decoder models")
-        with dinkster_inference.memory_reservations.job() as job:
+        with (dinkster_inference.memory_reservations.job() as job,
+              dinkster_inference.memory_reservations.executing(list(replicas.values()))):
             job.place(working={device: memory_used for device in replicas},
                       weights={patcher: patcher.model_size() for patcher in replicas.values()})
             model_management.load_models_gpu(list(replicas.values()), memory_required=memory_used,
