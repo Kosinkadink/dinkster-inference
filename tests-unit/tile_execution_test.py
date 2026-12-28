@@ -196,6 +196,58 @@ def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool
     assert payloads and all(payload() is None for payload in payloads)
 
 
+@pytest.mark.parametrize("failure", [None, "evaluate", "later_prepare"])
+def test_ordered_jobs_keep_consumed_plan_snapshots_until_round_drain(failure):
+    snapshots, drained = [], []
+
+    class Pool:
+        devices = (torch.device("cpu", 0), torch.device("cpu", 1))
+
+        def __init__(self):
+            self.results = {}
+
+        def submit(self, device, function, *arguments):
+            try:
+                self.results[device] = (function(*arguments), None)
+            except RuntimeError as error:
+                self.results[device] = (None, error.with_traceback(None))
+
+        def get_result(self, device):
+            assert all(snapshot() is not None for snapshot in snapshots)
+            drained.append(device)
+            return self.results.pop(device)
+
+    def prepare(device, index):
+        if index == 2:
+            assert all(snapshot() is None for snapshot in snapshots)
+            raise RuntimeError("later preparation failed")
+        tensor = torch.empty(1)
+        snapshots.append(weakref.ref(tensor))
+        plan = {"input": tensor}
+        return index, plan, (tensor,)
+
+    def evaluate(device, item):
+        index, plan, _ = item
+        plan.clear()
+        del item, plan, _
+        if failure == "evaluate" and index == 0:
+            raise RuntimeError("evaluation failed")
+        return index * 3
+
+    # This immediate pool drops its argument references before get_result, so
+    # only the dispatcher can keep a consumed plan's snapshot through the drain.
+    pool = Pool()
+    count = 3 if failure == "later_prepare" else 2
+    if failure is None:
+        assert list(ordered_device_jobs(pool, pool.devices, range(count), evaluate, prepare=prepare)) == [0, 3]
+    else:
+        with pytest.raises(RuntimeError) as retained:
+            list(ordered_device_jobs(pool, pool.devices, range(count), evaluate, prepare=prepare))
+        assert retained.value.__traceback__ is not None
+    assert drained == list(pool.devices)
+    assert all(snapshot() is None for snapshot in snapshots)
+
+
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
 def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape, pool):
     decoder = ViT3DDecoder(
