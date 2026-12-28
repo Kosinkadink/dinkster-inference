@@ -20,9 +20,10 @@ Starts are sorted; equal starts apply in insertion order, with the last
 strength winning. Before the first start, strength and weights are one.
 `pre_run` resolves inheritance once. Selection reads one incoming timestep scalar
 on the host and uses binary search, independent of schedule length for device
-reads. Boundaries are rounded on CPU once per encountered sampling dtype and
-run, matching tensor/scalar comparison at exact boundaries without retaining
-device tensors. The existing active-range checks are unchanged.
+reads. Boundaries are rounded on CPU at compilation for float16, bfloat16,
+float32 and float64, matching tensor/scalar comparisons at exact boundaries.
+The compiled schedules and dtype lookup are immutable and retain no tensors.
+The existing active-range checks are unchanged.
 
 Keyframe strength multiplies the ordinary apply strength, including its existing
 `LINEAR_UP` progression. Weights name `input`, `middle`, or `output` residual
@@ -39,20 +40,44 @@ An empty schedule preserves the existing fixed-strength arithmetic. Copies keep
 immutable configuration but require their own `pre_run`. Cleanup drops converted
 timesteps, so a later run can use another sampling schedule.
 
-## This is a residual scheduling slice, not full Advanced-ControlNet parity
+## Shared numerical scheduling and effect coordinates
 
-- Effect masks and timestep masks are not implemented. They need resizing and
-  broadcasting at each actual injection representation; a source or concat mask
-  must not be treated as an effect mask.
-- Latent keyframes and per-latent strengths are not implemented. Window alignment
-  needs explicit global latent indexes, full latent length, and conditioning-batch
-  layout from the context-window owner. Local batch position cannot identify a
-  frame after reordering or overlapping windows. This schedule applies the same
-  scalar weights to every sample and does not attempt that mapping.
-- Guaranteed-step holds, interpolation, conditional/unconditional overrides,
-  universal weight conversion, and attention-patch control families are not
-  implemented. This slice follows the reference's zero-hold, stepwise selection
-  semantics, not its default one-step guarantee.
+`strength_schedule.compile_schedule(starts, values, guarantees=..., dtype=...)`
+accepts descending sigma starts and immutable `StrengthValue` records. Callers
+own percentage conversion and layer-weight inheritance. `evaluate_schedule`
+requires an explicit `policy`: `control` selects statelessly with unit values
+before the first start; `hooks` starts at the first value and honors guarantees.
+Hook callers provide the sampling job's `max_sigma` and carry the returned
+immutable `ScheduleState` between steps. Repeated sigma does not consume a hold.
+Starts before the job's maximum sigma have no guarantee, matching partial-start
+hook sampling. Dispatch windows and replicas only after advancing job state;
+never store that state on a replica. This numerical API does not change hook
+consumers, hook invalidation or scalar LoRA multipliers.
+
+`control.set_frame_strengths(values)` supplies one multiplier per original
+latent frame. `control.set_effect_mask(mask)` supplies an independent B1HW or
+B1THW tensor in original latent coordinates; singleton axes broadcast. These
+are core APIs, not additional node inputs. They do not reinterpret `source_mask`.
+Frame lookup uses the temporal axis's original indices in
+`context_window_mapping`, retaining duplicates, reordering and overlaps. With
+no temporal mapping, BCTHW uses T and BCHW uses original batch frames. Spatial
+axes are gathered from the same mapping, followed by `cond_areas` in conditioning
+chunk order and CFG replication. Ambiguous legacy window metadata is rejected.
+
+Effect inputs multiply only the current control's residual before the previous
+control is added. Zero effect preserves previous controls and unit effect
+reproduces the unmasked result. Ordinary residual streams resize spatial masks
+to each residual resolution with bilinear/trilinear interpolation; temporal
+residual compression remains unsupported and is rejected. Qwen and
+Z-Image block controls average each padded 2x2 latent patch into its token effect.
+Padding follows the checkpoint's patch convention, so unit masks remain unit.
+Z-Image still rejects context windows and regions; effect support does not grant
+spatial opt-in to any model. Guide suffixes and packed modalities remain rejected.
+
+Interpolation, node-level frame/effect-mask wiring, conditional/unconditional
+overrides, universal weight conversion and attention-patch control families are
+not implemented. Hook consumer integration and job-state routing belong to the
+hook and sampler owners; no spatial LoRA masking is introduced here.
 
 `tests-unit/controlnet_keyframes_test.py` runs asymmetric CPU convolution
 residuals through both public `get_control` paths. It checks exact starts and
@@ -91,7 +116,7 @@ evaluation; this trades repeated VAE work for explicit temporary-state ownership
 
 The optional source mask supplies additional checkpoint input channels. It does
 not suppress residuals outside the mask. Omission supplies unit mask channels.
-Effect masks and per-frame strengths remain unsupported.
+Effect masks and per-frame strengths use the separate core APIs above.
 
 Image hints are encoded at full resolution, selected by explicit global spatial
 indexes from `context_window_mapping`, then cropped in `cond_areas` chunk order.
@@ -138,15 +163,16 @@ distinct controls and a repeated-control branch, two samples per chunk, reused
 options and a subsequent uncontrolled run. Direct forward expectations use the
 same batch shapes to keep CPU kernel rounding separate from isolation behavior.
 
-Z-Image checkpoint detection and node/import changes remain a wiring proposal;
-the existing MODEL_PATCH route is unchanged. The proposed CONTROL_NET loader can
-reuse Apply ControlNet's positive/negative outputs, adding optional inpaint input
-and optional guide input rather than another Apply node. Existing identity
-replacements retain MODEL sockets; legacy workflows need an explicit graph
-migration, not an identity swap. Context windows, regional conditioning and
-multi-device clones are not supported by this adapter. It does not advertise
-spatial-mapping capability. Real-checkpoint quality and GPU/offload behavior have
-not been validated.
+Z-Image checkpoints load through the ordinary ControlNet loader and Apply
+ControlNet route, with optional inpaint input and optional guide input. The
+existing MODEL_PATCH route and its identities are unchanged. Disk-backed Qwen
+and Z-Image controls share the core cached-patcher reload and clone mechanism;
+clones retain family-specific source settings and callers wire their chains.
+Raw state-dict-only loads have no retained checkpoint path and cannot use that
+factory. Context windows and regional conditioning remain unsupported for
+Z-Image; it does not advertise spatial-mapping capability. Physical multi-device
+placement, real-checkpoint Z-Image quality and managed-CUDA reload behavior are
+not established by the CPU tests.
 
 ### Other control-style model patches need family-specific adapters
 

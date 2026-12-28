@@ -132,6 +132,17 @@ class ModelPatchControl(ControlBase, ABC):
     def get_models(self):
         return super().get_models() + [self.model_patch]
 
+    def control_token_effect(self, x, transformer_options, batched_number):
+        effect = self.control_effect(x, transformer_options, batched_number)
+        if effect is None:
+            return None
+        if effect.ndim == 5:
+            if effect.shape[2] != 1:
+                raise ValueError('Image block controls require single-frame effect masks')
+            effect = effect.squeeze(2)
+        effect = torch.nn.functional.avg_pool2d(pad_to_patch_size(effect), 2)
+        return effect.flatten(2).transpose(1, 2)
+
 
 class QwenDiffSynthControl(ModelPatchControl):
     """Share control timing and chaining without installing patches on a model.
@@ -253,6 +264,7 @@ class QwenDiffSynthControl(ModelPatchControl):
                 raise ValueError("Qwen DiffSynth hint geometry requires matching window and regional metadata")
             chunks.append(chunk)
         encoded = model.process_input_latent_image(torch.cat(chunks).to(device=x_noisy.device))
+        effect = self.control_token_effect(x_noisy, transformer_options, batched_number)
 
         def inject(kwargs):
             index = kwargs['block_index']
@@ -262,6 +274,8 @@ class QwenDiffSynthControl(ModelPatchControl):
             hint = encoded.to(dtype=image.dtype)
             tokens = hint.shape[1]
             residual = model.control_block(image[:, :tokens], hint, index)
+            if effect is not None:
+                residual = residual * effect.to(dtype=residual.dtype)
             kwargs['img'] = torch.cat((image[:, :tokens] + residual * strengths[index], image[:, tokens:]), dim=1)
             return kwargs
 
@@ -381,6 +395,7 @@ class ZImageControl(ModelPatchControl):
             model_management.load_models_gpu(loaded)
         rows = x_noisy.shape[0] // batched_number
         encoded = pad_to_patch_size(utils.repeat_to_batch_size(latent, rows).repeat(batched_number, 1, 1, 1).to(device=x_noisy.device))
+        effect = self.control_token_effect(x_noisy, transformer_options, batched_number)
         last, residual, hidden = -1, None, None
 
         def inject(kwargs):
@@ -409,7 +424,8 @@ class ZImageControl(ModelPatchControl):
                 strength = strengths[last]
             if residual is not None:
                 tokens = residual.shape[1]
-                kwargs['img'] = torch.cat((image[:, :tokens] + residual * strength, image[:, tokens:]), dim=1)
+                injected = residual if effect is None else residual * effect.to(dtype=residual.dtype)
+                kwargs['img'] = torch.cat((image[:, :tokens] + injected * strength, image[:, tokens:]), dim=1)
             return kwargs
 
         patches = dict(transformer_options.get('patches', {}))

@@ -22,6 +22,48 @@ class ResidualModel(torch.nn.Module):
                 'output': [residual, residual]}
 
 
+@pytest.mark.parametrize('temporal_dim', [0, 2])
+def test_effects_follow_original_reordered_frames_windows_and_chunk_areas(temporal_dim):
+    full = torch.arange(3).reshape(3, 1, 1, 1) * 100 + torch.arange(3).reshape(1, 1, 3, 1) * 10 + torch.arange(4)
+    if temporal_dim == 0:
+        shape, evaluated = (3, 1, 3, 4), (6, 1, 1, 2)
+        mask = full
+        areas = ((1, 2, 1, 0), (1, 2, 0, 1))
+    else:
+        shape, evaluated = (1, 1, 3, 3, 4), (2, 1, 3, 1, 2)
+        mask = full[:, 0].unsqueeze(0).unsqueeze(0)
+        areas = ((3, 1, 2, 0, 1, 0), (3, 1, 2, 0, 0, 1))
+    axis = lambda name, dim, indices: SimpleNamespace(axis=name, dim=dim, indices=indices, input_frame_roles=())
+    control = ControlBase().set_frame_strengths((2, 3, 5)).set_effect_mask(mask.float())
+    control.set_keyframes([ControlKeyframe(0.5, 0.5)])
+    control.strength = 2
+    control.pre_run(None, lambda p: 1 - p)
+    x = torch.zeros(evaluated)
+    for indices in ((2, 0, 2), (0, 1, 0), (2, 0, 2)):
+        mapping = SimpleNamespace(full_shape=shape, axes=(
+            axis('temporal', temporal_dim, indices), axis('height', len(shape) - 2, (2, 0)),
+            axis('width', len(shape) - 1, (3, 1, 0))))
+        options = {'context_window_mapping': (mapping,), 'cond_areas': areas}
+        # Expected rows use original coordinates, not the local (2,0,2) order.
+        if indices == (2, 0, 2):
+            expected = (1015, 1005, 6, 2, 1015, 1005, 1105, 1100, 42, 40, 1105, 1100)
+        else:
+            expected = (6, 2, 309, 303, 6, 2, 42, 40, 363, 360, 42, 40)
+        effect = control.control_effect(x, options, 2)
+        previous = {'input': [], 'middle': [], 'output': [torch.full(evaluated, 11.)]}
+        actual = control.control_merge({'output': [torch.full(evaluated, 2.)]}, previous, None,
+                                       torch.tensor([0.5]), effect=effect)
+        torch.testing.assert_close(actual['output'][0], 11 + 2 * torch.tensor(expected, dtype=x.dtype).reshape(evaluated), rtol=0, atol=0)
+        assert torch.all(previous['output'][0] == 11)
+    control.set_frame_strengths(None)
+    for value in (0., 1.):
+        control.set_effect_mask(torch.full_like(mask, value, dtype=torch.float32))
+        effect = control.control_effect(x, options, 2)
+        result = control.control_merge({'output': [torch.full(evaluated, 2.)]}, previous, None,
+                                       torch.tensor([0.5]), effect=effect)
+        torch.testing.assert_close(result['output'][0], torch.full(evaluated, 11 + 2 * value), rtol=0, atol=0)
+
+
 @pytest.mark.parametrize('adapter', [False, True])
 def test_scheduled_residual_composition_and_lifecycle(adapter):
     hint = torch.tensor([[[[1., 2.], [3., 4.]]], [[[5., 6.], [7., 8.]]]])
@@ -75,6 +117,15 @@ def test_scheduled_residual_composition_and_lifecycle(adapter):
     torch.testing.assert_close(run(25.)['output'][0], torch.tensor([3., 7.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
     torch.testing.assert_close(run(50.)['output'][0], torch.tensor([21., 49.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
     torch.testing.assert_close(run(95.)['middle'][0], torch.tensor([3.25, 7.25]).reshape(2, 1, 1, 1), rtol=0, atol=0)
+    for effect, expected in ((0., [3., 7.]), (1., [21., 49.])):
+        control.set_effect_mask(torch.full((2, 1, 2, 2), effect))
+        torch.testing.assert_close(run(50.)['output'][0], torch.tensor(expected).reshape(2, 1, 1, 1), rtol=0, atol=0)
+    control.set_effect_mask(torch.tensor([[[[0., 0.5], [1., 0.5]]]]))
+    torch.testing.assert_close(run(50.)['output'][0], torch.tensor([12., 28.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
+    control.set_effect_mask(torch.ones(2, 1, 2, 2))
+    control.set_frame_strengths((2, 3))
+    torch.testing.assert_close(run(50.)['output'][0], torch.tensor([39., 133.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
+    control.set_frame_strengths(None).set_effect_mask(None)
 
     copied = control.copy()
     with pytest.raises(RuntimeError, match='pre_run'):
@@ -100,6 +151,11 @@ def test_unscheduled_shared_residuals_remain_unchanged(strength_type, expected):
     out = control.control_merge({'output': [shared, shared]}, None, torch.float64)
     assert [x.item() for x in out['output']] == expected
     assert all(x.dtype == torch.float64 for x in out['output'])
+    for effect, expected_value in ((None, 8.), (torch.ones(1, 1, 1, 1), 8.),
+                                    (torch.zeros(1, 1, 1, 1), 0.)):
+        shared = torch.full((1, 1, 1, 1), 2.)
+        result = control.control_merge({'input': [shared], 'output': [shared]}, None, None, effect=effect)
+        assert result['input'][0].item() == result['output'][0].item() == expected_value
     control.set_keyframes([ControlKeyframe(0, strength=0.5, weights={'output': (1, 3)})])
     control.pre_run(None, lambda p: 1 - p)
     shared = torch.tensor([2.])

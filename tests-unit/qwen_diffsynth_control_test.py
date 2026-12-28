@@ -119,6 +119,11 @@ def test_qwen_fixed_strength_and_stacked_keyframes_match_reference_forward(model
         options = {}
         second.get_control(x, torch.tensor([t]), {}, 1, options)
         torch.testing.assert_close(forward(options), forward({'patches': {'double_block': expected_patches}}), rtol=0, atol=0)
+    for effect, patches in ((1., expected_patches), (0., expected_patches[:1])):
+        second.set_effect_mask(torch.full((1, 1, 1, 4, 4), effect))
+        options = {}
+        second.get_control(x, torch.tensor([0.75]), {}, 1, options)
+        torch.testing.assert_close(forward(options), forward({'patches': {'double_block': patches}}), rtol=0, atol=0)
     assert second.get_models() == [patcher, patcher]
     torch.testing.assert_close(hint, torch.arange(48, dtype=torch.float32).reshape(1, 3, 4, 4) / 47)
 
@@ -162,7 +167,7 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
     control.pre_run(None, lambda p: 1 - p)
     original_patches = {'double_block': []}
     x = torch.zeros(4, 16, 2, 2)
-    for mapping, areas, expected_hint in (
+    for case, (mapping, areas, expected_hint) in enumerate((
         (None, ((2, 2, 0, 0), (2, 2, 1, 2)), torch.cat((hint[..., :2, :2], hint[..., 1:, 2:]))),
         (SimpleNamespace(full_shape=(2, 16, 3, 4), axes=(
             SimpleNamespace(axis='height', dim=2, indices=(2, 0)),
@@ -173,7 +178,7 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
             SimpleNamespace(axis='width', dim=3, indices=(3, 0)),
         )), (None, None), hint[..., (2, 2), :][..., (3, 0)].repeat(2, 1, 1, 1)),
         (None, ((2, 2, 1, 2), (2, 2, 0, 0)), torch.cat((hint[..., 1:, 2:], hint[..., :2, :2]))),
-    ):
+    )):
         options = {'cond_areas': areas, 'cond_full_shape': (3, 4),
                    'cond_or_uncond': [1, 0], 'patches': original_patches}
         if mapping is not None:
@@ -184,6 +189,19 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
         expected = reference_patch(patcher.model, expected_hint, (1, 1))({'img': activations.clone(), 'block_index': 0})['img']
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
         torch.testing.assert_close(actual[:, 1:], activations[:, 1:], rtol=0, atol=0)
+        control.set_frame_strengths((0.5, 2)).set_effect_mask(torch.arange(24).reshape(2, 1, 3, 4).float() / 8)
+        masked_options = {**options, 'patches': original_patches}
+        control.get_control(x, torch.tensor([0.5]), {}, 2, masked_options)
+        masked = masked_options['patches']['double_block'][0]({'img': activations.clone(), 'block_index': 0})['img']
+        # Independent 2x2 patch averages in each original region/window, then
+        # original-frame strengths. Equal crop sizes must not reuse coordinates.
+        scales = ((0.15625, 3.625, 0.53125, 5.125), (0.375, 4.5, 0.375, 4.5),
+                  (0.59375, 5.375, 0.59375, 5.375), (0.53125, 5.125, 0.15625, 3.625))[case]
+        scales = torch.tensor(scales).reshape(4, 1, 1)
+        expected = reference_patch(patcher.model, expected_hint, (scales, scales))(
+            {'img': activations.clone(), 'block_index': 0})['img']
+        torch.testing.assert_close(masked, expected, rtol=0, atol=0)
+        control.set_frame_strengths(None).set_effect_mask(None)
         assert original_patches == {'double_block': []}
     with pytest.raises(ValueError, match='explicit context_window_mapping'):
         control.get_control(x, torch.tensor([0.5]), {}, 2, {'context_window': object()})

@@ -301,6 +301,7 @@ library dinkster_inference/sd1_tokenizer/tokenizer_config.json
 library dinkster_inference/sd1_tokenizer/vocab.json
 library dinkster_inference/sdxl_clip.py
 library dinkster_inference/storage.py
+library dinkster_inference/strength_schedule.py
 library dinkster_inference/supported_models.py
 library dinkster_inference/supported_models_base.py
 library dinkster_inference/system_memory.py
@@ -473,6 +474,7 @@ tests tests-unit/qwen_diffsynth_control_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
+tests tests-unit/strength_schedule_test.py
 tests tests-unit/workflow_comparison_test.py
 tests tests-unit/zimage_conditioning_control_test.py
 tooling tools/adapted_upstream_tests.json

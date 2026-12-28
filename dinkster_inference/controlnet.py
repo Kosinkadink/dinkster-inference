@@ -23,9 +23,9 @@ import math
 import os
 import logging
 import copy
-from bisect import bisect_right
 from dataclasses import dataclass
 from types import MappingProxyType
+from dinkster_inference.strength_schedule import StrengthValue, compile_schedule, evaluate_schedule, original_frame_values
 import dinkster_inference.utils
 import dinkster_inference.model_management
 import dinkster_inference.model_detection
@@ -131,6 +131,92 @@ class ControlBase:
         self.multigpu_clones: dict[torch.device, ControlBase] = {}
         self.keyframes = ()
         self._keyframe_schedule = None
+        self.frame_strengths = None
+        self.effect_mask = None
+
+    def set_frame_strengths(self, strengths):
+        """Set one multiplier per original latent frame, independent of sigma."""
+        strengths = None if strengths is None else tuple(float(value) for value in strengths)
+        if strengths is not None and (not strengths or not all(math.isfinite(value) for value in strengths)):
+            raise ValueError('Frame strengths must be a nonempty finite sequence')
+        self.frame_strengths = strengths
+        return self
+
+    def set_effect_mask(self, mask):
+        """Set a B1HW/B1THW effect mask in original latent coordinates."""
+        if mask is not None and (mask.ndim not in (4, 5) or mask.shape[1] != 1):
+            raise ValueError('Control effect mask must have B1HW or B1THW shape')
+        self.effect_mask = mask
+        return self
+
+    def control_effect(self, x, transformer_options, batched_number):
+        """Map effect inputs before regional crops and CFG replication.
+
+        All mask coordinates and frame indices describe the original latent,
+        never a window-local frame order. This does not opt a model into windows.
+        """
+        if self.frame_strengths is None and self.effect_mask is None:
+            return None
+        if x.ndim not in (4, 5) or batched_number < 1 or x.shape[0] % batched_number:
+            raise ValueError('Control effects require equal BCHW or BCTHW conditioning chunks')
+        mappings = transformer_options.get('context_window_mapping', ())
+        if len(mappings) > 1:
+            raise ValueError('Control effects require one explicit modality mapping')
+        mapping = mappings[0] if mappings else None
+        if mapping is None and any(key in transformer_options for key in ('context_window', 'spatial_context_window')):
+            raise ValueError('Control effects require explicit original window coordinates')
+        rows = x.shape[0] // batched_number
+        full_shape = tuple(mapping.full_shape) if mapping is not None else (
+            rows, 1, *transformer_options.get('cond_full_shape', x.shape[2:]))
+        if len(full_shape) != x.ndim:
+            raise ValueError('Control effect mapping rank must match the latent')
+        shape = (full_shape[0], 1, *full_shape[2:])
+        if self.effect_mask is None:
+            effect = torch.ones((1,) * x.ndim, device=x.device, dtype=x.dtype).expand(shape)
+        else:
+            mask = self.effect_mask
+            if mask.ndim != x.ndim or any(actual not in (1, expected) for actual, expected in zip(mask.shape, shape)):
+                raise ValueError('Effect mask must describe the original latent coordinates')
+            effect = mask.to(dtype=x.dtype).expand(shape)
+        temporal = None
+        if mapping is not None:
+            for axis in mapping.axes:
+                if axis.axis == 'temporal':
+                    if temporal is not None or 'guide' in axis.input_frame_roles:
+                        raise ValueError('Control effects do not support guide suffixes or multiple temporal axes')
+                    temporal = axis
+                indices = tuple(axis.indices)
+                if axis.dim in (1, -x.ndim + 1) or any(index < 0 or index >= effect.shape[axis.dim] for index in indices):
+                    raise ValueError('Control effect window indices are outside the original latent')
+                effect = effect.index_select(axis.dim, torch.tensor(indices, device=effect.device, dtype=torch.long))
+        if self.frame_strengths is not None:
+            dim = temporal.dim if temporal is not None else (2 if x.ndim == 5 else 0)
+            if len(self.frame_strengths) != full_shape[dim]:
+                raise ValueError('Frame strengths must match the original latent frame count')
+            indices = temporal.indices if temporal is not None else tuple(range(full_shape[dim]))
+            values = original_frame_values(self.frame_strengths, indices)
+            vector_shape = [1] * x.ndim
+            vector_shape[dim] = len(values)
+            effect = effect * torch.tensor(values, device=effect.device, dtype=x.dtype).reshape(vector_shape)
+        if effect.shape[0] not in (1, rows):
+            raise ValueError('Control effect batch does not match the conditioning chunk')
+        effect = effect.expand(rows, *effect.shape[1:])
+        areas = transformer_options.get('cond_areas', (None,) * batched_number)
+        if len(areas) != batched_number:
+            raise ValueError('Control effect areas must follow conditioning chunk order')
+        chunks = []
+        for area in areas:
+            chunk = effect
+            if area is not None:
+                dims = len(area) // 2
+                if len(area) != 2 * dims or dims != x.ndim - 2:
+                    raise ValueError('Control effect area rank must match the latent')
+                sizes, offsets = area[:dims], area[dims:]
+                chunk = chunk[(slice(None), slice(None), *(slice(offset, offset + size) for size, offset in zip(sizes, offsets)))]
+            if chunk.shape[2:] != x.shape[2:]:
+                raise ValueError('Control effect window and area must match the evaluated latent')
+            chunks.append(chunk)
+        return torch.cat(chunks).to(device=x.device)
 
     def set_keyframes(self, keyframes):
         """Set a schedule before pre_run; equal starts use the last keyframe."""
@@ -157,13 +243,16 @@ class ControlBase:
         if self.keyframes:
             starts = tuple(float(percent_to_timestep_function(frame.start_percent)) for frame in self.keyframes)
             weights = {}
-            values = [(1.0, MappingProxyType({}))]
+            values = []
             for frame in self.keyframes:
                 if not frame.inherit_missing:
                     weights = {}
                 weights.update(frame.weights)
-                values.append((frame.strength, MappingProxyType(weights.copy())))
-            self._keyframe_schedule = (starts, tuple(values), {})
+                values.append(StrengthValue(frame.strength, weights))
+            self._keyframe_schedule = MappingProxyType({
+                dtype: compile_schedule(starts, values, dtype=dtype)
+                for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+            })
         if self.previous_controlnet is not None:
             self.previous_controlnet.pre_run(model, percent_to_timestep_function)
 
@@ -233,6 +322,8 @@ class ControlBase:
         c.preprocess_image = self.preprocess_image
         c.keyframes = self.keyframes
         c._keyframe_schedule = None
+        c.frame_strengths = self.frame_strengths
+        c.effect_mask = self.effect_mask
 
     def inference_memory_requirements(self, dtype):
         if self.previous_controlnet is not None:
@@ -247,18 +338,12 @@ class ControlBase:
         if self.keyframes:
             if self._keyframe_schedule is None or timestep is None:
                 raise RuntimeError("Scheduled control requires pre_run and a current timestep")
-            starts, values, boundaries_by_dtype = self._keyframe_schedule
-            boundaries = boundaries_by_dtype.get(timestep.dtype)
-            if boundaries is None:
-                # Round on CPU like tensor/scalar comparisons in the sampling dtype.
-                boundaries = tuple(-start for start in torch.tensor(starts, dtype=timestep.dtype, device='cpu').tolist())
-                boundaries_by_dtype[timestep.dtype] = boundaries
             # One device-to-host scalar read, independent of schedule length.
-            index = bisect_right(boundaries, -float(timestep[0]))
-            return values[index]
+            value = evaluate_schedule(self._keyframe_schedule[timestep.dtype], float(timestep[0]), policy='control').value
+            return value.strength, value.weights
         return 1.0, {}
 
-    def control_merge(self, control, control_prev, output_dtype, timestep=None):
+    def control_merge(self, control, control_prev, output_dtype, timestep=None, effect=None):
         out = {'input':[], 'middle':[], 'output': []}
         scheduled_strength, weights = self.control_keyframe_values(timestep)
         for key, values in weights.items():
@@ -292,6 +377,19 @@ class ControlBase:
                         x = x.to(output_dtype)
 
                 out[key].append(x)
+
+        if effect is not None:
+            # Finish fixed-strength alias arithmetic before copying masked slots.
+            for values in out.values():
+                for index, residual in enumerate(values):
+                    if residual is None:
+                        continue
+                    if residual.ndim != effect.ndim or (residual.ndim == 5 and residual.shape[2] != effect.shape[2]):
+                        raise ValueError('Control effect requires matching residual frame geometry')
+                    mode = 'bilinear' if residual.ndim == 4 else 'trilinear'
+                    resized = effect if effect.shape[2:] == residual.shape[2:] else torch.nn.functional.interpolate(
+                        effect, size=residual.shape[2:], mode=mode, align_corners=False)
+                    values[index] = residual * resized.to(dtype=residual.dtype)
 
         if control_prev is not None:
             for x in ['input', 'middle', 'output']:
@@ -388,7 +486,8 @@ class ControlNet(ControlBase):
         x_noisy = self.model_sampling_current.calculate_input(t, x_noisy)
 
         control = self.control_model(x=x_noisy.to(dtype), hint=self.cond_hint, timesteps=timestep.to(dtype), context=dinkster_inference.model_management.cast_to_device(context, x_noisy.device, dtype), **extra)
-        return self.control_merge(control, control_prev, output_dtype=None, timestep=t)
+        return self.control_merge(control, control_prev, output_dtype=None, timestep=t,
+                                  effect=self.control_effect(x_noisy, transformer_options, batched_number))
 
     def copy(self):
         c = ControlNet(None, global_average_pooling=self.global_average_pooling, load_device=self.load_device, manual_cast_dtype=self.manual_cast_dtype)
@@ -1029,7 +1128,8 @@ class T2IAdapter(ControlBase):
         for k in self.control_input:
             control_input[k] = list(map(lambda a: None if a is None else a.clone(), self.control_input[k]))
 
-        return self.control_merge(control_input, control_prev, x_noisy.dtype, timestep=t)
+        return self.control_merge(control_input, control_prev, x_noisy.dtype, timestep=t,
+                                  effect=self.control_effect(x_noisy, transformer_options, batched_number))
 
     def copy(self):
         c = T2IAdapter(self.t2i_model, self.channels_in, self.compression_ratio, self.upscale_algorithm)

@@ -95,6 +95,15 @@ def test_zimage_disk_loaded_clone_preserves_sources_and_repeated_output(models, 
     assert source.previous_controlnet is tail and tail.previous_controlnet is None
     for actual, original in zip((source.cond_hint_original, source.inpaint_image, source.source_mask), original_sources):
         torch.testing.assert_close(actual, original, rtol=0, atol=0)
+    tail_options = {}
+    tail.get_control(x, torch.tensor([0.51]), {}, 1, tail_options)
+    tail_output = base(x, torch.tensor([0.51]), context, num_tokens=3, transformer_options=tail_options)
+    for effect, expected in ((1., repeated[0]), (0., tail_output)):
+        cloned.set_effect_mask(torch.full((1, 1, 4, 4), effect))
+        options = {}
+        cloned.get_control(x, torch.tensor([0.51]), {}, 1, options)
+        actual = base(x, torch.tensor([0.51]), context, num_tokens=3, transformer_options=options)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
     with pytest.raises(ValueError, match='context-window'):
         cloned.get_control(x, torch.tensor([0.51]), {}, 1, {'context_window_mapping': ()})
 
