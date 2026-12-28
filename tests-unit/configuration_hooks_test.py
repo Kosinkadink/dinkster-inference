@@ -7,7 +7,7 @@ args.cpu = True
 
 from dinkster_inference import hooks, sampler_helpers, samplers
 from dinkster_inference.controlnet import ControlBase
-from dinkster_inference.model_patcher import ModelPatcher
+from dinkster_inference.model_patcher import ModelPatcher, ModelPatcherDynamic
 
 
 class RoutingPatcher(ModelPatcher):
@@ -22,6 +22,94 @@ class RoutingPatcher(ModelPatcher):
 
 class CustomOptionsHook(hooks.TransformerOptionsHook):
     pass
+
+
+@pytest.mark.parametrize("scope", list(hooks.EnumHookScope))
+@pytest.mark.parametrize("weight_first", [False, True])
+@pytest.mark.parametrize("preregister", [False, True])
+def test_mixed_hooks_delegate_and_replay_once(scope, weight_first, preregister):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = torch.nn.Conv2d(2, 2, 1)
+            self.current_patcher = None
+
+        def memory_required(self, *args, **kwargs):
+            return 0
+
+        def apply_model(self, x, timestep, transformer_options):
+            output = self.projection(x)
+            for transform in transformer_options.get("patches", {}).get("output", []):
+                output = transform(output)
+            return output
+
+    class DelegateRoutingPatcher(RoutingPatcher):
+        get_non_dynamic_delegate = ModelPatcherDynamic.get_non_dynamic_delegate
+
+    cpu = torch.device("cpu")
+    weight = torch.tensor([[2.0, -3.0], [5.0, 7.0]]).reshape(2, 2, 1, 1)
+    bias = torch.tensor([-1.0, 2.0])
+
+    def factory(disable_dynamic=False):
+        model = Model()
+        model.load_state_dict({"projection.weight": weight, "projection.bias": bias})
+        return ModelPatcher(model, cpu, cpu)
+
+    source = DelegateRoutingPatcher(factory().model, cpu, cpu)
+    source.non_dynamic_delegate_model = None
+    source.cached_patcher_init = (factory, ())
+    additional = factory()
+    delta = torch.ones_like(weight) * 0.5
+    weight_hook = hooks.WeightHook()
+    weight_hook.need_weight_init = False
+    weight_hook.weights = {"projection.weight": ("diff", (delta,))}
+    # Existing registrations must survive delegate cloning without being added twice.
+    if preregister:
+        source.add_hook_patches(weight_hook, weight_hook.weights)
+
+    def transform(output):
+        return output * -0.5 + 1.5
+
+    options_hook = hooks.TransformerOptionsHook(
+        {"patches": {"output": [transform]}}, hook_scope=scope
+    )
+    group = hooks.HookGroup()
+    for hook in (
+        [weight_hook, options_hook] if weight_first else [options_hook, weight_hook]
+    ):
+        group.add(hook)
+    group.add(hooks.AdditionalModelsHook([additional]))
+    guider = samplers.CFGGuider(source)
+    guider.set_conds([[None, {"hooks": group}]], [[None, {}]])
+    delegate = guider.model_patcher
+    assert type(delegate) is ModelPatcher
+    assert delegate.model is not source.model
+    sampler_helpers.prepare_model_patcher(
+        delegate, guider.original_conds, guider.model_options
+    )
+    assert sampler_helpers.get_additional_models_from_model_options(
+        guider.model_options
+    ) == [additional]
+    delegate.pre_run()
+    x = torch.tensor([[[[3.0, -1.0]], [[-2.0, 4.0]]]])
+    plain = torch.nn.functional.conv2d(x, weight, bias)
+    weighted = torch.nn.functional.conv2d(x, weight + delta, bias)
+    negative_expected = (
+        transform(plain) if scope == hooks.EnumHookScope.AllConditioning else plain
+    )
+    for _ in range(3):
+        positive, negative = samplers.calc_cond_batch(
+            delegate.model,
+            [guider.original_conds["positive"], guider.original_conds["negative"]],
+            x,
+            torch.tensor([0.5]),
+            guider.model_options,
+        )
+        torch.testing.assert_close(positive, transform(weighted), rtol=0, atol=0)
+        torch.testing.assert_close(negative, negative_expected, rtol=0, atol=0)
+        delegate.clean_hooks()
+        torch.testing.assert_close(delegate.model.projection(x), plain, rtol=0, atol=0)
+        torch.testing.assert_close(source.model.projection(x), plain, rtol=0, atol=0)
 
 
 def test_configuration_hooks_sample_without_reloading_and_restore_cpu_outputs():
