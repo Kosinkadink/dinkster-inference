@@ -165,6 +165,24 @@ class ControlBase:
     def _prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
         return {'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
 
+    def _hint_for_batch(self, hint, x, batched_number, transformer_options):
+        """Gather original batch-axis frames before ordinary CFG broadcasting.
+
+        Cached hints and adapter features retain their full original batch;
+        window order and batch size belong only to this evaluation.
+        """
+        for mapping in transformer_options.get('context_window_mapping', ()):
+            for axis in mapping.axes:
+                if axis.axis == 'temporal' and axis.dim in (0, -x.ndim) and hint.shape[0] != 1:
+                    if 'guide' in axis.input_frame_roles or any(index < 0 or index >= mapping.full_shape[0] for index in axis.indices):
+                        raise ValueError('Control hints require original temporal frame coordinates')
+                    indices = torch.tensor([index % hint.shape[0] for index in axis.indices],
+                                           device=hint.device, dtype=torch.long)
+                    hint = hint.index_select(0, indices)
+        if x.shape[0] != hint.shape[0]:
+            hint = broadcast_image_to(hint, x.shape[0], batched_number)
+        return hint
+
     def control_effect(self, x, transformer_options, batched_number):
         """Map effect inputs before regional crops and CFG replication.
 
@@ -484,10 +502,9 @@ class ControlNet(ControlBase):
                 cond_hint = torch.cat([cond_hint] + to_concat, dim=1)
 
             self.cond_hint = cond_hint.to(device=x_noisy.device, dtype=dtype)
-        if x_noisy.shape[0] != self.cond_hint.shape[0]:
-            self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
 
-        return {'hint': self.cond_hint, 'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
+        return {'hint': self._hint_for_batch(self.cond_hint, x_noisy, batched_number, transformer_options),
+                'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
 
     def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
         control_prev = None
@@ -1134,9 +1151,6 @@ class T2IAdapter(ControlBase):
             if self.channels_in == 1 and self.cond_hint.shape[1] > 1:
                 self.cond_hint = torch.mean(self.cond_hint, 1, keepdim=True)
             self.cond_hint = self.cond_hint.to(dtype=x_noisy.dtype)
-        if x_noisy.shape[0] != self.cond_hint.shape[0]:
-            self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
-            self.control_input = None
         return {'hint': self.cond_hint, 'control': self.control_input,
                 'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
 
@@ -1149,6 +1163,8 @@ class T2IAdapter(ControlBase):
         inputs = (transformer_options['control_inputs'][self] if 'control_inputs' in transformer_options
                   else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options))
         cached = inputs['control']
+        if cached is None and self.cond_hint is inputs['hint']:
+            cached = self.control_input
         if cached is None:
             try:
                 self.t2i_model.to(x_noisy.dtype)
@@ -1161,7 +1177,8 @@ class T2IAdapter(ControlBase):
 
         control_input = {}
         for k in cached:
-            control_input[k] = list(map(lambda a: None if a is None else a.clone(), cached[k]))
+            control_input[k] = [None if a is None else self._hint_for_batch(a, x_noisy, batched_number, transformer_options).clone()
+                                for a in cached[k]]
 
         return self.control_merge(control_input, control_prev, x_noisy.dtype, timestep=t,
                                   effect=inputs['effect'])

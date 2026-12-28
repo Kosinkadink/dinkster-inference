@@ -239,6 +239,63 @@ def test_prepared_chain_keeps_each_batch_geometry_without_worker_preprocessing(m
 
 
 @pytest.mark.parametrize('adapter', [False, True])
+@pytest.mark.parametrize('prepared', [False, True])
+def test_temporal_hints_follow_original_frames_without_shrinking_cache(adapter, prepared):
+    from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping
+
+    class Model(ResidualModel):
+        calls = 0
+
+        def forward(self, hint, **kwargs):
+            self.calls += 1
+            return super().forward(hint, **kwargs)
+
+    # The asymmetric convolution yields 4 * frame_base + 11 independently
+    # of the selection code: 2*(base+1) - (base+3) + 3*(base+4).
+    image = torch.tensor([[[[1., 3.], [2., 4.]]]])
+    bases = torch.tensor([2., 7., 13., 19., 31.]).reshape(5, 1, 1, 1)
+    for singleton in (False, True):
+        learned = Model()
+        if adapter:
+            control = T2IAdapter(learned, 1, 1, 'nearest-exact', device=torch.device('cpu'))
+        else:
+            control = ControlNet(compression_ratio=1)
+            control.control_model = learned
+        control.set_cond_hint(image + bases[:1] if singleton else image + bases)
+        control.pre_run(SimpleNamespace(model_sampling=SimpleNamespace(
+            timestep=lambda t: t, calculate_input=lambda t, x: x)), lambda p: 1 - p)
+        t, cond = torch.tensor([0.5]), {'c_crossattn': torch.zeros(1, 1, 1)}
+        for indices, expected_rows in (
+            ((3, 1, 2), (87., 39., 63.)),
+            ((4, 0), (135., 19.)),
+            ((3, 1, 2), (87., 39., 63.)),
+            ((2, 3, 1), (63., 87., 39.)),
+            ((1, 2, 3), (39., 63., 87.)),
+        ):
+            mapping = WindowMapping((5, 1, 2, 2), (
+                WindowAxisMapping('temporal', 0, indices, 5),))
+            options = {'context_window_mapping': (mapping,)}
+            x = torch.zeros(2 * len(indices), 1, 2, 2)
+            if prepared:
+                options['control_inputs'] = control.prepare_inputs(x, t, cond, 2, options)
+            out = control.get_control(x, t, cond, 2, options)['output'][0]
+            expected = (19.,) * len(indices) if singleton else expected_rows
+            torch.testing.assert_close(out.expand(x.shape[0], 1, 1, 1),
+                                       torch.tensor(expected * 2).reshape(-1, 1, 1, 1), rtol=0, atol=0)
+        # Without a window, preserve ordinary prefix/CFG broadcasting, even
+        # after a shorter batch and without rebuilding learned adapter features.
+        for rows, expected in ((3, (19., 39., 63.)), (2, (19., 39.)), (3, (19., 39., 63.))):
+            x = torch.zeros(rows * 2, 1, 2, 2)
+            out = control.get_control(x, t, cond, 2, {})['output'][0]
+            expected = (19.,) * rows if singleton else expected
+            torch.testing.assert_close(out.expand(rows * 2, 1, 1, 1),
+                                       torch.tensor(expected * 2).reshape(-1, 1, 1, 1), rtol=0, atol=0)
+        if adapter:
+            assert learned.calls == 1
+        control.cleanup()
+
+
+@pytest.mark.parametrize('adapter', [False, True])
 def test_scheduled_residual_composition_and_lifecycle(adapter):
     hint = torch.tensor([[[[1., 2.], [3., 4.]]], [[[5., 6.], [7., 8.]]]])
     if adapter:
