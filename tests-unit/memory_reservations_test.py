@@ -2988,6 +2988,43 @@ def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_
     assert seen in ({"refused": (memory_reservations.MODEL_IN_USE, True)}, {"work on OTHER ran beside the claim": (False, None)})
 
 
+def test_a_thread_with_its_work_of_a_step_takes_no_pins_from_the_model_of_a_device_yet_to_get_its_own(world, monkeypatch):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    here, there = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True)
+    a, tried, hand_over = Job(), threading.Event(), memory_reservations.hand_over
+
+    def short_of_pins():
+        # The thread of the first device, the moment it has its work.
+        try:
+            return take_pins()
+        finally:
+            tried.set()
+
+    def later(device, pool):
+        # A thread that has its work before the next device's is admitted gets its chance.
+        if device == OTHER:
+            tried.wait(0.2)
+        return hand_over(device, pool)
+
+    monkeypatch.setattr(memory_reservations, "hand_over", later)
+    try:
+        a.run(mm.load_models_gpu, [here, there])
+        here.pinned = there.pinned = GIB
+        a.run(pool.submit_each, {DEVICE: (short_of_pins,), OTHER: (lambda: tried.wait(10) and there.pinned,)})
+        # It took its own model's pins. The other device's work was admitted before any
+        # thread had its own, so that device's model kept every pin while its thread worked.
+        assert pool.get_result(DEVICE) == (GIB, None) and pool.get_result(OTHER) == (GIB, None)
+        assert (here.pinned, there.pinned) == (0, GIB) and not memory_reservations._TAKING_PINS
+        # A round of fewer devices follows without a refusal.
+        a.run(pool.submit_each, {DEVICE: (lambda: "next",)})
+        assert pool.get_result(DEVICE) == ("next", None)
+        a.end()
+    finally:
+        tried.set()
+        pool.shutdown()
+
+
 @pytest.mark.parametrize("alias", [False, True], ids=["indexed", "unindexed"])
 @pytest.mark.parametrize("handed_first", [False, True], ids=["reset-first", "handoff-first"])
 @pytest.mark.parametrize("error_type", [None, RuntimeError, mm.InterruptProcessingException])
