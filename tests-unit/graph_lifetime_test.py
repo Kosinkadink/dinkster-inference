@@ -105,6 +105,87 @@ def test_cancelled_scope_releases_pins_and_copied_context_cannot_revive_it(monke
     assert released == ["cancelled", "next"]
 
 
+@pytest.mark.parametrize("failed_wait", ["consumer", "staged", "pending"])
+@pytest.mark.parametrize("fallback_fails", [False, True])
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, failed_wait, fallback_fails, error_type):
+    from dinkster_inference import graph_memory
+
+    order = []
+    error = error_type("original completion failure")
+    devices = [torch.device("cuda:0"), torch.device("cuda:1")]
+
+    def wait(name):
+        order.append(name)
+        if name == failed_wait:
+            raise error
+
+    def fallback(device):
+        order.append(device)
+        if fallback_fails and device == devices[1]:
+            raise RuntimeError("device completion unproven")
+
+    consumer = SimpleNamespace(device=devices[0], synchronize=lambda: wait("consumer"))
+    staged = SimpleNamespace(device=devices[1], synchronize=lambda: wait("staged"))
+    current, candidate = torch.nn.Module(), torch.nn.Module()
+    for module, allocation in ((current, "current"), (candidate, "candidate")):
+        module._v = allocation
+        module._prefetch = {"signature": "pinned", "allocation": allocation}
+    queue = prefetch._PrefetchQueue([(None, (current, [current]))])
+    queue.consumer_stream = consumer
+    queue.staged = (staged, (candidate, [candidate]), False)
+    prefetch.PREFETCH_QUEUES.append(queue)
+    monkeypatch.setattr(torch.cuda, "synchronize", fallback)
+    monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_unpin", order.append)
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(management, "current_stream", lambda device: object())
+    if failed_wait == "pending":
+        prefetch.PREFETCH_QUEUES.clear()
+        stream = SimpleNamespace(device=devices[1], wait_stream=lambda other: wait("pending"))
+        offload_state = (stream, devices[0], 123)
+        management.PENDING_VBAR_CASTS[123] = ("pending-pin", offload_state)
+        def release():
+            management.uncast_weights(offload_state)
+    else:
+        release = prefetch.cleanup_prefetch_queues
+    with pytest.raises(error_type) as caught:
+        release()
+    assert caught.value is error
+    assert set(item for item in order if isinstance(item, torch.device)) == set(devices)
+    if fallback_fails:
+        assert not {"current", "candidate", "pending-pin"}.intersection(order)
+        if failed_wait == "pending":
+            assert 123 in management.PENDING_VBAR_CASTS
+            with pytest.raises(RuntimeError):
+                management.cleanup_vbar_casts()
+        else:
+            assert queue.consumer_stream is consumer and queue.staged is not None and queue[0] is not None
+            assert queue in prefetch.PREFETCH_QUEUES
+            for module in (current, candidate):
+                with pytest.raises(RuntimeError):
+                    management.cleanup_cast_module(module)
+                assert hasattr(module, "_prefetch")
+        with pytest.raises(RuntimeError):
+            prefetch.cleanup_prefetch_queues(streams_done=True)
+        with pytest.raises(RuntimeError):
+            prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
+        graph_memory.ensure_device_available(torch.device("cuda:2"))
+        assert not {"current", "candidate", "pending-pin"}.intersection(order)
+        # The failed device remains process-owned in production. Isolate the
+        # intentionally poisoned CPU double from the tests that follow it.
+        graph_memory._QUARANTINED.clear()
+    else:
+        released = ["pending-pin"] if failed_wait == "pending" else ["current", "candidate"]
+        for allocation in released:
+            assert order.index(allocation) > max(order.index(device) for device in devices)
+        if failed_wait == "pending":
+            assert 123 not in management.PENDING_VBAR_CASTS
+            release()
+            assert order.count("pending-pin") == 1
+        else:
+            assert queue.staged is None and queue[0] is None
+
+
 @pytest.fixture
 def graph_backend(monkeypatch):
     captured, recorders = [], []

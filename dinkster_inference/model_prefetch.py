@@ -17,7 +17,7 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.ops
 from dinkster_inference.quant_ops import QuantizedTensor
-from dinkster_inference.graph_memory import EXECUTION as _EXECUTION, GraphResources as _GraphResources, GraphState as _GraphState, LocalResources, graph_state as _graph_state
+from dinkster_inference.graph_memory import EXECUTION as _EXECUTION, GraphResources as _GraphResources, GraphState as _GraphState, LocalResources, graph_state as _graph_state, quarantine, ensure_device_available
 
 
 PREFETCH_QUEUES = LocalResources("queues")
@@ -57,6 +57,8 @@ def graph_execution():
                 job.on_release(lambda: _release_graph_resources(resources))
     state = _GraphState(resources)
     state.job = job
+    if state.resources.completion_error is not None:
+        raise RuntimeError("graph owner has unproven completion") from state.resources.completion_error
     token = _EXECUTION.set(state)
     try:
         try:
@@ -64,7 +66,7 @@ def graph_execution():
         except BaseException:
             try:
                 cleanup_prefetch_queues()
-            except Exception:
+            except BaseException:
                 logging.exception("Failed to release graph execution after an execution error")
             raise
         else:
@@ -145,7 +147,7 @@ class _MallocGraphScope:
         else:
             try:
                 cleanup_malloc_graph()
-            except Exception:
+            except BaseException:
                 logging.exception("Failed to release allocation graph after an execution error")
 
 def malloc_graph_scope(device):
@@ -162,6 +164,7 @@ def _warmup_blas(device):
 
 def malloc_graph_begin(device):
     global MALLOC_GRAPH_USED
+    ensure_device_available(device)
     if not malloc_graph_enabled(device):
         return
     _graph_state().devices.add(device)
@@ -210,7 +213,10 @@ def malloc_graph_end():
 def cleanup_malloc_graph(*, streams_done=False):
     global MALLOC_GRAPH_ROGUES
 
-    graph = MALLOC_GRAPHS.pop(_graph_state().resources.thread, None)
+    state = _graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("graph owner has unproven completion") from state.resources.completion_error
+    graph = MALLOC_GRAPHS.get(state.resources.thread)
     first_error = None
     if graph is not None:
         try:
@@ -221,14 +227,22 @@ def cleanup_malloc_graph(*, streams_done=False):
                 device = getattr(graph, "_comfy_device", None)
                 with dinkster_inference.model_management.cuda_device_context(device) if device is not None and torch.cuda.is_initialized() else contextlib.nullcontext():
                     dinkster_inference.model_management.synchronize()
-        except Exception as error:
+        except BaseException as error:
+            device = getattr(graph, "_comfy_device", None)
+            if not streams_done and not dinkster_inference.model_management.completion_fallback([device]):
+                quarantine(state, [device], error)
+                raise
             first_error = error
+            streams_done = True
         for module in graph._comfy_cuda_graph_modules:
             try:
                 _drop_graph(module, streams_done=streams_done)
-            except Exception as error:
+            except BaseException as error:
                 if first_error is None:
                     first_error = error
+        if state.resources.completion_error is not None:
+            raise first_error
+        MALLOC_GRAPHS.pop(state.resources.thread, None)
         MALLOC_GRAPH_ROGUES += graph.rogue_count
         del graph
     if first_error is not None:
@@ -389,6 +403,10 @@ def _stage_next(queue, device):
     return "staged"
 
 def cleanup_prefetched_modules(module, comfy_modules):
+    for owned in (module, *comfy_modules):
+        error = getattr(owned, "_graph_completion_error", None)
+        if error is not None:
+            raise RuntimeError("prefetch owner has unproven completion") from error
     # Always drop the _prefetch marker, even if unpinning fails: a stale marker makes cast_bias_weight
     # skip the fresh cast and read the old transfer state. Clean up every module, then raise the first error.
     first_error = None
@@ -427,7 +445,10 @@ def fault_graph_blocks(module, blocks):
             comfy_aimdo.model_vbar.vbar_unpin(block)
 
 def _drop_graph(module, *, streams_done=False):
-    graph = _graph_state().graphs.pop(module, None)
+    state = _graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("graph owner has unproven completion") from state.resources.completion_error
+    graph = state.graphs.get(module)
     if graph is None:
         graph = getattr(module, "_comfy_graph", None)
         if graph is not None and graph.get("owner", _graph_state().resources) is not _graph_state().resources:
@@ -437,27 +458,54 @@ def _drop_graph(module, *, streams_done=False):
     # reset() through the bound method surfaces the allocator's benign
     # "uncaptured free of a captured allocation" as catchable Python warnings;
     # a plain del frees from the C++ dealloc path and spams stderr instead
+    device = graph.get("device")
+    first_error = None
     try:
-        device = graph.get("device")
         if not streams_done and device is not None and torch.cuda.is_initialized():
             # A replay may still be queued when placement or weights change.
             with dinkster_inference.model_management.cuda_device_context(device):
                 dinkster_inference.model_management.synchronize()
+    except BaseException as error:
+        if not dinkster_inference.model_management.completion_fallback([device]):
+            # Keep even legacy module-owned entries strongly reachable.
+            state.graphs[module] = graph
+            quarantine(state, [device], error)
+            raise
+        first_error = error
+    try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             graph["graph"].reset()
+    except BaseException:
+        if first_error is None:
+            raise
     finally:
+        state.graphs.pop(module, None)
         if getattr(module, "_comfy_graph", None) is graph:
             del module._comfy_graph
+    if first_error is not None:
+        raise first_error
 
 def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     global MALLOC_GRAPH_BREAKS
     global MALLOC_GRAPH_ROGUES
     global MALLOC_GRAPH_USED
 
+    state = _graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("graph owner has unproven completion") from state.resources.completion_error
     queues = list(PREFETCH_QUEUES)
-    # Reset before walking so a failing entry can't leave stale queues behind for every later node.
-    PREFETCH_QUEUES.clear()
+    devices = set(state.devices) | set(GRAPH_CAPTURE_STREAMS)
+    waits = []
+    for queue in queues:
+        consumer = getattr(queue, "consumer_stream", None)
+        staged = getattr(queue, "staged", None)
+        head = queue[0] if queue else None
+        transfer = head[0] if isinstance(head, tuple) and len(head) == 2 and isinstance(head[1], tuple) else None
+        for stream in (consumer, staged[0] if staged is not None else None, transfer):
+            if stream is not None and all(stream is not other for other in waits):
+                waits.append(stream)
+                devices.add(getattr(stream, "device", None))
     first_error = None
     # A failed forward may not have joined its capture stream back to the
     # caller's stream. Join before resetting graphs or returning their memory.
@@ -468,7 +516,7 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                     dinkster_inference.model_management.sync_stream(device, stream)
                     if release_graphs:
                         dinkster_inference.model_management.synchronize()
-        except Exception as e:
+        except BaseException as e:
             if first_error is None:
                 first_error = e
     if not streams_done:
@@ -480,48 +528,52 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                 if device.type == "cuda" and torch.cuda.is_initialized():
                     with dinkster_inference.model_management.cuda_device_context(device):
                         dinkster_inference.model_management.current_stream(device).synchronize()
-            except Exception as e:
+            except BaseException as e:
                 if first_error is None:
                     first_error = e
-    _graph_state().devices.clear()
+        for stream in waits:
+            try:
+                stream.synchronize()
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
+    if first_error is not None:
+        if not dinkster_inference.model_management.completion_fallback(devices):
+            quarantine(state, devices, first_error)
+            raise first_error
+        streams_done = True
     if release_graphs:
-        GRAPH_CAPTURE_STREAMS.clear()
         try:
             if streams_done:
                 cleanup_malloc_graph(streams_done=True)
             else:
                 cleanup_malloc_graph()
-        except Exception as e:
+        except BaseException as e:
+            if state.resources.completion_error is not None:
+                raise first_error if first_error is not None else e
             if first_error is None:
                 first_error = e
         for module in list(_graph_state().graphs):
             try:
                 _drop_graph(module, streams_done=streams_done)
-            except Exception as e:
+            except BaseException as e:
+                if state.resources.completion_error is not None:
+                    raise first_error if first_error is not None else e
                 if first_error is None:
                     first_error = e
+        GRAPH_CAPTURE_STREAMS.clear()
+    # Only proven completion permits detaching ownership. Release errors still
+    # attempt the remaining completed entries, but wait errors never do.
+    PREFETCH_QUEUES.clear()
+    state.devices.clear()
     for queue in queues:
-        consumer_stream = getattr(queue, "consumer_stream", None)
         if isinstance(queue, _PrefetchQueue):
             queue.consumer_stream = None
             queue.staged_key = None
-        if consumer_stream is not None and not streams_done:
-            try:
-                consumer_stream.synchronize()
-            except Exception as e:
-                if first_error is None:
-                    first_error = e
         staged = getattr(queue, "staged", None)
         if staged is not None:
             queue.staged = None
             stream, (prefetched_module, comfy_modules), _ = staged
-            try:
-                # An interrupted lookahead may still be copying into its slot.
-                if not streams_done:
-                    stream.synchronize()
-            except Exception as e:
-                if first_error is None:
-                    first_error = e
             try:
                 cleanup_prefetched_modules(prefetched_module, comfy_modules)
             except Exception as e:
@@ -544,7 +596,7 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                 first_error = e
     try:
         dinkster_inference.model_management.cleanup_vbar_casts()
-    except Exception as e:
+    except BaseException as e:
         if first_error is None:
             first_error = e
     if release_graphs:
@@ -583,6 +635,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     Without a key, execute the core eagerly even when graph execution is enabled.
     The key must change when input storage, metadata or captured Python state does.
     """
+    ensure_device_available(device)
     _graph_state().devices.add(device)
     lookahead = not enable_graph
     # A staged eager unit must be consumed through its transfer record, even if
@@ -770,6 +823,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             GRAPH_WARMED_MODULES.add(module)
 
 def make_prefetch_queue(queue, device, transformer_options):
+    ensure_device_available(device)
     if (not transformer_options.get("prefetch_dynamic_vbars", False)
         or dinkster_inference.model_management.NUM_STREAMS == 0
         or dinkster_inference.model_management.is_device_cpu(device)

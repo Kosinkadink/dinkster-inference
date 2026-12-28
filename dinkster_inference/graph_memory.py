@@ -5,6 +5,45 @@ import threading
 import weakref
 
 
+# Failed completion is not permission to free storage. Keep these owners alive
+# even when their worker exits; only process teardown releases an unproven owner.
+_QUARANTINED = []
+_QUARANTINE_LOCK = threading.RLock()
+
+
+def quarantine(state, devices, error, modules=()):
+    with _QUARANTINE_LOCK:
+        if state.resources.completion_error is None:
+            state.resources.completion_error = error
+        owned = [*modules, *state.graphs]
+        for queue in state.queues:
+            head = queue[0] if queue else None
+            if isinstance(head, tuple) and len(head) == 2 and isinstance(head[1], tuple):
+                owned.append(head[1][0])
+                owned.extend(head[1][1] or ())
+            staged = getattr(queue, "staged", None)
+            if staged is not None:
+                owned.append(staged[1][0])
+                owned.extend(staged[1][1] or ())
+        for module in owned:
+            if hasattr(module, "__dict__"):
+                module._graph_completion_error = error
+            prefetch = getattr(module, "_prefetch", None)
+            if prefetch is not None:
+                prefetch["completion_error"] = error
+        if not any(owner is state for owner, _, _, _ in _QUARANTINED):
+            _QUARANTINED.append((state, frozenset(devices), error, [list(state.graphs.items()), owned]))
+
+
+def ensure_device_available(device):
+    with _QUARANTINE_LOCK:
+        for _, devices, error, _ in _QUARANTINED:
+            if not devices or any(other == device or other is None or device is None or
+                                  (other.type == device.type == "cuda" and
+                                   (other.index is None or device.index is None)) for other in devices):
+                raise RuntimeError("device has resources with unproven completion; restart the process") from error
+
+
 class GraphResources:
     def __init__(self):
         self.thread = threading.get_ident()
@@ -12,6 +51,7 @@ class GraphResources:
         self.streams = {}
         self.allocations = {}
         self.graphs = weakref.WeakKeyDictionary()
+        self.completion_error = None
 
 
 class GraphState:

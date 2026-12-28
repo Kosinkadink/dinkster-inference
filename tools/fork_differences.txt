@@ -3,11 +3,13 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 # Pending graph casts belong to the execution whose cleanup unpins them.
+# Failed completion fences retain casts until explicit CUDA completion is proven.
 # Staged casts release their original allocation after placement changes.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
+# Failed completion retains graph and prefetch ownership and blocks device reuse.
 # CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
 # Calls without explicit input identity run eagerly rather than replay captured inputs.
 # Diffusion block callers opt in to shared resident-group replay.
