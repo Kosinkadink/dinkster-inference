@@ -570,12 +570,15 @@ def _left(left, marks, unmarked=None):
             left.streams.clear()
             left.queued.clear()
             left._release.clear()
-    # A reset may have left this job's live pins alone. Its completion is now
-    # proven and its ownership is gone, so retry deferred reclaim outside LOCK.
-    for reclaim in (lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
-                    dinkster_inference.model_management.reclaim_reset_backing):
+    # The job's completion is proven and its ownership is gone. Outside LOCK, patchers of
+    # its models that have gone, and that waited for work the job had queued, do their
+    # work, and the reclaim a reset deferred because it left this job's live pins alone is
+    # retried. Each is tried whatever the one before it did.
+    for step in (settle,
+                 lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
+                 dinkster_inference.model_management.reclaim_reset_backing):
         try:
-            reclaim()
+            step()
         except BaseException as error:
             if first_error is None:
                 first_error = error
@@ -1143,7 +1146,9 @@ def _claim_work():
     run down before it reads the claims. So at least one of them sees the other, and work
     and a run never both go ahead. A claim that sees a run is given back. Whoever takes a
     run off again looks here afterwards, so the work is left only to a run that is there
-    after the claim was given back.
+    after the claim was given back. A run whose blocks are left is over when what it
+    queued has run, which nobody says: the work then waits for the next block that leaves
+    a run, or for the end of the job, which looks here too.
 
     The work of the last dynamic patcher of a model gives up the pins of the model, which
     a thread that takes pinned memory walks as well (`taking_pins`), and neither is a job.
