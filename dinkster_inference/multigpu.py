@@ -54,12 +54,15 @@ class MultiGPUThreadPool:
                     break
                 fn, args, kwargs = item
                 try:
-                    result = fn(*args, **kwargs)
+                    with dinkster_inference.model_prefetch.graph_execution():
+                        result = fn(*args, **kwargs)
                     result_q.put((result, None))
                 except dinkster_inference.model_management.InterruptProcessingException as e:
                     result_q.put((None, e))
                 except Exception as e:
                     result_q.put((None, e))
+                finally:
+                    del item, fn, args, kwargs
         finally:
             dinkster_inference.model_prefetch.cleanup_malloc_graph()
 

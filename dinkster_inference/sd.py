@@ -353,6 +353,7 @@ class CLIP:
             pooled_dict["hooks"] = self.apply_hooks_to_conds
         return pooled_dict
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens_scheduled(self, tokens, unprojected=False, add_dict: dict[str]={}, show_pbar=True):
         all_cond_pooled: list[tuple[torch.Tensor, dict[str]]] = []
         all_hooks = self.patcher.forced_hooks
@@ -416,6 +417,7 @@ class CLIP:
             all_hooks.reset()
         return all_cond_pooled
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens(self, tokens, return_pooled=False, return_dict=False):
         self.cond_stage_model.reset_clip_options()
 
@@ -1428,6 +1430,7 @@ class VAE:
             args["overlap_t"] = overlap_t
         return args
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def decode(self, samples_in, vae_options={}):
         self.throw_exception_if_invalid()
         samples_in = self.seamless_pad(samples_in, (-2, -1), 1)
@@ -1550,6 +1553,7 @@ class VAE:
             s[-1] = min(s[-1], tile_x)
         return tuple(s)
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
         self.throw_exception_if_invalid()
         samples = self.seamless_pad(samples, (-2, -1), 1)
@@ -1583,6 +1587,7 @@ class VAE:
                 output = self.decode_tiled_3d(samples, **args)
         return self.seamless_crop(output.movedim(1, -1), (-3, -2), self.spacial_compression_decode())
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode(self, pixel_samples, *, on_tiled_fallback=None):
         """Encode pixels, optionally reporting the settings of an OOM tile retry."""
         self.throw_exception_if_invalid()
@@ -1652,6 +1657,7 @@ class VAE:
             samples = self.format_encoded(samples)
         return samples
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def encode_tiled(self, pixel_samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
         self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)

@@ -37,6 +37,7 @@ import comfy_aimdo.host_buffer
 import comfy_aimdo.model_vbar
 import comfy_aimdo.vram_buffer
 from dinkster_inference.internal_logging import detail
+from dinkster_inference.graph_memory import LocalResources
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -1409,7 +1410,7 @@ STREAM_CAST_BUFFERS = {}
 LARGEST_CASTED_WEIGHT = (None, 0)
 STREAM_AIMDO_CAST_BUFFERS = {}
 LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
-PENDING_VBAR_CASTS = {}
+PENDING_VBAR_CASTS = LocalResources("casts")
 CROSS_STEP_STATE = weakref.WeakSet()
 
 DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dinkster_inference.model_management
+import dinkster_inference.model_prefetch
 from .k_diffusion import sampling as k_diffusion_sampling
 from .extra_samplers import uni_pc
 from typing import TYPE_CHECKING, Callable, NamedTuple, Any
@@ -1291,6 +1292,7 @@ class CFGGuider:
         del self.loaded_models
         return output
 
+    @dinkster_inference.model_prefetch.graph_execution()
     def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
         if sigmas.shape[-1] == 0:
             return latent_image
