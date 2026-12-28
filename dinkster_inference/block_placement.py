@@ -50,7 +50,12 @@ _PREPARED = weakref.WeakKeyDictionary()
 
 
 class PlacementRefused(RuntimeError):
-    """The blocks cannot be placed, or the forward cannot run placed; nothing ran in its place."""
+    """The blocks cannot be placed, or the forward cannot run placed; nothing ran in its place.
+    `device` is the device that has no room for a forward, where that is the reason."""
+
+    def __init__(self, message, device=None):
+        super().__init__(message)
+        self.device = device
 
 
 class Span(NamedTuple):
@@ -414,6 +419,15 @@ class BlockPlacement:
         the cut on all its devices before anything is unloaded or patched, so a refusal
         leaves the cut, the stand-ins, the loaded model and every job's share as they were.
 
+        A cut this placement has prepared is not moved while another job has a claim on one
+        of the devices: it is admitted where it is, each device keeping what it has room for
+        beside that job, or refused as temporary, and the same sampling may be asked for
+        again when that job has ended. A refusal that waiting does not end is a device
+        without room for a forward with no other job on it. Such a device gets no blocks:
+        the cut by room is made again over the other devices and admitted in its place.
+        The first device runs what is outside the blocks, so without room there, and for a
+        cut that was given, the refusal stands.
+
         A model another job holds, loaded or only planned for, is not sampled beside that
         job: the sampling is refused with `MODEL_IN_USE` before it plans or states
         anything, and may run when that job ends. A sampling keeps state on the model
@@ -447,8 +461,14 @@ class BlockPlacement:
             have.append(int(reservations.unreserved(patcher.load_device, unloadable=True) + min(kept, patcher.loaded_size())))
         room = [max(0, free - working - beside) for free, beside in zip(have, outside)]
         by_device = dict(zip(devices, room))
+        last = _PREPARED.get(model.model)
+        # While another job has a claim on one of the devices, the cut this placement last
+        # prepared stays: it is admitted as it is or refused until that job ends, and is
+        # not moved to fit beside a job that will end.
+        waits = (job is not None and last is not None and last() is self
+                 and any(reservations.claimed(device) for device in devices))
         spans = self.spans
-        if self.sizes is not None:
+        if self.sizes is not None and not waits:
             planned = plan_spans(self.sizes, devices, room=room)
 
             def short(spans):
@@ -458,28 +478,42 @@ class BlockPlacement:
             # its blocks are loaded where they are.
             if short(planned) < short(spans):
                 spans = planned
-        ranges = {}
-        for span in spans:
-            ranges[span.device] = ranges.get(span.device, 0) + span.bytes
-        if job is None:
-            # A device stages the weights of its range that it has no room for, and needs
-            # the working memory of a forward whatever it keeps.
-            for at, (device, free) in enumerate(zip(devices, have)):
-                if (at == 0 or device in ranges) and free < working:
-                    raise PlacementRefused(f"{device} has {free // 2 ** 20} MiB for the {working // 2 ** 20} MiB "
-                                           "of working memory a forward needs there")
-        else:
-            # A device keeps of its range what it has room for and stages the rest, so its
-            # weights never ask for more than is there. Its working memory is stated
-            # whole: a device without it is refused here, before anything runs.
-            job.place(
-                working={device: working for at, device in enumerate(devices) if at == 0 or device in ranges},
-                weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - working))
-                         for patcher, device, free, beside in zip(patchers, devices, have, outside)},
-                # A copy on a device that keeps no block runs nothing there, and the load of
-                # the copies takes no working memory on that device.
-                idle=[patcher for patcher, device in zip(patchers[1:], devices[1:]) if device not in ranges])
-        last = _PREPARED.get(model.model)
+        usable = list(devices)
+        while True:
+            ranges = {}
+            for span in spans:
+                ranges[span.device] = ranges.get(span.device, 0) + span.bytes
+            try:
+                if job is None:
+                    # A device stages the weights of its range that it has no room for, and
+                    # needs the working memory of a forward whatever it keeps.
+                    for at, (device, free) in enumerate(zip(devices, have)):
+                        if (at == 0 or device in ranges) and free < working:
+                            raise PlacementRefused(f"{device} has {free // 2 ** 20} MiB for the {working // 2 ** 20} MiB "
+                                                   "of working memory a forward needs there", device)
+                else:
+                    # A device keeps of its range what it has room for and stages the rest, so
+                    # its weights never ask for more than is there. Its working memory is
+                    # stated whole: a device without it is refused here, before anything
+                    # runs. All devices are admitted together, or none.
+                    job.place(
+                        working={device: working for at, device in enumerate(devices) if at == 0 or device in ranges},
+                        weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - working))
+                                 for patcher, device, free, beside in zip(patchers, devices, have, outside)},
+                        # A copy on a device that keeps no block runs nothing there, and the
+                        # load of the copies takes no working memory on that device.
+                        idle=[patcher for patcher, device in zip(patchers[1:], devices[1:]) if device not in ranges])
+                break
+            except (PlacementRefused, reservations.AdmissionRefused) as refused:
+                # A refusal that waiting ends leaves the cut for the retry. A device that has
+                # no room for a forward with no other job on it gets no blocks: the cut by
+                # room is made again over the other devices. The first device runs what is
+                # outside the blocks whatever the cut, and a given cut is not made again.
+                if (self.sizes is None or getattr(refused, "temporary", False) or refused.device not in usable[1:]
+                        or getattr(refused, "reason", reservations.PLACEMENT) != reservations.PLACEMENT):
+                    raise
+                usable.remove(refused.device)
+                spans = plan_spans(self.sizes, usable, room=[by_device[device] for device in usable])
         _PREPARED[model.model] = weakref.ref(self)
         if self.sizes is not None:
             self.room = room

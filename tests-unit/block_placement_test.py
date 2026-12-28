@@ -401,6 +401,57 @@ def test_a_job_that_prepares_a_larger_forward_moves_a_block_and_states_its_share
         assert world.unloads == [model]
 
 
+def test_a_cut_in_use_is_not_moved_beside_another_jobs_claim_and_moves_once_that_job_has_ended(world):
+    placement, model = placed()
+    with a_job_in_its_own_context() as (job, run):
+        assert run(prepared, placement, model, job) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0}, {B})
+        with another_job({A: 1 * GIB}):
+            # A forward of 4 GiB beside the other job's 1 GiB leaves the first device room
+            # for four of its six blocks. The cut stays where it is loaded: the device
+            # keeps what it has room for and stages the rest, and nothing is unloaded.
+            model.model.memory_required = lambda shape, cond_shapes: 4 * GIB
+            assert run(prepared, placement, model, job) == ([(A, 0, 6)], {A: 4 * GIB, B: 0}, {A: 5 * GIB, B: 0}, {B})
+            assert world.unloads == []
+        # With no other job on the devices, the block the first still has no room for moves.
+        assert run(prepared, placement, model, job) == (
+            [(A, 0, 5), (B, 5, 6)], {A: 4 * GIB, B: 4 * GIB}, {A: 6 * GIB, B: 1 * GIB}, set())
+        assert world.unloads == [model]
+
+
+@pytest.mark.parametrize("in_a_job", [False, True], ids=["no job", "a job for each sampling"])
+def test_a_device_that_cannot_run_a_forward_even_alone_gets_no_blocks(world, in_a_job):
+    world.free[A] = 6 * GIB
+    placement, model = placed()
+
+    def sampling():
+        if in_a_job:
+            return in_a_job_of_its_own(placement, model)
+        placement.prepare_sampling(PREPARE[0], model, *PREPARE[1:])
+        return (ranges(placement.spans),)
+
+    # The first device has room for three blocks beside a forward, the second for the rest.
+    assert sampling()[0] == [(A, 0, 3), (B, 3, 6)]
+    unloads = list(world.unloads)
+    # Something that is no job leaves the second device 1 GiB, less than a forward takes.
+    # No cut by room is less short than the one in use, and waiting for a job would not
+    # help: the first device runs every block and stages what it cannot keep.
+    world.free[B] = 1 * GIB
+    second = sampling()
+    assert (second[0], world.unloads) == ([(A, 0, 6)], unloads + [model])
+    if in_a_job:
+        assert second[1:] == ({A: 2 * GIB, B: 0}, {A: 4 * GIB, B: 0}, {B})
+
+
+def test_the_first_device_runs_what_is_outside_the_blocks_and_is_not_planned_around(world):
+    world.free[A] = 1 * GIB
+    placement, model = placed()
+    with pytest.raises(PlacementRefused, match="cpu has 1024 MiB for the 2048 MiB"):
+        placement.prepare_sampling(PREPARE[0], model, *PREPARE[1:])
+    refused = in_a_job_of_its_own(placement, model)[0]
+    assert (refused.reason, refused.device, refused.temporary) == (memory_reservations.PLACEMENT, A, False)
+    assert (ranges(placement.spans), world.unloads) == ([(A, 0, 6)], [])
+
+
 @LOADED
 def test_a_model_another_job_holds_is_not_sampled_until_that_job_ends(world, loaded):
     placement, model = placed()
