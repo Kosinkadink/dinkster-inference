@@ -174,6 +174,13 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
     if return_faulted:
         fully_faulted = all(not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias"))
 
+    for module in comfy_modules:
+        planned = dinkster_inference.model_management.PREFETCHED_CASTS.get(module, {})
+        if planned.get("planned_scratch") and (
+                not prefaulted or not fixed_stream or hold is None or hold.stream is not offload_stream
+                or planned["signature"] is not None or planned["resident"]):
+            raise RuntimeError("Planned scratch requires an admitted fixed-stream destination")
+
     def ensure_offload_stream(module, required_size, check_largest):
         nonlocal offload_stream
         nonlocal cast_buffer
@@ -320,6 +327,10 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             ensure_offload_stream(s, dest_size if xfer_dest is None else 0, True)
             if xfer_dest is None:
                 xfer_dest = get_cast_buffer(dest_size)
+            if needs_cast and prefetch.get("planned_scratch"):
+                # Admission counted both views. The converted weights must stay
+                # under the same reader hold instead of allocating on resolve.
+                cast_dest = get_cast_buffer(dinkster_inference.memory_management.vram_aligned_size(cast_geometry))
             prefetch["xfer_dest"] = xfer_dest
             prefetch["cast_dest"] = cast_dest
             prefetch["cast_geometry"] = cast_geometry
@@ -510,16 +521,18 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                 # group's only until the group is cleaned up: this caller gets a copy.
                 prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
                 if (prefetch.get("scratch") is not None and not prefetch["resident"]
-                        and prefetch["signature"] is None and not prefetch["needs_cast"]):
-                    shared = prefetch["xfer_dest"]
-                    prefetch["xfer_dest"] = dinkster_inference.model_management.allocate_private_cast(shared.numel(), device, prefetch)
-                    prefetch["xfer_dest"].copy_(shared)
-                    prefetch["private_dest"] = prefetch["xfer_dest"]
+                        and prefetch["signature"] is None
+                        and (not prefetch["needs_cast"] or prefetch.get("planned_scratch"))):
+                    shared_key = "cast_dest" if prefetch["needs_cast"] else "xfer_dest"
+                    shared = prefetch[shared_key]
+                    prefetch[shared_key] = dinkster_inference.model_management.allocate_private_cast(shared.numel(), device, prefetch)
+                    prefetch[shared_key].copy_(shared)
+                    prefetch["private_dest"] = prefetch[shared_key]
             try:
                 weight, bias = resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant)
             finally:
                 if shared is not None:
-                    prefetch["xfer_dest"] = shared
+                    prefetch[shared_key] = shared
             offload_state = (offload_stream, None, None)
             if not prefetched:
                 prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
