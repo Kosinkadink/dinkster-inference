@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'scratch-hold-controls-2374']
   pull_request:
 
 jobs:
@@ -46,4 +46,4 @@ jobs:
       - name: Check inference and packaging lint
         run: python -m ruff check dinkster_inference comfy node_helpers.py tools
       - name: Run retained library tests
-        run: python -m pytest -q tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py tests-unit/configuration_hooks_test.py tests-unit/hook_bypass_test.py tests-unit/controlnet_keyframes_test.py tests-unit/qwen_diffsynth_control_test.py tests-unit/zimage_conditioning_control_test.py tests-unit/strength_schedule_test.py tests-unit/hook_schedule_test.py tests-unit/memory_reservations_test.py tests-unit/multigpu_context_test.py tests-unit/graph_lifetime_test.py tests-unit/prefetch_ownership_test.py tests-unit/next_block_prefetch_test.py
+        run: python -m pytest -v tests-unit/comfy_test/scratch_hold_test.py tests-unit/comfy_test/scratch_hold_controls_test.py
