@@ -10,6 +10,69 @@ from dinkster_inference.ldm.common_dit import pad_to_patch_size
 from dinkster_inference.latent_formats import Flux
 
 
+def convert_zimage_control(state_dict):
+    """Convert the distributed split-attention layout without changing native keys."""
+    replacements = {
+        '.attention.to_out.0.bias': '.attention.out.bias',
+        '.attention.norm_k.weight': '.attention.k_norm.weight',
+        '.attention.norm_q.weight': '.attention.q_norm.weight',
+        '.attention.to_out.0.weight': '.attention.out.weight',
+    }
+    converted = {}
+    for key, value in state_dict.items():
+        if key.endswith(('.attention.to_k.weight', '.attention.to_v.weight')):
+            continue
+        if key.endswith('.attention.to_q.weight'):
+            prefix = key.removesuffix('to_q.weight')
+            try:
+                value = torch.cat((value, state_dict[prefix + 'to_k.weight'], state_dict[prefix + 'to_v.weight']), dim=0)
+            except KeyError as error:
+                raise ValueError('Z-Image control checkpoint has incomplete split attention weights') from error
+            key = prefix + 'qkv.weight'
+        for source, target in replacements.items():
+            key = key.replace(source, target)
+        converted[key] = value
+    return converted
+
+
+def load_zimage_control(state_dict, model_options):
+    state_dict = convert_zimage_control(state_dict)
+    required = ('control_all_x_embedder.2-1.weight', 'control_layers.0.attention.q_norm.weight',
+                'control_layers.0.feed_forward.w1.weight')
+    if any(key not in state_dict for key in required):
+        raise ValueError('Z-Image control checkpoint is missing its input projection or first control block')
+    count = 0
+    while f'control_layers.{count}.adaLN_modulation.0.weight' in state_dict:
+        count += 1
+    if count not in (3, 6, 15):
+        raise ValueError('Z-Image control checkpoints require 3, 6 or 15 control blocks')
+    projection = state_dict[required[0]]
+    if projection.ndim != 2:
+        raise ValueError('Z-Image control input projection must be a matrix')
+    dim = projection.shape[0]
+    additional = projection.shape[1] // 4 - 16
+    if projection.shape[1] % 4 or additional not in (0, 17):
+        raise ValueError('Z-Image control checkpoints require 16 guide channels or 33 inpaint channels')
+    head_dim = state_dict[required[1]].shape[0]
+    hidden = state_dict[required[2]].shape[0]
+    if head_dim == 0 or dim % head_dim:
+        raise ValueError('Z-Image control attention heads must divide the model width')
+    refiner = 'control_noise_refiner.0.after_proj.weight' in state_dict
+    ref_weight = state_dict.get('control_noise_refiner.0.after_proj.weight')
+    broken = count == 15 and ref_weight is not None and torch.count_nonzero(ref_weight).item() == 0
+    offload = model_management.unet_offload_device()
+    model = ZImage_Control(dim=dim, n_heads=dim // head_dim, n_kv_heads=dim // head_dim,
+                           multiple_of=hidden, ffn_dim_multiplier=hidden / dim,
+                           n_control_layers=count, additional_in_dim=additional,
+                           refiner_control=refiner, broken=broken, device=offload,
+                           dtype=model_options.get('dtype', utils.weight_dtype(state_dict)),
+                           operations=model_options.get('custom_operations', ops.manual_cast))
+    patcher = model_patcher.CoreModelPatcher(model, load_device=model_management.get_torch_device(),
+                                            offload_device=offload, fast_disk=storage.state_dict_fast_disk(state_dict))
+    model.load_state_dict(state_dict, assign=patcher.is_dynamic())
+    return ZImageControl(patcher)
+
+
 def load_qwen_diffsynth_patcher(ckpt_path, model_options, disable_dynamic=False):
     """Reload checkpoint weights for the core patcher's independent-device clone."""
     return load_qwen_diffsynth_control(
@@ -207,20 +270,26 @@ class ZImageControl(ControlBase):
             raise ValueError("Z-Image control requires a Z-Image control checkpoint")
         self.model_patch = model_patch
         self.load_device = model_patch.load_device
-        self.inpaint_image = inpaint_image
-        self.source_mask = source_mask
+        self.set_inpaint_image(inpaint_image)
+        self.set_source_mask(source_mask)
 
     def set_source_mask(self, source_mask):
+        if source_mask is not None and self.model_patch.model.additional_in_dim == 0:
+            raise ValueError('This Z-Image checkpoint does not accept source masks')
         self.source_mask = source_mask
         return self
 
     def set_inpaint_image(self, inpaint_image):
+        if inpaint_image is not None and self.model_patch.model.additional_in_dim == 0:
+            raise ValueError('This Z-Image checkpoint does not accept inpaint images')
         self.inpaint_image = inpaint_image
         return self
 
     def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
         if vae is None:
             raise ValueError("Z-Image control requires a VAE")
+        if cond_hint is None and (self.inpaint_image is None or self.model_patch.model.additional_in_dim == 0):
+            raise ValueError('Z-Image control requires a guide image or a supported inpaint image')
         super().set_cond_hint(cond_hint, strength, timestep_percent_range, vae, extra_concat)
         self.vae = vae
         return self

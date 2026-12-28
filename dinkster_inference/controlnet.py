@@ -809,6 +809,9 @@ def load_controlnet_state_dict(state_dict, model=None, model_options={}):
     if "controlnet_blocks.0.y_rms.weight" in controlnet_data:
         from dinkster_inference.controlnet_patches import load_qwen_diffsynth_control
         return load_qwen_diffsynth_control(controlnet_data, model_options)
+    if 'control_all_x_embedder.2-1.weight' in controlnet_data:
+        from dinkster_inference.controlnet_patches import load_zimage_control
+        return load_zimage_control(controlnet_data, model_options)
     if 'after_proj_list.18.bias' in controlnet_data.keys(): #Hunyuan DiT
         return load_controlnet_hunyuandit(controlnet_data, model_options=model_options)
 

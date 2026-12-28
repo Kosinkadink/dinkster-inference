@@ -11,7 +11,7 @@ args.cpu = True
 
 from dinkster_inference import model_patcher, ops, samplers
 from dinkster_inference.conds import CONDRegular
-from dinkster_inference.controlnet import ControlKeyframe
+from dinkster_inference.controlnet import ControlKeyframe, load_controlnet_state_dict
 from dinkster_inference.controlnet_patches import ZImageControl
 from dinkster_inference.latent_formats import Flux
 from dinkster_inference.ldm.lumina.controlnet import ZImage_Control
@@ -43,6 +43,46 @@ def models(request):
     patcher = model_patcher.CoreModelPatcher(control, load_device=torch.device('cpu'),
                                             offload_device=torch.device('cpu'))
     return base, patcher
+
+
+@pytest.mark.parametrize('count,inpaint,broken', [(6, False, False), (3, True, False), (15, True, True)])
+def test_zimage_split_checkpoint_and_source_capabilities(count, inpaint, broken):
+    model = ZImage_Control(dim=256, n_heads=32, n_kv_heads=32, multiple_of=8,
+                           ffn_dim_multiplier=1, n_control_layers=count,
+                           additional_in_dim=17 if inpaint else 0, refiner_control=inpaint,
+                           device='cpu',
+                           dtype=torch.float32, operations=ops.manual_cast)
+    generator = torch.Generator().manual_seed(2377)
+    state_dict = {}
+    for name, value in model.state_dict().items():
+        value.copy_(torch.randn(value.shape, generator=generator) * 0.1)
+        if broken and name == 'control_noise_refiner.0.after_proj.weight':
+            value.zero_()
+        if name.endswith('.attention.qkv.weight'):
+            for kind, chunk in zip(('q', 'k', 'v'), value.chunk(3)):
+                state_dict[name.replace('qkv', f'to_{kind}')] = chunk
+        else:
+            name = name.replace('.q_norm.', '.norm_q.').replace('.k_norm.', '.norm_k.')
+            name = name.replace('.attention.out.', '.attention.to_out.0.')
+            state_dict[name] = value
+    control = load_controlnet_state_dict(state_dict)
+    assert control.model_patch.model.refiner_control == inpaint
+    assert control.model_patch.model.broken == broken
+    for name, value in model.state_dict().items():
+        torch.testing.assert_close(control.model_patch.model.state_dict()[name], value, rtol=0, atol=0)
+    with pytest.raises(ValueError, match='VAE'):
+        control.set_cond_hint(torch.zeros(1, 3, 4, 4))
+    with pytest.raises(ValueError, match='guide image'):
+        control.set_cond_hint(None, vae=ImageVAE())
+    if inpaint:
+        control.set_inpaint_image(torch.zeros(1, 3, 4, 4)).set_source_mask(torch.zeros(1, 4, 4))
+        control.set_cond_hint(None, vae=ImageVAE())
+    else:
+        with pytest.raises(ValueError, match='inpaint images'):
+            control.set_inpaint_image(torch.zeros(1, 3, 4, 4))
+        with pytest.raises(ValueError, match='source masks'):
+            control.set_source_mask(torch.zeros(1, 4, 4))
+    control.set_cond_hint(torch.zeros(1, 3, 4, 4), vae=ImageVAE())
 
 
 @torch.inference_mode()
