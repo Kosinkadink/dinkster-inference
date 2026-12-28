@@ -467,14 +467,18 @@ def test_a_model_another_job_holds_is_not_sampled_until_that_job_ends(world, loa
             load(world, placement, model)
         room, unloads, patches = list(placement.room), list(world.unloads), dict(model.object_patches)
 
-        def in_use(placement, model):
+        def in_use(placement, model, temporary=True):
             refused, working, weights, models = in_a_job_of_its_own(placement, model)
-            assert (refused.reason, refused.device, refused.available, refused.temporary) == (memory_reservations.MODEL_IN_USE, A, 0, True)
+            assert (refused.reason, refused.device, refused.available, refused.temporary) == (memory_reservations.MODEL_IN_USE, A, 0, temporary)
             assert (working, weights, models) == ({}, {}, 0)
 
         # A second job is not run on the holder's cut, though it has room there and would
         # change nothing: the model keeps the state of one sampling.
         in_use(placement, model)
+        # Waiting does not help where the holder never ends, and the refusal says so.
+        holder.never_ends = True
+        in_use(placement, model, temporary=False)
+        holder.never_ends = False
         # Nor a clone made before the holder's cut, which has the stand-ins of the cut before it,
         in_use(placement, stale)
         # nor a second placement of the same model, with a cut of its own on a clone.
