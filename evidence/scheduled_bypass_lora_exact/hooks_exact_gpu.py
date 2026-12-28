@@ -122,8 +122,10 @@ def main():
     parser.add_argument("--steps", type=int, default=6)
     parser.add_argument("--up-std", type=float, default=0.004)
     parser.add_argument("--no-chains", action="store_true", help="skip every multi-call run (a sampler that keeps history between steps has no exact chain)")
-    parser.add_argument("--plan", choices=("comparison", "memory"), default="comparison",
-                        help="memory: hooked runs before any static bypass model exists, so no other adapter copies are on the device")
+    parser.add_argument("--size", choices=("full", "small"), default="full", help="small: 320x512, 22 frames")
+    parser.add_argument("--plan", choices=("comparison", "memory", "guidance"), default="comparison",
+                        help="memory: hooked runs before any static bypass model exists, so no other adapter copies are on the device; "
+                             "guidance: CFG 2 with a negative conditioning, hooks on both conditionings and on the positive one only")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     out_dir = Path(args.out)
@@ -179,8 +181,10 @@ def main():
 
     cond = torch.load(COND, weights_only=False)["cond"]
     cond = [[c, dict(d, minimax_refs=[dict(b, sparse_prune_ratio=PRUNE) for b in d["minimax_refs"]])] for c, d in cond]
-    latent_t, audio_t = temporal_shape(LENGTH)
-    empty = nested_tensor.NestedTensor((torch.zeros([1, 24, latent_t, HEIGHT // 16, WIDTH // 16]),
+    width, height, length = (WIDTH, HEIGHT, LENGTH) if args.size == "full" else (320, 512, 22)
+    results["shape"] = [width, height, length]
+    latent_t, audio_t = temporal_shape(length)
+    empty = nested_tensor.NestedTensor((torch.zeros([1, 24, latent_t, height // 16, width // 16]),
                                         torch.zeros([1, 32, 2, audio_t])))
     empty = sample_module.fix_empty_latent_channels(model, empty, None, None)
     noise = sample_module.prepare_noise(empty, SEED)
@@ -213,13 +217,13 @@ def main():
                 out.append([strength, step, step + 1])
         return out
 
-    def hooked(strengths):
+    def hooked(strengths, source=None):
         group = hooks.create_hook_lora(lora, 1.0, 0.0)
         keyframes = hooks.HookKeyframeGroup()
         for strength, start, _ in segments_of(strengths):
             keyframes.add(hooks.HookKeyframe(strength=strength, start_percent=0.0 if start == 0 else percent_between(start)))
         group.set_keyframes_on_hooks(keyframes)
-        return hooks.set_hooks_for_conditioning(cond, group)
+        return hooks.set_hooks_for_conditioning(cond if source is None else source, group)
 
     static = {}
 
@@ -284,17 +288,21 @@ def main():
     for name in COUNTED_MANAGEMENT:
         count(mm, name)
 
-    def one_call(patcher, positive, call_sigmas, call_noise, latent_image, on_step):
+    def one_call(patcher, positive, call_sigmas, call_noise, latent_image, on_step, negative=None, cfg=1.0):
         guider = samplers.CFGGuider(patcher)
-        guider.inner_set_conds({"positive": positive})
-        guider.set_cfg(1.0)
+        guider.inner_set_conds({"positive": positive} if negative is None else {"positive": positive, "negative": negative})
+        guider.set_cfg(cfg)
         out = guider.sample(call_noise, latent_image, sampler, call_sigmas, denoise_mask=None, callback=on_step, disable_pbar=True, seed=SEED)
         return out.to(device="cpu"), guider.model_patcher
 
     done = {}
 
-    def run(label, chain):
-        """`chain` is one (patcher, positive, first step, last step) per sampling call; more than one call hands the state over exactly."""
+    def run(label, chain, negative=None, cfg=1.0):
+        """`chain` is one (patcher, positive, first step, last step) per sampling call; more than one call hands the state over exactly.
+
+        `negative` is one negative conditioning for every call of the chain, or one per call.
+        """
+        negatives = negative if isinstance(negative, tuple) else (negative,) * len(chain)
         check_commit()
         calls.clear()
         events.clear()
@@ -325,7 +333,8 @@ def main():
                 for index, (patcher, positive, first, last) in enumerate(chain):
                     model_sampling.noise_scaling = take_state if index > 0 else scaling
                     model_sampling.inverse_noise_scaling = keep_state if index < len(chain) - 1 else inverse
-                    part, used = one_call(patcher, positive, sigmas[first:last + 1], noise if index == 0 else no_noise, part, on_step)
+                    part, used = one_call(patcher, positive, sigmas[first:last + 1], noise if index == 0 else no_noise, part, on_step,
+                                          negatives[index], cfg)
                     patchers.append(used)
                 torch.cuda.synchronize()
         finally:
@@ -341,7 +350,7 @@ def main():
             where = "before_first_call" if position == 0 else "after_last_call" if position == total_calls else "between_calls"
             placed.setdefault(name, {"before_first_call": 0, "between_calls": 0, "after_last_call": 0})[where] += 1
         record = {
-            "label": label, "sampling_calls": len(chain), "call_steps": [[first, last] for _, _, first, last in chain],
+            "label": label, "cfg": cfg, "sampling_calls": len(chain), "call_steps": [[first, last] for _, _, first, last in chain],
             "sha256": digest(tensors), "model_calls": total_calls,
             "stays_dynamic": all(p.is_dynamic() for p in patchers), "sampled_on_loaded_model": all(c["model_is_base"] for c in calls),
             "seconds": end - start, "step_seconds": step_seconds,
@@ -401,6 +410,89 @@ def main():
         checks["hook_1_equals_static_1"] = against("hook-1", "static-1")
         save()
         log("checks", json.dumps(checks, indent=1))
+        log("done")
+        return
+
+    if args.plan == "guidance":
+        # A negative conditioning that differs from the positive one: the same payload with a zeroed text embedding.
+        negative = [[torch.zeros_like(c), d] for c, d in cond]
+        cfg = 2.0
+
+        def on_both(strengths):
+            # One group on both conditionings, so one model call can carry both.
+            group = hooks.create_hook_lora(lora, 1.0, 0.0)
+            keyframes = hooks.HookKeyframeGroup()
+            for strength, start, _ in segments_of(strengths):
+                keyframes.add(hooks.HookKeyframe(strength=strength, start_percent=0.0 if start == 0 else percent_between(start)))
+            group.set_keyframes_on_hooks(keyframes)
+            return hooks.set_hooks_for_conditioning(cond, group), hooks.set_hooks_for_conditioning(negative, group)
+
+        def nth_call(label, which, step):
+            return [c for c in done[label]["calls"] if c["conds"] == [which]][step]
+
+        def same(a, b, side="output"):
+            return all(c["identical"] for c in compare(a[side], b[side]))
+
+        def structure(label):
+            return [c["conds"] for c in results["runs"][label]["calls"]]
+
+        on_off = SCHEDULES["on-off"]
+        run("cfg-base", whole(model), negative, cfg)
+        run("cfg-static-1", whole(patcher_at(1.0)), negative, cfg)
+        checks["cfg_static_1_differs_from_base"] = results["runs"]["cfg-static-1"]["sha256"] != results["runs"]["cfg-base"]["sha256"]
+        positive, hooked_negative = on_both((1.0,) * args.steps)
+        run("cfg-hook-both-1", whole(model, positive), hooked_negative, cfg)
+        checks["cfg_hook_on_both_1_equals_static_1"] = against("cfg-hook-both-1", "cfg-static-1")
+        run("cfg-reference-both-on-off", reference_chain(on_off), negative, cfg)
+        positive, hooked_negative = on_both(on_off)
+        record = run("cfg-hook-both-on-off", whole(model, positive), hooked_negative, cfg)
+        checks["cfg_hook_on_both_on_off_equals_reference"] = against("cfg-hook-both-on-off", "cfg-reference-both-on-off")
+        checks["cfg_hook_on_both_on_off_strength_per_call"] = [c["multipliers"] for c in record["calls"]] == [
+            [s] if s else [] for s in on_off for _ in range(len(record["calls"]) // args.steps)]
+        checks["cfg_call_structure"] = {label: structure(label)[:2] for label in ("cfg-base", "cfg-static-1", "cfg-hook-both-1")}
+        save()
+
+        # A hook on the positive conditioning only. A zero-strength hook on the positive conditioning makes the
+        # runs it is compared with call the model once per conditioning too, so single calls compare.
+        off, off_on = hooked((0.0,) * args.steps), SCHEDULES["off-on"]
+        split = segments_of(off_on)[1][1]
+        run("cfg-base-separate", whole(model, off), negative, cfg)
+        run("cfg-static-1-separate", whole(patcher_at(1.0), off), negative, cfg)
+        record = run("cfg-hook-positive-1", whole(model, hooked((1.0,) * args.steps)), negative, cfg)
+        checks.update({
+            "positive_only_adapters_run_per_call": sorted({(tuple(c["conds"]), c["adapters_ran"]) for c in record["calls"]}),
+            "positive_only_adapters_run_on_the_positive_call_only": all(
+                c["adapters_ran"] == (len(targets) if c["conds"] == [0] else 0) for c in record["calls"]),
+            "positive_only_first_positive_call_equals_static_1": same(nth_call("cfg-hook-positive-1", 0, 0), nth_call("cfg-static-1-separate", 0, 0)),
+            "positive_only_first_negative_call_equals_base": same(nth_call("cfg-hook-positive-1", 1, 0), nth_call("cfg-base-separate", 1, 0)),
+            "positive_only_first_negative_call_differs_from_static_1": not same(nth_call("cfg-hook-positive-1", 1, 0), nth_call("cfg-static-1-separate", 1, 0)),
+            "positive_only_differs_from_hook_on_both": record["sha256"] != results["runs"]["cfg-hook-both-1"]["sha256"],
+        })
+        save()
+        run("cfg-reference-off-on-separate", [(model, off, 0, split), (patcher_at(1.0), off, split, args.steps)], negative, cfg)
+        record = run("cfg-hook-positive-off-on", whole(model, hooked(off_on)), negative, cfg)
+        checks.update({
+            "positive_only_off_on_adapters_run_per_call": [(c["conds"], c["adapters_ran"]) for c in record["calls"]],
+            "positive_only_off_on_unhooked_steps_equal_base": all(
+                same(nth_call("cfg-hook-positive-off-on", which, step), nth_call("cfg-base-separate", which, step))
+                for which in (0, 1) for step in range(split)),
+            "positive_only_off_on_switch_step_inputs_equal_reference": all(
+                same(nth_call("cfg-hook-positive-off-on", which, split), nth_call("cfg-reference-off-on-separate", which, split), "input")
+                for which in (0, 1)),
+            "positive_only_off_on_switch_step_positive_call_equals_static_1": same(
+                nth_call("cfg-hook-positive-off-on", 0, split), nth_call("cfg-reference-off-on-separate", 0, split)),
+            "positive_only_off_on_switch_step_negative_call_equals_base": same(
+                nth_call("cfg-hook-positive-off-on", 1, split), nth_call("cfg-base-separate", 1, split)),
+            "positive_only_off_on_switch_step_negative_call_differs_from_static_1": not same(
+                nth_call("cfg-hook-positive-off-on", 1, split), nth_call("cfg-reference-off-on-separate", 1, split)),
+        })
+        run("cfg-base-again", whole(model), negative, cfg)
+        checks["cfg_base_repeats_at_the_end"] = against("cfg-base-again", "cfg-base")
+        hooked_runs = [r for label, r in results["runs"].items() if "hook" in label]
+        checks["hooked_runs_stay_dynamic_on_the_loaded_model"] = all(r["stays_dynamic"] and r["sampled_on_loaded_model"] for r in hooked_runs)
+        checks["no_adapter_device_copies_left"] = base_model.dynamic_hook_adapters.device_bytes() == 0 and not base_model.dynamic_hook_adapters.applied
+        save()
+        log("checks", json.dumps(checks, indent=1, default=str))
         log("done")
         return
 

@@ -10,6 +10,8 @@ expected to be equal bit for bit.
 **Result: they are.** Five schedules, each bit-identical to its reference in the final
 latent and in the input and output of every model call. The no-hook and constant-hook
 controls hold. No hooked run loads, unloads or repatches the model between model calls.
+The same holds at CFG 2 with a negative conditioning, with the hook on both
+conditionings and on the positive one only.
 
 ## Revisions
 
@@ -183,15 +185,86 @@ Step times and the loaded size behave as with `euler`. What this pass does not s
 that a scheduled `res_multistep` latent is the right one: nothing independent computes
 it.
 
+## Guidance above 1 (`run7-candidate-guidance`, `run6-candidate-guidance-small`)
+
+CFG 2.0 with a negative conditioning: the positive payload with a zeroed text
+embedding (`--plan guidance`). `run7` uses the setup above; `run6` is the same plan at
+320x512 and 22 frames (`--size small`). On this card every step makes two model calls, positive then negative, with or
+without hooks, so a run has 12 model calls. Both passes give the same verdicts.
+
+Hook on both conditionings (one hook group set on both):
+
+| Check | Result |
+| --- | --- |
+| Static bypass 1.0 differs from no LoRA | yes |
+| Hook constant 1.0 against static bypass 1.0 | bit-identical, final latent and every model call |
+| Hook on-off against the exact chain: static 1.0 (3 steps), no LoRA (3) | bit-identical, final latent and every model call |
+| Strength on the model at each of the 12 calls of on-off | 1 for the first six, none for the last six |
+| No hook again at the end against the first no-hook run | bit-identical |
+
+Hook on the positive conditioning only. No hook-free reference exists for a whole run,
+because a static LoRA changes both conditionings, so single model calls are compared.
+The runs it is compared with carry a zero-strength hook on the positive conditioning,
+which adds nothing and keeps the calls the same shape:
+
+| Check | Result |
+| --- | --- |
+| All 250 LoRA layers run on every positive call and none on any negative call | yes |
+| Output of the first positive call equals the static bypass 1.0 run's | bit-identical |
+| Output of the first negative call equals the no-LoRA run's and differs from the static run's | yes |
+| The latent differs from the hook-on-both latent | yes |
+| Off-on schedule: outputs of both calls of the three unhooked steps equal the no-LoRA run's | bit-identical |
+| Off-on schedule, first hooked step: inputs of both calls equal the exact chain's | bit-identical |
+| Off-on schedule, first hooked step: positive call equals the chain's static 1.0 call | bit-identical |
+| Off-on schedule, first hooked step: negative call equals the no-LoRA call and differs from the chain's static call | yes |
+
+After the first hooked step of a positive-only run nothing independent computes the
+later calls: their inputs depend on a mix no static model produces.
+
+Every hooked run samples on the loaded `ModelPatcherDynamic` with no load or unload
+between model calls, and no adapter copies remain on the device at the end. A hook on
+one conditioning switches the adapters at every model call (11 `patch_hooks` between
+the 12 calls); so do the zero-strength comparison runs.
+
+Seconds per step in `run7` (two model calls each; the library's CPU test lists ran on
+the machine at the same time, on the CPU only):
+
+| Run | Steps 1 to 6 |
+| --- | --- |
+| no hook, last run | 15.56, 15.30, 15.30, 15.32, 15.31, 15.32 |
+| static bypass 1.0 | 17.06, 16.75, 16.75, 16.77, 16.77, 16.77 |
+| hook 1.0 on both | 18.35, 16.78, 16.77, 16.77, 16.76, 16.77 |
+| hook on-off on both | 18.37, 16.75, 16.75, 15.30, 15.29, 15.30 |
+| hook 1.0 on the positive only | 17.58, 16.06, 16.06, 16.06, 16.04, 16.04 |
+| hook off-on on the positive only | 16.86, 15.31, 15.30, 16.16, 16.04, 16.07 |
+
+Per model call that is 7.65 s unhooked and 8.39 s hooked, against 7.67 s and 8.40 s at
+CFG 1. Switching adapters at every call adds nothing measurable (16.05 s for one hooked
+and one unhooked call against 7.65 + 8.39).
+
+torch peaks at 2841 MiB in a hooked run against 2549 MiB for the static bypass run and
+1233 MiB unhooked, with 291 MiB held from the start by the static bypass model built
+before it. Peak device memory in use is 24202 to 24289 MiB in every run after the first.
+
+Not covered: one model call that carries both conditionings. The library ran them as
+separate calls in every run here, hooked or not.
+
+Two earlier attempts at this pass (`run4`, `run5`) are not included. Each stalled, the
+second inside a single GPU kernel launch of its third run, because a pytest run of mine
+was using the same GPU: an empty `CUDA_VISIBLE_DEVICES` does not hide the device from
+torch 2.16.0+cu132 on this host. With nothing else on the GPU that third run takes 52 s
+(`run6`).
+
 ## Checks on the candidate (`unit-tests/`)
 
-CPU, Windows, the checkout on `PYTHONPATH` instead of an installed wheel.
+Windows without a CUDA device (`CUDA_VISIBLE_DEVICES=-1`, `cpu_test_lists.ps1`), the
+checkout on `PYTHONPATH` instead of an installed wheel.
 
 - `tests-unit/hook_bypass_test.py`: 2 passed. `ruff check` and
   `tools/check_library_files.py` pass.
-- The pytest list of the CI workflow: 923 passed, 3 skipped, 22 failed, 22 errors on the
-  candidate; 921 passed, 3 skipped, 22 failed, 22 errors on origin/main 65e50087. The 44
-  failing and erroring test IDs are the same on both (`ci_list_candidate.txt`,
+- The pytest list of the CI workflow: 908 passed, 19 skipped, 16 failed, 22 errors on
+  the candidate; 906 passed, 19 skipped, 16 failed, 22 errors on origin/main 65e50087.
+  The 38 failing and erroring test IDs are the same on both (`ci_list_candidate.txt`,
   `ci_list_main.txt`, the summary section of each run); the two extra passes are the
   hook tests.
 - Not run: hosted CI. A branch push runs no tests in this repository and no pull request
@@ -202,10 +275,9 @@ CPU, Windows, the checkout on `PYTHONPATH` instead of an installed wheel.
 - `euler` only for the exact reference. A sampler that keeps history between steps has
   no exact multi-call reference; see `RES_MULTISTEP_HISTORY.md` on branch
   `sampling-split-reference-2374-evidence`.
-- Not run here: CFG above 1 or a hook on one conditioning only against the exact
-  reference (the earlier evidence covers isolation per conditioning at 70ef8a1d), more
-  than one hook group, a real trained LoRA, masks, context windows, multi-GPU clones, a
-  BF16 checkpoint, Linux, other GPUs, decoded output quality.
+- Not run here: both conditionings in one model call, more than one hook group, a real
+  trained LoRA, masks, context windows, multi-GPU clones, a BF16 checkpoint, Linux,
+  other GPUs, decoded output quality.
 - The limits of the earlier evidence still hold: layers that run while conditioning is
   prepared are outside any hook, and the adapter matrices are ordinary device tensors
   held on the model object for one sampling run.

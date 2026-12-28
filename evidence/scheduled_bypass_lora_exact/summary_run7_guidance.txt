@@ -1,0 +1,56 @@
+sampler euler sigmas [1.0, 0.98368, 0.96006, 0.92308, 0.85751, 0.70638, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate)
+  ok   cfg_static_1_differs_from_base: True
+  ok   cfg_hook_on_both_1_equals_static_1: True
+  ok   cfg_hook_on_both_on_off_equals_reference: True
+  ok   cfg_hook_on_both_on_off_strength_per_call: True
+       cfg_call_structure: {'cfg-base': [[0], [1]], 'cfg-static-1': [[0], [1]], 'cfg-hook-both-1': [[0], [1]]}
+       positive_only_adapters_run_per_call: [[[0], 250], [[1], 0]]
+  ok   positive_only_adapters_run_on_the_positive_call_only: True
+  ok   positive_only_first_positive_call_equals_static_1: True
+  ok   positive_only_first_negative_call_equals_base: True
+  ok   positive_only_first_negative_call_differs_from_static_1: True
+  ok   positive_only_differs_from_hook_on_both: True
+       positive_only_off_on_adapters_run_per_call: [[[0], 0], [[1], 0], [[0], 0], [[1], 0], [[0], 0], [[1], 0], [[0], 250], [[1], 0], [[0], 250], [[1], 0], [[0], 250], [[1], 0]]
+  ok   positive_only_off_on_unhooked_steps_equal_base: True
+  ok   positive_only_off_on_switch_step_inputs_equal_reference: True
+  ok   positive_only_off_on_switch_step_positive_call_equals_static_1: True
+  ok   positive_only_off_on_switch_step_negative_call_equals_base: True
+  ok   positive_only_off_on_switch_step_negative_call_differs_from_static_1: True
+  ok   cfg_base_repeats_at_the_end: True
+  ok   hooked_runs_stay_dynamic_on_the_loaded_model: True
+  ok   no_adapter_device_copies_left: True
+
+== comparisons (candidate), latent rel per stream
+  cfg-hook-both-1 against cfg-static-1: identical True, rel ['0', '0'], first difference None
+  cfg-hook-both-on-off against cfg-reference-both-on-off: identical True, rel ['0', '0'], first difference None
+  cfg-base-again against cfg-base: identical True, rel ['0', '0'], first difference None
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  cfg-base | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [16.69, 15.07, 15.12, 15.18, 15.22, 15.25] | 23082 | 0 | 1233 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  cfg-static-1 | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [17.06, 16.75, 16.75, 16.77, 16.77, 16.77] | 24228 | 1 | 2549 | 0 | [19777, 19777, 19777, 19777, 19777, 19777]
+  cfg-hook-both-1 | 1 | [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0] | [250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250] | [18.35, 16.78, 16.77, 16.77, 16.76, 16.77] | 24289 | 291 | 2841 | 290 | [19649, 19649, 19649, 19649, 19649, 19649]
+  cfg-reference-both-on-off | 2 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [18.19, 16.77, 16.76, 16.6, 15.3, 15.29] | 24266 | 291 | 2549 | 0 | [19745, 19745, 19745, 20001, 20001, 20001]
+  cfg-hook-both-on-off | 1 | [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0, 0, 0, 0, 0, 0] | [250, 250, 250, 250, 250, 250, 0, 0, 0, 0, 0, 0] | [18.37, 16.75, 16.75, 15.3, 15.29, 15.3] | 24238 | 291 | 2841 | 290 | [19553, 19553, 19553, 19553, 19553, 19553]
+  cfg-base-separate | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [16.75, 15.31, 15.3, 15.29, 15.29, 15.29] | 24202 | 291 | 1522 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  cfg-static-1-separate | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [18.22, 16.77, 16.76, 16.77, 16.78, 16.78] | 24207 | 291 | 2549 | 0 | [19681, 19681, 19681, 19681, 19681, 19681]
+  cfg-hook-positive-1 | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [17.58, 16.06, 16.06, 16.06, 16.04, 16.04] | 24222 | 291 | 2838 | 290 | [19585, 19585, 19585, 19585, 19585, 19585]
+  cfg-reference-off-on-separate | 2 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [16.64, 15.3, 15.3, 18.23, 16.78, 16.78] | 24219 | 291 | 2552 | 0 | [20001, 20001, 20001, 19681, 19681, 19681]
+  cfg-hook-positive-off-on | 1 | [0, 0, 0, 0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 0, 0, 0, 250, 0, 250, 0, 250, 0] | [16.86, 15.31, 15.3, 16.16, 16.04, 16.07] | 24231 | 291 | 2838 | 290 | [20001, 20001, 20001, 19361, 19361, 19361]
+  cfg-base-again | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [15.56, 15.3, 15.3, 15.32, 15.31, 15.32] | 24222 | 291 | 1522 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  cfg-base: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  cfg-static-1: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  cfg-hook-both-1: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/0/1, patch_model 1/0/0, unpatch_hooks 2/0/2, unpatch_model 1/0/0
+  cfg-reference-both-on-off: clean_hooks 0/1/1, detach 1/1/0, free_memory 1/1/0, load 1/1/0, load_models_gpu 1/1/0, partially_load 1/1/0, patch_hooks 0/1/1, patch_model 1/1/0, unpatch_hooks 1/3/2, unpatch_model 1/1/0
+  cfg-hook-both-on-off: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/2/1, patch_model 1/0/0, unpatch_hooks 2/2/2, unpatch_model 1/0/0
+  cfg-base-separate: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  cfg-static-1-separate: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  cfg-hook-positive-1: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  cfg-reference-off-on-separate: clean_hooks 0/1/1, detach 1/1/0, free_memory 1/1/0, load 1/1/0, load_models_gpu 1/1/0, partially_load 1/1/0, patch_hooks 1/12/1, patch_model 1/1/0, unpatch_hooks 2/14/2, unpatch_model 1/1/0
+  cfg-hook-positive-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  cfg-base-again: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
