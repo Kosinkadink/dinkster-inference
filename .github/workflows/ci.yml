@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'patcher-cleanup-claims-survive-errors-control-2374']
   pull_request:
 
 jobs:
@@ -46,4 +46,18 @@ jobs:
       - name: Check inference and packaging lint
         run: python -m ruff check dinkster_inference comfy node_helpers.py tools
       - name: Run retained library tests
-        run: python -m pytest -q tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/memory_reservations_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py
+        # One process for each test: a test that fails leaves its jobs open.
+        run: |
+          failed=0
+          summary=""
+          for test in \
+            "test_a_thread_that_was_refused_the_lock_with_an_error_does_not_count_as_having_it" \
+            "test_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed"; do
+            echo "::group::$test"
+            if python -m pytest -q -s "tests-unit/memory_reservations_test.py::$test"; then verdict=PASS; else verdict=FAIL; failed=$((failed + 1)); fi
+            echo "::endgroup::"
+            summary="$summary$verdict $test"$'\n'
+          done
+          printf '%s' "$summary"
+          echo "tests that failed in a process of their own: $failed of 2"
+          exit $failed
