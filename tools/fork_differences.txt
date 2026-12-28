@@ -18,6 +18,7 @@
 # Pinned memory is taken from no model that another job, another run or another thread is using.
 # Private cast charges remain until reader completion and the last storage alias.
 # Graph backing reclaim requires qualified managed submissions and pressure or explicit full unload.
+# Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.

@@ -935,6 +935,7 @@ def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=
             for loaded in current_loaded_models:
                 model = loaded.model
                 if (loaded.device == device and loaded not in keep_loaded and not loaded.is_dead()
+                        and dinkster_inference.memory_reservations.quarantined(loaded.device) is None
                         and not dinkster_inference.memory_reservations.held(model.model)
                         and not dinkster_inference.memory_reservations.used_elsewhere(device)
                         and model.is_dynamic() and dinkster_inference.memory_reservations.evicted_on_demand(model)
@@ -1007,7 +1008,9 @@ def _evict_models(memory_required, device, keep_loaded=(), for_dynamic=False, pi
         if device is None or shift_model.device == device:
             if shift_model not in keep_loaded and not shift_model.is_dead():
                 model = shift_model.model
-                if dinkster_inference.memory_reservations.held(model.model) or dinkster_inference.memory_reservations.used_elsewhere(shift_model.device):
+                if (dinkster_inference.memory_reservations.quarantined(shift_model.device) is not None
+                        or dinkster_inference.memory_reservations.held(model.model)
+                        or dinkster_inference.memory_reservations.used_elsewhere(shift_model.device)):
                     continue
                 if (for_dynamic and model.is_dynamic() and model.model.dynamic_pins[model.load_device]["active"]
                         and dinkster_inference.memory_reservations.evicted_on_demand(model)):
