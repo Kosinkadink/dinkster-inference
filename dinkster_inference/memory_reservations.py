@@ -81,6 +81,16 @@ it could, is refused with `DeviceExhausted`, raised from the out-of-memory error
 itself, with the model taken off the device again. Nothing is refused for exhaustion
 before it has happened.
 
+While AIMDO places a device's memory, one job at a time uses the device
+(`ONE_JOB_PER_AIMDO_DEVICE`): the library's state of a device is not safe for two threads.
+A job takes a device when it loads to it, plans a share of it, unloads from it or hands
+work to a pool's thread for it, and has it until it ends; another job, or a caller with no
+job, is refused there with `DEVICE_IN_USE` and uses another device meanwhile. Within a job
+one thread works on a device at a time as the library hands work over: the caller waits
+while a pool's thread has the device, and a second pool is refused there until the first
+pool's work is done. This rule is apart from what is reserved, which is counted the same
+with it and without.
+
 This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
 two jobs that run one text encoder, VAE or control model at once are not kept apart. It
 does not choose which weights comfy-aimdo evicts for an allocation that goes beyond what
@@ -106,8 +116,17 @@ _JOBS = []
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
 PLACEMENT = "placement"  # a share stated with `MemoryJob.place` does not fit
 MODEL_IN_USE = "model_in_use"  # another job holds the model: it is not patched, unloaded or changed under it
-DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown to have run
+DEVICE_IN_USE = "device_in_use"  # another job uses the device, and AIMDO's state of a device is not safe for two threads
 EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
+DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown to have run
+
+# comfy-aimdo keeps the state of a device (the pins, residency and watermark of each VBAR, and
+# the list of VBARs) without a lock. A call into a VBAR on one thread and an allocation on the
+# device on another fault or corrupt it (Kosinkadink/comfy-vibe-station#2374, comment
+# 8144359427). While this is set and AIMDO is on, a device is used by one job at a time. It is
+# a rule about who runs, apart from what is reserved: turned off, jobs share a device by the
+# memory they reserved, as they do without AIMDO.
+ONE_JOB_PER_AIMDO_DEVICE = True
 
 # The error of the wait that left the work queued on a device unproven, by device.
 _QUARANTINED = {}
@@ -116,7 +135,7 @@ _QUARANTINED = {}
 class AdmissionRefused(RuntimeError):
     """A load or a placement was refused, and nothing of it was loaded or reserved.
 
-    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE`, `DEVICE_UNPROVEN` or `EXHAUSTED`. `requested` and
+    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE`, `DEVICE_IN_USE`, `EXHAUSTED` or `DEVICE_UNPROVEN`. `requested` and
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
@@ -159,6 +178,10 @@ class MemoryJob:
         self.alone = weakref.WeakSet()
         # The run of each model the job runs, inside `executing` blocks.
         self.running = weakref.WeakKeyDictionary()
+        # Devices the job uses, where one job at a time uses a device.
+        self.devices = set()
+        # Per device, the pieces of work the job handed to a pool's thread that are not done.
+        self.at_work = {}
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -228,6 +251,7 @@ class MemoryJob:
                 raise RuntimeError("this memory job has ended")
             for patcher in weights or ():
                 _ensure_not_alone(patcher)
+            _use(self, devices)
             for device in devices:
                 _ensure_proven(device, working.get(device, 0))
             for device in devices:
@@ -345,6 +369,7 @@ def _left(left, marks, unmarked=None):
             return
         left.ending = True
         devices, streams, queued, proven = list(left.working), dict(left.streams), left.queued, not left.unmarked
+        used = list(left.devices)
     first_error = unmarked
     try:
         streams.update(shared_streams(devices))
@@ -354,12 +379,15 @@ def _left(left, marks, unmarked=None):
         if first_error is None:
             first_error = error
     if not proven:
-        failed = unfinished([*devices, *(device for device, _ in streams)])
+        failed = unfinished([*devices, *(device for device, _ in streams), *used])
         if failed:
             with LOCK:
                 for device, error in failed.items():
                     quarantine([device], error)
                 left.never_ends = True
+                # The devices that answered are free for the next job to use, beside what this
+                # one keeps on them. Those that did not are closed to everyone.
+                left.devices.clear()
                 left.kept = [loaded.model for loaded in dinkster_inference.model_management.current_loaded_models
                              if loaded.model is not None and loaded.model.model in left.models]
             raise first_error if first_error is not None else next(iter(failed.values()))
@@ -376,6 +404,7 @@ def _left(left, marks, unmarked=None):
             left.working.clear()
             left.models.clear()
             left.running.clear()
+            left.devices.clear()
             left.weights.clear()
             left.idle.clear()
             left.streams.clear()
@@ -445,6 +474,13 @@ def quarantine(devices, error):
                 _QUARANTINED.setdefault(device, error)
 
 
+def _may_be(device, other):
+    """Whether `device` and `other` may be one device. A device without an index is whichever
+    of its kind a thread works on, and one nobody can name (None) is any device at all."""
+    return device is None or other is None or (device.type == other.type and (
+        device.index is None or other.index is None or device.index == other.index))
+
+
 def quarantined(device):
     """The error that left the work queued on `device` unproven, or None.
 
@@ -457,8 +493,7 @@ def quarantined(device):
         if device is not None and device.type == "cpu":
             return None
         for closed, error in _QUARANTINED.items():
-            if closed is None or device is None or (closed.type == device.type and (
-                    closed.index is None or device.index is None or closed.index == device.index)):
+            if _may_be(closed, device):
                 return error
         return None
 
@@ -803,14 +838,86 @@ def ensure_unheld(patchers):
 
 
 def _ensure_not_alone(patcher):
-    """Refuses to load, plan for, unload or change `patcher`'s model while a job other than
-    the calling context's has it to itself."""
+    """Refuses to load, plan for, run, unload or change `patcher`'s model while a job other
+    than the calling context's has it to itself, or another thread is taking pinned memory
+    from it (`taking_pins`)."""
     me = _CURRENT.get()
     if any(patcher.model in active.alone for active in _JOBS if active is not me):
         raise AdmissionRefused(
             f"{patcher.model.__class__.__name__} is another job's alone while that job copies or changes it; "
             "it may be loaded or changed when that is done",
             MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+    if _TAKING_PINS.get(id(patcher.model), threading.get_ident()) != threading.get_ident():
+        raise AdmissionRefused(
+            f"another thread is taking pinned memory from {patcher.model.__class__.__name__}, which nobody was using; "
+            "it may be loaded, run or changed when that is done",
+            MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+
+
+# The models a thread is taking pinned memory from, by `id`, with the thread.
+_TAKING_PINS = {}
+
+
+def _pins_in_use(me, patcher):
+    """Whether somebody other than the calling thread may be using the pinned memory of
+    `patcher`'s model: a job other than `me` that holds the model, runs it or has it to
+    itself, a run of `me` that the calling context is not part of, or a pool's thread that
+    has work of `me` on the model's device, where the caller is not that thread."""
+    model = patcher.model
+    if any(model in active.models or model in active.running or model in active.alone for active in _JOBS if active is not me):
+        return True
+    if me is None:
+        return False
+    run = me.running.get(model)
+    if run is not None and run not in _RUNS.get():
+        return True
+    return ((model in me.models or run is not None) and me.at_work.get(patcher.load_device, 0) > 0
+            and _AT_WORK.get() != patcher.load_device)
+
+
+@contextlib.contextmanager
+def taking_pins(patcher):
+    """Claims the pinned host memory of `patcher`'s model for the calling thread, for the
+    length of a `with` block in which the caller frees pins of it or unregisters them, and
+    yields whether it got the claim. A caller that did not get it leaves the model alone
+    and goes on to the next.
+
+    Pinned memory is one budget for the process, so a thread that needs some takes it from
+    any loaded model. The pins of a model are a stack that one thread at a time may change,
+    and the thread that runs the model adds to it. So there is no claim on a model that a
+    job other than the caller's holds, runs or has to itself, on one that another run of
+    the caller's job runs, or on one another thread has the claim on. A model nobody uses
+    is anyone's to take pins from, and a job takes them from its own.
+
+    A job that runs a model on several devices has a pool's thread on each. While one of
+    them has work on a device, the job's models there are that thread's: it takes pins
+    from them itself, and the job's other threads leave them alone.
+
+    While the claim stands, a job that would load the model, plan for it, run it, unload it
+    or change it is refused with `MODEL_IN_USE`, temporary: it would start on the stack the
+    caller is changing. Whether there is a claim is decided in one step with those, under
+    the lock, and the lock is not held inside the block.
+
+    Nothing waits here. Pins are also taken inside a load, and inside a page-out that the
+    library runs while it holds a lock of its own, so a thread that waited for the lock a
+    load holds could wait for good. Where the lock is not free at once the caller gets no
+    claim, as where the model is in use, and falls back as it does wherever no pin can be
+    had."""
+    key, taken = id(patcher.model), False
+    if LOCK.acquire(blocking=False):
+        try:
+            taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
+            if taken:
+                _TAKING_PINS[key] = threading.get_ident()
+        finally:
+            LOCK.release()
+    try:
+        yield taken
+    finally:
+        if taken:
+            # Without the lock: this ends a claim and admits nothing, and a thread that holds
+            # the lock may be waiting for this one.
+            del _TAKING_PINS[key]
 
 
 @contextlib.contextmanager
@@ -946,12 +1053,113 @@ def loading(loaded_model):
             patcher.detach()
         finally:
             free = dinkster_inference.model_management.get_free_memory(device)
-            contended = _claimed(device, me)
             raise DeviceExhausted(
                 f"{device} ran out of memory while {patcher.model.__class__.__name__} was loaded there, after the load "
                 f"had unloaded what it could; {free / 2 ** 20:.0f} MiB are free with the model taken off again; "
-                + ("it may fit when other jobs end" if contended else "no other job has a claim on the device"),
-                EXHAUSTED, device, patcher.model_size(), free, contended) from error
+                + _outlook(device, me),
+                EXHAUSTED, device, patcher.model_size(), free, _ending(device, me)) from error
+
+
+def _one_job_per_device(device):
+    return (ONE_JOB_PER_AIMDO_DEVICE and dinkster_inference.memory_management.aimdo_enabled
+            and device is not None and device.type != "cpu")
+
+
+def _used_by_another(me, device):
+    """Whether a job other than `me` uses `device`, under whatever name: a job that named a
+    device without its index uses every device of that kind, as far as anyone can tell."""
+    return any(_may_be(device, used) for active in _JOBS if active is not me for used in active.devices)
+
+
+def used_elsewhere(device):
+    """Whether a job other than the calling context's uses `device`, where one job at a time
+    uses a device."""
+    me = _CURRENT.get()
+    with LOCK:
+        return _one_job_per_device(device) and _used_by_another(me, device)
+
+
+def _use(me, devices):
+    """Takes `devices` for the job `me`, or for none where `me` is None, once no other job uses
+    any of them."""
+    devices = [device for device in devices if _one_job_per_device(device)]
+    for device in devices:
+        _ensure_proven(device, 0)
+        if _used_by_another(me, device):
+            raise AdmissionRefused(
+                f"{device} is in use by another job, and two jobs do not use one device at the same time "
+                "while AIMDO places its memory; it may be used when that job ends",
+                DEVICE_IN_USE, device, 0, 0, True)
+    if me is not None:
+        me.devices.update(devices)
+
+
+def use_devices(devices):
+    """Says that the calling context's job uses `devices` from now until it ends: it loads
+    to them, unloads from them, or hands work to a thread for them. Where one job at a time
+    uses a device (`ONE_JOB_PER_AIMDO_DEVICE`, with AIMDO on), raises `AdmissionRefused`
+    with reason `DEVICE_IN_USE`, temporary, and none of the devices taken, when another job
+    uses one of them. A job keeps a device until it has ended and the work it queued there
+    has run, however it ends. A caller with no job is refused the same way and takes
+    nothing. Other devices are used beside it, and what is reserved is counted as before.
+
+    A device named without its index, as `torch.device("cuda")`, is whichever one a thread
+    works on: it is in use where a job uses any device of its kind, and a job that uses it
+    uses them all. The callers in this library name a device with its index."""
+    with LOCK:
+        _use(current(), devices)
+
+
+# Per device, the pool whose thread has unfinished work there and how many pieces of it.
+_HANDED = {}
+# The device a pool's thread works on, in the context of the work it was handed.
+_AT_WORK = contextvars.ContextVar("dinkster_inference_device_at_work", default=None)
+
+
+def work_on(device):
+    """Says that the calling context is work a pool handed to its thread for `device`."""
+    _AT_WORK.set(device)
+
+
+def hand_over(device, pool):
+    """Admits a piece of work that `pool` hands to its thread for `device`, and returns what
+    the thread calls when the work is done, however it ends. Where one job at a time uses a
+    device, the calling job takes the device as with `use_devices`, and the work is refused
+    with `DEVICE_IN_USE` while the thread of another pool has unfinished work there: each
+    pool has a thread of its own for a device, and two of them would be on it at once, also
+    within one job. Work a pool hands to its one thread for the device runs in turn.
+
+    A device is the same one under every name it may have (`_may_be`): work handed over for
+    a device named without its index is on every device of that kind.
+
+    Under every rule, the calling job counts the work as unfinished on `device` until the
+    thread is done with it (`taking_pins`)."""
+    me, busy = current(), None
+    with LOCK:
+        if _one_job_per_device(device):
+            named = me is not None and device in me.devices
+            _use(me, [device])
+            if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
+                if me is not None and not named:
+                    me.devices.discard(device)  # refused, the job uses no more than it did
+                raise AdmissionRefused(
+                    f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
+                    "device at the same time while AIMDO places its memory; it may be used when that work is done",
+                    DEVICE_IN_USE, device, 0, 0, True)
+            busy = _HANDED.setdefault(device, [pool, 0])
+            busy[1] += 1
+        if me is not None:
+            me.at_work[device] = me.at_work.get(device, 0) + 1
+
+    def done():
+        with LOCK:
+            if busy is not None:
+                busy[1] -= 1
+                if busy[1] == 0 and _HANDED.get(device) is busy:
+                    del _HANDED[device]
+            if me is not None:
+                me.at_work[device] -= 1
+    return done
 
 
 def ensure_room(device, minimum):

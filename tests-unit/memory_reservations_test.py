@@ -51,7 +51,9 @@ class Patcher:
         self.model = module if module is not None else Module()
         world.modules[self.model] = device
         self.dynamic = dynamic
-        self.model.dynamic_pins = {device: {"active": False}}
+        self.model.dynamic_pins = {device: {"active": False, "prompt_refs": 0}}
+        # Bytes of pinned host memory, and what a test does while some of it is being taken.
+        self.pinned, self.while_pins_are_taken = 0, None
         self.size = size
         self.patches = patches
         self.object_patches, self.callbacks, self.wrappers = {}, {}, {}
@@ -122,6 +124,15 @@ class Patcher:
         freed = int(min(math.ceil(memory_to_free), getattr(self.model, where)))  # at least what was asked
         setattr(self.model, where, getattr(self.model, where) - freed)
         return freed
+
+    def partially_unload_ram(self, ram_to_unload, subsets=()):
+        if self.while_pins_are_taken is not None:
+            self.while_pins_are_taken()
+        freed = min(self.pinned, ram_to_unload)
+        self.pinned -= freed
+        return freed
+
+    unregister_inactive_pins = partially_unload_ram
 
     def detach(self, unpatch_all=True):
         self.detached += 1
@@ -1364,7 +1375,10 @@ def test_a_refusal_that_only_a_job_that_never_ends_causes_is_not_temporary(world
     try:
         # The device that answered stays open beside the 3 GiB and the model the job keeps there.
         clone = Patcher(world, 2 * GIB, module=model.model, patches=("other",), device=OTHER)
+        large = Patcher(world, 4 * GIB, device=OTHER)
+        large.fits, large.error = 1 * GIB, torch.OutOfMemoryError("CUDA out of memory")
         attempts = {memory_reservations.PLACEMENT: lambda: memory_reservations.current().place(working={OTHER: 6 * GIB}),
+                    memory_reservations.EXHAUSTED: lambda: mm.load_models_gpu([large]),
                     memory_reservations.MODEL_IN_USE: lambda: mm.load_models_gpu([clone]),
                     "unload": lambda: mm.unload_model_and_clones(model)}
 
@@ -1384,7 +1398,8 @@ def test_a_refusal_that_only_a_job_that_never_ends_causes_is_not_temporary(world
             assert not any(refused().values())
             # A job that ends and has a claim there too may give its share back. The model stays kept.
             ending.run(lambda: memory_reservations.current().place(working={OTHER: GIB}))
-            assert refused() == {memory_reservations.PLACEMENT: True, memory_reservations.MODEL_IN_USE: False, "unload": False}
+            assert refused() == {memory_reservations.PLACEMENT: True, memory_reservations.EXHAUSTED: True,
+                                 memory_reservations.MODEL_IN_USE: False, "unload": False}
             ending.end()
     finally:
         memory_reservations._JOBS.clear()
@@ -1473,6 +1488,8 @@ def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(wo
     # Dynamic weights are evicted when an allocation needs their place, and a model
     # counts those of its device as memory for its batches.
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    # What is reserved is counted the same where jobs may use a device at the same time.
+    monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
     monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: sum(
         module.staged for module, on in world.modules.items() if on == SAMPLED))
     mine, theirs = (Patcher(world, size, device=SAMPLED, dynamic=True) for size in (4 * GIB, 2 * GIB))
@@ -1574,7 +1591,7 @@ def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch)
         assert gone(made[0]), "the worker keeps a tensor its consumer dropped"
         # Work that returned and could not leave its job hands over the failure, not the result.
         monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(
-            attach=NeverLeaves, on_release=lambda callback: None))
+            attach=NeverLeaves, on_release=lambda callback: None, at_work={}))
         pool.submit(cpu, make)
         result, error = pool.get_result(cpu)
         assert result is None and str(error) == "release failed"
@@ -1634,6 +1651,38 @@ def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world
         assert done == [1], "the caller cleans up next, and a device was still running the model"
     finally:
         pool.shutdown()
+
+
+def test_a_thread_for_one_device_copies_nothing_to_another(world):
+    here, there = torch.device("cpu"), SAMPLED
+    copies = []
+
+    class Output(torch.Tensor):
+        def to(self, device, *arguments, **named):
+            if device == self.device:
+                return self
+            copies.append((self.device, device, threading.current_thread()))
+            return torch.zeros(self.shape, device=device)
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            return torch.zeros(x.shape, device=x.device).as_subclass(Output)
+
+    model = Model(0)
+    pool = MultiGPUThreadPool([here, there])
+    ones = torch.ones(1, device=here)
+    options = {"multigpu_clones": {here: model, there: model}, "multigpu_thread_pool": pool,
+               "transformer_options": {"sample_sigmas": ones}}
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    try:
+        out = samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=here), ones, options)
+    finally:
+        pool.shutdown()
+    # The output of the other device comes to the first on the thread that called, after both
+    # threads returned: a copy made by the other device's thread would allocate on the first
+    # device while that device's thread runs the model.
+    assert [output.device for output in out] == [here, here]
+    assert copies == [(there, here, threading.current_thread())]
 
 
 def sampled_model():
@@ -1771,6 +1820,16 @@ def test_a_caller_with_no_job_samples_a_model_as_a_job_does(world):
     # Its sampling is over, and it holds nothing: the model is anyone's.
     assert memory_reservations._JOBS == [b.run(memory_reservations.current)]
     assert torch.equal(b.run(sample, patcher.clone()), alone) and torch.equal(sample(patcher.clone()), alone)
+
+    # A sampling that fails is over too, a job's and a caller's with no job: the model is anyone's.
+    def fails(*arguments):
+        raise RuntimeError("the step failed")
+
+    for use in (b.run, contextvars.Context().run):
+        with pytest.raises(RuntimeError, match="the step failed"):
+            use(sample, patcher.clone(), fails)
+        assert memory_reservations._JOBS == [b.run(memory_reservations.current)] and patcher.model.current_patcher is None
+        assert torch.equal(contextvars.Context().run(sample, patcher.clone()), alone)
     b.end()
 
 
@@ -2026,3 +2085,340 @@ def test_bare_control_failure_cleans_partial_state_and_allows_retry(bare_control
             assert current.control_input is None
         current = current.previous_controlnet
     assert torch.equal(sample(second, control=competing), expected)
+
+def test_a_job_that_never_ends_gives_up_the_devices_that_answered(world, devices, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])
+    third = torch.device("cuda", 2)
+    devices.lost = {DEVICE}
+    devices.contend = memory_reservations.use_devices
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with memory_reservations.job() as kept:
+            kept.place(working={DEVICE: GIB, OTHER: GIB})
+            # A device the job only uses, with nothing reserved there, is waited for as well.
+            memory_reservations.use_devices([third])
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [])
+    try:
+        assert devices.waited == [DEVICE, OTHER, third] and memory_reservations._JOBS == [kept]
+        # The job gave its devices up and closed the one that failed in one step: nobody took that one in between.
+        assert devices.closed == [DEVICE] and not devices.admitted
+        with memory_reservations.job() as next_job:
+            # The devices that answered are the next job's to use, beside what is kept there.
+            memory_reservations.use_devices([OTHER, third])
+            next_job.place(working={OTHER: GIB})
+            assert memory_reservations.reserved(OTHER) == GIB
+            # The one that did not is closed, which waiting does not change.
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                memory_reservations.use_devices([DEVICE])
+            assert (refused.value.reason, refused.value.temporary) == (memory_reservations.DEVICE_UNPROVEN, False)
+    finally:
+        memory_reservations._JOBS.clear()
+
+
+def test_one_job_at_a_time_uses_a_device_whose_memory_aimdo_places(world, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
+    resident = Patcher(world, 1 * GIB, dynamic=True)
+    mm.load_models_gpu([resident])
+
+    def refused_the_device(use, *arguments, **named):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job") as refused:
+            use(*arguments, **named)
+        assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.DEVICE_IN_USE, DEVICE, True)
+
+    for ending in (None, RuntimeError("the job failed"), mm.InterruptProcessingException()):
+        a, b, detached = Job(), Job(), resident.detached
+        first, second, elsewhere = Patcher(world, 2 * GIB, dynamic=True), Patcher(world, 2 * GIB, dynamic=True), Patcher(world, 2 * GIB, device=OTHER, dynamic=True)
+        a.run(mm.load_models_gpu, [first], memory_required=1 * GIB)
+        # Another job, and a caller with no job, would put a second thread on the device: a load, a
+        # placement and an unload there are refused, and nothing is loaded, reserved or unloaded.
+        theirs = b.run(memory_reservations.current)
+        refused_the_device(b.run, mm.load_models_gpu, [second], memory_required=1 * GIB)
+        refused_the_device(b.run, theirs.place, working={DEVICE: 1 * GIB, OTHER: 1 * GIB})
+        refused_the_device(b.run, mm.unload_model_and_clones, resident)
+        refused_the_device(mm.load_models_gpu, [second], memory_required=1 * GIB)
+        b.run(mm.free_memory, 1e30, DEVICE)
+        mm.free_memory(1e30, None)
+        assert (second.loads, second.loaded_size(), resident.detached, first.detached) == (0, 0, detached, 0)
+        assert not theirs.devices and not theirs.working and not len(theirs.models)
+        # What the first job reserved is counted as before: the rule is about who runs.
+        assert b.run(memory_reservations.reserved, DEVICE) == 1 * GIB
+        # The job itself goes on using its device, on a second thread of its own too.
+        a.run(mm.load_models_gpu, [Patcher(world, 1 * GIB, dynamic=True)], memory_required=1 * GIB)
+        mine = a.run(memory_reservations.current)
+
+        def on_a_thread_of_its_own():
+            with mine.attach():
+                memory_reservations.use_devices([DEVICE])
+
+        contextvars.copy_context().run(on_a_thread_of_its_own)
+        # Another device is another job's to use at the same time, and then not the first job's.
+        b.run(mm.load_models_gpu, [elsewhere], memory_required=1 * GIB)
+        assert elsewhere.loads == 1
+        with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+            a.run(mm.load_models_gpu, [Patcher(world, 1 * GIB, device=OTHER, dynamic=True)])
+        # However the job ends, the device is the next job's.
+        a.end(ending)
+        b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
+        assert second.loads == 1
+        b.end()
+        mm.free_memory(1e30, None)
+        mm.load_models_gpu([resident])
+
+    # Without the rule, and without AIMDO, jobs share a device by what they reserved.
+    for rule, aimdo in ((False, True), (True, False)):
+        monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", rule)
+        monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", aimdo)
+        a, b = Job(), Job()
+        for job in (a, b):
+            job.run(mm.load_models_gpu, [Patcher(world, 1 * GIB, dynamic=aimdo)], memory_required=1 * GIB)
+        a.end()
+        b.end()
+        mm.free_memory(1e30, None)
+
+
+def test_one_pool_thread_at_a_time_works_on_a_device_whose_memory_aimdo_places(world, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    first, second, third = MultiGPUThreadPool([DEVICE, OTHER]), MultiGPUThreadPool([DEVICE, OTHER]), MultiGPUThreadPool([DEVICE])
+    go_on = threading.Event()
+
+    def fails():
+        raise RuntimeError("the work failed")
+
+    def interrupted():
+        raise mm.InterruptProcessingException()
+
+    try:
+        a, b = Job(), Job()
+        # A job hands work to the thread of a device and has loaded nothing there.
+        a.run(first.submit, DEVICE, go_on.wait, 10)
+        # Another job's pool, and its own thread, would be a second thread on the device.
+        for use in (lambda: third.submit(DEVICE, time.time), lambda: mm.load_models_gpu([Patcher(world, 1 * GIB, dynamic=True)])):
+            with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job") as refused:
+                b.run(use)
+            assert (refused.value.reason, refused.value.temporary) == (memory_reservations.DEVICE_IN_USE, True)
+        assert third._work_queues[DEVICE].empty() and b.run(memory_reservations.current).users == 1
+        # So would another pool of the same job while the work is unfinished. The pool that
+        # has the work queues more for its one thread, and another device is free.
+        with pytest.raises(memory_reservations.AdmissionRefused, match="thread of another pool") as refused:
+            a.run(second.submit, DEVICE, time.time)
+        assert refused.value.reason == memory_reservations.DEVICE_IN_USE and second._work_queues[DEVICE].empty()
+        assert a.run(memory_reservations.current).users == 2
+        a.run(first.submit, DEVICE, fails)
+        a.run(first.submit, DEVICE, interrupted)
+        a.run(second.submit, OTHER, lambda: "elsewhere")
+        assert second.get_result(OTHER) == ("elsewhere", None)
+        go_on.set()
+        assert first.get_result(DEVICE) == (True, None)
+        assert [type(first.get_result(DEVICE)[1]) for _ in range(2)] == [RuntimeError, mm.InterruptProcessingException]
+        # The work is done, by return, error and interruption: the job hands the next to another pool.
+        a.run(second.submit, DEVICE, lambda: "next")
+        assert second.get_result(DEVICE) == ("next", None)
+        # The device is the job's until it ends.
+        with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+            b.run(third.submit, DEVICE, time.time)
+        a.end()
+        b.run(third.submit, DEVICE, lambda: "theirs")
+        assert third.get_result(DEVICE) == ("theirs", None)
+        b.end()
+        assert memory_reservations._HANDED == {}
+    finally:
+        go_on.set()
+        for pool in (first, second, third):
+            pool.shutdown()
+
+
+def test_a_device_named_without_its_index_is_any_of_its_kind_to_the_rule(world, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    whichever, first_pool, second_pool = torch.device("cuda"), object(), object()
+    assert whichever != DEVICE, "Torch itself tells the two names apart"
+
+    def refused(use, *arguments):
+        with pytest.raises(memory_reservations.AdmissionRefused) as refusal:
+            use(*arguments)
+        assert (refusal.value.reason, refusal.value.temporary) == (memory_reservations.DEVICE_IN_USE, True)
+
+    # One job names the device with its index and the other without, in either order.
+    for taken, asked in ((DEVICE, whichever), (whichever, DEVICE), (whichever, whichever)):
+        a, b = Job(), Job()
+        a.run(memory_reservations.use_devices, [taken])
+        refused(b.run, memory_reservations.use_devices, [asked])
+        refused(memory_reservations.use_devices, [asked])
+        refused(b.run, b.run(memory_reservations.current).place, {asked: GIB})
+        assert b.run(memory_reservations.used_elsewhere, asked) and not a.run(memory_reservations.used_elsewhere, asked)
+        # A pool's thread for the device under one name is on it under the other. The work
+        # refused, the job uses the name it used.
+        done = a.run(memory_reservations.hand_over, taken, first_pool)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="thread of another pool"):
+            a.run(memory_reservations.hand_over, asked, second_pool)
+        assert a.run(memory_reservations.current).devices == {taken}
+        done()
+        assert memory_reservations._HANDED == {}
+        # A device of another kind, and with an index one of another index, is another device.
+        b.run(memory_reservations.use_devices, [torch.device("xpu", 0)] + ([OTHER] if taken == DEVICE else []))
+        a.end()
+        b.run(memory_reservations.use_devices, [asked])
+        b.end()
+
+
+def take_pins(registrations=False):
+    """Takes all the pinned memory there is to take, as a thread short of it does."""
+    return mm.free_model_pins(100 * GIB, mm.PIN_SUBSETS, None, None, registrations=registrations)
+
+
+@pytest.mark.parametrize("registrations", [False, True])
+def test_pinned_memory_is_taken_from_no_model_that_another_job_or_another_run_uses(world, registrations):
+    a, b = Job(), Job()
+    held, mine, idle = (Patcher(world, GIB, dynamic=True) for _ in range(3))
+    a.run(mm.load_models_gpu, [held])
+    b.run(mm.load_models_gpu, [mine])
+    mm.load_models_gpu([idle])
+
+    def pinned(*amounts):
+        held.pinned, mine.pinned, idle.pinned = (amount * GIB for amount in amounts)
+
+    # A caller with no job takes from the model nobody holds, and from neither job's.
+    pinned(1, 2, 4)
+    assert take_pins(registrations) == 4 * GIB and (held.pinned, mine.pinned) == (1 * GIB, 2 * GIB)
+    # A job takes from its own model and from that one, and leaves the other job's alone.
+    pinned(1, 2, 4)
+    assert b.run(take_pins, registrations) == 6 * GIB and held.pinned == 1 * GIB
+    # With nothing to take from, it gets nothing, which is what its caller falls back on.
+    assert b.run(take_pins, registrations) == 0
+    # A run of the job itself: a context of the job that is not part of the run leaves the
+    # model alone, and the run takes from its own model, as a model does from itself.
+    beside = b.context.copy()
+    b.run(b.stack.enter_context, memory_reservations.executing([mine]))
+    pinned(1, 2, 4)
+    assert beside.run(take_pins, registrations) == 4 * GIB and mine.pinned == 2 * GIB
+    assert b.run(take_pins, registrations) == 2 * GIB
+    # A model another job only runs, and one it has to itself, are in use as well.
+    b.end()
+    b = Job()
+    for use in (memory_reservations.executing, memory_reservations.exclusive):
+        with contextlib.ExitStack() as block:
+            b.run(block.enter_context, use([idle]))
+            pinned(1, 2, 4)
+            assert take_pins(registrations) == 2 * GIB and idle.pinned == 4 * GIB
+            b.run(block.close)
+    a.end()
+    b.end()
+    # The jobs over, every model is idle.
+    pinned(1, 2, 4)
+    assert take_pins(registrations) == 7 * GIB
+
+
+def test_nobody_starts_on_a_model_while_its_pinned_memory_is_being_taken(world):
+    idle, other = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, dynamic=True)
+    mm.load_models_gpu([idle, other])
+    idle.pinned = other.pinned = GIB
+    b, seen = Job(), {}
+    theirs = b.run(memory_reservations.current)
+
+    def meanwhile():
+        def others():
+            # The lock is free while the pins are taken: another model is loaded and run.
+            b.run(mm.load_models_gpu, [other])
+            with contextvars.copy_context().run(memory_reservations.executing, [other]):
+                pass
+            # Whoever would start on the model is told, and has nothing of it.
+            for name, use in (("load", lambda: b.run(mm.load_models_gpu, [idle])),
+                              ("plan", lambda: b.run(theirs.place, weights={idle: GIB})),
+                              ("run", lambda: b.run(b.stack.enter_context, memory_reservations.executing([idle]))),
+                              ("unload", lambda: b.run(mm.unload_model_and_clones, idle)),
+                              ("change", lambda: b.run(b.stack.enter_context, memory_reservations.exclusive([idle])))):
+                try:
+                    use()
+                    seen[name] = "admitted"
+                except memory_reservations.AdmissionRefused as refused:
+                    seen[name] = (refused.reason, refused.temporary)
+            seen["held"] = idle.model in theirs.models or idle.model in theirs.running or idle.model in theirs.alone
+            # Another thread short of pinned memory takes it elsewhere, and from this model none.
+            before = idle.pinned
+            seen["another thread took"] = (b.run(take_pins), idle.pinned == before)
+
+        idle.while_pins_are_taken = None
+        thread = threading.Thread(target=others)
+        thread.start()
+        thread.join(10)
+        seen["finished"] = not thread.is_alive()
+
+    idle.while_pins_are_taken = meanwhile
+    assert take_pins() == GIB and idle.pinned == 0
+    refused = (memory_reservations.MODEL_IN_USE, True)
+    assert seen == {"load": refused, "plan": refused, "run": refused, "unload": refused, "change": refused, "held": False,
+                    "another thread took": (GIB, True), "finished": True}
+    # The pins taken, the model is anyone's again.
+    b.run(mm.load_models_gpu, [idle])
+    assert idle.model in theirs.models and memory_reservations._TAKING_PINS == {}
+    b.end()
+
+
+def test_a_thread_short_of_pinned_memory_waits_for_no_lock(world):
+    idle = Patcher(world, GIB, dynamic=True)
+    mm.load_models_gpu([idle])
+    idle.pinned = GIB
+    locked, release, taken = threading.Event(), threading.Event(), []
+
+    def loads():
+        # A load holds the lock for as long as it takes.
+        with memory_reservations.LOCK:
+            locked.set()
+            release.wait(10)
+            # Pins are taken inside a load too, by the thread that holds the lock.
+            taken.append(take_pins())
+
+    loading = threading.Thread(target=loads)
+    loading.start()
+    assert locked.wait(10)
+    # Another thread gets nothing while the lock is held, and gets that at once: it may be
+    # inside a page-out that the load is waiting for.
+    assert take_pins() == 0 and idle.pinned == GIB and loading.is_alive()
+    release.set()
+    loading.join(10)
+    assert taken == [GIB]
+
+
+def test_a_pool_thread_takes_no_pinned_memory_from_the_model_its_jobs_other_thread_is_on(world, monkeypatch):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    here, there, idle = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True)
+    a, go_on, at_work = Job(), threading.Event(), threading.Event()
+
+    def pinned():
+        here.pinned = there.pinned = idle.pinned = GIB
+
+    def works():
+        at_work.set()
+        return go_on.wait(10)
+
+    try:
+        a.run(mm.load_models_gpu, [here, there])
+        mm.load_models_gpu([idle])
+        # The thread for one device is in the middle of its work on the job's model there.
+        a.run(pool.submit, OTHER, works)
+        assert at_work.wait(10)
+        # The thread for the other device takes pins from the job's model on its own device and
+        # from a model nobody uses, wherever that is, and leaves its sibling's model alone.
+        pinned()
+        a.run(pool.submit, DEVICE, take_pins)
+        assert pool.get_result(DEVICE) == (2 * GIB, None) and (here.pinned, there.pinned, idle.pinned) == (0, GIB, 0)
+        # So does the thread that handed the work out, which waits for it.
+        pinned()
+        assert a.run(take_pins) == 2 * GIB and there.pinned == GIB
+        # The thread that is on the model takes from it, as a model does from itself.
+        pinned()
+        there.while_pins_are_taken = None
+        go_on.set()
+        assert pool.get_result(OTHER) == (True, None)
+        a.run(pool.submit, OTHER, take_pins)
+        assert pool.get_result(OTHER) == (3 * GIB, None)
+        # Its work done, the model is the job's other threads' to take from again.
+        pinned()
+        assert a.run(take_pins) == 3 * GIB
+        a.end()
+    finally:
+        go_on.set()
+        pool.shutdown()
