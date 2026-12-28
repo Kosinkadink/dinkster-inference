@@ -4030,6 +4030,27 @@ def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof(
         assert verdict == "FAIL" and any("the probe failed" in found for found in against), (output, status, against)
 
 
+def test_the_device_probe_of_pin_claims_ends_with_the_verdict_of_its_cases(monkeypatch, capsys):
+    """The process of a case ends with status 0 whatever it saw. The one that starts the
+    cases ends with 0 only when every judged case passes."""
+    reports = {}
+
+    def started(command, **options):
+        case = command[-1]
+        if reports.get(case) == "never ends":
+            raise pin_probe.subprocess.TimeoutExpired(command, options["timeout"])
+        return types.SimpleNamespace(stdout=pin_probe.RESULT + json.dumps(reported(case, **reports.get(case, {}))) + "\n", stderr="", returncode=0)
+
+    monkeypatch.setattr(pin_probe.subprocess, "run", started)
+    for reports, status in (({}, 0), ({"last-reset": {"failures_logged": ["x"], "finished": False}}, 0),
+                            ({"clone-taker-first": {"pin_claims_left": 1}}, 1), ({"last-taker-first": "never ends"}, 1),
+                            ({"last-finalizer-first": {"evicted_bytes": 8}}, 1)):
+        assert pin_probe.main([]) == status, reports
+        said = capsys.readouterr().out
+        assert ("VERDICT: FAIL" in said) == bool(status) and ("VERDICT: PASS" in said) != bool(status)
+        assert all(f" {case}\n" in said for case in pin_probe.JUDGED + pin_probe.OBSERVED)
+
+
 @pytest.mark.parametrize("case", pin_probe.JUDGED + pin_probe.OBSERVED)
 def test_the_device_probe_of_pin_claims_makes_its_cases_meet(world, monkeypatch, case):
     """The cases of pin_claims_beside_finalizer_cuda.py as they run on a device, over
