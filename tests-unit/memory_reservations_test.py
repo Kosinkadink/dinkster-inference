@@ -4988,6 +4988,64 @@ def async_pool(world, monkeypatch):
     return state
 
 
+@pytest.mark.parametrize("finalizing", [False, True, "with the trim of the device not left out"])
+def test_dynamic_pressure_preserves_resident_weights_while_a_finalizer_owns_demand_pages(world, monkeypatch, async_pool, finalizing):
+    state = async_pool
+    dynamic = Patcher(world, 40, device=OTHER, dynamic=True)
+    resident = Patcher(world, 64, device=OTHER)
+    for model in (dynamic, resident):
+        loaded = mm.LoadedModel(model)
+        loaded.model_load()
+        mm.current_loaded_models.append(loaded)
+    dynamic.model.staged = 40
+    reached, finish = threading.Event(), threading.Event()
+
+    def finalizer_work():
+        reached.set()
+        assert finish.wait(10), "finalizer was not released"
+
+    worker = threading.Thread(target=memory_reservations.leaving, args=(dynamic, finalizer_work))
+    unload = resident.partially_unload
+
+    def evict(*args, **kwargs):
+        freed = unload(*args, **kwargs)
+        state.driver[OTHER] += freed
+        return freed
+
+    monkeypatch.setattr(resident, "partially_unload", evict)
+    job = Job()
+    try:
+        if finalizing:
+            worker.start()
+            assert reached.wait(10), "finalizer did not claim the model"
+        assert memory_reservations.finalizing(dynamic.model) == bool(finalizing)
+        if finalizing is True:
+            # No trim starts on a device beside the work of a patcher that has gone
+            # (`idle_for_pool_trim`), so nothing is reclaimed here whatever is credited:
+            # that is the trim left out, not a credit for the finalizer's pages.
+            job.run(mm.free_memory, 95, OTHER, for_dynamic=True)
+            assert state.calls == [] and state.cached[OTHER] == 200
+            assert dynamic.loaded_size() == 40
+            return
+        if finalizing:
+            # The credit alone: the work counts as on another device, so the trim is not
+            # left out, and the model is still one a finalizer is at work on.
+            for left in memory_reservations._LEFT:
+                left.device = DEVICE
+        job.run(mm.free_memory, 95, OTHER, for_dynamic=True)
+        # Cache alone fits. A finalizer's pages cannot reduce that demand, while
+        # unclaimed on-demand pages still give the ordinary 40-byte credit.
+        assert resident.loaded_size() == 64
+        assert dynamic.loaded_size() == 40
+        assert state.driver[OTHER] == (95 if finalizing else 55)
+    finally:
+        finish.set()
+        if worker.ident is not None:
+            worker.join(10)
+            assert not worker.is_alive()
+        job.end()
+
+
 @pytest.mark.parametrize("case", ["pressure", "partial", "declined", "failure", "unloaded", "dead", "zero", "enough-driver", "no-cache", "no-device",
                                  "unindexed", "cpu", "native", "rocm", "disabled", "missing-api", "legacy-only", "missing-control", "foreign-import", "capture", "foreign",
                                  "busy", "jobless-busy", "quarantine", "containment-off", "fractional", "bounded"])

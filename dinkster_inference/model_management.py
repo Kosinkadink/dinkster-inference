@@ -926,6 +926,7 @@ def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=
                 model = loaded.model
                 if (loaded.device == device and loaded not in keep_loaded and not loaded.is_dead()
                         and not dinkster_inference.memory_reservations.held(model.model)
+                        and not dinkster_inference.memory_reservations.finalizing(model.model)
                         and not dinkster_inference.memory_reservations.used_elsewhere(device)
                         and model.is_dynamic() and dinkster_inference.memory_reservations.evicted_on_demand(model)
                         and (model.model.dynamic_pins[model.load_device]["active"] or not DISABLE_SMART_MEMORY)):
