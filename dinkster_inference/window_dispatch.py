@@ -87,6 +87,20 @@ def prepare_window_control(control, device=None):
     return selected
 
 
+def close_plans(value):
+    """Release prepared conditioning payloads after their workers have drained."""
+    from dinkster_inference.samplers import PreparedCondBatch
+
+    if isinstance(value, PreparedCondBatch):
+        value.close()
+    elif isinstance(value, dict):
+        for item in value.values():
+            close_plans(item)
+    elif isinstance(value, (tuple, list, deque)):
+        for item in value:
+            close_plans(item)
+
+
 def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
     """Evaluate lazy jobs as ``evaluate(device, job)`` on existing pool workers.
 
@@ -133,16 +147,6 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
             record_tensors(job, stream)
         result = evaluate(device, job)
         return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
-
-    def close_plans(value):
-        if isinstance(value, PreparedCondBatch):
-            value.close()
-        elif isinstance(value, dict):
-            for item in value.values():
-                close_plans(item)
-        elif isinstance(value, (tuple, list, deque)):
-            for item in value:
-                close_plans(item)
 
     batch = deque()
     results = deque()
