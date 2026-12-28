@@ -1,0 +1,101 @@
+device cpu; main: inference 65e50087, sampling pack 3be6c067, torch 2.16.0+cu132
+holds: repeat = repeated call equal; seed changes it; prior state = other global seed before noise; draws before/after = unrelated global draws before/after noise preparation; parallel = two threads equal their serial values
+
+== main
+  28 cases hold: repeat, seed changes it, prior state, draws before, NOT draws after, NOT parallel
+
+== isolated_unfixed: inference 5de3ffc5, sampling pack 3be6c067
+  28 cases: serial values DIFFER from main; hold: repeat, seed changes it, NOT prior state, NOT draws before, NOT draws after, NOT parallel
+      euler s_churn=3 | ordinary (relative difference 1.14)
+      euler s_churn=3 | indexed [0, 1] (relative difference 1.14)
+      euler s_churn=3 | indexed [3, 5] (relative difference 1.19)
+      euler s_churn=3 | indexed [5] (relative difference 1.25)
+      heun s_churn=3 | ordinary (relative difference 1.27)
+      heun s_churn=3 | indexed [0, 1] (relative difference 1.27)
+      heun s_churn=3 | indexed [3, 5] (relative difference 1.31)
+      heun s_churn=3 | indexed [5] (relative difference 1.36)
+      dpm_2 s_churn=3 | ordinary (relative difference 1.24)
+      dpm_2 s_churn=3 | indexed [0, 1] (relative difference 1.24)
+      dpm_2 s_churn=3 | indexed [3, 5] (relative difference 1.29)
+      dpm_2 s_churn=3 | indexed [5] (relative difference 1.33)
+      heunpp2 s_churn=3 | ordinary (relative difference 1.2)
+      heunpp2 s_churn=3 | indexed [0, 1] (relative difference 1.2)
+      heunpp2 s_churn=3 | indexed [3, 5] (relative difference 1.24)
+      heunpp2 s_churn=3 | indexed [5] (relative difference 1.29)
+      euler s_churn=3, churn only at sigma 1.5 and below | ordinary (relative difference 0.45)
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] (relative difference 0.45)
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] (relative difference 0.465)
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] (relative difference 0.486)
+      LCM Upscale scale 1.0 | ordinary (relative difference 1.37)
+      LCM Upscale scale 1.0 | indexed [0, 1] (relative difference 1.37)
+      LCM Upscale scale 1.0 | indexed [3, 5] (relative difference 1.37)
+      LCM Upscale scale 1.0 | indexed [5] (relative difference 1.46)
+      LCM Upscale scale 2.0 | ordinary (relative difference 1.39)
+      LCM Upscale scale 2.0 | indexed [0, 1] (relative difference 1.39)
+      LCM Upscale scale 2.0 | indexed [3, 5] (relative difference 1.34)
+      LCM Upscale scale 2.0 | indexed [5] (relative difference 1.34)
+
+== fixed: inference 070c6dad, sampling pack d9e4798c
+  14 cases: serial values EQUAL main; hold: repeat, seed changes it, prior state, draws before, draws after, parallel
+      euler s_churn=3 | ordinary 
+      euler s_churn=3 | indexed [0, 1] 
+      heun s_churn=3 | ordinary 
+      heun s_churn=3 | indexed [0, 1] 
+      dpm_2 s_churn=3 | ordinary 
+      dpm_2 s_churn=3 | indexed [0, 1] 
+      heunpp2 s_churn=3 | ordinary 
+      heunpp2 s_churn=3 | indexed [0, 1] 
+      euler s_churn=3, churn only at sigma 1.5 and below | ordinary 
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] 
+      LCM Upscale scale 1.0 | ordinary 
+      LCM Upscale scale 1.0 | indexed [0, 1] 
+      LCM Upscale scale 2.0 | ordinary 
+      LCM Upscale scale 2.0 | indexed [0, 1] 
+  14 cases: serial values DIFFER from main; hold: repeat, seed changes it, prior state, draws before, draws after, parallel
+      euler s_churn=3 | indexed [3, 5] (relative difference 1.18)
+      euler s_churn=3 | indexed [5] (relative difference 1.22)
+      heun s_churn=3 | indexed [3, 5] (relative difference 1.3)
+      heun s_churn=3 | indexed [5] (relative difference 1.28)
+      dpm_2 s_churn=3 | indexed [3, 5] (relative difference 1.27)
+      dpm_2 s_churn=3 | indexed [5] (relative difference 1.27)
+      heunpp2 s_churn=3 | indexed [3, 5] (relative difference 1.22)
+      heunpp2 s_churn=3 | indexed [5] (relative difference 1.26)
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] (relative difference 0.461)
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] (relative difference 0.517)
+      LCM Upscale scale 1.0 | indexed [3, 5] (relative difference 1.4)
+      LCM Upscale scale 1.0 | indexed [5] (relative difference 1.3)
+      LCM Upscale scale 2.0 | indexed [3, 5] (relative difference 1.32)
+      LCM Upscale scale 2.0 | indexed [5] (relative difference 1.37)
+
+== main_inference_fixed_pack: inference 65e50087, sampling pack d9e4798c
+  20 cases: serial values EQUAL main; hold: repeat, seed changes it, prior state, draws before, NOT draws after, NOT parallel
+      euler s_churn=3 | ordinary 
+      euler s_churn=3 | indexed [0, 1] 
+      euler s_churn=3 | indexed [3, 5] 
+      euler s_churn=3 | indexed [5] 
+      heun s_churn=3 | ordinary 
+      heun s_churn=3 | indexed [0, 1] 
+      heun s_churn=3 | indexed [3, 5] 
+      heun s_churn=3 | indexed [5] 
+      dpm_2 s_churn=3 | ordinary 
+      dpm_2 s_churn=3 | indexed [0, 1] 
+      dpm_2 s_churn=3 | indexed [3, 5] 
+      dpm_2 s_churn=3 | indexed [5] 
+      heunpp2 s_churn=3 | ordinary 
+      heunpp2 s_churn=3 | indexed [0, 1] 
+      heunpp2 s_churn=3 | indexed [3, 5] 
+      heunpp2 s_churn=3 | indexed [5] 
+      euler s_churn=3, churn only at sigma 1.5 and below | ordinary 
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] 
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] 
+      euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] 
+  4 cases: serial values EQUAL main; hold: repeat, seed changes it, prior state, draws before, draws after, parallel
+      LCM Upscale scale 1.0 | ordinary 
+      LCM Upscale scale 1.0 | indexed [0, 1] 
+      LCM Upscale scale 2.0 | ordinary 
+      LCM Upscale scale 2.0 | indexed [0, 1] 
+  4 cases: serial values DIFFER from main; hold: repeat, seed changes it, prior state, draws before, draws after, parallel
+      LCM Upscale scale 1.0 | indexed [3, 5] (relative difference 1.4)
+      LCM Upscale scale 1.0 | indexed [5] (relative difference 1.3)
+      LCM Upscale scale 2.0 | indexed [3, 5] (relative difference 1.32)
+      LCM Upscale scale 2.0 | indexed [5] (relative difference 1.37)

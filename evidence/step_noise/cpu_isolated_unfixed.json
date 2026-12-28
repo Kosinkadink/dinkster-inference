@@ -1,0 +1,459 @@
+{
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-ctx\\dinkster_inference\\samplers.py",
+ "library_head": "5de3ffc50a5b25f1a7965fbbe1775c3ea2383822",
+ "sampling_pack": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-main\\packages\\dinkster-nodes-sampling\\src\\dinkster_sampling\\advanced_samplers.py",
+ "sampling_pack_head": "3be6c0673d7eaaf11ab2e32b77b9511475af7772",
+ "device": "cpu",
+ "torch": "2.16.0+cu132",
+ "steps": 8,
+ "cases": [
+  {
+   "sampler": "euler s_churn=3",
+   "noise": "ordinary",
+   "sha256": "adef935fd02cecabfd69dc9f200e84a54ad3966a6db4f45e30692661506e8c95",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3",
+   "noise": "indexed [0, 1]",
+   "sha256": "adef935fd02cecabfd69dc9f200e84a54ad3966a6db4f45e30692661506e8c95",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3",
+   "noise": "indexed [3, 5]",
+   "sha256": "f7ec71dbca86501d701ff30f4fd91f657127dfc3aac6a9055e8bf0b5cd718504",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3",
+   "noise": "indexed [5]",
+   "sha256": "59462f087d2d50abaffda42ffd34aefaf4ccda9165d673052349ad80628ce2e2",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heun s_churn=3",
+   "noise": "ordinary",
+   "sha256": "c041778f89180f6db10d5b994d4c33e8ecc27dd4cb81d252d59b0db4183b8d6c",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heun s_churn=3",
+   "noise": "indexed [0, 1]",
+   "sha256": "c041778f89180f6db10d5b994d4c33e8ecc27dd4cb81d252d59b0db4183b8d6c",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heun s_churn=3",
+   "noise": "indexed [3, 5]",
+   "sha256": "72b013a7720a96e1cda266b14f8ae286db4021055d638062d92226d9e37b1c47",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heun s_churn=3",
+   "noise": "indexed [5]",
+   "sha256": "02083d8621e7c97ec2363616db42c4ad66a1911f90e61cd8af3bd91c32a2dae9",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "dpm_2 s_churn=3",
+   "noise": "ordinary",
+   "sha256": "83c56175d214146ad008e6dda0072d1edceba242ecba68e3852c50fda352c4d3",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "dpm_2 s_churn=3",
+   "noise": "indexed [0, 1]",
+   "sha256": "83c56175d214146ad008e6dda0072d1edceba242ecba68e3852c50fda352c4d3",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "dpm_2 s_churn=3",
+   "noise": "indexed [3, 5]",
+   "sha256": "3e3543c8ec9f9f5d6abc349fdd562c7db0155e81dc1afbe4ad3bd4612a4e4a31",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "dpm_2 s_churn=3",
+   "noise": "indexed [5]",
+   "sha256": "dd818f94c810290b99233d0ac9fa5173c465cef0be0ce8561bfc9c6df5da2725",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heunpp2 s_churn=3",
+   "noise": "ordinary",
+   "sha256": "619c18dc33389a7d947bf9d5123b27121eeb96a49ff85bbf643360531d739828",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heunpp2 s_churn=3",
+   "noise": "indexed [0, 1]",
+   "sha256": "619c18dc33389a7d947bf9d5123b27121eeb96a49ff85bbf643360531d739828",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heunpp2 s_churn=3",
+   "noise": "indexed [3, 5]",
+   "sha256": "5cedfe9661c981e6e1ab25b2bcd05c46b16b8b395d16b8af6c2ac5bc1497254c",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "heunpp2 s_churn=3",
+   "noise": "indexed [5]",
+   "sha256": "c95b3555dd30d59ebb0a9f11bc84ead2bcd5fcca878b96007d99c5e367b50082",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3, churn only at sigma 1.5 and below",
+   "noise": "ordinary",
+   "sha256": "f47bde2f251d6bc70a3ecde0f61d5d8b0c2b7761f6c445037eb2300664c7315f",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3, churn only at sigma 1.5 and below",
+   "noise": "indexed [0, 1]",
+   "sha256": "f47bde2f251d6bc70a3ecde0f61d5d8b0c2b7761f6c445037eb2300664c7315f",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3, churn only at sigma 1.5 and below",
+   "noise": "indexed [3, 5]",
+   "sha256": "687706ac347d10501441398b766631c1e15f98109fe14453608f5a6ce2a62a2c",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "euler s_churn=3, churn only at sigma 1.5 and below",
+   "noise": "indexed [5]",
+   "sha256": "b49c7c27163e5d4129afa02281a205bc9aecfe1f201eb38b5f340b7150364204",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 1.0",
+   "noise": "ordinary",
+   "sha256": "94ffd2fab9070f2fe8c2fe55adf6eeda5168296d4c1b5b6a45648e7c9b515726",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 1.0",
+   "noise": "indexed [0, 1]",
+   "sha256": "94ffd2fab9070f2fe8c2fe55adf6eeda5168296d4c1b5b6a45648e7c9b515726",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 1.0",
+   "noise": "indexed [3, 5]",
+   "sha256": "fc5b19129b996674f644cb70563790cb32d2245215c4d12ace2aad155172f962",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 1.0",
+   "noise": "indexed [5]",
+   "sha256": "54464f1e290517bdaa01692469302ca9ab6924fb102adda5f0e308aa511137b3",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 2.0",
+   "noise": "ordinary",
+   "sha256": "db2cd121ceca4cd610f8cbdf0e5728bdf86bc2c9a5b31e69ad54e336a8d9b955",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 2.0",
+   "noise": "indexed [0, 1]",
+   "sha256": "db2cd121ceca4cd610f8cbdf0e5728bdf86bc2c9a5b31e69ad54e336a8d9b955",
+   "noise_sha256": "2e61a82ca9efc7fb85146420533eb3c8ee82ab3bd1be2f1bb74509e22bfc339a",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 2.0",
+   "noise": "indexed [3, 5]",
+   "sha256": "aeb02f0736b4b788ac4e3e4a96962d0a668f1a527cc68b02a937e68c68b9917d",
+   "noise_sha256": "4d4222ee789e32364276d65e1e65479e1d6ed3dec217743ad97a3e89db18846c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  },
+  {
+   "sampler": "LCM Upscale scale 2.0",
+   "noise": "indexed [5]",
+   "sha256": "89f5a69c26e3b43c7a81f9789fdb18ac863df3c90450cefc61494759e5c40015",
+   "noise_sha256": "2b030d94d8a32193991027b64b90c5a2b317b0cf84d0372fa43d74e75b19c962",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": false,
+   "same_with_unrelated_draws_before_noise": false,
+   "same_with_unrelated_draws_after_noise": false,
+   "parallel_equals_serial": [
+    false,
+    false
+   ]
+  }
+ ]
+}

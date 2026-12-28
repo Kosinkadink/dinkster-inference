@@ -1,0 +1,8 @@
+ordinary, 256 elements per sample: initial noise is the first whole draw: True; next draw continues after one whole draw: True; after 0 single-sample draws: not applicable
+ordinary, 84 elements per sample: initial noise is the first whole draw: True; next draw continues after one whole draw: True; after 0 single-sample draws: not applicable
+indexed [0, 1], 256 elements per sample: initial noise is the first whole draw: True; next draw continues after one whole draw: True; after 2 single-sample draws: True
+indexed [0, 1], 84 elements per sample: initial noise is the first whole draw: False; next draw continues after one whole draw: False; after 2 single-sample draws: True
+indexed [3, 5], 256 elements per sample: initial noise is the first whole draw: False; next draw continues after one whole draw: False; after 6 single-sample draws: True
+indexed [3, 5], 84 elements per sample: initial noise is the first whole draw: False; next draw continues after one whole draw: False; after 6 single-sample draws: True
+indexed [5], 256 elements per sample: initial noise is the first whole draw: False; next draw continues after one whole draw: False; after 6 single-sample draws: True
+indexed [5], 84 elements per sample: initial noise is the first whole draw: False; next draw continues after one whole draw: False; after 6 single-sample draws: True
