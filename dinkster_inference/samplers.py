@@ -534,10 +534,14 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 
+                    # A thread for another device does not copy to `output_device`: that allocates
+                    # there while the thread of that device runs its model. The caller copies,
+                    # once every thread has returned.
+                    result_device = output_device if model_options.get("multigpu_thread_pool") is None else device
                     if 'model_function_wrapper' in model_options:
-                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(output_device).chunk(batch_chunks)
+                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(result_device).chunk(batch_chunks)
                     else:
-                        output = model_current.apply_model(input_x, timestep_, **c).to(output_device).chunk(batch_chunks)
+                        output = model_current.apply_model(input_x, timestep_, **c).to(result_device).chunk(batch_chunks)
                     # TODO: non-NVIDIA support -- the `.to(output_device)` copies
                     # above are async on CUDA, so the main thread's aggregation
                     # could race with in-flight transfers. CUDA-only QA has not
@@ -587,7 +591,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             cond_index = cond_or_uncond[o]
             a = area[o]
             if a is None:
-                out_conds[cond_index] += output[o] * mult[o]
+                out_conds[cond_index] += output[o].to(output_device) * mult[o]
                 out_counts[cond_index] += mult[o]
             else:
                 out_c = out_conds[cond_index]
@@ -596,7 +600,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                 for i in range(dims):
                     out_c = out_c.narrow(i + 2, a[i + dims], a[i])
                     out_cts = out_cts.narrow(i + 2, a[i + dims], a[i])
-                out_c += output[o] * mult[o]
+                out_c += output[o].to(output_device) * mult[o]
                 out_cts += mult[o]
 
     for i in range(len(out_conds)):
