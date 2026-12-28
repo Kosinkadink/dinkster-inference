@@ -1,0 +1,3 @@
+2026-12-28T11:18:45.0147846-08:00 START candidate --plan evaluations --cfg 2 --size small --no-chains --pairs crossed-alternating,A-two-strengths
+2026-12-28T11:27:15.1196776-08:00 END exit 0
+2026-12-28T11:27:15.1723574-08:00 CHAIN DONE
