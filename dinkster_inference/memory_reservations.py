@@ -51,6 +51,11 @@ out of what it reserved: it is no longer free and the reservation stands. Other 
 are let in for less than is there, never for more, and a job that asks for more than it
 was admitted for is checked as if it had allocated nothing yet.
 
+Private cast buffers have explicit storage ownership. Their actual live bytes are
+admitted before allocation as transient increments beside working: an aggregate
+working estimate proves no unused coverage. The charge lasts until the readers have
+completed and the final storage alias is gone, including aliases that outlive a job.
+
 A job that spreads a model over devices states its share of each with `MemoryJob.place`,
 for all of them or none: the working memory it allocates on each device and, for a
 patcher that brings a part of its model to its device, the bytes of that part. Of a copy
@@ -72,10 +77,10 @@ has the same way the model it selects its values in and the place where that mod
 attached to its owner, from before it looks at either: a job that selected for the same
 owner meanwhile would attach a model of its own, or have its values replaced under it.
 
-Code that opens no job reserves nothing and is protected from nothing but that, and still
-leaves alone what jobs reserved. With no job open, loads and frees are sized as without
-this module. `exclusive` and `executing` open a job for the length of their block where
-the caller has none.
+Code that opens no job reserves no working share or models, and still leaves alone
+what jobs reserved. Its private cast buffers require the same transient admission.
+`exclusive` and `executing` open a job for the length of their block where the caller
+has none.
 
 A caller that runs a model says so with `executing`, from before it prepares the run
 until it has cleaned up, and sampling does. A run keeps state on the model, so a second
@@ -114,6 +119,7 @@ import threading
 import weakref
 
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 
 import dinkster_inference
 import dinkster_inference.patcher_extension
@@ -121,6 +127,7 @@ import dinkster_inference.patcher_extension
 LOCK = threading.RLock()
 _CURRENT = contextvars.ContextVar("dinkster_inference_memory_job", default=None)
 _JOBS = []
+_PRIVATE_ALLOCATIONS = []
 
 # Why a request was refused.
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
@@ -536,6 +543,13 @@ def _left(left, marks, unmarked=None):
                              if loaded.model is not None and loaded.model.model in left.models]
             raise first_error if first_error is not None else next(iter(failed.values()))
     try:
+        with LOCK:
+            # Completion covers only outstanding storage, not every cast the job
+            # ever made. Reaped tokens must not accumulate in release callbacks.
+            for allocation in _PRIVATE_ALLOCATIONS:
+                if allocation.job is left and allocation.device.type in ("cpu", "cuda"):
+                    allocation.retire()
+            _reap_private()
         for callback in left._release:
             try:
                 callback()
@@ -730,6 +744,81 @@ def current():
         return mine if mine is not None and mine.active() else None
 
 
+class PrivateAllocation:
+    """A private cast's charge, until both its readers and its storage are gone.
+
+    Dtype views need not keep their root Python tensor alive. The storage's weak
+    handle observes every alias without keeping the allocation itself alive.
+    """
+
+    def __init__(self, device, size, job):
+        self.device, self.size, self.job = device, size, job
+        self.storage = None
+        self.retired = False
+        self.events = ()
+
+    def retire(self, events=()):
+        with LOCK:
+            self.events = tuple(events)
+            self.retired = True
+
+
+def _reap_private():
+    _PRIVATE_ALLOCATIONS[:] = [allocation for allocation in _PRIVATE_ALLOCATIONS
+                              if not (allocation.retired and allocation.storage is not None
+                                      and allocation.storage.expired()
+                                      and all(_happened(event) for event in allocation.events))]
+
+
+def allocate_private(size, device):
+    """Admit one actual private cast buffer before allocating it, without waiting.
+
+    A job's aggregate working estimate proves no unused allocation coverage.
+    Resident aliases, pool reuse and evictions also prevent inferring coverage
+    from physical usage. Admit the full live increment beside working instead.
+    The charge is transient, not an increase to the global working estimate.
+    """
+    device, size = _resolved(torch.device(device)), int(size)
+    with LOCK:
+        _reap_private()
+        me = current()
+        _use(me, [device])
+        _ensure_proven(device, size)
+        management = dinkster_inference.model_management
+        # A dead storage whose last reader has not completed can already look
+        # free to a backend. Its logical bytes still belong to those readers.
+        pending = sum(allocation.size for allocation in _PRIVATE_ALLOCATIONS
+                      if me is not None and allocation.job is me and allocation.device == device
+                      and (allocation.storage is None or allocation.storage.expired()))
+        room = _room(device, me, _kept(device, [me] if me is not None else [])) - pending
+        working = me.working.get(device, 0) if me is not None else 0
+        room -= working
+        if size > room:
+            refusal = _refusal(WORKING_MEMORY, device, size, room, me,
+                               "this private cast needs {} MiB before allocation")
+            # Private readers, including this job's, can release capacity. No
+            # stream count or busy scratch claim bounds their simultaneous bytes.
+            # This job's working share cannot shrink while it retries, though.
+            refusal.temporary = size <= management.get_total_memory(device) - working and (
+                refusal.temporary or any(
+                    allocation.device == device and (allocation.job is None or not allocation.job.never_ends)
+                    for allocation in _PRIVATE_ALLOCATIONS))
+            raise refusal
+        allocation = PrivateAllocation(device, size, me)
+        _PRIVATE_ALLOCATIONS.append(allocation)
+        try:
+            tensor = torch.empty((size,), dtype=torch.uint8, device=device)
+            allocation.storage = StorageWeakRef(tensor.untyped_storage())
+            if me is not None and device.type in ("cpu", "cuda"):
+                # Even a job with no load/working share must mark this device's
+                # work before job completion may retire the buffer.
+                me.working.setdefault(device, 0)
+        except BaseException:
+            _PRIVATE_ALLOCATIONS.remove(allocation)
+            raise
+        return tensor, allocation
+
+
 def _patchers(device):
     """The loaded patcher of each model on `device`, by the id of the model."""
     patchers = {}
@@ -754,8 +843,11 @@ def _reserved(device, me, mine):
     """Bytes on `device` that jobs other than `me` reserved: their working memory, and
     weights they keep there that are not there. `mine` is what `me` keeps of each model
     there: weights it brings itself are not reserved against it."""
+    _reap_private()
     others = [active for active in _JOBS if active is not me]
     working = sum(active.working.get(device, 0) for active in others)
+    working += sum(allocation.size for allocation in _PRIVATE_ALLOCATIONS
+                   if allocation.device == device and (allocation.job is not me or me is None))
     kept = _kept(device, others)
     if not kept:
         return working
@@ -812,13 +904,20 @@ def _room(device, me, mine, unloadable=False):
 
 def _claimed(device, me):
     """Whether a job other than `me` has a claim on `device`."""
-    return any(device in active.working for active in _JOBS if active is not me)
+    _reap_private()
+    return (any(device in active.working for active in _JOBS if active is not me)
+            or any(allocation.device == device and (allocation.job is not me or me is None)
+                   for allocation in _PRIVATE_ALLOCATIONS))
 
 
 def _ending(device, me):
     """Whether a job other than `me` that ends has a claim on `device`. What a job that
     never ends keeps there is not given back, and waiting for it does not help."""
-    return any(device in active.working for active in _JOBS if active is not me and not active.never_ends)
+    _reap_private()
+    return (any(device in active.working for active in _JOBS if active is not me and not active.never_ends)
+            or any(allocation.device == device and (allocation.job is not me or me is None)
+                   and (allocation.job is None or not allocation.job.never_ends)
+                   for allocation in _PRIVATE_ALLOCATIONS))
 
 
 def _outlook(device, me):
