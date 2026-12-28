@@ -6,15 +6,13 @@ hardware CLI. run(case, emit) requires the shared child's claimed fresh process.
 
 import contextlib
 import inspect
+import os
 from pathlib import Path
 import subprocess
 import sys
 import weakref
 from unittest.mock import patch
 
-CHECKPOINT = Path(
-    "/home/kosin/comfy-vibe-station/lanes/work-2374-split-replay-20261228/Qwen3-0.6B"
-)
 CASES = ("replayed-control", "cooperative-setup-cancel", "replay-exception")
 PRODUCT_PIN = "468c83568fa6cbcd0b0c5fd3f0d190df75511745"
 
@@ -225,40 +223,34 @@ def run(case, emit):
         if Path(inspect.getfile(helper)).resolve().parents[1] != root:
             raise ValueError("payload imported a different local helper")
     product_root = Path(qp.__file__).resolve().parents[1]
-    if product_root != root:
-        pin = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=product_root, text=True
-        ).strip()
-        if pin != PRODUCT_PIN:
-            raise ValueError(
-                "separate product checkout must match the frozen composition"
-            )
-        subprocess.run(
-            [
-                "git",
-                "diff",
-                "--exit-code",
-                PRODUCT_PIN,
-                "--",
-                "dinkster_inference",
-                "comfy",
-                "node_helpers.py",
-            ],
-            cwd=product_root,
-            check=True,
-            capture_output=True,
-        )
+    subprocess.run(
+        [
+            "git",
+            "diff",
+            "--exit-code",
+            PRODUCT_PIN,
+            "--",
+            "dinkster_inference",
+            "comfy",
+            "pyproject.toml",
+            "node_helpers.py",
+        ],
+        cwd=product_root,
+        check=True,
+        capture_output=True,
+    )
     if (
         torch.cuda.device_count() != 1
         or torch.cuda.get_allocator_backend() != "cudaMallocAsync"
     ):
         raise ValueError("requires one claimed visible owner and cudaMallocAsync")
     assert not model_management.processing_interrupted()
-    provenance = validate_files(CHECKPOINT)
+    checkpoint = Path(os.environ["QWEN_GRAPH_CHECKPOINT"])
+    provenance = validate_files(checkpoint)
     provenance["observer_sha256"] = sha256(__file__)
     device = torch.device("cuda:0")
     emit("payload-start", case=case, provenance=provenance, product_pin=PRODUCT_PIN)
-    inventory = checkpoint_inventory(CHECKPOINT, capacity=6)
+    inventory = checkpoint_inventory(checkpoint, capacity=6)
     with torch.inference_mode(), torch.cuda.device(device):
         model = load_checkpoint(inventory)
         with qp.place_qwen_ranges(model, [device], 6, fixed_kv=True, replay=True) as (
@@ -363,16 +355,18 @@ def run(case, emit):
             assert memory_reservations.quarantined(device) is None
         emit(
             "result",
+            status="PASS",
             case=case,
             captures=state["captures"],
             setup_forwards=stats["setup_forwards"],
-            enqueue_attempts=state["enqueue_attempts"],
+            replay_entries=state["enqueue_attempts"],
             native_replays=state["native_replays"],
             resets=state["resets"],
+            kv_advance=advance[0],
             host_kv_advance=advance,
             device_content_verified=False,
             owning_device=device.index,
             reset_device=state["reset_device"],
-            retained_until_exit=retained,
+            retained=retained,
             product_stats=stats,
         )
