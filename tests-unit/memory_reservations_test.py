@@ -10,6 +10,7 @@ import ctypes
 import contextvars
 import gc
 import itertools
+import json
 import math
 import threading
 import time
@@ -3842,3 +3843,359 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+PIN = 8  # the bytes of each pin of `Pinned`
+
+
+class HostBuffer:
+    """A host buffer of which only the size is kept: what is unpinned is cut off its end."""
+
+    def __init__(self, *sizes):
+        self.size = 0
+
+    def truncate(self, offset, do_unregister=False):
+        self.size = offset
+
+
+class Pinned:
+    """A model whose weights AIMDO places, loaded by its only patcher and used by nobody,
+    with each of its four layers pinned in one subset as a forward pins them. The staging
+    of a load is left out, there is no device here to stage on, and the pins are taken off
+    by `ModelPatcherDynamic.partially_unload_ram` as it is."""
+
+    def __init__(self, monkeypatch, subset="weights"):
+        def stage(patcher, device, extra_memory=0, force_patch_weights=False):
+            patcher.model.current_weight_patches_uuid = patcher.patches_uuid
+
+        monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", HostBuffer)
+        monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_load", stage)
+        monkeypatch.setattr(mm, "RESET_PINS", {})
+        self.subset = subset
+        self.model = torch.nn.Sequential(*(torch.nn.Linear(2, 2) for _ in range(4)))
+        self.patchers = [model_patcher.ModelPatcherDynamic(self.model, DEVICE, torch.device("cpu"))]
+        job = Job()
+        job.run(mm.load_models_gpu, [self.patchers[0]])
+        job.end()
+        hostbuf, stack, split, *_ = self.model.dynamic_pins[DEVICE][subset]
+        for layer in self.model:
+            layer._pins = {subset: {"pin": torch.zeros(PIN, dtype=torch.uint8), "registered": False,
+                                    "balancer_entry": [0, 0, layer], "stack_index": len(stack)}}
+            stack.append((layer, hostbuf.size))
+            hostbuf.size += PIN
+        split[0] = len(stack) - 1
+
+    def pins(self):
+        """The layers that are pinned, the pins on the stack, and the layers that are
+        pinned with their pin off the stack: nothing takes such a pin off again, and the
+        buffer under it is cut when a pin below it goes."""
+        stacked = [layer for layer, _ in self.model.dynamic_pins[DEVICE][self.subset][1]]
+        pinned = [layer for layer in self.model if "pin" in layer._pins[self.subset]]
+        return len(pinned), len(stacked), sum(all(layer is not other for other in stacked) for layer in pinned)
+
+    def named(self):
+        """Whether each loaded model names a patcher, which is how a thread that takes
+        pins finds a model."""
+        return [loaded.model is not None for loaded in mm.current_loaded_models]
+
+    def take(self, kind):
+        """What a thread short of pinned memory does for the size of one pin, or what the
+        end of a job does after a reset has put down the loaded models for it."""
+        if kind == "eviction":
+            return mm.free_model_pins(PIN, mm.PIN_SUBSETS, None, None)
+        found = [loaded.model for loaded in mm.current_loaded_models]
+        with mm.RESET_LOCK:
+            mm.RESET_PINS.update({id(patcher.model): patcher for patcher in found if patcher is not None and patcher.is_dynamic()})
+        del found
+        return mm.reclaim_reset_pins([self.model])
+
+
+class HeldAtAPin:
+    """Holds one thread up where the walk of a pin stack has read the pin on top and has
+    not taken it off: in `flush_pin`, the first time the thread `who()` calls it."""
+
+    def __init__(self, monkeypatch, who):
+        self.reached, self.resume = threading.Event(), threading.Event()
+        pinned_memory = model_patcher.dinkster_inference.pinned_memory
+        flush = pinned_memory.flush_pin
+
+        def held_up(module, module_pin):
+            if threading.current_thread() is who() and not self.reached.is_set():
+                self.reached.set()
+                assert self.resume.wait(10)
+            return flush(module, module_pin)
+
+        monkeypatch.setattr(pinned_memory, "flush_pin", held_up)
+
+
+def finalizers_that_failed(caplog):
+    return [record.exc_info[0].__name__ for record in caplog.records if "finalizer of a patcher failed" in record.getMessage()]
+
+
+@pytest.mark.parametrize("taking", ["eviction", "reset"])
+def test_no_thread_takes_the_pins_of_a_model_while_its_last_patcher_gives_them_up(world, monkeypatch, caplog, taking):
+    """The only patcher of a dynamic model goes while nobody uses the model, and its
+    finalizer is held up at the first pin it gives up. The loaded model names the patcher
+    until its work is done, so a thread that takes pins finds the model meanwhile."""
+    pinned = Pinned(monkeypatch, "weights" if taking == "eviction" else "patches")
+    dropping = dropped_on_a_thread(pinned.patchers)
+    held = HeldAtAPin(monkeypatch, lambda: dropping)
+    dropping.start()
+    assert held.reached.wait(10), "the finalizer of the only patcher gave up no pin"
+    try:
+        named, before = pinned.named(), pinned.pins()
+        pinned.take(taking)
+        meanwhile = pinned.pins()
+    finally:
+        held.resume.set()
+        dropping.join(10)
+    assert not dropping.is_alive() and before == (4, 4, 0)
+    assert named == [True], "no thread finds the model while its last patcher does its work"
+    # Nothing was taken meanwhile, the finalizer gave up every pin, and none is left off the stack.
+    assert (meanwhile, finalizers_that_failed(caplog), pinned.pins()) == (before, [], (0, 0, 0))
+    assert memory_reservations._TAKING_PINS == {}
+
+
+@pytest.mark.parametrize("taking", ["eviction", "reset"])
+def test_the_last_patcher_of_a_model_gives_up_no_pin_while_a_thread_takes_pins_of_the_model(world, monkeypatch, caplog, taking):
+    """The only patcher of a dynamic model goes while a job runs the model, so its work
+    waits. The run is over when what it queued has run, which nobody says. A thread then
+    takes pins of the model and is held up at the first, and another thread looks for the
+    work of patchers that have gone, as one does that leaves a run."""
+    pinned = Pinned(monkeypatch, "weights" if taking == "eviction" else "patches")
+    running, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: running[0] or run_by_a_job(model))
+    dropping = dropped_on_a_thread(pinned.patchers)
+    dropping.start()
+    dropping.join(10)
+    assert not dropping.is_alive() and pinned.pins() == (4, 4, 0), "the work did not wait for the run"
+    named = pinned.named()
+    running[0] = False
+    errors = []
+
+    def take():
+        try:
+            pinned.take(taking)
+        except Exception as error:
+            errors.append(type(error).__name__)
+
+    taker = threading.Thread(target=take)
+    held = HeldAtAPin(monkeypatch, lambda: taker)
+    taker.start()
+    while taker.is_alive() and not held.reached.wait(0.01):
+        pass
+    # A thread that was given no pins of the model is at none, and the work goes ahead.
+    at_a_pin = held.reached.is_set()
+    try:
+        before = pinned.pins()
+        memory_reservations.settle()
+        meanwhile = pinned.pins()
+    finally:
+        held.resume.set()
+        taker.join(10)
+    assert not taker.is_alive()
+    # Whoever looks next does the work that waited for the pins to be taken.
+    memory_reservations.settle()
+    assert named == [True], "no thread finds the model while the work of its last patcher waits"
+    # The finalizer gave up nothing while the pins were being taken, neither failed, and
+    # no pin is left.
+    assert (meanwhile if at_a_pin else before, errors, finalizers_that_failed(caplog), pinned.pins()) == (before, [], [], (0, 0, 0))
+    assert memory_reservations._TAKING_PINS == {}
+
+
+@pytest.mark.parametrize("first", ["the finalizer", "the thread that takes pins"])
+def test_a_clone_that_goes_beside_another_patcher_leaves_the_pins_of_their_model_alone(world, monkeypatch, caplog, first):
+    """A dynamic patcher gives up the pins of its model only when no other dynamic patcher
+    of the model is left. One that goes beside another calls the callbacks of a detach and
+    touches no pin, so its work and a thread that takes pins have nothing in common."""
+    pinned = Pinned(monkeypatch)
+    going = [pinned.patchers[0].clone()]
+    at_work, go_on = threading.Event(), threading.Event()
+
+    def held_up(*arguments):
+        if threading.current_thread() is dropping and not at_work.is_set():
+            at_work.set()
+            assert go_on.wait(10)
+
+    going[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe", held_up)
+    dropping = dropped_on_a_thread(going)
+    taker = threading.Thread(target=pinned.take, args=("eviction",))
+    held = HeldAtAPin(monkeypatch, lambda: taker)
+    try:
+        if first == "the finalizer":
+            dropping.start()
+            assert at_work.wait(10), "the finalizer of the clone called no callback of a detach"
+            pinned.take("eviction")
+            meanwhile = pinned.pins()
+        else:
+            taker.start()
+            assert held.reached.wait(10)
+            go_on.set()
+            dropping.start()
+            dropping.join(10)
+            meanwhile = pinned.pins()
+    finally:
+        go_on.set()
+        held.resume.set()
+        for thread in (dropping, taker):
+            if thread.ident is not None:
+                thread.join(10)
+    assert not dropping.is_alive() and not taker.is_alive()
+    memory_reservations.settle()
+    # Whether or not the two were let in together, the pins are those that were taken
+    # whole: every pinned layer has its pin on the stack.
+    assert meanwhile in ((4, 4, 0), (3, 3, 0)) and pinned.pins() in ((4, 4, 0), (3, 3, 0))
+    assert finalizers_that_failed(caplog) == [] and memory_reservations._TAKING_PINS == {}
+
+
+import pin_claims_beside_finalizer_cuda as pin_probe  # noqa: E402
+
+
+def reported(case, **changed):
+    """What a case of the device probe reports when the two were made to meet and neither
+    was at the pins of the model while the other was, with `changed` in its place. A value
+    of `...` takes the fact out."""
+    whole, less = ({"weights": {"pinned": pinned, "stacked": pinned, "pinned_off_the_stack": 0}} for pinned in (6, 5))
+    seen = {"case": case, "finished": True, "pins_after_the_forward": whole, "top_pin_bytes": 8, "pins_before": whole, "pins_meanwhile": whole,
+            "threads_unfinished": [], "failures_logged": [], "pin_claims_left": 0, "finalizer_work_left": 0, "evicted_bytes": 0,
+            "buffer_bytes_at_the_end": 0, "registered_bytes_at_the_end": 0, "pins_at_the_end": {}, "loaded_models_name": [pin_probe.GONE]}
+    if case == "last-finalizer-first":
+        seen.update(finalizer_reached_a_pin=True, taker_claims=[False])
+    elif case == "last-taker-first":
+        seen.update(work_waited_for_the_run=True, taker_reached_a_pin=True, taker_claims=[True], evicted_bytes=8)
+    else:
+        seen.update(clone_detached=True, loaded_models_name_at_the_end=[pin_probe.STAYS], taker_claims=[True], evicted_bytes=8, pins_at_the_end=less,
+                    buffer_bytes_at_the_end=40, finalizer_reached_the_detach=True, taker_reached_a_pin=True)
+    seen.update(changed)
+    return {name: value for name, value in seen.items() if value is not ...}
+
+
+def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof():
+    whole, less, fewer, orphan = ({"weights": {"pinned": pinned, "stacked": stacked, "pinned_off_the_stack": pinned - stacked}}
+                                  for pinned, stacked in ((6, 6), (5, 5), (4, 4), (3, 2)))
+    for case in pin_probe.JUDGED:
+        assert pin_probe.judge(reported(case)) == ("PASS", [])
+    # A taker that asked for the pins of a model whose patcher's work waits, and was refused
+    # them, was at none: the work then gives up every pin.
+    refused = {"taker_reached_a_pin": False, "taker_claims": [False], "evicted_bytes": 0, "pins_meanwhile": {}}
+    assert pin_probe.judge(reported("last-taker-first", **refused)) == ("PASS", [])
+    # The work of a clone's finalizer may keep a taker out as well, and then no pin goes.
+    assert pin_probe.judge(reported("clone-finalizer-first", taker_claims=[False], evicted_bytes=0, pins_at_the_end=whole)) == ("PASS", [])
+    assert pin_probe.judge(reported("last-reset", finished=False, failures_logged=["x"])) == ("OBSERVED", [])
+    everywhere = [({"finished": False}, "did not reach its end"), ({"probe_failed": "RuntimeError()"}, "the probe failed"),
+                  ({"pins_after_the_forward": {}}, "precondition: the forward"), ({"threads_unfinished": ["the taker"]}, "threads did not finish"),
+                  ({"threads_unfinished": ...}, "threads did not finish"), ({"failures_logged": [{"error": "KeyError('pin')"}]}, "a finalizer failed"),
+                  ({"eviction_failed": "IndexError()"}, "eviction failed"), ({"pin_claims_left": 1}, "claims on pins are left"),
+                  ({"pin_claims_left": ...}, "claims on pins are left"), ({"finalizer_work_left": 1}, "never done"),
+                  ({"pins_at_the_end": orphan}, "off the stack"), ({"pins_meanwhile": orphan}, "off the stack"), ({"pins_at_the_end": ...}, "not reported"),
+                  # An eviction that never asked for the pins of the model, or does not say what it was told.
+                  ({"taker_claims": [], "evicted_bytes": 0}, "never asked for the pins"), ({"taker_claims": ...}, "what the taker was told"),
+                  ({"taker_claims": [False, True]}, "what the taker was told"), ({"evicted_bytes": ...}, "the eviction did not return")]
+    only = {"last-finalizer-first": [({"finalizer_reached_a_pin": False}, "missing interleaving: the finalizer was not held"),
+                                     ({"loaded_models_name": ["nothing"]}, "missing interleaving: the taking thread finds"),
+                                     ({"evicted_bytes": 8}, "at once"), ({"pins_meanwhile": less}, "at once"),
+                                     # Given the pins under the finalizer, whether or not it took any.
+                                     ({"taker_claims": [True]}, "was given them while the finalizer was at a pin"),
+                                     ({"pins_at_the_end": less}, "left after its last patcher"), ({"registered_bytes_at_the_end": 8}, "left after its last patcher")],
+            "last-taker-first": [({"work_waited_for_the_run": False}, "precondition: the work"), ({"pins_meanwhile": {}}, "at once"),
+                                 ({"loaded_models_name": [pin_probe.STAYS]}, "missing interleaving: the taking thread finds"),
+                                 # Held at a pin: given the pins, and its eviction ends with the one pin.
+                                 ({"taker_claims": [False]}, "at a pin without the pins"), ({"evicted_bytes": 0}, "did not complete"),
+                                 ({"top_pin_bytes": 0, "evicted_bytes": 0}, "did not complete"),
+                                 # At no pin: refused, nothing taken, and the pins of the start when the work is looked for.
+                                 ({"taker_reached_a_pin": ...}, "whether the taker reached a pin was not reported"),
+                                 (dict(refused, taker_reached_a_pin=...), "whether the taker reached a pin was not reported"),
+                                 (dict(refused, taker_reached_a_pin=None), "whether the taker reached a pin was not reported"),
+                                 (dict(refused, taker_claims=[True]), "was given the pins of the model and was at none"),
+                                 (dict(refused, taker_claims=[]), "never asked for the pins"),
+                                 (dict(refused, evicted_bytes=8), "a taker that was at no pin took pins"),
+                                 (dict(refused, pins_before=less), "not those of the start"),
+                                 (dict(refused, pins_at_the_end=less), "left after its last patcher"),
+                                 ({"pins_at_the_end": less}, "left after its last patcher"), ({"buffer_bytes_at_the_end": 8}, "left after its last patcher")],
+            "clone-finalizer-first": [({"finalizer_reached_the_detach": False}, "missing interleaving: the finalizer of the clone"),
+                                      ({"clone_detached": False}, "never did its work"), ({"pins_at_the_end": fewer}, "not whole"),
+                                      ({"taker_claims": [False]}, "not whole"), ({"evicted_bytes": 0}, "not whole"), ({"pins_at_the_end": whole}, "not whole"),
+                                      ({"loaded_models_name_at_the_end": [pin_probe.GONE]}, "no longer names")],
+            "clone-taker-first": [({"taker_reached_a_pin": False}, "missing interleaving: the taker was not held"),
+                                  ({"taker_reached_a_pin": ...}, "missing interleaving: the taker was not held"),
+                                  ({"taker_claims": [False], "evicted_bytes": 0, "pins_at_the_end": whole}, "at a pin without the pins"),
+                                  ({"pins_at_the_end": {}}, "not whole"), ({"pins_meanwhile": orphan}, "not whole")]}
+    for case in pin_probe.JUDGED:
+        for changed, reason in everywhere + only[case]:
+            verdict, against = pin_probe.judge(reported(case, **changed))
+            assert verdict == "FAIL" and any(reason in found for found in against), (case, changed, against)
+    assert pin_probe.judge({"case": "another"})[0] == pin_probe.judge({})[0] == "FAIL"
+    # What the process of a case wrote and how it ended, which is all that is known of it.
+    line = pin_probe.RESULT + json.dumps(reported("last-finalizer-first"))
+    assert pin_probe.judge(pin_probe.read("last-finalizer-first", "noise\n" + line + "\n", 0)) == ("PASS", [])
+    for output, status in (("", 0), (None, 0), (line, 3), (pin_probe.RESULT + "{", 0), ("noise", 1)):
+        verdict, against = pin_probe.judge(pin_probe.read("last-finalizer-first", output, status))
+        assert verdict == "FAIL" and any("the probe failed" in found for found in against), (output, status, against)
+
+
+def test_the_device_probe_of_pin_claims_ends_with_the_verdict_of_its_cases(monkeypatch, capsys):
+    """The process of a case ends with status 0 whatever it saw. The one that starts the
+    cases ends with 0 only when every judged case passes."""
+    reports = {}
+
+    def started(command, **options):
+        case = command[-1]
+        if reports.get(case) == "never ends":
+            raise pin_probe.subprocess.TimeoutExpired(command, options["timeout"])
+        return types.SimpleNamespace(stdout=pin_probe.RESULT + json.dumps(reported(case, **reports.get(case, {}))) + "\n", stderr="", returncode=0)
+
+    monkeypatch.setattr(pin_probe.subprocess, "run", started)
+    for reports, status in (({}, 0), ({"last-reset": {"failures_logged": ["x"], "finished": False}}, 0),
+                            ({"clone-taker-first": {"pin_claims_left": 1}}, 1), ({"last-taker-first": "never ends"}, 1),
+                            ({"last-finalizer-first": {"evicted_bytes": 8}}, 1)):
+        assert pin_probe.main([]) == status, reports
+        said = capsys.readouterr().out
+        assert ("VERDICT: FAIL" in said) == bool(status) and ("VERDICT: PASS" in said) != bool(status)
+        assert all(f" {case}\n" in said for case in pin_probe.JUDGED + pin_probe.OBSERVED)
+
+
+@pytest.mark.parametrize("case", pin_probe.JUDGED + pin_probe.OBSERVED)
+def test_the_device_probe_of_pin_claims_makes_its_cases_meet(world, monkeypatch, case):
+    """The cases of pin_claims_beside_finalizer_cuda.py as they run on a device, over
+    stand-in buffers: each brings the finalizer and the taker together, reports what its
+    verdict reads, and leaves no thread behind. Whether a patcher's last going and a taker
+    are kept apart is what the probe is for, and is not asked here."""
+    pinned = Pinned(monkeypatch, "patches" if case == "last-reset" else "weights")
+    seen = pin_probe.run(case, types.SimpleNamespace(model=pinned.model, device=DEVICE, only=pinned.patchers, wait=10))
+    verdict, against = pin_probe.judge(json.loads(json.dumps(seen)))
+    print(case, verdict, against)
+    assert seen["finished"] and "probe_failed" not in seen and seen["threads_unfinished"] == []
+    assert not any(reason.startswith(("missing interleaving", "precondition")) for reason in against), against
+    if case.startswith("clone"):
+        assert (verdict, against) == ("PASS", [])
+    elif case == "last-reset":
+        assert verdict == "OBSERVED" and seen["finalizer_reached_a_pin"]
+    else:
+        assert verdict in ("PASS", "FAIL")
+
+
+@pytest.mark.parametrize("case", ["last-finalizer-first", "last-taker-first"])
+@pytest.mark.parametrize("taker", ["finds no model", "is given the pins and takes none"])
+def test_the_device_probe_of_pin_claims_is_not_passed_by_a_taker_that_was_never_at_the_pins(world, monkeypatch, case, taker):
+    """An eviction that frees nothing leaves the last patcher's pins to its finalizer, and
+    everything ends clean. That is no proof that the two are kept apart: the eviction asked
+    for no pins, or was given them and took none."""
+    pinned = Pinned(monkeypatch)
+    if taker == "finds no model":
+        monkeypatch.setattr(mm, "models_for_pin_eviction", lambda active, current_prompt=None: iter(()))
+    else:
+        unload = model_patcher.ModelPatcherDynamic.partially_unload_ram
+        # An eviction asks for the bytes of one pin; a finalizer asks for all there are.
+        monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_unload_ram",
+                            lambda patcher, size, *arguments, **named: 0 if size < 1e29 else unload(patcher, size, *arguments, **named))
+    seen = pin_probe.run(case, types.SimpleNamespace(model=pinned.model, device=DEVICE, only=pinned.patchers, wait=10))
+    verdict, against = pin_probe.judge(json.loads(json.dumps(seen)))
+    print(case, taker, seen["taker_claims"], verdict, against)
+    assert seen["finished"] and seen["evicted_bytes"] == 0 and seen["pins_at_the_end"] == {} and seen["failures_logged"] == []
+    if taker == "finds no model":
+        assert seen["taker_claims"] == [] and verdict == "FAIL" and any("never asked for the pins" in reason for reason in against)
+    elif seen["taker_claims"] == [True]:
+        assert verdict == "FAIL" and any("was given" in reason for reason in against)
+    else:
+        # Where the taker is refused the pins, what it would have done with them is nothing to the case.
+        assert seen["taker_claims"] == [False] and (verdict, against) == ("PASS", [])
