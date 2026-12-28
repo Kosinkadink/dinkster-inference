@@ -48,6 +48,7 @@ dinkster_inference/sample.py
 # Reused guiders validate retained roles against their source patcher before selecting a delegate.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
+# Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
 dinkster_inference/context_windows.py
 dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
