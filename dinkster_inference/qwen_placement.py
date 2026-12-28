@@ -130,7 +130,12 @@ class _RangeReplay:
                 for cache in caches
             ),
         )
-        with torch.cuda.device(self.device):
+        # Admit before setup and keep the same exclusion through first enqueue.
+        # A completed capture must not face a second admission that trim can win.
+        with (
+            torch.cuda.device(self.device),
+            memory_reservations.cuda_graph_replay(self.device),
+        ):
             if self.graph is not None and signature != self.signature:
                 self.close()
             if self.graph is None:
@@ -210,9 +215,8 @@ class _RangeReplay:
                     restore()
                 if self.failed:
                     return None
-            with memory_reservations.cuda_graph_replay(self.device):
-                self.input.copy_(embeds)
-                self.graph.replay()
+            self.input.copy_(embeds)
+            self.graph.replay()
             # The captured kernels prepared device counters. Python advance()
             # did not replay, so account for this token exactly once here.
             for cache in caches:

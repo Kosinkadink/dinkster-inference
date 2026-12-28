@@ -667,16 +667,24 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
     assert not torch.cuda.is_initialized()
 
 
-@pytest.mark.parametrize("enqueue", [0, 1])
-@pytest.mark.parametrize("winner", ["replay", "trim"])
+@pytest.mark.parametrize("enqueue,winner", [
+    (0, "replay"), (1, "replay"), (0, "trim"), (1, "trim"),
+    (0, "capture-exit"), (0, "capture-cancel"),
+    (0, "enqueue-error"), (1, "enqueue-error"),
+    (0, "enqueue-cancel"), (1, "enqueue-cancel"),
+])
 def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner):
     from dinkster_inference import memory_reservations as reservations
+    from dinkster_inference import memory_management
     from dinkster_inference import qwen_placement
     from dinkster_inference.text_encoders.llama import FixedKV
 
     device, other = torch.device("cuda", 0), torch.device("cuda", 1)
     entered, release = threading.Event(), threading.Event()
     errors, results, graphs = [], [], []
+    contexts = []
+    failure = (asyncio.CancelledError("cancelled enqueue") if "cancel" in winner
+               else RuntimeError("failed enqueue"))
     stats = dict(captures=0, replays=0, live_graphs=0, capture_failures=0,
                  setup_forwards=0, warmup_seconds=0.0, capture_seconds=0.0,
                  captures_by_device={}, replays_by_device={}, fallbacks={})
@@ -704,9 +712,13 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
             # A replay submission, including the first after capture, must
             # exclude target trim until the enqueue has returned.
             assert not reservations.idle_for_pool_trim(device)
-            if self.replays == enqueue and winner == "replay":
+            if self.replays == enqueue and winner in (
+                "replay", "enqueue-error", "enqueue-cancel"
+            ):
                 entered.set()
                 assert release.wait(5)
+                if winner != "replay":
+                    raise failure
             self.replays += 1
             cache.prepare(1)
 
@@ -716,8 +728,21 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
         yield
         assert not reservations.idle_for_pool_trim(device)
 
+    capture_submission = reservations.cuda_graph_capture
     submission = reservations.cuda_graph_replay
     attempts = 0
+
+    @contextlib.contextmanager
+    def capture_scope(target):
+        with capture_submission(target):
+            yield
+        # Pause after the real shared capture exclusion has ended, before
+        # the owner can enqueue its first replay. A new trim must still lose.
+        if winner in ("capture-exit", "capture-cancel"):
+            entered.set()
+            assert release.wait(5)
+            if winner == "capture-cancel":
+                raise failure
 
     @contextlib.contextmanager
     def replay_scope(target):
@@ -740,13 +765,17 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
     monkeypatch.setattr(torch.cuda, "graph", capture)
+    monkeypatch.setattr(reservations, "cuda_graph_capture", capture_scope)
     monkeypatch.setattr(reservations, "cuda_graph_replay", replay_scope)
     monkeypatch.setattr(reservations.MemoryJob, "queues_on", lambda self, *streams: None)
+    monkeypatch.setattr(memory_management, "aimdo_enabled", True)
     monkeypatch.setattr(args, "disable_cuda_graphs", False)
 
     def run():
         try:
             with reservations.job(), torch.inference_mode():
+                reservations.use_devices([device])
+                contexts.append(contextvars.copy_context())
                 request = qwen_placement._StepReplay(placement)
                 try:
                     for _ in range(enqueue + 1):
@@ -763,8 +792,11 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
         worker.start()
         assert entered.wait(5), errors
         with reservations.LOCK:
+            # Foreign jobs already lose to device ownership. Pressure work
+            # inheriting this job needs the submission fence as well.
+            assert not reservations.idle_for_pool_trim(device)
             target_trim = reservations.pool_trim(device)
-            admitted = target_trim.__enter__()
+            admitted = contexts[0].run(target_trim.__enter__)
         try:
             assert admitted == (winner == "trim")
             with reservations.LOCK:
@@ -781,9 +813,10 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
         release.set()
         worker.join(5)
     assert not worker.is_alive()
-    completed = enqueue + (winner == "replay")
+    completed = enqueue + (winner in ("replay", "capture-exit"))
     assert len(results) == completed
-    assert stats["replays"] == completed and stats["captures"] == 1
+    expected_captures = 0 if winner == "capture-cancel" or (winner == "trim" and enqueue == 0) else 1
+    assert stats["replays"] == completed and stats["captures"] == expected_captures
     assert cache.index == cache.seqlen.item() == 1 + completed
     for result in results:
         torch.testing.assert_close(result[0], embeds + 2)
@@ -791,9 +824,14 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
         assert len(errors) == 1
         assert isinstance(errors[0], reservations.AdmissionRefused)
         assert errors[0].reason == reservations.DEVICE_IN_USE
+        if enqueue == 0:
+            assert not graphs and stats["setup_forwards"] == 0
+    elif winner in ("capture-cancel", "enqueue-error", "enqueue-cancel"):
+        assert errors == [failure]
     else:
         assert not errors
-    assert stats["live_graphs"] == 0 and graphs[0].resets == 1
+    assert stats["live_graphs"] == 0 and all(graph.resets == 1 for graph in graphs)
+    assert sum(graph.replays for graph in graphs) == completed
     with reservations.LOCK:
         with reservations.pool_trim(device) as admitted:
             assert admitted
