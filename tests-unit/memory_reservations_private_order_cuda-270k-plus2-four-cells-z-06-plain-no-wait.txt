@@ -1,0 +1,29 @@
+0.788 s: the bench is made, and one product of the lag takes 4.510 ms
+1.745 s: the models are made
+1.936 s: its forward alone is done
+2.017 s: its forward alone is done
+2.019 s: the overlap begins
+Timeout (0:00:40)!
+Thread 0x00007e1e45ffe6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1840 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1234 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1416 in job
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007e1e3cffc6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1840 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1234 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1416 in job
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007e21ba79e740 (most recent call first):
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1095 in join
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1429 in apart
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1849 in torch_only
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1906 in <module>

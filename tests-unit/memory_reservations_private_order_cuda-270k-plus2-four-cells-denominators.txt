@@ -1,0 +1,40 @@
+{"name": "z-01-behind-no-wait", "set": "z", "waits": false, "behind": true}
+{"name": "z-01-behind-no-wait", "whole": true, "forward_differs": false, "layers_read": 19, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 19, "again": 9, "early": 0}
+{"name": "z-01-behind-wait", "set": "z", "waits": true, "behind": true}
+{"name": "z-01-behind-wait", "whole": true, "forward_differs": false, "layers_read": 16, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 16, "again": 8, "early": 0}
+{"name": "z-02-plain-wait", "set": "z", "waits": true, "behind": false}
+{"name": "z-02-plain-wait", "whole": true, "forward_differs": false, "layers_read": 22, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 22, "again": 13, "early": 0}
+{"name": "z-02-plain-no-wait", "set": "z", "waits": false, "behind": false}
+{"name": "z-02-plain-no-wait", "whole": true, "forward_differs": false, "layers_read": 21, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 21, "again": 13, "early": 0}
+{"name": "z-03-behind-wait", "set": "z", "waits": true, "behind": true}
+{"name": "z-03-behind-wait", "whole": true, "forward_differs": false, "layers_read": 15, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 15, "again": 8, "early": 0}
+{"name": "z-03-behind-no-wait", "set": "z", "waits": false, "behind": true}
+{"name": "z-03-behind-no-wait", "whole": true, "forward_differs": true, "layers_read": 24, "differ": {"source": 0, "written": 0, "before": 1, "after": 1}, "own": 24, "again": 12, "early": 0}
+{"name": "z-04-plain-no-wait", "set": "z", "waits": false, "behind": false}
+{"name": "z-04-plain-no-wait", "whole": true, "forward_differs": false, "layers_read": 20, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 20, "again": 10, "early": 0}
+{"name": "z-04-plain-wait", "set": "z", "waits": true, "behind": false}
+{"name": "z-04-plain-wait", "whole": true, "forward_differs": false, "layers_read": 22, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 22, "again": 15, "early": 0}
+{"name": "z-05-behind-no-wait", "set": "z", "waits": false, "behind": true}
+{"name": "z-05-behind-no-wait", "whole": true, "forward_differs": false, "layers_read": 18, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 18, "again": 10, "early": 0}
+{"name": "z-05-behind-wait", "set": "z", "waits": true, "behind": true}
+{"name": "z-05-behind-wait", "whole": true, "forward_differs": false, "layers_read": 19, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 19, "again": 12, "early": 0}
+{"name": "z-06-plain-wait", "set": "z", "waits": true, "behind": false}
+{"name": "z-06-plain-wait", "whole": true, "forward_differs": false, "layers_read": 17, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 17, "again": 7, "early": 0}
+{"name": "z-06-plain-no-wait", "set": "z", "waits": false, "behind": false}
+{"name": "z-06-plain-no-wait", "stalled": true}
+{"name": "z-07-behind-wait", "set": "z", "waits": true, "behind": true}
+{"name": "z-07-behind-wait", "whole": true, "forward_differs": false, "layers_read": 20, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 20, "again": 12, "early": 0}
+{"name": "z-07-behind-no-wait", "set": "z", "waits": false, "behind": true}
+{"name": "z-07-behind-no-wait", "whole": true, "forward_differs": false, "layers_read": 20, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 20, "again": 11, "early": 0}
+{"name": "z-08-plain-no-wait", "set": "z", "waits": false, "behind": false}
+{"name": "z-08-plain-no-wait", "whole": true, "forward_differs": false, "layers_read": 19, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 19, "again": 13, "early": 0}
+{"name": "z-08-plain-wait", "set": "z", "waits": true, "behind": false}
+{"name": "z-08-plain-wait", "whole": true, "forward_differs": false, "layers_read": 13, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 13, "again": 7, "early": 0}
+{"name": "z-09-behind-no-wait", "set": "z", "waits": false, "behind": true}
+{"name": "z-09-behind-no-wait", "whole": true, "forward_differs": false, "layers_read": 17, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 17, "again": 6, "early": 0}
+{"name": "z-09-behind-wait", "set": "z", "waits": true, "behind": true}
+{"name": "z-09-behind-wait", "whole": true, "forward_differs": false, "layers_read": 16, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 16, "again": 10, "early": 0}
+{"name": "z-10-plain-wait", "set": "z", "waits": true, "behind": false}
+{"name": "z-10-plain-wait", "whole": true, "forward_differs": false, "layers_read": 22, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 22, "again": 11, "early": 0}
+{"name": "z-10-plain-no-wait", "set": "z", "waits": false, "behind": false}
+{"name": "z-10-plain-no-wait", "whole": true, "forward_differs": false, "layers_read": 18, "differ": {"source": 0, "written": 0, "before": 0, "after": 0}, "own": 18, "again": 12, "early": 0}

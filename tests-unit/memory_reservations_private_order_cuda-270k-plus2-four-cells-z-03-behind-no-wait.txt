@@ -1,0 +1,474 @@
+0.801 s: the bench is made, and one product of the lag takes 4.509 ms
+1.727 s: the models are made
+1.914 s: its forward alone is done
+1.995 s: its forward alone is done
+2.000 s: the overlap begins
+3.716 s: the overlap is over, the threads gave [12, 12] forwards
+4.145 s: the forwards with resident weights are done
+{
+ "way": "torch_only",
+ "threads": 2,
+ "device": "NVIDIA GeForce RTX 5070 Ti",
+ "torch": "2.15.0+cu132",
+ "allocator": "cudaMallocAsync",
+ "own_memory": false,
+ "drop": false,
+ "wait": false,
+ "read_back": true,
+ "read_behind_copy": true,
+ "identity": {
+  "script_sha256": "cdcaca5abc654d5359e44c82aa4946d759626638c2431d2683d494ea99aca165",
+  "library_tree": "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag",
+  "library_modules_outside_this_tree": [],
+  "native_libraries": {}
+ },
+ "reference": {
+  "way": "resident",
+  "weights_read_back_as_the_host_has_them": [
+   true,
+   true
+  ],
+  "forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it": []
+ },
+ "overlap": {
+  "rounds": 12,
+  "seconds": 1.7158103680121712,
+  "forwards_each_thread_gave": [
+   12,
+   12
+  ],
+  "forwards_that_differ_from_the_model_alone": [
+   [
+    {
+     "round": 0,
+     "values": 2757,
+     "of": 4096,
+     "first": 0,
+     "last": 4095,
+     "largest": 0.002197265625
+    }
+   ],
+   []
+  ],
+  "errors_the_threads_ended_by": [],
+  "layers_left": [
+   96,
+   96
+  ],
+  "layers_that_took_memory_of_their_own": [
+   13,
+   11
+  ]
+ },
+ "trace": {
+  "records": 1088,
+  "marks": 1112,
+  "errors": [],
+  "lag": {
+   "way": "all",
+   "by": "products",
+   "cycles": null,
+   "asked_ms": 10.0,
+   "one_ms": 4.5093,
+   "repeats": 2,
+   "layers": [
+    96,
+    96
+   ],
+   "ms": {
+    "least": 7.632568359375,
+    "median": 8.0985107421875,
+    "most": 18.5394287109375
+   },
+   "copies_begun_while_another_layer_was_held_back": 54
+  },
+  "copies_are": "thread round layer to stream address bytes copy_begun_ms copy_done_ms lag_ms read_begun_ms layer_done_ms",
+  "copies": [
+   "first 0 0 a_stream's_scratch offload_1 0x310000000 33554432 1298.5706 1301.2737 9.0083 1310.2858 1310.3347",
+   "second 0 0 a_stream's_scratch offload_0 0x30e000000 33554432 1298.8862 1315.1121 18.0881 1341.1063 1341.1530",
+   "first 0 2 private_memory offload_0 0x3121a6000 33554432 1310.3378 1312.0323 9.0183 1332.0361 1332.0896",
+   "first 0 1 a_stream's_scratch offload_1 0x310000000 33554432 1312.0110 1313.8915 9.0559 1322.9677 1323.0175",
+   "first 0 3 a_stream's_scratch offload_1 0x310000000 33554432 1323.0244 1341.7842 9.0146 1350.8076 1350.8563",
+   "second 0 1 a_stream's_scratch offload_0 0x30e000000 33554432 1341.1580 1351.4785 9.0104 1360.4927 1360.5393",
+   "first 0 4 a_stream's_scratch offload_1 0x310000000 33554432 1350.8606 1361.7949 9.0573 1379.2493 1379.2965",
+   "second 0 2 a_stream's_scratch offload_0 0x30e000000 33554432 1360.5436 1361.1631 9.0211 1370.1924 1374.7435",
+   "first 0 5 a_stream's_scratch offload_0 0x30e000000 33554432 1379.2965 1379.9221 9.0238 1388.9537 1389.0012",
+   "second 0 3 private_memory offload_1 0x3141b4000 33554432 1379.9230 1384.1448 9.0111 1398.0120 1398.0652",
+   "first 0 6 a_stream's_scratch offload_1 0x310000000 33554432 1384.1451 1398.6833 9.0145 1407.7021 1407.7515",
+   "second 0 4 a_stream's_scratch offload_0 0x30e000000 33554432 1389.0033 1389.6115 9.0146 1416.7665 1416.8153",
+   "first 0 7 a_stream's_scratch offload_1 0x310000000 33554432 1407.7545 1417.4327 9.0203 1426.4587 1426.5054",
+   "second 0 5 a_stream's_scratch offload_0 0x30e000000 33554432 1417.4336 1418.0496 9.0088 1435.5145 1435.5616",
+   "second 0 6 a_stream's_scratch offload_1 0x310000000 33554432 1426.5133 1427.1271 9.0149 1444.5769 1444.6240",
+   "second 0 7 a_stream's_scratch offload_0 0x30e000000 33554432 1435.5658 1436.1918 9.0139 1453.6383 1453.6854",
+   "second 1 0 a_stream's_scratch offload_0 0x30e000000 33554432 1453.8467 1457.9570 9.0100 1466.9760 1467.0240",
+   "first 1 0 a_stream's_scratch offload_1 0x310000000 33554432 1454.1571 1459.9413 9.0203 1476.0449 1476.0916",
+   "second 1 1 private_memory offload_1 0x3141b4000 33554432 1457.9576 1477.9615 9.0157 1486.9800 1487.0354",
+   "first 1 1 a_stream's_scratch offload_0 0x30e000000 33554432 1467.0275 1487.6632 18.5394 1506.2067 1506.2534",
+   "second 1 2 a_stream's_scratch offload_1 0x310000000 33554432 1487.0374 1488.2782 13.5206 1501.8036 1501.8528",
+   "second 1 3 private_memory offload_0 0x3181d0000 33554432 1487.6636 1506.8762 8.7030 1515.5814 1524.3286",
+   "first 1 2 a_stream's_scratch offload_1 0x310000000 33554432 1501.8553 1502.4790 17.4456 1524.3243 1524.3732",
+   "second 1 4 a_stream's_scratch offload_0 0x30e000000 33554432 1524.3302 1524.9871 8.7024 1533.6951 1533.7423",
+   "first 1 3 a_stream's_scratch offload_1 0x310000000 33554432 1524.9878 1525.6132 8.6974 1542.4401 1542.4846",
+   "first 1 4 a_stream's_scratch offload_1 0x310000000 33554432 1542.4868 1543.1121 8.7061 1551.8219 1551.8671",
+   "second 1 5 a_stream's_scratch offload_0 0x30e000000 33554432 1543.1128 1543.7294 8.6995 1560.5669 1560.6119",
+   "first 1 5 private_memory offload_0 0x3161d0000 33554432 1543.1130 1561.2465 8.6958 1578.6896 1578.7407",
+   "second 1 6 a_stream's_scratch offload_1 0x310000000 33554432 1551.8724 1552.4854 8.6984 1569.9467 1569.9941",
+   "second 1 7 a_stream's_scratch offload_0 0x30e000000 33554432 1561.2468 1579.3652 8.6931 1588.0598 1596.8478",
+   "first 1 6 a_stream's_scratch offload_1 0x310000000 33554432 1569.9994 1570.6050 8.7427 1596.8027 1596.8480",
+   "first 1 7 a_stream's_scratch offload_0 0x30e000000 33554432 1596.8489 1597.4695 8.6949 1606.1713 1606.2163",
+   "second 2 0 a_stream's_scratch offload_1 0x310000000 33554432 1606.3207 1609.9688 8.6992 1618.6764 1623.0723",
+   "first 2 0 a_stream's_scratch offload_0 0x30e000000 33554432 1606.9384 1610.7100 8.7006 1627.4230 1627.4694",
+   "second 2 1 a_stream's_scratch offload_1 0x310000000 33554432 1623.0752 1628.9709 8.6978 1637.6757 1637.7223",
+   "first 2 1 a_stream's_scratch offload_0 0x30e000000 33554432 1628.9717 1638.3490 8.6958 1647.0480 1647.0944",
+   "second 2 2 a_stream's_scratch offload_1 0x310000000 33554432 1638.3497 1647.7161 8.7043 1656.4297 1656.4769",
+   "first 2 2 a_stream's_scratch offload_0 0x30e000000 33554432 1647.7168 1648.3433 8.6973 1665.1746 1665.2212",
+   "second 2 3 a_stream's_scratch offload_1 0x310000000 33554432 1656.4863 1666.4576 13.0492 1679.5095 1683.9026",
+   "first 2 3 a_stream's_scratch offload_0 0x30e000000 33554432 1665.2251 1665.8492 17.3967 1683.8574 1683.9471",
+   "second 2 4 a_stream's_scratch offload_1 0x310000000 33554432 1683.9056 1684.5671 8.6772 1702.5782 1702.6704",
+   "first 2 4 a_stream's_scratch offload_0 0x30e000000 33554432 1684.5679 1685.1924 8.6997 1693.9014 1702.6249",
+   "first 2 5 a_stream's_scratch offload_0 0x30e000000 33554432 1702.6742 1703.2986 8.3926 1711.6956 1711.7421",
+   "second 2 5 a_stream's_scratch offload_1 0x310000000 33554432 1703.2993 1703.9114 8.3818 1720.1244 1720.1691",
+   "first 2 6 private_memory offload_1 0x31c1de000 33554432 1703.9117 1720.7898 8.3833 1729.1753 1729.2257",
+   "second 2 6 a_stream's_scratch offload_0 0x30e000000 33554432 1711.7485 1712.3617 8.3817 1737.6078 1737.6528",
+   "first 2 7 a_stream's_scratch offload_1 0x310000000 33554432 1729.2273 1738.2665 9.0095 1747.2815 1755.7080",
+   "second 2 7 a_stream's_scratch offload_0 0x30e000000 33554432 1738.2672 1738.8961 16.8097 1755.7084 1755.7551",
+   "first 3 0 a_stream's_scratch offload_1 0x310000000 33554432 1755.8787 1759.7129 8.4305 1777.8147 1777.8683",
+   "second 3 0 a_stream's_scratch offload_0 0x30e000000 33554432 1756.6173 1760.9929 8.3843 1769.3824 1769.4304",
+   "first 3 1 a_stream's_scratch offload_0 0x30e000000 33554432 1777.8597 1778.8425 14.8082 1793.6763 1797.9198",
+   "second 3 1 private_memory offload_1 0x3161d0000 33554432 1778.8433 1781.0911 16.7769 1797.8727 1797.9668",
+   "first 3 2 a_stream's_scratch offload_1 0x310000000 33554432 1781.0914 1799.2152 8.3859 1815.4178 1815.4646",
+   "second 3 3 private_memory offload_1 0x31c1de000 33554432 1797.9684 1816.0894 8.3893 1824.4803 1824.5314",
+   "second 3 2 a_stream's_scratch offload_0 0x30e000000 33554432 1797.9722 1798.5881 8.3921 1806.9843 1807.0316",
+   "first 3 3 a_stream's_scratch offload_0 0x30e000000 33554432 1807.0399 1825.1559 8.3868 1833.5447 1833.5905",
+   "second 3 4 a_stream's_scratch offload_1 0x310000000 33554432 1824.5334 1834.2097 8.3889 1842.6010 1842.6487",
+   "first 3 4 a_stream's_scratch offload_0 0x30e000000 33554432 1833.5936 1843.2728 8.3868 1851.6696 1851.7152",
+   "second 3 5 a_stream's_scratch offload_1 0x310000000 33554432 1842.6499 1852.9491 8.3849 1861.3372 1861.3834",
+   "first 3 5 a_stream's_scratch offload_0 0x30e000000 33554432 1851.7163 1852.3389 8.3820 1869.7657 1869.8103",
+   "second 3 6 a_stream's_scratch offload_1 0x310000000 33554432 1861.3881 1870.4260 8.3925 1878.8219 1887.2616",
+   "first 3 6 a_stream's_scratch offload_0 0x30e000000 33554432 1870.4268 1871.0352 8.4391 1887.2614 1887.3064",
+   "first 3 7 a_stream's_scratch offload_0 0x30e000000 33554432 1887.3126 1887.9224 8.3978 1896.3237 1896.3688",
+   "second 3 7 a_stream's_scratch offload_1 0x310000000 33554432 1887.9231 1888.5353 8.2889 1904.6581 1904.7052",
+   "first 4 0 a_stream's_scratch offload_1 0x310000000 33554432 1904.7874 1908.3414 8.1062 1916.4596 1916.5074",
+   "second 4 0 a_stream's_scratch offload_0 0x30e000000 33554432 1905.6296 1909.0433 8.0953 1924.6030 1924.6500",
+   "first 4 1 a_stream's_scratch offload_1 0x310000000 33554432 1916.5139 1928.6465 8.1007 1936.7487 1940.8407",
+   "second 4 1 a_stream's_scratch offload_0 0x30e000000 33554432 1924.6536 1926.4119 16.2406 1944.8894 1944.9340",
+   "first 4 2 a_stream's_scratch offload_1 0x310000000 33554432 1940.8435 1945.5587 12.7714 1958.3335 1962.4294",
+   "second 4 2 a_stream's_scratch offload_0 0x30e000000 33554432 1945.5594 1946.1786 16.2001 1962.3824 1962.4746",
+   "first 4 3 a_stream's_scratch offload_1 0x310000000 33554432 1962.4366 1963.0997 8.1011 1979.9603 1980.0074",
+   "second 4 4 private_memory offload_1 0x31c1de000 33554432 1962.4755 1980.6288 8.1018 1988.7323 1988.7836",
+   "second 4 3 a_stream's_scratch offload_0 0x30e000000 33554432 1963.1005 1963.7094 8.0986 1971.8114 1971.8580",
+   "first 4 4 a_stream's_scratch offload_0 0x30e000000 33554432 1971.8644 1972.4906 8.0990 1996.8829 1996.9297",
+   "second 4 5 a_stream's_scratch offload_1 0x310000000 33554432 1988.7864 1997.5540 8.1466 2014.4337 2014.4868",
+   "first 4 6 private_memory offload_1 0x31e1fc000 33554432 1997.5542 2015.6649 16.2388 2031.9054 2031.9779",
+   "first 4 5 a_stream's_scratch offload_0 0x30e000000 33554432 1997.5549 1998.1788 8.0985 2006.2867 2006.3335",
+   "second 4 6 a_stream's_scratch offload_0 0x30e000000 33554432 2014.4352 2015.0505 12.1460 2027.8138 2031.9058",
+   "second 4 7 a_stream's_scratch offload_1 0x310000000 33554432 2015.6653 2033.1351 8.1002 2041.2443 2041.2893",
+   "first 4 7 a_stream's_scratch offload_0 0x30e000000 33554432 2031.9077 2032.5223 8.0934 2049.3831 2049.4302",
+   "first 5 0 a_stream's_scratch offload_0 0x30e000000 33554432 2049.5850 2053.9705 8.1208 2062.1084 2062.1550",
+   "second 5 0 a_stream's_scratch offload_1 0x310000000 33554432 2049.9119 2055.5002 8.0986 2070.2542 2070.3003",
+   "first 5 1 private_memory offload_1 0x31e1fc000 33554432 2053.9712 2072.4600 12.1482 2084.6111 2088.7114",
+   "second 5 1 a_stream's_scratch offload_0 0x30e000000 33554432 2062.1582 2064.1357 18.4065 2088.7070 2088.7559",
+   "first 5 2 a_stream's_scratch offload_1 0x310000000 33554432 2088.7129 2089.3833 8.0962 2097.4829 2097.5295",
+   "second 5 2 a_stream's_scratch offload_0 0x30e000000 33554432 2089.3840 2098.1421 8.0061 2106.1531 2106.1978",
+   "first 5 3 a_stream's_scratch offload_1 0x310000000 33554432 2098.1428 2106.8325 11.8931 2119.3433 2123.3552",
+   "second 5 3 a_stream's_scratch offload_0 0x30e000000 33554432 2106.8333 2107.4424 15.8579 2123.3083 2123.3999",
+   "second 5 4 a_stream's_scratch offload_0 0x30e000000 33554432 2123.4021 2124.0144 7.9397 2131.9600 2132.0071",
+   "first 5 4 a_stream's_scratch offload_1 0x310000000 33554432 2124.0154 2124.6423 7.9253 2139.9329 2139.9773",
+   "second 5 5 private_memory offload_1 0x320202000 33554432 2124.0156 2140.5981 7.9346 2148.5344 2152.5483",
+   "first 5 5 a_stream's_scratch offload_0 0x30e000000 33554432 2132.0115 2132.6362 7.9722 2156.5112 2156.5579",
+   "second 5 6 a_stream's_scratch offload_1 0x310000000 33554432 2152.5508 2157.1738 7.9287 2173.6965 2173.7417",
+   "first 5 7 private_memory offload_1 0x322202000 33554432 2156.5598 2177.4404 7.9746 2189.6404 2189.6897",
+   "first 5 6 a_stream's_scratch offload_0 0x30e000000 33554432 2157.1746 2157.7864 7.9282 2165.7222 2165.7673",
+   "second 5 7 a_stream's_scratch offload_0 0x30e000000 33554432 2165.7712 2166.3926 7.9236 2181.6655 2181.7124",
+   "second 6 0 a_stream's_scratch offload_1 0x310000000 33554432 2189.7673 2194.6887 7.9316 2209.1907 2209.2366",
+   "first 6 0 a_stream's_scratch offload_0 0x30e000000 33554432 2189.8389 2193.2559 7.9492 2201.2126 2201.2585",
+   "first 6 1 private_memory offload_1 0x31e1fc000 33554432 2192.7639 2211.0381 15.9038 2226.9441 2226.9937",
+   "second 6 1 a_stream's_scratch offload_0 0x30e000000 33554432 2201.2632 2202.9673 9.7366 2218.9734 2226.9446",
+   "second 6 2 a_stream's_scratch offload_1 0x310000000 33554432 2211.0383 2227.6121 7.9287 2235.5437 2235.5889",
+   "first 6 2 a_stream's_scratch offload_0 0x30e000000 33554432 2226.9583 2236.2146 7.9246 2244.1411 2244.1877",
+   "second 6 3 a_stream's_scratch offload_1 0x310000000 33554432 2235.5964 2244.8049 7.9282 2252.7417 2252.7883",
+   "first 6 3 a_stream's_scratch offload_0 0x30e000000 33554432 2244.1899 2254.0229 7.9746 2269.3193 2269.3645",
+   "second 6 4 a_stream's_scratch offload_1 0x310000000 33554432 2252.7896 2253.3989 7.9373 2261.3445 2261.3914",
+   "second 6 5 private_memory offload_0 0x324206000 33554432 2254.0232 2273.0647 7.9253 2285.2649 2285.3164",
+   "first 6 4 a_stream's_scratch offload_1 0x310000000 33554432 2265.3635 2265.9854 7.9272 2277.2920 2277.3391",
+   "first 6 5 a_stream's_scratch offload_0 0x30e000000 33554432 2273.0652 2285.9458 7.9724 2301.2180 2301.2710",
+   "second 6 6 a_stream's_scratch offload_1 0x310000000 33554432 2277.3467 2277.9644 7.9285 2293.2454 2293.2910",
+   "second 6 7 private_memory offload_0 0x320202000 33554432 2285.9463 2302.4536 7.6453 2310.1006 2310.1501",
+   "first 6 6 a_stream's_scratch offload_1 0x310000000 33554432 2301.2192 2301.8306 7.6394 2317.7898 2317.8350",
+   "first 6 7 a_stream's_scratch offload_0 0x30e000000 33554432 2310.1516 2310.7712 7.6345 2325.4697 2325.5149",
+   "second 7 0 a_stream's_scratch offload_1 0x310000000 33554432 2325.7065 2329.4434 7.6516 2337.0981 2337.1450",
+   "first 7 0 a_stream's_scratch offload_0 0x30e000000 33554432 2325.7239 2338.9961 7.6565 2346.6614 2346.7075",
+   "second 7 1 a_stream's_scratch offload_1 0x310000000 33554432 2338.9968 2348.6755 7.6511 2356.3325 2356.3792",
+   "first 7 1 a_stream's_scratch offload_0 0x30e000000 33554432 2348.6763 2357.0061 7.6433 2364.6516 2364.6963",
+   "second 7 2 a_stream's_scratch offload_1 0x310000000 33554432 2357.0068 2365.3145 7.6509 2372.9705 2373.0159",
+   "first 7 2 a_stream's_scratch offload_0 0x30e000000 33554432 2365.3152 2365.9414 7.6467 2380.6628 2380.7075",
+   "second 7 3 a_stream's_scratch offload_1 0x310000000 33554432 2373.0181 2381.9436 7.6426 2396.6814 2396.7283",
+   "first 7 3 a_stream's_scratch offload_0 0x30e000000 33554432 2380.7104 2381.3333 7.6504 2388.9910 2389.0383",
+   "first 7 4 private_memory offload_1 0x32622e000 33554432 2381.3340 2397.3608 7.6399 2405.0024 2412.6943",
+   "second 7 4 a_stream's_scratch offload_0 0x30e000000 33554432 2389.0427 2389.6548 7.6875 2412.6938 2412.7402",
+   "first 7 5 a_stream's_scratch offload_1 0x310000000 33554432 2412.6980 2413.3694 7.7068 2421.0781 2421.1230",
+   "second 7 5 a_stream's_scratch offload_0 0x30e000000 33554432 2413.3701 2421.7375 7.7156 2429.4553 2429.5000",
+   "first 7 6 a_stream's_scratch offload_1 0x310000000 33554432 2421.7383 2430.1165 7.6846 2437.8042 2437.8486",
+   "second 7 6 a_stream's_scratch offload_0 0x30e000000 33554432 2430.1172 2438.4695 7.6394 2446.1123 2446.1575",
+   "first 7 7 a_stream's_scratch offload_1 0x310000000 33554432 2438.4702 2446.7739 11.4668 2458.8633 2458.9082",
+   "second 7 7 a_stream's_scratch offload_0 0x30e000000 33554432 2446.7747 2447.3899 15.3315 2462.7278 2462.7729",
+   "first 8 0 a_stream's_scratch offload_1 0x310000000 33554432 2462.9060 2466.5703 7.6599 2474.2417 2478.1111",
+   "second 8 0 a_stream's_scratch offload_0 0x30e000000 33554432 2462.9448 2467.1938 7.6899 2481.9329 2481.9790",
+   "first 8 1 a_stream's_scratch offload_1 0x310000000 33554432 2481.9373 2483.2095 7.6440 2499.5093 2499.5564",
+   "second 8 2 private_memory offload_1 0x324206000 33554432 2481.9873 2500.1726 7.6377 2507.8120 2507.8638",
+   "second 8 1 a_stream's_scratch offload_0 0x30e000000 33554432 2483.2102 2484.1653 7.6465 2491.8174 2491.8647",
+   "first 8 2 a_stream's_scratch offload_0 0x30e000000 33554432 2491.8684 2493.3984 7.6350 2515.4990 2515.5457",
+   "second 8 3 a_stream's_scratch offload_1 0x310000000 33554432 2507.8667 2516.1663 7.6414 2523.8108 2523.8574",
+   "first 8 3 a_stream's_scratch offload_0 0x30e000000 33554432 2516.1670 2524.4795 7.6394 2532.1279 2532.1746",
+   "second 8 4 a_stream's_scratch offload_1 0x310000000 33554432 2524.4802 2532.7903 7.6375 2540.4355 2540.4822",
+   "first 8 4 a_stream's_scratch offload_0 0x30e000000 33554432 2532.7910 2541.1079 7.6394 2548.7505 2548.7971",
+   "second 8 5 a_stream's_scratch offload_1 0x310000000 33554432 2541.1086 2549.4143 7.6394 2557.0571 2557.1038",
+   "first 8 5 a_stream's_scratch offload_0 0x30e000000 33554432 2549.4150 2557.7249 7.6345 2573.6624 2573.7095",
+   "second 8 7 private_memory offload_0 0x32622e000 33554432 2557.1060 2577.2747 7.6367 2589.0291 2589.0784",
+   "second 8 6 a_stream's_scratch offload_1 0x310000000 33554432 2557.7256 2558.3406 7.6394 2565.9822 2566.0276",
+   "first 8 6 a_stream's_scratch offload_1 0x310000000 33554432 2566.0305 2566.6396 7.6370 2581.3469 2581.3921",
+   "first 8 7 a_stream's_scratch offload_0 0x30e000000 33554432 2577.2749 2589.7039 7.6350 2597.3418 2597.3870",
+   "second 9 0 a_stream's_scratch offload_1 0x310000000 33554432 2597.6951 2602.6196 7.6919 2617.3550 2617.3989",
+   "first 9 0 a_stream's_scratch offload_0 0x30e000000 33554432 2597.9207 2601.9954 7.6538 2609.6616 2613.5317",
+   "first 9 1 private_memory offload_1 0x32a230000 33554432 2602.9370 2618.8552 7.6479 2626.5059 2626.5569",
+   "second 9 1 a_stream's_scratch offload_0 0x30e000000 33554432 2613.5378 2628.5076 7.6433 2636.1528 2636.1995",
+   "first 9 2 a_stream's_scratch offload_1 0x310000000 33554432 2626.5583 2637.4451 7.6421 2645.0925 2648.9590",
+   "second 9 2 a_stream's_scratch offload_0 0x30e000000 33554432 2636.2007 2636.8167 7.6855 2652.7786 2652.8237",
+   "first 9 3 a_stream's_scratch offload_1 0x310000000 33554432 2648.9668 2653.4500 8.2441 2661.6997 2665.5623",
+   "second 9 3 a_stream's_scratch offload_0 0x30e000000 33554432 2653.4507 2654.0588 11.5037 2669.3838 2669.4285",
+   "first 9 4 a_stream's_scratch offload_1 0x310000000 33554432 2669.3923 2670.0505 7.6375 2677.6946 2677.7393",
+   "second 9 4 a_stream's_scratch offload_0 0x30e000000 33554432 2669.4299 2678.3494 7.6382 2685.9890 2686.0356",
+   "first 9 5 a_stream's_scratch offload_1 0x310000000 33554432 2677.7402 2687.2766 15.2786 2702.5583 2702.6460",
+   "second 9 5 a_stream's_scratch offload_0 0x30e000000 33554432 2686.0388 2686.6528 15.2783 2702.5586 2702.6462",
+   "second 9 6 a_stream's_scratch offload_1 0x310000000 33554432 2702.6470 2703.2620 7.6775 2719.1907 2719.2336",
+   "first 9 6 a_stream's_scratch offload_0 0x30e000000 33554432 2703.2627 2703.8689 7.6418 2711.5134 2719.1909",
+   "second 9 7 a_stream's_scratch offload_0 0x30e000000 33554432 2719.2410 2719.8564 7.6482 2727.5137 2727.5588",
+   "first 9 7 private_memory offload_1 0x32622e000 33554432 2719.8572 2723.4404 7.6326 2735.1917 2735.2412",
+   "second 10 0 a_stream's_scratch offload_1 0x310000000 33554432 2735.3523 2739.7275 7.6909 2754.2668 2754.3127",
+   "first 10 0 a_stream's_scratch offload_0 0x30e000000 33554432 2735.3857 2738.9158 7.6543 2746.5754 2746.6235",
+   "first 10 1 private_memory offload_1 0x328232000 33554432 2739.7278 2757.8831 7.6367 2769.6355 2769.6892",
+   "second 10 1 a_stream's_scratch offload_0 0x30e000000 33554432 2746.6328 2747.5906 7.6382 2761.9536 2761.9985",
+   "second 10 2 a_stream's_scratch offload_1 0x310000000 33554432 2757.8826 2770.3042 7.6353 2785.0066 2785.0518",
+   "first 10 2 a_stream's_scratch offload_0 0x30e000000 33554432 2762.0017 2763.9778 7.6362 2777.3257 2777.3708",
+   "first 10 3 private_memory offload_1 0x32a232000 33554432 2769.6921 2785.6895 15.2710 2800.9626 2801.0693",
+   "second 10 3 a_stream's_scratch offload_0 0x30e000000 33554432 2777.3804 2777.9951 12.0930 2797.1450 2801.0098",
+   "second 10 4 a_stream's_scratch offload_1 0x310000000 33554432 2785.6897 2802.2915 7.6343 2817.0229 2817.0676",
+   "first 10 4 a_stream's_scratch offload_0 0x30e000000 33554432 2801.0549 2801.6814 7.6467 2809.3411 2809.3884",
+   "first 10 5 private_memory offload_1 0x32c232000 33554432 2801.0786 2817.7026 7.6357 2825.3401 2825.3911",
+   "second 10 5 a_stream's_scratch offload_0 0x30e000000 33554432 2809.3918 2826.0090 7.6372 2833.6497 2833.6963",
+   "first 10 6 a_stream's_scratch offload_1 0x310000000 33554432 2825.3926 2834.3132 7.6414 2841.9614 2842.0061",
+   "second 10 6 a_stream's_scratch offload_0 0x30e000000 33554432 2833.6985 2842.6226 7.6353 2850.2605 2850.3057",
+   "first 10 7 a_stream's_scratch offload_1 0x310000000 33554432 2842.0083 2851.5466 7.6355 2859.1838 2859.2288",
+   "second 10 7 a_stream's_scratch offload_0 0x30e000000 33554432 2850.3108 2850.9373 7.6348 2866.8638 2866.9087",
+   "second 11 0 a_stream's_scratch offload_1 0x310000000 33554432 2867.0229 2871.1738 7.7026 2878.8804 2878.9260",
+   "first 11 0 a_stream's_scratch offload_0 0x30e000000 33554432 2867.4758 2872.2346 7.7195 2886.6458 2886.6924",
+   "second 11 1 a_stream's_scratch offload_1 0x310000000 33554432 2878.9287 2890.0833 7.7236 2897.8120 2897.8594",
+   "first 11 1 a_stream's_scratch offload_0 0x30e000000 33554432 2886.7000 2887.9985 7.7197 2905.5796 2905.6243",
+   "second 11 2 a_stream's_scratch offload_1 0x310000000 33554432 2897.8625 2906.2405 7.7217 2913.9692 2914.0146",
+   "first 11 2 a_stream's_scratch offload_0 0x30e000000 33554432 2906.2412 2906.8660 7.6455 2921.6597 2921.7061",
+   "second 11 3 a_stream's_scratch offload_1 0x310000000 33554432 2914.0168 2922.9438 7.6360 2937.6216 2937.7083",
+   "first 11 3 a_stream's_scratch offload_0 0x30e000000 33554432 2921.7090 2922.3354 7.6450 2929.9858 2937.7087",
+   "second 11 4 a_stream's_scratch offload_1 0x310000000 33554432 2937.7104 2938.3208 7.6379 2945.9631 2946.0098",
+   "first 11 4 a_stream's_scratch offload_0 0x30e000000 33554432 2938.3215 2946.6375 7.6375 2954.2781 2954.3247",
+   "second 11 5 a_stream's_scratch offload_1 0x310000000 33554432 2946.6382 2954.9438 7.6458 2962.5991 2962.6458",
+   "first 11 5 a_stream's_scratch offload_0 0x30e000000 33554432 2954.9446 2963.2695 7.6353 2970.9087 2970.9553",
+   "second 11 6 a_stream's_scratch offload_1 0x310000000 33554432 2963.2703 2971.5786 7.6394 2979.2227 2979.2671",
+   "first 11 6 a_stream's_scratch offload_0 0x30e000000 33554432 2971.5793 2979.8845 7.6353 2987.5227 2987.5676",
+   "second 11 7 a_stream's_scratch offload_1 0x310000000 33554432 2979.8853 2988.1831 15.2761 3004.0706 3004.1587",
+   "first 11 7 a_stream's_scratch offload_0 0x30e000000 33554432 2988.1838 2988.7920 11.4590 3000.2532 3004.1155"
+  ],
+  "not_whole": 0,
+  "order": {
+   "layers_that_read_before_their_copy_was_done": 0,
+   "copies_begun_before_the_layer_before_them_there_was_done": 0,
+   "the_first_of_them": []
+  },
+  "given_again": {
+   "copies_to_memory_of_a_layers_own": 24,
+   "to_memory_an_earlier_copy_went_to": 12,
+   "in_another_stream_than_that_copy": 5,
+   "begun_before_that_layer_had_computed": 0,
+   "begun_before_that_layer_was_to_read": 0,
+   "least_ms_from_that_layers_compute_to_the_copy": 21.9933,
+   "the_first_begun_before": []
+  },
+  "ahead": {
+   "layers_with_a_layer_before_them": 168,
+   "copies_begun_before_that_layer_had_computed": 62,
+   "copies_done_before_that_layer_had_computed": 22
+  },
+  "rounds_ms": {
+   "first 0": 127.9348,
+   "first 1": 152.0592,
+   "first 2": 148.7697,
+   "first 3": 140.4901,
+   "first 4": 144.6428,
+   "first 5": 140.1047,
+   "first 6": 135.676,
+   "first 7": 133.1843,
+   "first 8": 134.481,
+   "first 9": 137.3206,
+   "first 10": 123.843,
+   "first 11": 136.6396,
+   "second 0": 154.7992,
+   "second 1": 143.0011,
+   "second 2": 149.4344,
+   "second 3": 148.0879,
+   "second 4": 135.6597,
+   "second 5": 131.8005,
+   "second 6": 120.3828,
+   "second 7": 137.0664,
+   "second 8": 126.1335,
+   "second 9": 129.8638,
+   "second 10": 131.5564,
+   "second 11": 137.1357
+  },
+  "rows_read_back": {
+   "layers": 24,
+   "readings": {
+    "source": {
+     "made": 24,
+     "differ": 0
+    },
+    "written": {
+     "made": 24,
+     "differ": 0
+    },
+    "before": {
+     "made": 24,
+     "differ": 1
+    },
+    "after": {
+     "made": 24,
+     "differ": 1
+    }
+   },
+   "differ_from_the_weight": [
+    {
+     "by": [
+      "first",
+      0,
+      2
+     ],
+     "when": "before",
+     "sampled_ms": 1332.0399,
+     "stream": "offload_0",
+     "address": "0x3121a6000",
+     "copies_there_before": 0,
+     "values": 1024,
+     "of": 4096,
+     "first": 0,
+     "last": 1023,
+     "read_as_zero": 1024,
+     "read_as_not_a_number": 0
+    },
+    {
+     "by": [
+      "first",
+      0,
+      2
+     ],
+     "when": "after",
+     "sampled_ms": 1332.0892,
+     "stream": "offload_0",
+     "address": "0x3121a6000",
+     "copies_there_before": 0,
+     "values": 1024,
+     "of": 4096,
+     "first": 0,
+     "last": 1023,
+     "read_as_zero": 1024,
+     "read_as_not_a_number": 0
+    }
+   ],
+   "stream_ids": {
+    "computes": [
+     "0"
+    ],
+    "offload_0": "1166581472",
+    "offload_1": "1166594816"
+   },
+   "lines_are": "thread round layer stream address copies_there_before source written before after copy_begun_ms written_ms copy_done_ms before_ms after_ms layer_done_ms",
+   "lines": [
+    "first 0 2 offload_0 0x3121a6000 0 ok ok 1024:0-1023:1024 1024:0-1023:1024 1310.3378 1312.0229 1312.0323 1332.0399 1332.0892 1332.0896",
+    "second 0 3 offload_1 0x3141b4000 0 ok ok ok ok 1379.9230 1384.1444 1384.1448 1398.0155 1398.0648 1398.0652",
+    "second 1 1 offload_1 0x3141b4000 1 ok ok ok ok 1457.9576 1477.9612 1477.9615 1486.9857 1487.0350 1487.0354",
+    "second 1 3 offload_0 0x3181d0000 0 ok ok ok ok 1487.6636 1506.8759 1506.8762 1519.9315 1524.3284 1524.3286",
+    "first 1 5 offload_0 0x3161d0000 0 ok ok ok ok 1543.1130 1561.2462 1561.2465 1578.6931 1578.7404 1578.7407",
+    "first 2 6 offload_1 0x31c1de000 0 ok ok ok ok 1703.9117 1720.7894 1720.7898 1729.1781 1729.2253 1729.2257",
+    "second 3 1 offload_1 0x3161d0000 1 ok ok ok ok 1778.8433 1781.0908 1781.0911 1797.9210 1797.9664 1797.9668",
+    "second 3 3 offload_1 0x31c1de000 1 ok ok ok ok 1797.9684 1816.0891 1816.0894 1824.4838 1824.5311 1824.5314",
+    "second 4 4 offload_1 0x31c1de000 2 ok ok ok ok 1962.4755 1980.6284 1980.6288 1988.7355 1988.7833 1988.7836",
+    "first 4 6 offload_1 0x31e1fc000 0 ok ok ok ok 1997.5542 2015.6646 2015.6649 2031.9132 2031.9713 2031.9779",
+    "first 5 1 offload_1 0x31e1fc000 1 ok ok ok ok 2053.9712 2072.4597 2072.4600 2084.6145 2088.7107 2088.7114",
+    "second 5 5 offload_1 0x320202000 0 ok ok ok ok 2124.0156 2140.5977 2140.5981 2148.5378 2148.5854 2152.5483",
+    "first 5 7 offload_1 0x322202000 0 ok ok ok ok 2156.5598 2177.4402 2177.4404 2189.6428 2189.6895 2189.6897",
+    "first 6 1 offload_1 0x31e1fc000 2 ok ok ok ok 2192.7639 2211.0376 2211.0381 2226.9475 2226.9932 2226.9937",
+    "second 6 5 offload_0 0x324206000 0 ok ok ok ok 2254.0232 2273.0645 2273.0647 2285.2686 2285.3162 2285.3164",
+    "second 6 7 offload_0 0x320202000 1 ok ok ok ok 2285.9463 2302.4531 2302.4536 2310.1025 2310.1497 2310.1501",
+    "first 7 4 offload_1 0x32622e000 0 ok ok ok ok 2381.3340 2397.3606 2397.3608 2405.0068 2412.6936 2412.6943",
+    "second 8 2 offload_1 0x324206000 1 ok ok ok ok 2481.9873 2500.1724 2500.1726 2507.8154 2507.8633 2507.8638",
+    "second 8 7 offload_0 0x32622e000 1 ok ok ok ok 2557.1060 2577.2744 2577.2747 2589.0308 2589.0781 2589.0784",
+    "first 9 1 offload_1 0x32a230000 0 ok ok ok ok 2602.9370 2618.8550 2618.8552 2626.5093 2626.5566 2626.5569",
+    "first 9 7 offload_1 0x32622e000 2 ok ok ok ok 2719.8572 2723.4402 2723.4404 2735.1936 2735.2407 2735.2412",
+    "first 10 1 offload_1 0x328232000 1 ok ok ok ok 2739.7278 2757.8823 2757.8831 2769.6394 2769.6887 2769.6892",
+    "first 10 3 offload_1 0x32a232000 1 ok ok ok ok 2769.6921 2785.6890 2785.6895 2801.0110 2801.0625 2801.0693",
+    "first 10 5 offload_1 0x32c232000 0 ok ok ok ok 2801.0786 2817.7024 2817.7026 2825.3435 2825.3906 2825.3911"
+   ]
+  },
+  "layers": [
+   {
+    "thread": "first",
+    "round": 0,
+    "layers_that_differ": [
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "the_first_of_them": {
+     "values": 1,
+     "of": 4096,
+     "first": 0,
+     "last": 0,
+     "largest": 0.01611328125,
+     "to": "private_memory",
+     "stream": "offload_0",
+     "values_as_by_the_weight": {
+      "none": 1,
+      "its own": 4095
+     },
+     "runs": 2,
+     "the_first_runs": [
+      [
+       0,
+       0,
+       "none"
+      ],
+      [
+       1,
+       4095,
+       "its own"
+      ]
+     ]
+    }
+   }
+  ]
+ },
+ "library_modules_in_the_process": [],
+ "error": "AssertionError: forwards [0] of the first thread's model differ from the model alone"
+}
+TWO_THREADS_ONE_DEVICE_TORCH_ONLY_FAILED AssertionError: forwards [0] of the first thread's model differ from the model alone
+Traceback (most recent call last):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1906, in <module>
+    torch_only() if TORCH_ONLY else main()
+    ~~~~~~~~~~^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1849, in torch_only
+    apart(bench, rounds, report, 1 if ONE_THREAD else 2)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1469, in apart
+    assert not rounds_that_differ, f"forwards {[each['round'] for each in rounds_that_differ]} of the {whose} thread's model differ from the model alone"
+           ^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: forwards [0] of the first thread's model differ from the model alone
