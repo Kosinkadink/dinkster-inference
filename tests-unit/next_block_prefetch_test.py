@@ -168,7 +168,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     released = []
     if stop == "graph_to_eager":
         previous = torch.nn.Module()
-        previous._v_blocks_faulted = ["previous_graph_block"]
+        prefetch._graph_state().block_pins[previous] = [["previous_graph_block"]]
         queue[0] = (None, (previous, []))
         queue.consumer_stream = compute_stream
         monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
@@ -179,7 +179,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
             assert mm.stream_counters[device] == (modules.index(s) + 1) % 2
         if stop == "graph_to_eager":
             assert released == ["previous_graph_block"]
-            assert not hasattr(previous, "_v_blocks_faulted")
+            assert previous not in prefetch._graph_state().block_pins
         computed.add(s)
         value = mm.PREFETCHED_CASTS[s]["value"]
         output.append(s(value).item() if hooked else value.sum().item())

@@ -214,7 +214,7 @@ def test_malloc_graph_cleanup_failure_still_cleans_queues(monkeypatch):
 def test_cleanup_releases_block_pin_without_module_records(monkeypatch):
     module = torch.nn.Linear(2, 2)
     module._v_block = "block"
-    module._v_blocks_faulted = ["block"]
+    model_prefetch._graph_state().block_pins[module] = [["block"]]
     calls = []
     monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", calls.append)
     model_prefetch.PREFETCH_QUEUES = [[(None, (module, []))]]
@@ -222,7 +222,7 @@ def test_cleanup_releases_block_pin_without_module_records(monkeypatch):
     model_prefetch.cleanup_prefetch_queues()
 
     assert calls == ["block"]
-    assert not hasattr(module, "_v_blocks_faulted")
+    assert module not in model_prefetch._graph_state().block_pins
     assert model_prefetch.PREFETCH_QUEUES == []
 
 
@@ -237,11 +237,11 @@ def test_failed_unpin_still_cleans_all_graph_blocks(monkeypatch, failing):
     module = torch.nn.Linear(4, 4)
     module._v = "weight"
     model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS[module] = {"signature": "sig"}
-    module._v_blocks_faulted = ["first", "second"]
+    model_prefetch._graph_state().block_pins[module] = [["first", "second"]]
     with pytest.raises(RuntimeError, match="unpin failed"):
         model_prefetch.cleanup_prefetched_modules(module, [module])
     assert calls == ["weight", "first", "second"]
-    assert module not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS and not hasattr(module, "_v_blocks_faulted")
+    assert module not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS and module not in model_prefetch._graph_state().block_pins
 
 
 def test_partial_graph_fault_releases_already_pinned_blocks(monkeypatch):
@@ -250,4 +250,4 @@ def test_partial_graph_fault_releases_already_pinned_blocks(monkeypatch):
     monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
     module = torch.nn.Linear(4, 4)
     assert model_prefetch.fault_graph_blocks(module, ["first", "second"]) is None
-    assert released == ["first"] and not hasattr(module, "_v_blocks_faulted")
+    assert released == ["first"] and module not in model_prefetch._graph_state().block_pins

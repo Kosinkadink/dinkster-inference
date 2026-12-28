@@ -12,6 +12,7 @@ dinkster_inference/model_management.py
 dinkster_inference/controlnet.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
 # Failed completion retains graph and prefetch ownership and blocks device reuse.
+# Graph block pins belong to each invocation, including repeated use of shared roots.
 # CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
 # Active forward adapters bypass capture and replay across every descendant.
 # Calls without explicit input identity run eagerly rather than replay captured inputs.

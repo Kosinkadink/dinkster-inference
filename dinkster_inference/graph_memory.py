@@ -26,7 +26,7 @@ def quarantine(state, devices, error, modules=()):
     with _QUARANTINE_LOCK:
         if state.resources.completion_error is None:
             state.resources.completion_error = error
-        owned = [*modules, *state.graphs, *state.prefetches]
+        owned = [*modules, *state.graphs, *state.prefetches, *state.block_pins]
         for queue in state.queues:
             head = queue[0] if queue else None
             if isinstance(head, tuple) and len(head) == 2 and isinstance(head[1], tuple):
@@ -37,8 +37,6 @@ def quarantine(state, devices, error, modules=()):
                 owned.append(staged[1][0])
                 owned.extend(staged[1][1] or ())
         for module in owned:
-            if hasattr(module, "__dict__"):
-                module._graph_completion_error = error
             prefetch = state.prefetches.get(module) if hasattr(module, "__dict__") else None
             if prefetch is not None:
                 prefetch["completion_error"] = error
@@ -91,6 +89,7 @@ class GraphState:
         self.casts = {}
         self.prefetches = {}
         self.patches = {}
+        self.block_pins = {}
         self.devices = set()
         self.closed = False
 

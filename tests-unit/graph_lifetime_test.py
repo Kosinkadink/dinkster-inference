@@ -61,6 +61,48 @@ def test_cleanup_does_not_release_another_threads_queue(monkeypatch):
     assert released == [modules[0], 0, modules[1], 1]
 
 
+@pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize("queued", [False, True])
+def test_shared_graph_root_keeps_each_invocations_block_pins(monkeypatch, failure, queued):
+    pins = {"first": 0, "second": 0}
+    module = torch.nn.Module()
+
+    def fault(block):
+        pins[block] += 1
+        return block
+
+    def unpin(block):
+        pins[block] -= 1
+        assert pins[block] >= 0
+
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    contexts = [contextvars.Context(), contextvars.Context()]
+    scopes = [prefetch.graph_execution(), prefetch.graph_execution()]
+    closed = [False, False]
+    for context, scope, block in zip(contexts, scopes, pins):
+        context.run(scope.__enter__)
+        assert context.run(prefetch.fault_graph_blocks, module, [block]) == [block]
+        if queued:
+            context.run(lambda: prefetch.PREFETCH_QUEUES.append([(None, (module, []))]))
+    try:
+        assert contexts[0].run(prefetch.fault_graph_blocks, module, ["first"]) == ["first"]
+        assert pins == {"first": 2, "second": 1}
+        contexts[0].run(prefetch.cleanup_prefetched_modules, module, [])
+        assert pins == {"first": 1, "second": 1}
+        error = failure("forward failed") if failure is not None else None
+        contexts[0].run(scopes[0].__exit__, failure, error, None)
+        closed[0] = True
+        assert pins == {"first": 0, "second": 1}
+        contexts[1].run(scopes[1].__exit__, None, None, None)
+        closed[1] = True
+        assert pins == {"first": 0, "second": 0}
+    finally:
+        for context, scope, done in zip(contexts, scopes, closed):
+            if not done:
+                context.run(scope.__exit__, None, None, None)
+
+
 @pytest.mark.parametrize("failure", [None, RuntimeError, management.InterruptProcessingException])
 @pytest.mark.parametrize("memory_job", [False, True])
 def test_persistent_worker_releases_each_submission_before_return(monkeypatch, failure, memory_job):
@@ -379,7 +421,6 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
             run()
     assert captured[-1].resets == 1
     assert not hasattr(module, "_comfy_graph")
-    assert not hasattr(module, "_v_blocks_faulted")
 
 
 @pytest.mark.parametrize("keyed", [False, True])

@@ -1481,9 +1481,6 @@ def get_aimdo_cast_buffer(offload_stream, device):
     return cast_buffer
 
 def cleanup_cast_module(s):
-    error = getattr(s, "_graph_completion_error", None)
-    if error is not None:
-        raise RuntimeError("cast has unproven completion") from error
     prefetch = PREFETCHED_CASTS.get(s)
     if prefetch is None:
         return

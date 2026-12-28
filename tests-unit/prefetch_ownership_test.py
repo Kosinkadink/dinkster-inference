@@ -267,15 +267,15 @@ def test_unpublished_cast_failure_releases_only_after_completion(monkeypatch, co
         with pytest.raises(RuntimeError, match="unproven completion"):
             management.cleanup_vbar_casts()
         # A fresh invocation's orphan sweep cannot detach the old record either.
-        monkeypatch.setattr(graph_memory._THREAD, "graphs", graph_memory.GraphState())
-        with pytest.raises(RuntimeError, match="unproven completion"):
-            management.cleanup_cast_module(layer)
-        layer._comfy_graph = {
-            "graph": SimpleNamespace(reset=lambda: pytest.fail("quarantined graph reset")),
-            "device": device,
-        }
-        with pytest.raises(RuntimeError, match="unproven completion"):
-            prefetch._drop_graph(layer)
+        peer = graph_memory.GraphState()
+        monkeypatch.setattr(graph_memory._THREAD, "graphs", peer)
+        management.cleanup_cast_module(layer)
+        prefetch._drop_graph(layer)
+        peer_allocation = object()
+        peer.prefetches[layer] = {"signature": "peer", "allocation": peer_allocation}
+        management.cleanup_cast_module(layer)
+        assert not peer.prefetches and released == [peer_allocation]
+        assert layer in state.prefetches
         for destination in (device, str(device)):
             with pytest.raises(RuntimeError, match="unproven completion"):
                 ops.cast_bias_weight(layer, dtype=torch.float32, device=destination)
@@ -283,7 +283,7 @@ def test_unpublished_cast_failure_releases_only_after_completion(monkeypatch, co
             with pytest.raises(memory_reservations.AdmissionRefused) as refused:
                 job.place({device: 1})
             assert refused.value.reason == memory_reservations.DEVICE_UNPROVEN
-        assert not released and layer in state.prefetches
+        assert released == [peer_allocation] and layer in state.prefetches
 
 
 def test_direct_success_handoff_releases_acquired_allocation_after_placement_changes(monkeypatch):
