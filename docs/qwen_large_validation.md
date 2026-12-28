@@ -220,9 +220,11 @@ A disposable CPU ATen trace replay also matched BF16 fixed-KV eager output:
 eight requests, 40 replayed steps, transitions through eager, and eight injected
 capture failures. CUDA stayed uninitialized. This exercises actual CPU tensor
 operations and controller bookkeeping, not CUDA capture or performance.
-CUDA graph capture, comfy-kitchen capture compatibility, device-stream ordering,
-graph memory peaks and large-checkpoint equivalence remain hardware gates.
-No replay GPU run or performance result is claimed.
+The [official Qwen3-0.6B single-owner CUDA check](qwen_replay_validation.md)
+establishes exact fixed-KV eager/replay logits and active KV on an RTX 4070 Ti,
+including request isolation, transitions and cleanup, with bounded costs.
+Large-checkpoint equivalence, split replay and other backends remain separate
+hardware gates. The reduced CPU trace alone establishes none of those results.
 
 ## Commands remain local and CPU-only
 
