@@ -1,5 +1,6 @@
 #Original code can be found on: https://github.com/black-forest-labs/flux
 
+import contextlib
 from dataclasses import dataclass
 
 import torch
@@ -413,17 +414,17 @@ class Flux(nn.Module):
         ))
         if compile_allocations:
             out = torch.empty((x.shape[0], self.params.out_channels, *x.shape[2:]), device=x.device, dtype=x.dtype)
-            dinkster_inference.model_prefetch.malloc_graph_begin(x.device)
-        graph_out = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
-            self._forward,
-            self,
-            dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options)
-        ).execute(x, timestep, context, y, guidance, ref_latents, control, transformer_options, **kwargs)
-        if not compile_allocations:
-            return graph_out
-        out.copy_(graph_out)
-        del graph_out
-        dinkster_inference.model_prefetch.malloc_graph_end()
+        with dinkster_inference.model_prefetch.malloc_graph_scope(x.device) if compile_allocations else contextlib.nullcontext():
+            graph_out = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
+                self._forward,
+                self,
+                dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options)
+            ).execute(x, timestep, context, y, guidance, ref_latents, control, transformer_options, **kwargs)
+            if compile_allocations:
+                out.copy_(graph_out)
+                del graph_out
+            else:
+                out = graph_out
         return out
 
     def _forward(self, x, timestep, context, y=None, guidance=None, ref_latents=None, control=None, transformer_options={}, **kwargs):

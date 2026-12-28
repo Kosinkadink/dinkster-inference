@@ -16,6 +16,7 @@ dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 # H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
+# Their outer allocation recorder scopes unwind forward failures before retry.
 dinkster_inference/ldm/minimax/model.py
 dinkster_inference/ldm/flux/model.py
 dinkster_inference/model_base.py

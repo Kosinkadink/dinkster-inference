@@ -15,7 +15,7 @@ from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
 
 
 @pytest.mark.parametrize("kind", ["h3", "flux"])
-def test_forward_keeps_replacement_and_control_outputs(kind, monkeypatch):
+def test_forward_keeps_python_boundaries_and_outputs(kind, monkeypatch):
     torch.manual_seed(2374)
     monkeypatch.setattr(model_management, "in_training", True)
     common = {"dtype": torch.float32, "operations": ops.disable_weight_init}
@@ -56,6 +56,46 @@ def test_forward_keeps_replacement_and_control_outputs(kind, monkeypatch):
     for a, b in zip(actual if isinstance(actual, list) else [actual], expected if isinstance(expected, list) else [expected]):
         torch.testing.assert_close(a, b, rtol=0, atol=0)
     assert calls == [1, 1]
+
+    class AllocationGraph:
+        rogue_count = 0
+
+        def push(self):
+            assert not self._comfy_active, "cannot push an active allocation recorder"
+
+        def pop(self):
+            return False
+
+        def abort(self):
+            pass
+
+        def iterate(self, scope):
+            return False
+
+    monkeypatch.setattr(model_prefetch, "MALLOC_GRAPHS", {})
+    monkeypatch.setattr(model_prefetch, "malloc_graph_enabled", lambda device: True)
+    monkeypatch.setattr(model_prefetch, "diffusion_graph_group_size", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(model_prefetch, "_warmup_blas", lambda device: None)
+    monkeypatch.setattr(model_management, "current_stream", lambda device: None)
+    monkeypatch.setattr(model_management, "synchronize", lambda: None)
+    monkeypatch.setattr(model_prefetch.comfy_aimdo.malloc_graph, "record", lambda *args: AllocationGraph())
+    monkeypatch.setattr(model_prefetch.ck, "set_allocation_context", lambda context: None, raising=False)
+
+    def fail(module, inputs):
+        raise MemoryError("rank zero failed")
+
+    first = model.blocks[0] if kind == "h3" else model.double_blocks[0]
+    hook = first.register_forward_pre_hook(fail)
+    try:
+        with pytest.raises(MemoryError, match="rank zero failed"):
+            model(*inputs, transformer_options=dict(options), **extra)
+        hook.remove()
+        actual = model(*inputs, transformer_options=dict(options), **extra)
+        for a, b in zip(actual if isinstance(actual, list) else [actual], expected if isinstance(expected, list) else [expected]):
+            torch.testing.assert_close(a, b, rtol=0, atol=0)
+    finally:
+        hook.remove()
+        model_prefetch.cleanup_malloc_graph()
 
 
 @pytest.mark.parametrize("cancel_at", [1, 2])
