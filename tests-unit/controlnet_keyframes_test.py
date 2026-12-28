@@ -57,6 +57,65 @@ def test_multigpu_control_clones_declare_their_destination_and_keep_chain_local(
     assert not torch.cuda.is_initialized()
 
 
+@pytest.mark.parametrize('adapters', [(True, False), (False, True), (True, True)])
+def test_t2i_worker_placement_preserves_copies_and_mixed_chains(adapters):
+    from dinkster_inference import model_patcher, sampler_helpers
+    from dinkster_inference.window_dispatch import prepare_window_control
+
+    source_device, destination = torch.device('cuda', 2), torch.device('cuda', 1)
+    cpu = torch.device('cpu')
+    controls = [T2IAdapter(ResidualModel(), 1, 1, 'nearest-exact', device=source_device)
+                if adapter else ControlNet(torch.nn.Linear(2, 3), load_device=source_device)
+                for adapter in adapters]
+    source, previous = controls
+    source.set_previous_controlnet(previous)
+    denoiser = model_patcher.ModelPatcher(torch.nn.Linear(1, 1), source_device, cpu)
+    replica = model_patcher.ModelPatcher(torch.nn.Linear(1, 1), destination, cpu)
+    denoiser.set_additional_models('multigpu', [replica])
+
+    # CUDA device names exercise nondefault placement without CUDA allocations.
+    for control in controls:
+        copied = control.copy()
+        assert copied.load_device == source_device
+        assert prepare_window_control(copied, source_device) is copied
+        with pytest.raises(ValueError, match='complete device-local control chain'):
+            prepare_window_control(copied, destination)
+        if isinstance(copied, T2IAdapter):
+            # Admission reads the same placement that ordinary execution uses.
+            copied.device = cpu
+            assert copied.load_device == cpu
+            assert prepare_window_control(copied, cpu) is copied
+            copied.set_cond_hint(torch.tensor([[[[1., 3.], [2., 4.]]]]))
+            copied.pre_run(None, lambda percent: 1 - percent)
+            output = copied.get_control(torch.zeros(1, 1, 2, 2), torch.tensor([0.5]), {}, 1, {})
+            assert output['output'][0].device == cpu
+            torch.testing.assert_close(output['output'][0], torch.tensor([[[[11.]]]]), rtol=0, atol=0)
+            copied.cleanup()
+
+    sampler_helpers.preprocess_multigpu_conds({'positive': [{'control': source}]}, denoiser, {})
+    selected = prepare_window_control(source, destination)
+    assert selected is source.get_instance_for_device(destination)
+    assert selected.previous_controlnet is previous.get_instance_for_device(destination)
+    assert source.previous_controlnet is previous
+    for original, cloned in zip(controls, (selected, selected.previous_controlnet)):
+        assert original.load_device == source_device
+        assert cloned.load_device == destination
+        if isinstance(cloned, T2IAdapter):
+            assert cloned.device == destination
+        else:
+            assert cloned.control_model_wrapped.load_device == destination
+
+    selected.set_previous_controlnet(previous)
+    with pytest.raises(ValueError, match='complete device-local control chain'):
+        prepare_window_control(source, destination)
+    selected.set_previous_controlnet(previous.get_instance_for_device(destination))
+    adapter = selected if adapters[0] else selected.previous_controlnet
+    adapter.device = source_device
+    with pytest.raises(ValueError, match='complete device-local control chain'):
+        prepare_window_control(source, destination)
+    assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize('temporal_dim', [0, 2])
 def test_effects_follow_original_reordered_frames_windows_and_chunk_areas(temporal_dim):
     full = torch.arange(3).reshape(3, 1, 1, 1) * 100 + torch.arange(3).reshape(1, 1, 3, 1) * 10 + torch.arange(4)
