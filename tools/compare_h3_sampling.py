@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import ExitStack, contextmanager
+import ctypes
 import hashlib
 import importlib
 import importlib.machinery
@@ -30,6 +31,11 @@ PRODUCT = "1d36d9751a9e39899d7ed22c96a846055c9ad5f2"
 STOCK = "798b234e81e0ef4de497c88937c9bacc536d6986"
 BUDGET = 10 << 30
 EVIDENCE = 1 << 30
+FILE_LIMIT = 256 << 20
+JSON_LIMIT = 8 << 20
+# One child writes at most one trace, one log, four fixed-shape latent files
+# (under 32 MiB combined), and one receipt. Reserve the parent summary too.
+WRITE_MARGIN = 2 * FILE_LIMIT + (32 << 20) + 2 * JSON_LIMIT
 CHECKPOINT_SHA = "7ad4c73e6e378b822ffd1629f27f632d3787d95f5e468e3af958f98c58df96a5"
 WORKFLOW_SHA = "c5611d3f5862f5a2cbf5d05dc0eacaf91ae0c1684390a683b66380faa6ec4641"
 CONDITIONING_SHA = "6f9a4c909a0d55d3128ffec492c5eb9b74fd916e7a4c214bc30e0c1cea1e7513"
@@ -46,7 +52,65 @@ def digest(path):
 
 
 def write_json(path, value):
-    path.write_text(json.dumps(value, indent=2) + "\n")
+    encoded = json.dumps(value, indent=2) + "\n"
+    if len(encoded.encode()) > JSON_LIMIT:
+        raise RuntimeError("Diagnostic JSON exceeds the bounded writer allowance")
+    path.write_text(encoded)
+
+
+def source_identity(approved_head):
+    head, tree = subprocess.check_output(["git", "-C", str(ROOT), "show", "-s", "--format=%H %T", "HEAD"], text=True).strip().split()
+    if head != approved_head:
+        raise RuntimeError("Checkout is not the exact approved harness HEAD")
+    if subprocess.check_output(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=all"], text=True).strip():
+        raise RuntimeError("Approved harness checkout must be clean")
+    return {"head": head, "tree": tree, "harness_sha256": digest(__file__),
+            "attribution_sha256": digest(ROOT / "tools/compare_block_streaming.py")}
+
+
+def require_preflight(options, source):
+    aggregate = options.output_dir / "preflight.json"
+    if not options.approved_preflight_sha256 or digest(aggregate) != options.approved_preflight_sha256:
+        raise RuntimeError("Exact approved CPU preflight digest is required")
+    approved = json.loads((options.output_dir / (options.child + "-preflight.json")).read_text())
+    if json.loads(aggregate.read_text())[options.child] != approved:
+        raise RuntimeError("Child preflight differs from the approved aggregate")
+    if approved.get("harness") != source:
+        raise RuntimeError("Retained preflight harness HEAD/tree/digest changed")
+    for path, expected in approved["identity"]["files"].items():
+        if digest(path) != expected:
+            raise RuntimeError("Retained preflight binary identity changed")
+    return approved
+
+
+def protect_parent(expected_pid):
+    """Arm Linux parent-death kill before any device startup, then close its race."""
+    if expected_pid is None or expected_pid <= 1:
+        raise RuntimeError("A live diagnostic parent PID is required")
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    libc.prctl.restype = ctypes.c_int
+    if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+        raise OSError(ctypes.get_errno(), "Cannot arm diagnostic parent-death protection")
+    if os.getppid() != expected_pid:
+        raise RuntimeError("Diagnostic parent exited before the death guard was armed")
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGINT, signal.SIGHUP})
+
+
+@contextmanager
+def stop_signals():
+    def stop(number, frame):
+        # A repeated stop must not interrupt child termination/reaping in finally.
+        for event in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(event, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    previous = {event: signal.signal(event, stop) for event in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for event, handler in previous.items():
+            signal.signal(event, handler)
 
 
 def headroom(total):
@@ -212,9 +276,12 @@ def observe(modules, model, side, state):
 
 
 def child(options):
+    protect_parent(options.parent_pid)
+    source = source_identity(options.approved_head)
+    approved = require_preflight(options, source) if options.run else None
     # Bound a single trace/log write as well as the parent's aggregate watchdog.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
     cpu = not options.run
     if cpu:
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -249,7 +316,7 @@ def child(options):
         raise RuntimeError("Rolling AIMDO control identity changed")
     conds, latent, noise, sigmas, manifest = inputs(modules, options.assets)
     checkpoint_stat = options.checkpoint.stat()
-    record = {"side": options.child, "identity": identity, "inputs": manifest,
+    record = {"side": options.child, "identity": identity, "inputs": manifest, "harness": source,
               "product": STOCK if stock else PRODUCT,
               "checkpoint": {"path": str(options.checkpoint), "bytes": checkpoint_stat.st_size,
                              "mtime_ns": checkpoint_stat.st_mtime_ns},
@@ -280,7 +347,6 @@ def child(options):
                                        "native_headroom_readback": "pending claimed-device execution"}
         write_json(output, record)
         return
-    approved = json.loads((options.output_dir / (options.child + "-preflight.json")).read_text())
     if (approved["identity"] != identity or approved["inputs"] != manifest
             or approved["checkpoint"] != record["checkpoint"]):
         raise RuntimeError("CPU-preflight binary or input identities changed")
@@ -401,13 +467,20 @@ def child(options):
 
 
 def checked_process(command, environment, output, deadline):
+    if sum(path.stat().st_size for path in output.parent.rglob("*") if path.is_file()) >= EVIDENCE - WRITE_MARGIN:
+        raise RuntimeError("Insufficient evidence room for the maximum child write allowance")
     with output.open("w") as log:
-        process = subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        # Defer stop handlers until the new process has an owner in finally.
+        # The child unmasks these signals only after arming its death guard.
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT, signal.SIGHUP})
+        process = None
         try:
+            process = subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             while True:
                 if time.monotonic() > deadline:
                     raise RuntimeError("Diagnostic deadline exceeded; no retries")
-                if sum(path.stat().st_size for path in output.parent.rglob("*") if path.is_file()) > EVIDENCE - (64 << 20):
+                if sum(path.stat().st_size for path in output.parent.rglob("*") if path.is_file()) > EVIDENCE - WRITE_MARGIN:
                     raise RuntimeError("Evidence approached the 1 GiB ceiling; no retries")
                 try:
                     result = process.wait(timeout=0.2)
@@ -417,27 +490,40 @@ def checked_process(command, environment, output, deadline):
                 except subprocess.TimeoutExpired:
                     pass
         finally:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait()
+            handlers = {event: signal.signal(event, signal.SIG_IGN)
+                        for event in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            try:
+                if process is not None and process.poll() is None:
+                    os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+            finally:
+                for event, handler in handlers.items():
+                    signal.signal(event, handler)
 
 
 def main():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--stock", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--approved-head", required=True, help="Exact reviewed 40-hex harness commit, for preflight and execution")
+    parser.add_argument("--approved-preflight-sha256", help="Reviewed aggregate preflight.json digest, required for --run")
     parser.add_argument("--run", action="store_true", help="GPU execution requires separate coordinator clearance")
     parser.add_argument("--child", choices=("normal", "packed", "stock"))
+    parser.add_argument("--parent-pid", type=int)
     options = parser.parse_args()
     if options.child:
         child(options)
         return
+    source = source_identity(options.approved_head)
     if subprocess.check_output(["git", "-C", str(options.stock), "rev-parse", "HEAD"], text=True).strip() != STOCK:
         raise RuntimeError("Wrong stock source pin")
     if subprocess.check_output(["git", "-C", str(options.stock), "status", "--porcelain"], text=True).strip():
@@ -447,9 +533,12 @@ def main():
     if not options.output_dir.exists():
         options.output_dir.mkdir(parents=True)
     if options.run:
+        for side in ("normal", "packed", "stock"):
+            require_preflight(argparse.Namespace(output_dir=options.output_dir, child=side,
+                                                approved_preflight_sha256=options.approved_preflight_sha256), source)
         # Exclusive creation also prevents retry after a child fails before its receipt.
         with (options.output_dir / "run-started.json").open("x") as marker:
-            json.dump({"product": PRODUCT, "stock": STOCK, "harness_sha256": digest(__file__)}, marker)
+            json.dump({"product": PRODUCT, "stock": STOCK, "harness": source}, marker)
         if digest(options.checkpoint) != CHECKPOINT_SHA:
             raise RuntimeError("Checkpoint identity changed")
     else:
@@ -470,10 +559,11 @@ def main():
         if side == "stock":
             environment.pop("PYTHONPATH", None)
         command = [sys.executable, str(Path(__file__).resolve()), "--child", side,
+                   "--approved-head", options.approved_head, "--parent-pid", str(os.getpid()),
                    "--assets", str(options.assets.resolve()), "--stock", str(options.stock.resolve()),
                    "--checkpoint", str(options.checkpoint.resolve()), "--output-dir", str(options.output_dir.resolve())]
         if options.run:
-            command.append("--run")
+            command.extend(["--run", "--approved-preflight-sha256", options.approved_preflight_sha256])
         suffix = "" if options.run else "-preflight"
         checked_process(command, environment, options.output_dir / f"{side}{suffix}.log",
                         min(outer_deadline, time.monotonic() + 3600))
@@ -519,4 +609,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with stop_signals():
+        main()
