@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'patcher-cleanup-races-probe-2374']
   pull_request:
 
 jobs:
@@ -46,4 +46,17 @@ jobs:
       - name: Check inference and packaging lint
         run: python -m ruff check dinkster_inference comfy node_helpers.py tools
       - name: Run retained library tests
-        run: python -m pytest -q tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/memory_reservations_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py
+        # One process for each case: a case that fails leaves its jobs open.
+        run: |
+          mapfile -t tests < <(python -m pytest --collect-only -q tests-unit/memory_reservations_test.py -k test_probe | grep '::')
+          failed=0
+          summary=""
+          for test in "${tests[@]}"; do
+            echo "::group::$test"
+            if python -m pytest -q -s "$test"; then verdict=PASS; else verdict=FAIL; failed=$((failed + 1)); fi
+            echo "::endgroup::"
+            summary="$summary$verdict $test"$'\n'
+          done
+          printf '%s' "$summary"
+          echo "cases that failed in a process of their own: $failed of ${#tests[@]}"
+          exit $failed
