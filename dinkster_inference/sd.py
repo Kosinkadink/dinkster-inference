@@ -5,6 +5,7 @@ import logging
 
 from dinkster_inference import model_management
 from dinkster_inference.utils import ProgressBar
+from dinkster_inference.patcher_extension import PatcherInjection
 from .ldm.models.autoencoder import AutoencoderKL, AutoencodingEngine
 from .ldm.cascade.stage_a import StageA
 from .ldm.cascade.stage_c_coder import StageC_coder
@@ -153,6 +154,21 @@ def load_lora_for_models(model, clip, lora, strength_model, strength_clip, lora_
     return (new_modelpatcher, new_clip)
 
 
+def _append_bypass_injections(patcher, injections):
+    injections = [*(patcher.get_injections("bypass_lora") or []), *injections]
+
+    def inject(model_patcher):
+        for injection in injections:
+            injection.inject(model_patcher)
+
+    def eject(model_patcher):
+        # Each wrapper saves its predecessor, so unwind the stack in reverse.
+        for injection in reversed(injections):
+            injection.eject(model_patcher)
+
+    patcher.set_injections("bypass_lora", [PatcherInjection(inject, eject)])
+
+
 def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip):
     """
     Load LoRA in bypass mode without modifying base model weights.
@@ -214,7 +230,7 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         injections = manager.create_injections(new_modelpatcher.model)
 
         if manager.get_hook_count() > 0:
-            new_modelpatcher.set_injections("bypass_lora", injections)
+            _append_bypass_injections(new_modelpatcher, injections)
     else:
         new_modelpatcher = None
 
@@ -237,7 +253,7 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
 
         clip_injections = clip_manager.create_injections(new_clip.cond_stage_model)
         if clip_manager.get_hook_count() > 0:
-            new_clip.patcher.set_injections("bypass_lora", clip_injections)
+            _append_bypass_injections(new_clip.patcher, clip_injections)
     else:
         new_clip = None
 
