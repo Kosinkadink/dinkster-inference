@@ -494,25 +494,29 @@ def confine():
             "dies_with_parent": libc.prctl(1, int(signal.SIGKILL), 0, 0, 0) == 0}  # PR_SET_PDEATHSIG
 
 
-class Stopped(BaseException):
-    """This process was told to end while it had the process of a case."""
+class Stopped(Exception):
+    """This process was told to end. It has no process of a case any more."""
+
+
+TOLD = []
 
 
 def stop_on_signals():
-    def stop(number, frame):
-        raise Stopped(number)
-
+    """A signal that tells this process to end is put down in `TOLD` and does nothing
+    else, wherever it arrives: `supervise` looks there, and ends in order."""
     for number in STOPS:
-        signal.signal(number, stop)
+        signal.signal(number, lambda number, frame: TOLD.append(number))
 
 
 def supervise(arguments, limit, log_cap=2 ** 20, grace=10):
     """Runs a command in a process group of its own and returns what it wrote, its status
     and what was wrong with how it ran: no end within `limit` seconds, or more than
     `log_cap` bytes written. What it wrote is kept in memory up to `log_cap` bytes and
-    nowhere else. Whatever ends this, also a signal to this process, the whole group is
-    ended and the process reaped before this returns or raises: it is asked to end and,
-    `grace` seconds later, made to."""
+    nowhere else. However this ends, the whole group is ended and the process reaped
+    first: it is asked to end and, `grace` seconds later, made to. Once this process has
+    been told to end, that is how this ends, with `Stopped`, and nothing more is started."""
+    if TOLD:
+        raise Stopped(TOLD[0])
     child = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     kept, flooded, problems = {}, threading.Event(), []
 
@@ -526,11 +530,11 @@ def supervise(arguments, limit, log_cap=2 ** 20, grace=10):
         kept[name] = bytes(data)
 
     readers = [threading.Thread(target=drain, args=pair, daemon=True) for pair in (("out", child.stdout), ("err", child.stderr))]
-    for reader in readers:
-        reader.start()
     deadline = time.monotonic() + limit
     try:
-        while child.poll() is None and not problems:
+        for reader in readers:
+            reader.start()
+        while child.poll() is None and not problems and not TOLD:
             if time.monotonic() > deadline:
                 problems.append(f"the process did not end in {limit} s")
             elif flooded.is_set():
@@ -538,23 +542,21 @@ def supervise(arguments, limit, log_cap=2 ** 20, grace=10):
             else:
                 time.sleep(0.05)
     finally:
-        # Not interrupted: the group is ended and reaped before anything else happens here.
-        signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
-        try:
-            for sent, given in ((signal.SIGTERM, grace), (signal.SIGKILL, None)):
-                try:
-                    os.killpg(child.pid, sent)
-                except ProcessLookupError:
-                    break
-                try:
-                    child.wait(given)
-                except subprocess.TimeoutExpired:
-                    pass
-            child.wait()
-            for reader in readers:
+        for sent, given in ((signal.SIGTERM, grace), (signal.SIGKILL, None)):
+            try:
+                os.killpg(child.pid, sent)
+            except ProcessLookupError:
+                break
+            try:
+                child.wait(given)
+            except subprocess.TimeoutExpired:
+                pass
+        child.wait()
+        for reader in readers:
+            if reader.ident is not None:
                 reader.join(10)
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
+    if TOLD:
+        raise Stopped(TOLD[0])
     if flooded.is_set() and not problems:
         problems.append(f"the process wrote more than {log_cap} bytes")
     return kept.get("out", b"").decode(errors="replace"), kept.get("err", b"").decode(errors="replace"), child.returncode, problems
