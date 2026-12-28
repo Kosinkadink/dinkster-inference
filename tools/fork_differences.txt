@@ -17,6 +17,7 @@
 # A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
 # Pinned memory is taken from no model that another job, another run or another thread is using.
 # Private cast charges remain until reader completion and the last storage alias.
+# Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
