@@ -516,3 +516,33 @@ def test_a_model_another_job_runs_is_not_sampled_beside_it(world):
         in_holder(running.__exit__, None, None, None)
         assert in_a_job_of_its_own(placement, model)[0] == held[0]
         assert as_held() == held
+
+
+@pytest.mark.parametrize("in_a_job", [False, True], ids=["a caller with no job", "a job"])
+def test_a_sampling_that_shares_a_held_cut_runs_the_model_and_the_holder_does_not_until_it_is_over(world, in_a_job):
+    placement, model = placed()
+    joined = [(A, 0, 1), (B, 1, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 2 * GIB, B: 5 * GIB}, set()
+    with a_job_in_its_own_context() as (holder, in_holder):
+        as_held = in_holder(held_cut, world, placement, model, holder)
+        held = as_held()
+
+        def holder_runs():
+            with memory_reservations.executing([model]):
+                return prepared(placement, model, holder)
+
+        def sampling():
+            # As the sampler prepares one: inside the run of the model, which gives a caller
+            # with no job one for its length. The job states its share of the holder's cut.
+            with memory_reservations.job() if in_a_job else contextlib.nullcontext():
+                with memory_reservations.executing([model]):
+                    shared = prepared(placement, model, memory_reservations.current())
+                    # The model is this sampling's to run until it is over, and the holder's
+                    # own sampling is refused before it prepares anything.
+                    with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job") as refused:
+                        in_holder(holder_runs)
+                    return shared, (refused.value.reason, refused.value.temporary), as_held()
+
+        assert contextvars.Context().run(sampling) == (joined, (memory_reservations.MODEL_IN_USE, True), held)
+        # The sampling is over, and the holder samples the model as it left it.
+        assert in_holder(holder_runs) == joined
+        assert (as_held()[:2], as_held()[3:]) == (held[:2], held[3:])
