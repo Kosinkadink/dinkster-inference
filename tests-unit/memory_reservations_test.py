@@ -4528,6 +4528,7 @@ def test_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed(wor
     assert not memory_reservations._LEFT
     b = Job()
     assert torch.equal(b.run(sample, second.joining), second.model.with_injection)
+    b.end()
 
 
 PROBED_PLACES = ["in a callback of the unload", "while a weight is unpinned", "while an injection is taken off"]
