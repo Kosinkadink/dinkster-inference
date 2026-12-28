@@ -198,3 +198,51 @@ def test_standard_t5_gguf_keeps_bundled_tokenizer_and_embedding_values(tmp_path,
         torch.tensor(values.astype(np.float32) * np.array([0.5, -1.25])[:, None], dtype=torch.float32),
         rtol=0, atol=0,
     )
+
+
+def test_mixed_gguf_stays_packed_and_matches_reference_operations(tmp_path):
+    from dinkster_inference.gguf import GGUFWeightTensor, decode_gguf_tensor
+
+    path = tmp_path / "mixed.gguf"
+    writer = gguf.GGUFWriter(path, "flux")
+    rng = np.random.default_rng(2374)
+    references = {}
+    # Independent GGML geometry, not taken from the decoder under test.
+    for name, elements, size, scale_offsets in (
+        ("Q4_0", 32, 18, (0,)),
+        ("Q8_0", 32, 34, (0,)),
+        ("Q2_K", 256, 84, (80, 82)),
+        ("Q3_K", 256, 110, (108,)),
+        ("Q4_K", 256, 144, (0, 2)),
+        ("Q5_K", 256, 176, (0, 2)),
+        ("Q6_K", 256, 210, (208,)),
+        ("IQ4_XS", 256, 136, (0,)),
+    ):
+        blocks = rng.integers(0, 256, size=(3, size), dtype=np.uint8)
+        for offset in scale_offsets:
+            blocks[:, offset:offset + 2] = np.array([0.125, -0.375, 0.75], dtype="<f2").view(np.uint8).reshape(3, 2)
+        qtype = gguf.GGMLQuantizationType[name]
+        writer.add_tensor(name + ".weight", blocks, raw_dtype=qtype)
+        references[name] = torch.from_numpy(gguf.quants.dequantize(blocks, qtype).copy()).reshape(3, elements)
+    writer.add_tensor("ordinary.weight", np.array([[1.25, -2.5]], dtype=np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    state, _ = load_gguf_state_dict(path, dequant_dtype=torch.float32)
+    torch.testing.assert_close(state["ordinary.weight"], torch.tensor([[1.25, -2.5]]))
+    for name, expected in references.items():
+        weight = state[name + ".weight"]
+        assert isinstance(weight, GGUFWeightTensor)
+        packed = weight.as_subclass(torch.Tensor).clone()
+        torch.testing.assert_close(decode_gguf_tensor(weight), expected, rtol=0, atol=0)
+        linear = GGUFOps.Linear(expected.shape[1], 3, bias=False, dtype=torch.float32)
+        embedding = GGUFOps.Embedding(3, expected.shape[1], dtype=torch.float32)
+        linear.load_state_dict({"weight": weight})
+        embedding.load_state_dict({"weight": weight})
+        inputs = torch.linspace(-1.25, 0.75, 2 * expected.shape[1]).reshape(2, -1)
+        tokens = torch.tensor([[2, 0, 2, 1]])
+        torch.testing.assert_close(linear(inputs), torch.nn.functional.linear(inputs, expected), rtol=0, atol=0)
+        torch.testing.assert_close(embedding(tokens, out_dtype=torch.float32), expected[tokens], rtol=0, atol=0)
+        torch.testing.assert_close(weight.as_subclass(torch.Tensor), packed, rtol=0, atol=0)
