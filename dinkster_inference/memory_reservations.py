@@ -847,9 +847,11 @@ def _run_elsewhere(model):
 
 def _ensure_ran(me, patcher):
     """Refuses a run of `patcher`'s model by the job `me` while work that a run of it by
-    another job queued is not shown to have run."""
+    another job queued is not shown to have run: by its marks while that job goes on, and
+    by the end of its wait once it ends."""
     for other in _JOBS:
-        if other is not me and not all(_happened(event) for event in other.ran.get(patcher.model, ())):
+        queued = other.ran.get(patcher.model) if other is not me else None
+        if queued is not None and (other.ending or not all(_happened(event) for event in queued)):
             raise AdmissionRefused(
                 f"{patcher.model.__class__.__name__} was run by another job, and the work that run queued has not run; "
                 + ("it was never shown to have run, and that job keeps the model" if other.never_ends
@@ -1005,12 +1007,13 @@ def executing(patchers):
     on the device may not have run then. No other job runs the model until that work is
     shown to have run. Each block of a run marks, as it is left, by its end or by an error,
     the end of what is queued on the devices of the models: on the streams its thread is
-    on, on those the job named and on the library's own. Until every mark has happened, a
-    job other than the one that ran the model is refused a run of it: while the job goes
-    on, while it ends and waits for its work, and for good where that wait showed nothing
-    and the job never ends. The job that ran it runs it again as before: it knows what it
-    queued. Only the marks are asked, so nothing waits for a device, a load of the model is
-    shared as before, and other models are not looked at.
+    on, on those the job named and on the library's own. A job other than the one that ran
+    the model is refused a run of it until every mark has happened, while the job goes on;
+    until the job's wait for its work is over, once it ends, whatever the marks say; and
+    for good where that wait showed nothing and the job never ends. The job that ran it
+    runs it again as before: it knows what it queued. Only the marks are asked, so nothing
+    waits for a device, a load of the model is shared as before, and other models are not
+    looked at.
 
     Raises `AdmissionRefused`, with none of the models taken, where one of them is run
     already or another job has it to itself: the caller asks before it changes anything
