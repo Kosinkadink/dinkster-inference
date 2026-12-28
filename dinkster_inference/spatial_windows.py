@@ -14,7 +14,7 @@ from dinkster_inference import conds, model_management
 from dinkster_inference.context_windows import (
     ContextHandlerABC, ContextWindowABC, ContextResults, create_weights_pyramid,
 )
-from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, copy_window_value, evaluate_window_jobs
+from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, copy_window_value, evaluate_window_jobs, prepare_window_control
 
 
 @dataclass(frozen=True)
@@ -39,8 +39,8 @@ class SpatialContextHandler(ContextHandlerABC):
 
     Zero tile size leaves that axis whole. Nonwrapped edge tiles shift back to
     keep their size; wrapped tiles continue across the seam. Packed multimodal
-    latents and ControlNet conditioning need family-specific geometry and are
-    not supported here. Spatial conditioning uses CONDNoiseShape; prompt tokens
+    latents need family-specific geometry. Every control in a chain must opt in
+    to spatial mappings. Spatial conditioning uses CONDNoiseShape; prompt tokens
     and other model conditioning stay invariant even when their sizes coincide.
     """
 
@@ -92,9 +92,17 @@ class SpatialContextHandler(ContextHandlerABC):
             return None
         resized = []
         for original in cond_in:
-            if original.get("control") is not None:
-                raise ValueError("Spatial ControlNet conditioning requires a spatial adapter")
             item = original.copy()
+            control = original.get("control")
+            if control is not None:
+                selected = prepare_window_control(control, device)
+                for root in (control, selected):
+                    current = root
+                    while current is not None:
+                        if getattr(current, "supports_spatial_context_mapping", False) is not True:
+                            raise ValueError("Spatial ControlNet conditioning requires a spatial adapter on every chain node")
+                        current = getattr(current, "previous_controlnet", None)
+                item["control"] = selected
             area = item.get("area")
             if area is not None:
                 if self.wrap_h or self.wrap_w:

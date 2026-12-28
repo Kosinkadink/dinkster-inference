@@ -419,13 +419,17 @@ def test_control_regional_chunk_coordinates(worker):
 
 
 @pytest.mark.parametrize("missing_link", [False, True])
-def test_window_worker_requires_complete_device_local_control_chain(missing_link):
+@pytest.mark.parametrize("spatial", [False, True])
+def test_window_worker_requires_complete_device_local_control_chain(missing_link, spatial):
     calls = []
 
     class Control:
         load_device = torch.device("cpu")
         previous_controlnet = None
         device_instance = None
+
+        def __init__(self):
+            self.supports_spatial_context_mapping = True
 
         def get_instance_for_device(self, device):
             return self.device_instance or self
@@ -446,6 +450,8 @@ def test_window_worker_requires_complete_device_local_control_chain(missing_link
         ContextSchedule("reference", lambda *args: [[0, 1, 2], [2, 3, 4]]),
         get_matching_fuse_method("flat"), context_length=3, dim=0, causal_window_fix=False,
     )
+    if spatial:
+        handler = SpatialContextHandler(0, 2, 0, 1)
     device = torch.device("cpu")
     model, head, tail = IdentityModel(), Control(), Control()
     head.previous_controlnet = tail
@@ -469,6 +475,13 @@ def test_window_worker_requires_complete_device_local_control_chain(missing_link
         else:
             tail.load_device = device
             expected = [tail, head] * 2
+        if spatial:
+            for unsupported in (head, tail, *expected[:2]):
+                unsupported.supports_spatial_context_mapping = False
+                with pytest.raises(ValueError, match="spatial adapter on every chain node"):
+                    calc_cond_batch(model, conditions, full, torch.ones(1), options)
+                assert not calls
+                unsupported.supports_spatial_context_mapping = True
         output, = calc_cond_batch(model, conditions, full, torch.ones(1), options)
         torch.testing.assert_close(output, full)
         assert calls == expected
