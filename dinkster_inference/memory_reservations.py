@@ -42,9 +42,13 @@ A job that spreads a model over devices states its share of each with `MemoryJob
 for all of them or none: the working memory it allocates on each device and, for a
 patcher that brings a part of its model to its device, the bytes of that part.
 
-Code that opens no job reserves nothing and is protected from nothing, and still leaves
-alone what jobs reserved. With no job open, loads and frees are sized as without this
-module.
+A caller that unloads models to copy them has them to itself with `exclusive`, from
+before it unloads the first until its copies are made: a job that loaded one in between
+would have it copied from its device, with the job's patches in it.
+
+Code that opens no job reserves nothing and is protected from nothing but that, and still
+leaves alone what jobs reserved. With no job open, loads and frees are sized as without
+this module.
 
 This module decides what may be loaded and unloaded. It does not make it safe for two
 jobs to run one model at once, and it does not choose which weights comfy-aimdo evicts
@@ -107,6 +111,8 @@ class MemoryJob:
     def __init__(self):
         self.working = {}
         self.models = weakref.WeakSet()
+        # Models the job has to itself, inside an `exclusive` block.
+        self.alone = weakref.WeakSet()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         self.users = 0
@@ -158,6 +164,8 @@ class MemoryJob:
         with LOCK:
             if not self.active():
                 raise RuntimeError("this memory job has ended")
+            for patcher in weights or ():
+                _ensure_not_alone(patcher)
             for device in devices:
                 admitted, before = self.working.get(device, 0), _kept(device, [self])
                 mine = dict(before)
@@ -472,6 +480,7 @@ def join_held(models_to_load):
     with LOCK:
         for loaded_model in models_to_load:
             patcher = loaded_model.model
+            _ensure_not_alone(patcher)
             using = None
             if held(patcher.model):
                 using = next((loaded for loaded in dinkster_inference.model_management.current_loaded_models
@@ -496,11 +505,46 @@ def ensure_unheld(patchers):
     runs it as it is, or has planned for it as it is."""
     with LOCK:
         for patcher in patchers:
+            _ensure_not_alone(patcher)
             if held(patcher.model):
                 raise AdmissionRefused(
                     f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded or changed "
                     "under it; it may be when that job ends",
                     MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
+
+
+def _ensure_not_alone(patcher):
+    """Refuses to load, plan for, unload or change `patcher`'s model while a job other than
+    the calling context's has it to itself."""
+    me = _CURRENT.get()
+    if any(patcher.model in active.alone for active in _JOBS if active is not me):
+        raise AdmissionRefused(
+            f"{patcher.model.__class__.__name__} is another job's alone while that job copies or changes it; "
+            "it may be loaded or changed when that is done",
+            MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+
+
+@contextlib.contextmanager
+def exclusive(patchers):
+    """Gives the calling context's job the models of `patchers` to itself for the length of
+    a `with` block, in which it unloads them and copies or changes them: until the block
+    is left, a job that would load one, plan for one, unload one or change one is refused
+    with `MODEL_IN_USE`. What the caller copies is the models as it unloaded them.
+
+    Raises `AdmissionRefused`, with none of the models taken, where another job holds one
+    of them or has it to itself: the caller asks for all of them before it touches any. A
+    caller with no job has one for the block. Nothing waits for the block, and loads and
+    frees of other models go on beside it."""
+    with job() as me:
+        with LOCK:
+            ensure_unheld(patchers)
+            taken = [patcher.model for patcher in patchers if patcher.model not in me.alone]
+            me.alone.update(taken)
+        try:
+            yield
+        finally:
+            with LOCK:
+                me.alone.difference_update(taken)
 
 
 def ensure_room(device, minimum):
