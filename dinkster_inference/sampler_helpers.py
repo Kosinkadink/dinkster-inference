@@ -68,16 +68,20 @@ def convert_cond(cond):
         out.append(temp)
     return out
 
-def cond_has_hooks(cond):
+def cond_requires_static_patcher(cond):
     for c in cond:
         temp = c[1]
+        groups = []
         if "hooks" in temp:
-            return True
+            groups.append(temp["hooks"])
         if "control" in temp:
-            control = temp["control"]
-            extra_hooks = control.get_extra_hooks()
-            if len(extra_hooks) > 0:
-                return True
+            groups.extend(temp["control"].get_extra_hooks())
+        for group in groups:
+            for hook in group.hooks:
+                # These built-in hooks register options or models without rewriting weights.
+                # Custom classes may do more, so leave their delegate behavior unchanged.
+                if type(hook) not in (dinkster_inference.hooks.TransformerOptionsHook, dinkster_inference.hooks.AdditionalModelsHook):
+                    return True
     return False
 
 def get_additional_models(conds, dtype):
