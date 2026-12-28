@@ -79,6 +79,9 @@ def execute(vae, operation, samples, *args, **kwargs):
     selected = [prepared[device] for device in devices]
     if len({id(item.model) for item in selected}) != len(selected):
         return unavailable("replica workers need independent VAE models")
+    if not required and limit is not None and len(devices) < limit:
+        logging.warning("VAE %s: using %d devices below preferred limit %d; fewer devices or independent work items are available.",
+                        operation.__name__, len(devices), limit)
     if spatial:
         routed = copy(vae)
         routed.patcher = patcher

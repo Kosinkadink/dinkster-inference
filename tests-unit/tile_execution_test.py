@@ -761,6 +761,12 @@ def test_vae_preferences_reach_ordinary_calls_without_changing_other_branches(me
         assert vae.patcher.get_additional_models_with_key("multigpu") == []
         with pytest.raises(ValueError, match="not enough devices"):
             getattr(branch, method)(samples[:1])
+        preferred_limit = vae.with_execution_preferences(max_gpus=3, strategy="batch")
+        torch.testing.assert_close(getattr(preferred_limit, method)(samples), expected, rtol=1e-5, atol=1e-6)
+        assert "using 2 devices below preferred limit 3" in caplog.text
+        required_count = vae.with_execution_preferences(max_gpus=3, strategy="exact:3:require:batch")
+        with pytest.raises(ValueError, match="not enough devices"):
+            getattr(required_count, method)(samples)
         required_chunks = vae.with_execution_preferences(strategy="require:chunks")
         with pytest.raises(ValueError, match="temporal chunk.*spatial tiles"):
             getattr(required_chunks, method)(samples)
