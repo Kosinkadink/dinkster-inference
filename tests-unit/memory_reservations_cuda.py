@@ -97,12 +97,8 @@ class Thread:
 
 
 def scratch(size):
-    """Allocates `size` bytes, as the calling job's own where there is one."""
-    tensor = torch.empty(int(size), dtype=torch.uint8, device=device)
-    job = memory_reservations.current()
-    if job is not None:
-        job.owns(tensor)
-    return tensor
+    """Allocates `size` bytes."""
+    return torch.empty(int(size), dtype=torch.uint8, device=device)
 
 
 def described(refusal):
@@ -133,7 +129,7 @@ def pressure(free, in_job):
         try:
             held.append(a.do(scratch, working))
             seen["first_allocated"] = True
-            # What A says it has allocated is no longer reserved: a caller outside sees B's GiB alone.
+            # What A allocated stays reserved: a caller outside sees all that both asked for.
             seen["reserved_seen_outside_gib"] = memory_reservations.reserved(device) / GIB
             held.append(b.do(scratch, 1 * GIB))
         except torch.OutOfMemoryError:
@@ -144,55 +140,35 @@ def pressure(free, in_job):
         settle(a, b)
 
 
-def attribution(free, report):
-    """Scratch uses up a reservation only where its job says the scratch is its own."""
+def standing(free, report):
+    """What a job reserved stands while the job lasts, beside what it has allocated."""
     first, second, third = patcher_of(1 * GIB), patcher_of(1 * GIB), patcher_of(1 * GIB)
     a, b = Thread(), Thread()
-    working = int(free - 8 * GIB)
+    working = int((free - 2 * GIB) / 2)
     a.do(mm.load_models_gpu, [first], memory_required=working)
     b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
-    # B allocates three times what it reserved, and 2 GiB are allocated that nobody owns.
-    held = [b.do(scratch, 3 * GIB), torch.empty(int(2 * GIB), dtype=torch.uint8, device=device)]
+    held = [a.do(scratch, working)]
     seen = {"first_working_gib": working / GIB, "reserved_gib": memory_reservations.reserved(device) / GIB,
             "free_gib": mm.get_free_memory(device) / GIB}
-    assert abs(seen["reserved_gib"] - seen["first_working_gib"]) < 0.01, seen
-    # What is free is A's: a third load is not let into it, and A allocates all it reserved.
+    assert abs(seen["reserved_gib"] - seen["first_working_gib"] - 1) < 0.01, seen
+    # Nobody is told whose the tensor is. A third load would fit beside it and what B
+    # reserved, and is refused: A's reservation is counted beside what A allocated.
+    assert seen["free_gib"] - 1 > 1.5, seen
     try:
         mm.load_models_gpu([third], memory_required=1 * GIB)
         raise AssertionError("a load was let into memory another job reserved")
     except memory_reservations.AdmissionRefused as refusal:
         seen["refusal"] = described(refusal)
-    held.append(a.do(scratch, working))
-    # A fails with its tensor alive: nothing stays reserved, and the tensor is what the device reports.
+    # A fails with its tensor alive: nothing of A stays reserved, and the tensor is what the device reports.
     a.end(RuntimeError("the job failed"))
     seen["reserved_after_failure_gib"] = memory_reservations.reserved(device) / GIB
     seen["free_while_its_tensor_lives_gib"] = mm.get_free_memory(device) / GIB
-    assert seen["reserved_after_failure_gib"] == 0, seen
-    del held[-1]
+    assert abs(seen["reserved_after_failure_gib"] - 1) < 0.01, seen
     mm.load_models_gpu([third], memory_required=1 * GIB)
     assert third.loaded_size() == third.model_size()
     held.clear()
     settle(a, b)
-
-    # What scratch nobody owns costs: a job that has allocated all it reserved without saying
-    # so is counted for all of it still, and a load that would fit is refused until it says so.
-    first, third = patcher_of(1 * GIB), patcher_of(1 * GIB)
-    a = Thread()
-    working = int(mm.get_free_memory(device) - 6.4 * GIB)
-    a.do(mm.load_models_gpu, [first], memory_required=working)
-    held.append(a.do(torch.empty, working, dtype=torch.uint8, device=device))
-    try:
-        mm.load_models_gpu([third], memory_required=1 * GIB)
-        raise AssertionError("scratch nobody owns was taken out of a reservation")
-    except memory_reservations.AdmissionRefused as refusal:
-        seen["refusal_beside_unowned_scratch"] = described(refusal)
-    seen["free_at_that_refusal_gib"] = mm.get_free_memory(device) / GIB
-    a.do(lambda: memory_reservations.current().owns(held[0]))
-    mm.load_models_gpu([third], memory_required=1 * GIB)
-    assert third.loaded_size() == third.model_size()
-    held.clear()
-    settle(a)
-    report["attribution"] = seen
+    report["standing"] = seen
 
 
 SPIN = 1_500_000_000  # cycles that a kernel queued by `spin` runs for
@@ -381,7 +357,7 @@ def main():
     assert alone["second_loaded_gib"] == alone["second_size_gib"] and not alone["first_allocated"], alone
     jobs, second = pressure(free, in_job=True)
     assert 0 < jobs["second_loaded_gib"] < jobs["second_size_gib"] and jobs["first_allocated"], jobs
-    assert abs(jobs["reserved_seen_outside_gib"] - 1) < 0.25, jobs
+    assert abs(jobs["reserved_seen_outside_gib"] - jobs["first_working_gib"] - 1) < 0.25, jobs
     report["without_jobs"], report["with_jobs"] = alone, jobs
     # Both jobs are over: the next load has the device.
     mm.load_models_gpu([second], memory_required=1 * GIB)
@@ -437,8 +413,8 @@ def main():
     settle(b)
     report["shared_model_gib"] = allocated / GIB
 
-    # 5. Only scratch a job says is its own is taken out of what it reserved.
-    attribution(mm.get_free_memory(device), report)
+    # 5. What a job allocated stays reserved until the job ends.
+    standing(mm.get_free_memory(device), report)
 
     # 6. The end of a job waits for the job's own device work.
     release(report)

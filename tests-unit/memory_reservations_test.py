@@ -118,15 +118,6 @@ class Scratch:
         self.size, self.device = size, device
         world.tensors.add(self)
 
-    def untyped_storage(self):
-        return self
-
-    def data_ptr(self):
-        return id(self)
-
-    def nbytes(self):
-        return self.size
-
 
 class Mark:
     """The end of the work that was queued on `stream` when a block left, which has not run."""
@@ -207,32 +198,25 @@ def test_a_second_job_loads_beside_what_the_first_reserved_and_has_not_allocated
     assert 0 < second.loaded_size() < 6 * GIB
     assert world.free() >= 4 * GIB + 1 * GIB, "both jobs can still allocate what they asked for"
 
-    # What the first job says it has allocated is not free any more and is not taken out twice.
+    # What the first job allocates is no longer free, and the second can still allocate its own.
     allocated = Scratch(world, 4 * GIB)
-    a.run(memory_reservations.current).owns(allocated)
-    assert memory_reservations.reserved(DEVICE) == 1 * GIB
-    assert (a.run(memory_reservations.reserved, DEVICE), b.run(memory_reservations.reserved, DEVICE)) == (1 * GIB, 0)
+    assert (a.run(memory_reservations.reserved, DEVICE), b.run(memory_reservations.reserved, DEVICE)) == (1 * GIB, 4 * GIB)
     assert world.free() >= 1 * GIB
+    del allocated
     a.end()
     b.end()
 
 
-def test_only_scratch_a_job_says_is_its_own_is_taken_out_of_what_it_reserved(world):
+def test_what_a_job_allocated_stays_reserved_until_the_job_ends(world):
     first, second, third = (Patcher(world, 1 * GIB) for _ in range(3))
     a, b = Job(), Job()
     a.run(mm.load_models_gpu, [first], memory_required=4 * GIB)
     b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
 
-    # The second job allocates three times what it reserved: that uses up its own reservation only.
-    excess = Scratch(world, 3 * GIB)
-    b.run(memory_reservations.current).owns(excess)
-    assert memory_reservations.reserved(DEVICE) == 4 * GIB
-    # Memory nobody says is theirs uses up no reservation, whoever allocated it.
-    unowned = Scratch(world, 2 * GIB)
-    assert memory_reservations.reserved(DEVICE) == 4 * GIB
-
-    # So the 3 GiB that are free are the first job's, and a third load is not let into them.
-    assert world.free() == 3 * GIB
+    # The first job allocates all it reserved. Nobody is told whose the tensor is, so the
+    # reservation stands beside it: of the 4 GiB that are free, a third load is let into none.
+    allocated = Scratch(world, 4 * GIB)
+    assert world.free() == 4 * GIB and memory_reservations.reserved(DEVICE) == 4 * GIB + 1 * GIB
     with pytest.raises(memory_reservations.AdmissionRefused) as refused:
         mm.load_models_gpu([third], memory_required=1 * GIB)
     refusal = refused.value
@@ -244,16 +228,13 @@ def test_only_scratch_a_job_says_is_its_own_is_taken_out_of_what_it_reserved(wor
         b.run(memory_reservations.current).place(working={DEVICE: 11 * GIB})
     assert not refused.value.temporary and refused.value.reason == memory_reservations.PLACEMENT
 
-    # A tensor that is freed gives the reservation back, and a job that fails with one alive
-    # reserves nothing more: the tensor is then what the device reports and no more.
-    del excess, unowned
-    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 1 * GIB
-    alive = Scratch(world, 4 * GIB)
-    a.run(memory_reservations.current).owns(alive)
+    # A job that fails with its tensor alive reserves nothing more: the tensor is then what
+    # the device reports and no more.
     a.end(RuntimeError("the job failed"))
     assert memory_reservations.reserved(DEVICE) == 1 * GIB and world.free() == 4 * GIB
     mm.load_models_gpu([third], memory_required=1 * GIB)
     assert third.loaded_size() == 1 * GIB
+    del allocated
     b.end()
 
 

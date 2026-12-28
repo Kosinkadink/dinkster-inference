@@ -29,11 +29,13 @@ the job, and a context that still carries it opens a job of its own.
 
 Memory is counted once. A job that loads a model another job holds, as the same patcher
 or as a clone that would leave the model exactly as it is, joins the loaded model: it is
-not loaded, detached or patched again. Scratch is taken out of what a job still has
-reserved only where the job says the scratch is its own, with `MemoryJob.owns`, and only
-while it lives. Torch does not say who allocated what, so memory nobody owns takes
-nothing from any reservation: it is allocated and the reservation stands, and other
-jobs are let in for less than is there, never for more.
+not loaded, detached or patched again.
+
+What a job reserved stays reserved while the job lasts, whether it has allocated it or
+not. Torch does not say who allocated what, so memory a job has allocated is not taken
+out of what it reserved: it is no longer free and the reservation stands. Other jobs
+are let in for less than is there, never for more, and a job that asks for more than it
+was admitted for is checked as if it had allocated nothing yet.
 
 A job that spreads a model over devices states its share of each with `MemoryJob.place`,
 for all of them or none: the working memory it allocates on each device and, for a
@@ -106,7 +108,6 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
-        self.scratch = weakref.WeakValueDictionary()
         self.users = 0
         # Set when the last block has left: the job keeps what it reserved while the
         # work it queued runs, and nothing joins it any more.
@@ -127,25 +128,6 @@ class MemoryJob:
                 raise RuntimeError("this memory job has ended")
             for stream in streams:
                 self.streams[stream.device, stream.cuda_stream] = stream
-
-    def unspent(self, device):
-        """Bytes of working memory the job reserved on `device` and has not said it
-        allocated. Scratch beyond what it reserved uses up no other job's reservation."""
-        storages = {}
-        for tensor in list(self.scratch.values()):
-            if tensor.device == device:
-                storage = tensor.untyped_storage()
-                storages[storage.data_ptr()] = storage.nbytes()
-        return max(0, self.working.get(device, 0) - sum(storages.values()))
-
-    def owns(self, *tensors):
-        """Says that `tensors` are working memory the job allocated. While one lives, its
-        bytes are taken out of what the job still has reserved on its device."""
-        with LOCK:
-            if not self.active():
-                raise RuntimeError("this memory job has ended")
-            for tensor in tensors:
-                self.scratch[id(tensor)] = tensor
 
     def place(self, working=None, weights=None):
         """Reserves on several devices at once, or on none of them.
@@ -252,7 +234,6 @@ def _left(left, marks):
             left.working.clear()
             left.models.clear()
             left.weights.clear()
-            left.scratch.clear()
             left.streams.clear()
             left.queued.clear()
 
@@ -338,12 +319,11 @@ def _kept(device, jobs):
 
 
 def _reserved(device, me, mine):
-    """Bytes on `device` that jobs other than `me` reserved and that are not theirs yet:
-    working memory they have not said they allocated, and weights they keep there that
-    are not there. `mine` is what `me` keeps of each model there: weights it brings
-    itself are not reserved against it."""
+    """Bytes on `device` that jobs other than `me` reserved: their working memory, and
+    weights they keep there that are not there. `mine` is what `me` keeps of each model
+    there: weights it brings itself are not reserved against it."""
     others = [active for active in _JOBS if active is not me]
-    working = sum(active.unspent(device) for active in others)
+    working = sum(active.working.get(device, 0) for active in others)
     kept = _kept(device, others)
     if not kept:
         return working
@@ -387,9 +367,8 @@ def _refusal(reason, device, requested, available, me, needs):
 
 
 def reserved(device):
-    """Bytes on `device` that jobs other than the calling context's reserved and that
-    are not theirs yet: working memory they have not said they allocated, and weights
-    they keep there that have not come."""
+    """Bytes on `device` that jobs other than the calling context's reserved: their
+    working memory, and weights they keep there that have not come."""
     me = _CURRENT.get()
     with LOCK:
         return _reserved(device, me, _kept(device, [me] if me is not None else []))
