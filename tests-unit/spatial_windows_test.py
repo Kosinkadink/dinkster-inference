@@ -563,7 +563,7 @@ def test_ordered_device_jobs_drains_before_exit_and_reuses_pool(failure):
                 if failure == "assembly":
                     raise RuntimeError("assembly failed")
                 if failure == "source":
-                    next(results)
+                    list(results)
             outcomes.append("closed")
         except Exception as error:
             outcomes.append(str(error))

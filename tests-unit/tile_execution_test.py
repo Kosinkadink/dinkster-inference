@@ -15,6 +15,8 @@ args.use_pytorch_cross_attention = True
 args.disable_xformers = True
 
 from dinkster_inference import utils, sd, model_patcher, memory_reservations
+from dinkster_inference.conds import CONDList
+from dinkster_inference.context_windows import ContextResults
 from dinkster_inference.ldm.minimax.vae import ViT3DDecoder, MiniMaxH3VideoVAE
 from dinkster_inference.multigpu import MultiGPUThreadPool
 from dinkster_inference.window_dispatch import ordered_device_jobs
@@ -29,7 +31,7 @@ def pool():
         workers.shutdown()
 
 
-def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool, monkeypatch):
+def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_submission(pool, monkeypatch):
     streams, records, prepared = {}, [], []
     caller = threading.get_ident()
 
@@ -68,19 +70,22 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool
         tensor = torch.zeros(1)
         prepared.append((device, tensor))
         current(device).work.append(lambda: tensor.fill_(value))
-        return {"input": (tensor,)}
+        return {"input": CONDList([tensor])}
 
     def evaluate(device, item):
-        tensor, = item["input"]
+        tensor, = item["input"].cond
         output = torch.zeros(1)
+        conditioning = torch.zeros(1)
         # Reading now needs the preparation wait; returning needs the output wait.
         value = tensor.item() * 3
         current(device).work.append(lambda: output.fill_(value))
-        return [output]
+        current(device).work.append(lambda: conditioning.fill_(value + 1))
+        return ContextResults(0, [output], {"input": CONDList([conditioning])}, None)
 
     output = list(ordered_device_jobs(pool, pool.devices, [2, 5, 7], evaluate, prepare=prepare))
-    assert [item[0].item() for item in output] == [6, 15, 21]
-    assert all(any(tensor is item[0] and stream is current(device) for tensor, stream in records)
+    assert [item.sub_conds_out[0].item() for item in output] == [6, 15, 21]
+    assert [item.sub_conds["input"].cond[0].item() for item in output] == [7, 16, 22]
+    assert all(any(tensor is item.sub_conds["input"].cond[0] and stream is current(device) for tensor, stream in records)
                for item, device in zip(output, [*pool.devices, pool.devices[0]]))
     assert all(any(recorded is tensor and stream is worker
                    for recorded, stream in records
@@ -90,17 +95,18 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool
 
     entered, release, draining = (threading.Event() for _ in range(3))
     get_result = pool.get_result
+    submit = pool.submit
 
     def held(device, item):
         entered.set()
         assert release.wait(30)
         return evaluate(device, item)
 
-    def fail_second(device, value):
+    def fail_second(device, *args):
         if device == pool.devices[1]:
             assert entered.wait(30)
-            raise RuntimeError("second device preparation failed")
-        return prepare(device, value)
+            raise RuntimeError("second device submission failed")
+        return submit(device, *args)
 
     def result(device):
         draining.set()
@@ -108,18 +114,60 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool
 
     with monkeypatch.context() as patch:
         patch.setattr(pool, "get_result", result)
+        patch.setattr(pool, "submit", fail_second)
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending = executor.submit(lambda: list(ordered_device_jobs(
-                pool, pool.devices, [11, 13], held, prepare=fail_second)))
+                pool, pool.devices, [11, 13], held, prepare=prepare)))
             try:
                 assert draining.wait(30)
                 assert not pending.done()
             finally:
                 release.set()
-            with pytest.raises(RuntimeError, match="second device preparation failed"):
+            with pytest.raises(RuntimeError, match="second device submission failed"):
                 pending.result(timeout=30)
     reused = list(ordered_device_jobs(pool, pool.devices, [17, 19], evaluate, prepare=prepare))
-    assert [item[0].item() for item in reused] == [51, 57]
+    assert [item.sub_conds_out[0].item() for item in reused] == [51, 57]
+
+
+def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool, monkeypatch):
+    prepared, pending, consumed = [], set(), []
+    submit, get_result = pool.submit, pool.get_result
+
+    def prepare(device, value):
+        assert not pending, "caller preparation overlapped an outstanding worker"
+        prepared.append(value)
+        assert len(prepared) - len(consumed) <= len(pool.devices)
+        return value
+
+    def enqueue(device, *args):
+        assert len(prepared) == min(len(consumed) + len(pool.devices), 5)
+        pending.add(device)
+        return submit(device, *args)
+
+    def collect(device):
+        result = get_result(device)
+        pending.remove(device)
+        return result
+
+    monkeypatch.setattr(pool, "submit", enqueue)
+    monkeypatch.setattr(pool, "get_result", collect)
+    for result in ordered_device_jobs(pool, pool.devices, range(5), lambda device, value: value * 3, prepare=prepare):
+        assert not pending, "caller assembly overlapped an outstanding worker"
+        consumed.append(result)
+    assert consumed == [0, 3, 6, 9, 12]
+
+    prepared.clear()
+    consumed.clear()
+
+    def fail_prepare(device, value):
+        prepare(device, value)
+        if value == 1:
+            raise RuntimeError("preparation failed before any submission")
+        return value
+
+    with pytest.raises(RuntimeError, match="before any submission"):
+        list(ordered_device_jobs(pool, pool.devices, range(5), lambda device, value: value, prepare=fail_prepare))
+    assert not pending
 
 
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
@@ -514,43 +562,30 @@ def test_minimax_vae_caller_preserves_rolling_row_batches_and_output_order(frame
         torch.testing.assert_close(reused, serial, rtol=0, atol=0)
 
         unused = deepcopy(model)
-        for channels, held_patcher in ((24, vae.patcher), (3, replica)):
-            entered, release, draining, copied = (threading.Event() for _ in range(4))
-            original_decode, get_result = held_patcher.model.decode_tile_batch, pool.get_result
-
-            def held(tile):
-                entered.set()
-                assert release.wait(30)
-                return original_decode(tile)
+        for channels in (24, 3):
+            release, copied = (threading.Event() for _ in range(2))
 
             def fail_copy(tensor, *args, **kwargs):
                 destination = kwargs.get("device", args[0] if args else None)
                 if (tensor.ndim == 5 and tensor.shape[1] == channels
                         and isinstance(destination, torch.device) and not copied.is_set()
                         and (channels == 3 or destination == replica.load_device)):
-                    assert entered.wait(30)
                     assert memory_reservations.current() is not None
                     copied.set()
+                    assert release.wait(30)
                     raise RuntimeError("batch copy failed")
                 return to(tensor, *args, **kwargs)
-
-            def result(device):
-                if device == held_patcher.load_device and copied.is_set():
-                    draining.set()
-                return get_result(device)
 
             def decode():
                 with torch.inference_mode():
                     return vae.decode(samples, tile_pool=pool)
 
             with monkeypatch.context() as patch:
-                patch.setattr(held_patcher.model, "decode_tile_batch", held)
                 patch.setattr(torch.Tensor, "to", fail_copy)
-                patch.setattr(pool, "get_result", result)
                 with ThreadPoolExecutor(max_workers=1) as executor:
                     pending = executor.submit(decode)
                     try:
-                        assert draining.wait(30)
+                        assert copied.wait(30)
                         for patcher in (vae.patcher, replica):
                             other = copy(vae)
                             other.patcher, other.first_stage_model, other.device = patcher, patcher.model, patcher.load_device
