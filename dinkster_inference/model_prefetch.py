@@ -835,7 +835,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     if graph_hit:
         queue[0] = (None, (module, []))
         dinkster_inference.model_management.throw_exception_if_processing_interrupted()
-        graph["graph"].replay()
+        with dinkster_inference.memory_reservations.cuda_graph_replay(device):
+            graph["graph"].replay()
         return
 
     fully_faulted = False
@@ -901,7 +902,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 malloc_graph.resume(sync=True)
                 dinkster_inference.model_management.current_stream(device).wait_stream(capture_stream)
                 dinkster_inference.model_management.throw_exception_if_processing_interrupted()
-                graph.replay()
+                with dinkster_inference.memory_reservations.cuda_graph_replay(device):
+                    graph.replay()
                 entry["weights"] = _graph_weights(prefetch_modules)
                 entry["weight_signatures"] = tuple(s._v_signature for s in comfy_modules)
                 entry["key"] = graph_key

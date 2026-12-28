@@ -17,6 +17,7 @@
 # A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
 # Pinned memory is taken from no model that another job, another run or another thread is using.
 # Private cast charges remain until reader completion and the last storage alias.
+# Graph backing reclaim requires qualified managed submissions and pressure or explicit full unload.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
@@ -38,6 +39,7 @@ dinkster_inference/controlnet.py
 # Planned scratch requires complete registered packed sources before speculative admission.
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
 # Torch captures exclude device-local pressure waits even outside allocation recording.
+# Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
