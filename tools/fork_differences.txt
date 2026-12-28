@@ -12,7 +12,11 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 dinkster_inference/sd.py
+# Configuration-only hooks do not enumerate or allocate weight-patching state.
 dinkster_inference/model_patcher.py
+# Known configuration hooks keep dynamic models; weight and custom hooks retain delegates.
+dinkster_inference/sampler_helpers.py
+dinkster_inference/samplers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.

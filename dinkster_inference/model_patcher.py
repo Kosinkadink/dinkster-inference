@@ -1685,6 +1685,10 @@ class ModelPatcher:
 
     def patch_hooks(self, hooks: dinkster_inference.hooks.HookGroup):
         with self.use_ejected():
+            if hooks is not None and not hooks.get_type(dinkster_inference.hooks.EnumHookType.Weight):
+                self.unpatch_hooks()
+                self.current_hooks = hooks
+                return
             if hooks is not None:
                 model_sd_keys = list(self.model_state_dict().keys())
                 memory_counter = None
