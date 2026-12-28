@@ -3,6 +3,8 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 dinkster_inference/model_management.py
+# Residual and block-injection controls share core timing, strength and layer weights.
+dinkster_inference/controlnet.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Reset hook schedules even when the next run starts at the previous run's sigma.
