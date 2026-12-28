@@ -13,11 +13,11 @@ while the lock of the scratch record is held.
 """
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import gc
 import importlib.util
-import itertools
 import json
 from pathlib import Path
 import threading
@@ -1024,18 +1024,20 @@ def test_scratch_cleanup_proves_completion_before_retiring_invocation_records(st
 
 
 class Ticks:
-    """The device's time for the two-job device script's trace: the order of the marks."""
+    """The device's time for the two-job device script's trace: the order of the marks,
+    each at the time of this process it was made at, as the work is done at once."""
 
-    compute = None
+    compute = -1
 
     def __init__(self):
-        self.marks = itertools.count(1)
+        self.began, self.made = time.perf_counter(), [None]
 
     def key(self, stream):
         return None if stream is None else id(stream)
 
     def mark(self, stream):
-        return next(self.marks)
+        self.made.append(time.perf_counter())
+        return len(self.made) - 1
 
     def settle(self):
         pass
@@ -1044,16 +1046,21 @@ class Ticks:
         return float(mark)
 
     def when(self, milliseconds):
-        return time.perf_counter()
+        return self.made[int(milliseconds)]
+
+
+def device_script():
+    path = Path(__file__).parents[1] / "memory_reservations_concurrent_cuda.py"
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
 
 
 @pytest.mark.parametrize("streams", [1], indirect=True)
 @pytest.mark.parametrize("torn", [False, True], ids=["overwritten", "torn"])
 def test_the_two_job_device_scripts_trace_tells_whose_weight_a_layer_computed_with(streams, monkeypatch, torn):
-    path = Path(__file__).parents[1] / "memory_reservations_concurrent_cuda.py"
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    script = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(script)
+    script = device_script()
     trace = script.Trace(Ticks())
     trace.install(monkeypatch.setattr)
 
@@ -1135,3 +1142,124 @@ def test_the_two_job_device_scripts_trace_tells_whose_weight_a_layer_computed_wi
     assert not broken.on and broken.errors == ["RuntimeError: no mark"] * 8
     used(Missed(16))
     assert not mm.SCRATCH_HOLDS
+
+
+@pytest.mark.parametrize("streams", [2], indirect=True)
+def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wrote_it_before(streams, monkeypatch):
+    script = device_script()
+    trace = script.Trace(Ticks())
+    trace.install(monkeypatch.setattr)
+    # Another thread holds the scratch of both streams, so a layer takes memory of its own,
+    # and the allocator gives each the place this says in a block.
+    block, places, empty = torch.zeros(16 * 1024, dtype=torch.uint8), {}, torch.empty
+
+    def given_its_place(*given, **named):
+        mine = places.get(threading.get_ident())
+        if mine and named.get("dtype") == torch.uint8:
+            at = mine.pop(0)
+            return block[at:at + given[0][0]]
+        return empty(*given, **named)
+
+    monkeypatch.setattr(torch, "empty", given_its_place)
+    holders = [Missed(8), Missed(9)]
+    held = [cast(holder) for holder in holders]
+
+    def model(*values):
+        layers = [Missed(value) for value in values]
+        for layer in layers:
+            layer.bias = None
+        return SimpleNamespace(model=layers)
+
+    first, second, given = model(1, 2), model(5, 6), torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+
+    def forward(patcher, at, before_the_second_layer_is_cast=None, before_the_second_layer_computes=None):
+        places[threading.get_ident()] = list(at)
+        trace.forward(patcher)
+        entered = given
+        for index, layer in enumerate(patcher.model):
+            trace.begins(index)
+            if index and before_the_second_layer_is_cast is not None:
+                before_the_second_layer_is_cast()
+            weight, bias, state = cast(layer)
+            if index and before_the_second_layer_computes is not None:
+                before_the_second_layer_computes()
+            entered = torch.nn.functional.linear(entered, weight, bias)
+            ops.uncast_bias_weight(layer, weight, bias, state)
+            trace.ended(index, entered)
+            del weight
+        return entered
+
+    # The streams take turns: a forward's two layers are cast in the first stream and then
+    # the second, until one cast outside a forward has taken a turn.
+    A, B, C = 0, 1024, 2048
+    forward(first, [8192, 9216])
+    forward(second, [10240, 9216])
+    a, b = (concurrent.futures.ThreadPoolExecutor(1) for _ in range(2))
+    since = time.perf_counter()
+    # The first job's first round has no round of the other job beside it.
+    a.submit(forward, first, [A, B]).result()
+    # Its next round: the second job's first round is run before the second layer has
+    # computed, is given that layer's memory, and then half of each of two older places.
+    a.submit(forward, first, [A, C], None, lambda: b.submit(forward, second, [C, 512]).result()).result()
+    used(Missed(7))
+    # Its last, with the second stream's scratch free again: the second job's second round
+    # is run between its two layers, and each job casts one layer into that scratch.
+    ops.uncast_bias_weight(holders.pop(), *held.pop())
+    a.submit(forward, first, [C], lambda: b.submit(forward, second, [C]).result()).result()
+    threads = [worker.submit(threading.get_ident).result() for worker in (a, b)]
+    told = trace.told(list(zip(threads, (first, second))), [("the first job's model", first), ("the second job's model", second)],
+                      given, since, time.perf_counter(), [], [[1], []])
+    for worker in (a, b):
+        worker.shutdown()
+    for holder, each in zip(holders, held):
+        ops.uncast_bias_weight(holder, *each)
+
+    assert told["errors"] == [] and json.loads(json.dumps(told)) == told and told["streams"] == ["compute", "offload 0", "offload 1"]
+    assert [(job["forwards"], job["weights_copied_to"]) for job in told["jobs"]] == [
+        (3, {"a stream's scratch": 1, "private memory": 5}), (2, {"a stream's scratch": 1, "private memory": 3})]
+    again = told["memory_written_again"]
+    assert again["between_jobs"] == {"in_order": 7, "not_in_order": 1, "not_timed": 0} and again["within_a_job"] == {"in_order": 4, "not_in_order": 0, "not_timed": 0}
+    assert again["rounds_in_flight_beside_the_other_job"] == [2, 2]
+    private = "private memory then private memory"
+
+    def lines(table):
+        return {name: (found["in_order"], found["not_in_order"], found["not_timed"], found["asked_before_the_earlier_layer_was_done"]) for name, found in table.items()}
+
+    before = {
+        f"first then second | rounds in flight together | {private} | offload 1 then offload 0": (0, 1, 0, 1),
+        f"first then second | rounds in flight together | {private} | offload 0 then offload 1": (1, 0, 0, 0),
+        "first then second | rounds in flight together | a stream's scratch then a stream's scratch | offload 1 then offload 1": (1, 0, 0, 0),
+        f"second then first | rounds in flight together | {private} | offload 0 then offload 0": (1, 0, 0, 0),
+        f"second then second | another round | {private} | offload 0 then offload 0": (1, 0, 0, 0)}
+    assert lines(again["the_copy_before"]) == before
+    assert lines(again["every_earlier_copy"]) == {
+        **before,
+        f"first then second | one round after the other | {private} | offload 1 then offload 0": (1, 0, 0, 0),
+        f"second then first | one round after the other | {private} | offload 0 then offload 0": (1, 0, 0, 0),
+        f"first then first | another round | {private} | offload 1 then offload 0": (1, 0, 0, 0)}
+    assert all((found["least_ms_between"] < 0) == bool(found["not_in_order"]) for found in again["every_earlier_copy"].values())
+    assert again["outside_those_rounds"] == {"the_copy_before": {"in_order": 3, "not_in_order": 0, "not_timed": 0},
+                                             "every_earlier_copy": {"in_order": 4, "not_in_order": 0, "not_timed": 0}}
+    assert again["private_memory_of_one_job_written_next_by_the_other"] == {
+        "rounds_in_flight_together": 3, "one_round_after_the_other": 0, "asked_before_the_earlier_layer_was_done": 1}
+    assert [(each["first"]["by"], each["then"]["by"]) for each in again["not_in_order_first"]] == [("the first job, round 1, layer 1", "the second job, round 0, layer 0")]
+
+    evidence = told["evidence"]
+    copies = [dict(zip(evidence["copies_are"].split(), copy.split())) for copy in evidence["copies"]]
+    assert all(len(copy.split()) == len(evidence["copies_are"].split()) for copy in evidence["copies"])
+    scratch = "a_stream's_scratch"
+    assert [(copy["job"], copy["round"], copy["layer"], scratch if copy["to"] == scratch else int(copy["address"], 16) - block.data_ptr(), copy["stream"],
+             copy["beside_the_other_job"]) for copy in copies] == [
+        ("-", "-", "0", 8192, "offload_0", "0"), ("-", "-", "1", 9216, "offload_1", "0"), ("-", "-", "0", 10240, "offload_0", "0"), ("-", "-", "1", 9216, "offload_1", "0"),
+        ("first", "0", "0", A, "offload_0", "0"), ("first", "0", "1", B, "offload_1", "0"),
+        ("first", "1", "0", A, "offload_0", "1"), ("first", "1", "1", C, "offload_1", "1"),
+        ("second", "0", "0", C, "offload_0", "1"), ("second", "0", "1", 512, "offload_1", "1"),
+        ("first", "2", "0", scratch, "offload_1", "1"),
+        ("second", "1", "0", C, "offload_0", "1"), ("second", "1", "1", scratch, "offload_1", "1"),
+        ("first", "2", "1", C, "offload_0", "1")]
+    assert all(copy["to"] in (scratch, "private_memory") and copy["bytes"] == "1024" and "-" not in (copy["copy_begun_ms"], copy["copy_done_ms"], copy["layer_done_ms"]) for copy in copies)
+    assert [round.split()[:2] + round.split()[-1:] for round in evidence["rounds"]] == [
+        ["first", "0", "0"], ["first", "1", "1"], ["first", "2", "1"], ["second", "0", "1"], ["second", "1", "1"]]
+    claims = [dict(zip(evidence["claims_are"].split(), claim.split())) for claim in evidence["claims"]]
+    assert [(claim["job"], claim["given_or_refused"], claim["held_by"]) for claim in claims if claim["round"] != "-"] == \
+        [(copy["job"], *(("given", "-") if copy["to"] == scratch else ("refused", "another_thread"))) for copy in copies if copy["round"] != "-"]

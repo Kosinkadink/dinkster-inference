@@ -73,9 +73,12 @@ report also says what the process ran (`identity`).
              weight was copied to, who else wrote there before the layer had read it, and
              which weight the layer computed with. For the whole overlap it counts the
              memory one layer's weight was copied to and another's after it, and how often
-             the second copy began before the first weight's layer was done. Off unless
-             asked for, and then none of it runs. memory_reservations_concurrent_cuda.sh
-             looks for a wrong output of the streaming way with it.
+             the second copy began before the first weight's layer was done: every such
+             pair, and of the rounds that were in flight beside the other job's, by whose
+             copy came before whose, where each went and in which stream. Every copy,
+             round and claim is given in a line as well (`evidence`). Off unless asked
+             for, and then none of it runs. memory_reservations_concurrent_cuda.sh looks
+             for a wrong output of the streaming way with it.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -439,14 +442,42 @@ class Trace:
                                    "ended": use["seq"] if use else None, "left": use["when"] if use else None})
         writes.sort(key=lambda write: write["seq"])
 
+        # The rounds of the overlap, each from where its forward began until the device
+        # had done its last layer, by the time of this process; and those in flight while
+        # a round of the other job was.
+        whose = {thread: label for (thread, _), label in zip(jobs, ("first", "second"))}
+
+        def flight(forward):
+            ends = [forward["when"], *(use["when"] for use in forward["layers"].values())]
+            ends += [clock.when(done) for done in (at(use["read"]) for use in forward["layers"].values()) if done is not None]
+            return forward["when"], max(ends)
+
+        spans = {id(forward): flight(forward) for mine in rounds.values() for forward in mine}
+
+        def together(one, other):
+            (began, ended), (theirs, done) = spans[id(one)], spans[id(other)]
+            return began <= done and theirs <= ended
+
+        beside = {id(forward) for thread, mine in rounds.items() for forward in mine
+                  if any(together(forward, other) for theirs, others in rounds.items() if theirs != thread for other in others)}
+        for write in writes:
+            write["round"] = number.get(id(write["forward"]))
+            write["job"] = None if write["round"] is None else whose[write["forward"]["thread"]]
+            write["beside"] = id(write["forward"]) in beside
+
         def of(write):
             return {"by": who(write["forward"], write["layer"]), "to": write["to"], "address": hex(write["at"][1]), "bytes": write["at"][2], "stream": write["stream"],
                     "copy_begun_ms": write["begun"], "copy_done_ms": write["done"], "layer_done_ms": write["read"]}
 
-        told = {"records": len(records), "streams": sorted(streams.values()), "jobs": []}
-        holders = {}
+        told = {"records": len(records), "streams": sorted(set(streams.values())), "jobs": []}
+        holders, claims = {}, []
         found_held = {thread: {"given": 0, "refused_held_by_another_thread": 0, "refused_held_by_this_thread": 0, "refused_held_by_nobody_seen": 0} for thread, _ in jobs}
         for record in records:
+            if record["kind"] == "claim":
+                holder = holders.get(record["found"])
+                claims.append((record["seq"], whose.get(record["thread"]), None if record["forward"] is None else number.get(id(record["forward"])), record["layer"],
+                               streams.get(record["stream"], str(record["stream"])), "given" if record["hold"] is not None else "refused",
+                               None if record["hold"] is not None else "nobody seen" if holder is None else whose.get(holder, "another thread")))
             if record["kind"] == "claim" and record["thread"] in found_held and number.get(id(record["forward"])) is not None:
                 if record["hold"] is not None:
                     holders[record["hold"]] = record["thread"]
@@ -471,18 +502,84 @@ class Trace:
         # that layer is always in order. One that is not in order began before the
         # compute stream got to the layer's mark; where the other job's work came
         # between the layer's compute and its mark, it may still have begun after the
-        # compute itself.
-        reuse = {which: {"in_order": 0, "not_in_order": 0, "not_timed": 0} for which in ("between_jobs", "within_a_job")}
-        reuse["not_in_order_first"] = []
+        # compute itself. Only the copies of weights are seen: what else the device's
+        # allocator gave the memory to in between is not.
+        #
+        # `between_jobs` and `within_a_job` count every pair of copies there are, of any
+        # forward. The tables count the pairs of two rounds of the overlap that were each
+        # in flight beside a round of the other job, and `outside_those_rounds` the rest.
+        # `the_copy_before` has a pair only where the earlier copy was the last to write
+        # some byte the later one wrote; `every_earlier_copy` has every pair. A line is
+        # the jobs of the two copies, whether their rounds were in flight together, where
+        # each copy went and in which stream: how many pairs, in what order, the least
+        # time in milliseconds between the earlier layer's compute and the later copy's
+        # beginning, and in how many the later copy was asked for while, by the time of
+        # this process, the device had not done the earlier layer.
+        def counted():
+            return {"in_order": 0, "not_in_order": 0, "not_timed": 0}
+
+        def line(earlier, later):
+            if earlier["job"] != later["job"]:
+                flown = "rounds in flight together" if together(earlier["forward"], later["forward"]) else "one round after the other"
+            else:
+                flown = "the same round" if earlier["forward"] is later["forward"] else "another round"
+            return " | ".join((f"{earlier['job']} then {later['job']}", flown, f"{earlier['to']} then {later['to']}", f"{earlier['stream']} then {later['stream']}"))
+
+        reuse = {"between_jobs": counted(), "within_a_job": counted(), "not_in_order_first": []}
+        tables = {"the_copy_before": {}, "every_earlier_copy": {}}
+        outside = {name: counted() for name in tables}
         for index, later in enumerate(writes):
-            for earlier in writes[:index]:
+            unwritten = [(later["at"][1], later["at"][1] + later["at"][2])]
+            for earlier in reversed(writes[:index]):
                 if (earlier["forward"] is later["forward"] and earlier["layer"] == later["layer"]) or not meet(earlier["at"], later["at"]):
                     continue
                 order = "not_timed" if later["begun"] is None or earlier["read"] is None else "in_order" if later["begun"] >= earlier["read"] else "not_in_order"
                 reuse["within_a_job" if earlier["forward"]["thread"] == later["forward"]["thread"] else "between_jobs"][order] += 1
                 if order == "not_in_order" and len(reuse["not_in_order_first"]) < 8:
                     reuse["not_in_order_first"].append({"first": of(earlier), "then": of(later)})
+                low, high = earlier["at"][1], earlier["at"][1] + earlier["at"][2]
+                last = any(begins < high and low < ends for begins, ends in unwritten)
+                unwritten = [part for begins, ends in unwritten for part in ((begins, min(ends, low)), (max(begins, high), ends)) if part[0] < part[1]]
+                for name in ("every_earlier_copy", "the_copy_before") if last else ("every_earlier_copy",):
+                    if not (earlier["beside"] and later["beside"]):
+                        outside[name][order] += 1
+                        continue
+                    found = tables[name].setdefault(line(earlier, later), {**counted(), "least_ms_between": None, "asked_before_the_earlier_layer_was_done": 0})
+                    found[order] += 1
+                    if order != "not_timed":
+                        between = round(later["begun"] - earlier["read"], 4)
+                        found["least_ms_between"] = between if found["least_ms_between"] is None else min(found["least_ms_between"], between)
+                        found["asked_before_the_earlier_layer_was_done"] += later["when"] < clock.when(earlier["read"])
+        reuse["rounds_in_flight_beside_the_other_job"] = [sum(id(forward) in beside for forward in rounds[thread]) for thread, _ in jobs]
+        reuse.update({name: dict(sorted(table.items())) for name, table in tables.items()})
+        reuse["outside_those_rounds"] = outside
+        # What is looked for: memory a layer of one job took for itself, written next by the other job.
+        private = [(name.split(" | ")[1], found) for name, found in tables["the_copy_before"].items()
+                   if name.split(" | ")[0] in ("first then second", "second then first") and name.split(" | ")[2].startswith("private memory then ")]
+        reuse["private_memory_of_one_job_written_next_by_the_other"] = {
+            "rounds_in_flight_together": sum(sum(found[order] for order in counted()) for flown, found in private if flown == "rounds in flight together"),
+            "one_round_after_the_other": sum(sum(found[order] for order in counted()) for flown, found in private if flown != "rounds in flight together"),
+            "asked_before_the_earlier_layer_was_done": sum(found["asked_before_the_earlier_layer_was_done"] for _, found in private)}
         told["memory_written_again"] = reuse
+
+        # Every copy, round and claim in a line each, to count again another way.
+        def row(*cells):
+            return " ".join("-" if cell is None else str(cell).replace(" ", "_") for cell in cells)
+
+        def seconds(when):
+            return None if when is None else round(when - clock.began, 6)
+
+        told["evidence"] = {
+            "copies_are": "seq job round layer to stream address bytes copy_begun_ms copy_done_ms layer_done_ms asked_s left_s beside_the_other_job from host",
+            "copies": [row(write["seq"], write["job"], write["round"], write["layer"], write["to"], write["stream"], hex(write["at"][1]), write["at"][2],
+                           write["begun"], write["done"], write["read"], seconds(write["when"]), seconds(write["left"]), int(write["beside"]),
+                           ",".join(hex(source[1]) for source in write["from"]) or None, None if write["host"] is None else hex(write["host"][1]))
+                       for write in writes],
+            "rounds_are": "job round began_s device_done_s beside_the_other_job",
+            "rounds": [row(whose[thread], index, seconds(spans[id(forward)][0]), seconds(spans[id(forward)][1]), int(id(forward) in beside))
+                       for thread, _ in jobs for index, forward in enumerate(rounds[thread])],
+            "claims_are": "seq job round layer stream given_or_refused held_by",
+            "claims": [row(*claim) for claim in claims]}
 
         # A round that differs: the first layer whose output does, and what happened to
         # the memory its weight was copied to and from before it had computed.
