@@ -335,7 +335,10 @@ class Device:
 
 def main(arguments):
     if arguments[:1] == ["--case"]:
-        threading.Timer(300, lambda: os._exit(3)).start()
+        # A case that hangs ends here; one that fails before it reports ends at once.
+        timer = threading.Timer(300, lambda: os._exit(3))
+        timer.daemon = True
+        timer.start()
         env = Device()
         seen = run(arguments[1], env)
         seen["library"] = env.library
