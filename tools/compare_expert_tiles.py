@@ -6,6 +6,9 @@ not model parity or a quality test. --real-slices instead uses existing local
 layer-2 experts 0 and 17, with explicit patcher eviction between sweeps. This
 small-subset test does not establish automatic eviction under model pressure.
 No downloads or external code are used.
+Each mode flushes a phases.jsonl journal before assertions; it survives failed
+runs even when outputs and the final summary cannot be written. An empty
+post-cancel VBAR is not an eviction failure or proof of eviction/reload.
 Run CUDA only inside an assigned exclusive single-card claim. --cpu-smoke
 checks the harness with reduced geometry and makes no CUDA/offload claim.
 """
@@ -23,6 +26,44 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+
+class PhaseRecords:
+    """Flush diagnostic evidence before a later assertion or cleanup can fail."""
+
+    def __init__(self, path, snapshot):
+        self.path = path
+        self.snapshot = snapshot
+        self.phases = []
+
+    def record(self, name, **values):
+        phase = {"name": name, **self.snapshot(), **values}
+        self.phases.append(phase)
+        with self.path.open("a") as output:
+            output.write(json.dumps(phase) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        return phase
+
+    def evict(self, name, patcher, device):
+        before = self.record(name + "-before")
+        try:
+            freed = patcher.partially_unload(device, memory_to_free=1e30)
+        except BaseException as error:
+            self.record(name + "-error", error_type=type(error).__name__, error=str(error))
+            raise
+        after = self.record(name, freed_bytes=freed)
+        resident = before["loaded_bytes"]
+        if resident == 0 and freed == 0 and after["loaded_bytes"] == 0:
+            outcome = "no_resident_bytes"
+        elif resident > 0 and freed > 0 and after["loaded_bytes"] < resident:
+            outcome = "verified_eviction"
+        else:
+            outcome = "failed_to_free_verified_residency" if resident > 0 else "inconsistent_free_count"
+        self.record(name + "-result", outcome=outcome)
+        if outcome not in ("no_resident_bytes", "verified_eviction"):
+            raise RuntimeError(f"{name}: {outcome}")
+        return outcome
 
 
 def real_weight(options, projection, expert):
@@ -132,6 +173,9 @@ def worker(options):
                     def core():
                         with self.gate_up.tile_resident(x, index) as project:
                             with self.down.tile_resident(x, index) as reduce:
+                                if cancel:
+                                    records.record("cancel-tile-live", tile_index=index,
+                                                   tiles=[tile_state(gate), tile_state(down)])
                                 for local in range(gate.num_experts):
                                     g, u = project(x, local).float().chunk(2, dim=-1)
                                     g = g.clamp(max=7)
@@ -167,13 +211,53 @@ def worker(options):
         raise ValueError("The offload budget must force eviction of the packed bank")
     x = torch.linspace(-0.5, 0.7, options.tokens * options.width, device=device, dtype=dtype).reshape(options.tokens, options.width)
     native_peaks = []
-    phases = []
     patcher = None
+    tile_names = {id(tile): f"{name}.tiles.{index}"
+                  for name, bank in (("gate_up", model.gate_up), ("down", model.down))
+                  for index, tile in enumerate(bank.tiles)}
+
+    def tile_state(tile):
+        allocation = getattr(tile, "_v", None)
+        staged = mm.PREFETCHED_CASTS.get(tile)
+        return {"name": tile_names[id(tile)],
+                "vbar_offset": allocation[1] - allocation[0].base_addr if allocation is not None else None,
+                "vbar_span_bytes": allocation[2] if allocation is not None else None,
+                "has_vbar_signature": getattr(tile, "_v_signature", None) is not None,
+                "staged_resident": staged.get("resident") if staged is not None else None,
+                "staged_scratch": staged.get("scratch") is not None if staged is not None else None}
+
+    def snapshot():
+        vbar = getattr(model, "dynamic_vbars", {}).get(device)
+        residency = list(vbar.get_residency()) if vbar is not None else None
+        holds = list(mm.SCRATCH_HOLDS.values())
+        return {
+            "loaded_bytes": patcher.loaded_size() if patcher is not None else None,
+            "vbar_loaded_bytes": vbar.loaded_size() if vbar is not None else None,
+            "vbar_watermark_pages": vbar.get_watermark() if vbar is not None else None,
+            "vbar_residency": residency,
+            "vbar_resident_pages": sum(bool(flag & 1) for flag in residency) if residency is not None else None,
+            "vbar_pinned_pages": sum(bool(flag & 2) for flag in residency) if residency is not None else None,
+            "torch_cast_scratch_bytes": sum(t.numel() * t.element_size() for t in mm.STREAM_CAST_BUFFERS.values()),
+            "aimdo_cast_scratch_bytes": sum(buffer.size() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values()),
+            "scratch_holds": [{"stream_id": id(hold.stream), "owner_id": id(hold.owner),
+                               "readers": [tile_names.get(id(reader), f"id:{id(reader)}") for reader in hold.readers.values()],
+                               "submitted": hold.submitted, "retiring": hold.retiring,
+                               "error": str(hold.error) if hold.error is not None else None} for hold in holds],
+            "prefetch_queues": len(prefetch.PREFETCH_QUEUES),
+            "prefetched_casts": len(mm.PREFETCHED_CASTS),
+            "pending_vbar_casts": len(mm.PENDING_VBAR_CASTS),
+        }
+
+    phase_path = options.output_dir / f"{options.mode}-phases.jsonl"
+    phase_path.write_text("")
+    records = PhaseRecords(phase_path, snapshot)
+    phases = records.phases
     fixture_hashes = {str(path.relative_to(options.real_slices)): digest(path)
                       for path in options.real_slices.rglob("*") if path.is_file()} if options.real_slices else {}
 
     def measure(name, call):
         native_peaks.clear()
+        records.record(name + "-before")
         trace = options.output_dir / f"{options.mode}-{name}.json"
         profiling = nullcontext()
         if not options.cpu_smoke:
@@ -198,7 +282,7 @@ def worker(options):
             data.update(torch_peak_allocated=torch.cuda.max_memory_allocated(),
                         torch_peak_reserved=torch.cuda.max_memory_reserved(),
                         aimdo_sampled_peak=max(native_peaks, default=None), transfer=trace_summary(trace))
-        phases.append(data)
+        records.record(**data)
         return result
 
     with torch.no_grad(), memory_reservations.job():
@@ -212,34 +296,44 @@ def worker(options):
             for index in range(options.repeats):
                 if patcher is not None and options.real_slices:
                     torch.cuda.synchronize()
-                    freed = patcher.partially_unload(torch.device("cpu"), memory_to_free=1e30)
-                    phases.append({"name": f"evict-{index}", "freed_bytes": freed})
+                    records.evict(f"evict-{index}", patcher, torch.device("cpu"))
                 if index == 1:
+                    records.record("cancel-before")
                     try:
                         model(x, cancel=True)
                     except InterruptedError:
-                        pass
+                        records.record("cancel-caught")
+                    if not options.cpu_smoke:
+                        torch.cuda.synchronize()
+                    records.record("cancel-after")
                     if prefetch.PREFETCH_QUEUES or mm.PREFETCHED_CASTS or mm.PENDING_VBAR_CASTS or mm.SCRATCH_HOLDS:
                         raise RuntimeError("Cancellation left owned casts, queues or scratch")
                     if patcher is not None and options.real_slices:
                         torch.cuda.synchronize()
-                        freed = patcher.partially_unload(torch.device("cpu"), memory_to_free=1e30)
-                        if freed <= 0:
-                            raise RuntimeError("Cancellation/reuse did not evict resident weights")
-                        phases.append({"name": "evict-after-cancel", "freed_bytes": freed})
+                        records.evict("evict-after-cancel", patcher, torch.device("cpu"))
                 result = measure(f"sweep-{index}", lambda: model(x))
                 if not torch.isfinite(result).all():
                     raise RuntimeError("Nonfinite expert output")
                 outputs.append(result.float().cpu().numpy())
                 del result
             if not options.cpu_smoke and options.mode == "offloaded":
-                if not all(phase["transfer"]["h2d_bytes"] for phase in phases if phase["name"].startswith("sweep-")):
+                sweeps = [phase for phase in phases if "transfer" in phase and phase["name"].startswith("sweep-")]
+                if len(sweeps) != options.repeats or not all(phase["transfer"]["h2d_bytes"] for phase in sweeps):
                     raise RuntimeError("The traces did not prove repeated eviction/reload transfers")
+                if options.real_slices and not any(phase.get("outcome") == "verified_eviction"
+                                                   and phase["name"] != "evict-0-result" for phase in phases):
+                    raise RuntimeError("No verified resident eviction; reload proof is incomplete")
+            records.record("execution-passed")
+        except BaseException as error:
+            records.record("execution-failed", error_type=type(error).__name__, error=str(error))
+            raise
         finally:
+            records.record("cleanup-before")
             prefetch.cleanup_prefetch_queues()
             if patcher is not None:
                 mm.unload_all_models()
             mm.reset_cast_buffers()
+            records.record("cleanup-after")
     np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
     summary = {"scope": "real layer-2 experts 0 and 17" if options.real_slices else "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
                "format": options.format if options.real_slices else "int8",
