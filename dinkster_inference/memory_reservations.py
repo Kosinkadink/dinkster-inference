@@ -8,7 +8,9 @@ job is one use of the devices by one piece of work:
         ... load_models_gpu(...), then the work that allocates ...
 
 Inside a job, a load reserves on each device it loads to the working memory the caller
-asked for and the models it loaded. Until the job ends, every other caller sees that
+asked for and the models it loaded. Beside another job's claim it reserves of that
+working memory what the device has for it once the models are loaded, and at least the
+minimum the load was admitted for. Until the job ends, every other caller sees that
 device with the reserved memory taken: its loads are sized without it, `free_memory`
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
@@ -27,6 +29,15 @@ named with `MemoryJob.queues_on`. Work other streams queued is not the job's and
 waited for. A thread that works for the job joins it before the opening block is left
 and stays in it while it uses the devices: once the last block has left, nothing joins
 the job, and a context that still carries it opens a job of its own.
+
+The wait for that work can fail. The job then waits for each of its devices whole, and
+ends as it would have where every device answers: the error of the first wait is raised
+all the same. Where one does not, nothing says the work has run, and the job never ends:
+it keeps what it reserved and the models it holds, nothing it was to release is
+released, and the device is closed to every caller, whose loads and placements there
+are refused with `DEVICE_UNPROVEN` (`quarantined`). Its other devices stay open beside
+what it keeps on them, and a refusal that only its claims or its hold of a model
+cause is not temporary.
 
 Memory is counted once. A job that loads a model another job holds, as the same patcher
 or as a clone that would leave the model exactly as it is, joins the loaded model: it is
@@ -55,16 +66,25 @@ owner meanwhile would attach a model of its own, or have its values replaced und
 
 Code that opens no job reserves nothing and is protected from nothing but that, and still
 leaves alone what jobs reserved. With no job open, loads and frees are sized as without
-this module.
+this module. `exclusive` and `executing` open a job for the length of their block where
+the caller has none.
 
 A caller that runs a model says so with `executing`, from before it prepares the run
 until it has cleaned up, and sampling does. A run keeps state on the model, so a second
-job that would run the same model meanwhile is refused, loaded or not, while a job that
-only loads it still joins the loaded weights.
+run of the same model meanwhile is refused, loaded or not: by another job, by a caller
+with no job, which has a job for the length of its run, and by the same job from a
+context the run did not start. A job that only loads the model still joins the loaded
+weights.
+
+A load in a job that the device runs out of memory for, after the load has unloaded what
+it could, is refused with `DeviceExhausted`, raised from the out-of-memory error and one
+itself, with the model taken off the device again. Nothing is refused for exhaustion
+before it has happened.
 
 This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
-two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
-for an allocation that goes beyond what a job reserved.
+two jobs that run one text encoder, VAE or control model at once are not kept apart. It
+does not choose which weights comfy-aimdo evicts for an allocation that goes beyond what
+a job reserved.
 """
 
 import contextlib
@@ -86,16 +106,22 @@ _JOBS = []
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
 PLACEMENT = "placement"  # a share stated with `MemoryJob.place` does not fit
 MODEL_IN_USE = "model_in_use"  # another job holds the model: it is not patched, unloaded or changed under it
+EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
+DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown to have run
+
+# The error of the wait that left the work queued on a device unproven, by device.
+_QUARANTINED = {}
 
 
 class AdmissionRefused(RuntimeError):
     """A load or a placement was refused, and nothing of it was loaded or reserved.
 
-    `reason` is `WORKING_MEMORY`, `PLACEMENT` or `MODEL_IN_USE`. `requested` and
+    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE`, `EXHAUSTED` or `DEVICE_UNPROVEN`. `requested` and
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
-    it is false, waiting for jobs does not help.
+    it is false, waiting for jobs does not help: that is also so where the only claims,
+    or the model, are kept by a job that never ends.
     """
 
     def __init__(self, message, reason, device, requested, available, temporary):
@@ -105,6 +131,12 @@ class AdmissionRefused(RuntimeError):
         self.requested = int(requested)
         self.available = int(max(0, available))
         self.temporary = temporary
+
+
+class DeviceExhausted(AdmissionRefused, torch.OutOfMemoryError):
+    """The refusal of a load that the device ran out of memory for, with reason `EXHAUSTED`.
+    It is the out-of-memory error it was raised from as well, so callers that recover from
+    that error still do."""
 
 
 def serialized(function):
@@ -125,7 +157,7 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Models the job has to itself, inside an `exclusive` block.
         self.alone = weakref.WeakSet()
-        # Models the job runs, inside `executing` blocks, and how many of its blocks run each.
+        # The run of each model the job runs, inside `executing` blocks.
         self.running = weakref.WeakKeyDictionary()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
@@ -139,6 +171,12 @@ class MemoryJob:
         # end the work each block that left had queued and that have not happened yet.
         self.streams = {}
         self.queued = []
+        # Set when a block left and could not mark the end of what it had queued.
+        self.unmarked = False
+        self._release = []
+        # Set for a job that never ends, with its loaded patchers, which nothing else may keep.
+        self.never_ends = False
+        self.kept = []
 
     def active(self):
         return not self.ending and any(self is active for active in _JOBS)
@@ -191,6 +229,8 @@ class MemoryJob:
             for patcher in weights or ():
                 _ensure_not_alone(patcher)
             for device in devices:
+                _ensure_proven(device, working.get(device, 0))
+            for device in devices:
                 admitted, before = self.working.get(device, 0), _kept(device, [self])
                 mine = dict(before)
                 for module, amount in placed.get(device, {}).items():
@@ -221,6 +261,23 @@ class MemoryJob:
         thread or task inside the block, and it does not end before the block is left."""
         return _joined(self)
 
+    def on_release(self, callback):
+        """Releases a resource after final stream completion, before reservations go.
+
+        The callback takes no arguments and runs outside LOCK, once the work the job
+        queued is known to have run: the wait for it passed, or it failed and the wait
+        for each of the job's devices passed. Every callback is attempted, including
+        when the first wait or an earlier callback failed; the first error is raised
+        after resources and reservations have been released.
+
+        Where a device wait failed too, no callback runs, then or later. The job keeps
+        them, and with them what they would have released.
+        """
+        with LOCK:
+            if not self.active():
+                raise RuntimeError("this memory job has ended")
+            self._release.append(callback)
+
 
 def _reserve(reserving, device, working, models):
     """Records a reservation that has been admitted: by `MemoryJob.place`, or by a load,
@@ -245,38 +302,74 @@ def _joined(joined, or_new=False):
     try:
         yield joined
     finally:
-        marks = []
+        marks, unmarked = [], None
         try:
             _CURRENT.reset(token)
             with LOCK:
                 devices = list(joined.working)
             # What this block queued, on the streams its thread works on.
             marks = marked(thread_streams(devices))
+        except BaseException as error:
+            unmarked = error
+            raise
         finally:
-            _left(joined, marks)
+            _left(joined, marks, unmarked)
 
 
-def _left(left, marks):
+def _left(left, marks, unmarked=None):
     """Takes a block out of the job `left`, and ends the job with the last one.
 
     The work the job queued on its devices still uses its models and memory. From the
     moment the last block leaves, nothing joins the job, so one caller waits for all of
     that work, outside the lock, and the job keeps what it reserved until the wait is
-    over, whatever comes of it.
+    over.
 
     Blocks that leave on threads that share a stream get here in any order, so the
     mark of one does not stand for the mark of another: each is kept until it has
-    happened."""
+    happened. A block that could not mark its work, with the error `unmarked`, leaves
+    work that no mark ends.
+
+    A wait that fails has shown nothing, and neither have marks that leave work out.
+    The job then waits for each of its devices whole, here and nowhere else. Where
+    every device answers, the work has run, and the job ends as after a wait that
+    passed. Where one does not, the job keeps everything, for good: what it reserved,
+    its models and what it was to release, of which nothing is called. The device is
+    quarantined in the step that says so: no thread finds the job gone for good and the
+    device still open. The first error is raised in either case: the one that kept this
+    block from marking, or else that of the wait."""
     with LOCK:
-        left.queued = [event for event in left.queued if not event.query()] + marks
+        left.queued = [event for event in left.queued if not _happened(event)] + marks
+        left.unmarked = left.unmarked or unmarked is not None
         left.users -= 1
         if left.users > 0:
             return
         left.ending = True
-        devices, streams, queued = list(left.working), dict(left.streams), left.queued
+        devices, streams, queued, proven = list(left.working), dict(left.streams), left.queued, not left.unmarked
+    first_error = unmarked
     try:
         streams.update(shared_streams(devices))
         work_done(queued + marked(streams))
+    except BaseException as error:
+        proven = False
+        if first_error is None:
+            first_error = error
+    if not proven:
+        failed = unfinished([*devices, *(device for device, _ in streams)])
+        if failed:
+            with LOCK:
+                for device, error in failed.items():
+                    quarantine([device], error)
+                left.never_ends = True
+                left.kept = [loaded.model for loaded in dinkster_inference.model_management.current_loaded_models
+                             if loaded.model is not None and loaded.model.model in left.models]
+            raise first_error if first_error is not None else next(iter(failed.values()))
+    try:
+        for callback in left._release:
+            try:
+                callback()
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
     finally:
         with LOCK:
             _JOBS[:] = [active for active in _JOBS if active is not left]
@@ -287,6 +380,97 @@ def _left(left, marks):
             left.idle.clear()
             left.streams.clear()
             left.queued.clear()
+            left._release.clear()
+    # The error that kept this block from marking is on its way out of the block already.
+    if first_error is not None and first_error is not unmarked:
+        raise first_error
+
+
+def _happened(event):
+    """Whether the work `event` ends has run. An event that cannot say has not happened:
+    the wait for it fails in its turn."""
+    try:
+        return event.query()
+    except Exception:
+        return False
+
+
+def unfinished(devices):
+    """Waits for all the work queued on each of `devices`, on whatever stream, and returns
+    the error of every device it could not show that for, by device. Every device is
+    waited for, also after one has failed. With nothing returned, all of it has run.
+
+    The caller had work queued that a wait for marks could not show done, so nothing is
+    taken for granted: a CUDA device is waited for also where CUDA does not look
+    initialized, and one that cannot be waited for is returned. A CUDA device without an
+    index stands for whichever one a thread worked on, so every CUDA device is waited
+    for, and it is returned where one of them fails. What runs on the CPU has run when
+    the call that ran it returns. Of any other device, and of one the caller cannot
+    name (None), nothing can be shown here.
+
+    It is the proof of last resort, and holds up every thread that uses the devices: it
+    is called outside locks, and on an error only."""
+    failed = {}
+    for device in dict.fromkeys(devices):
+        if device is not None and device.type == "cpu":
+            continue
+        if device is None or device.type != "cuda":
+            failed[device] = RuntimeError(f"work queued on {device} cannot be waited for")
+            continue
+        each = [device]
+        if device.index is None:
+            each += [torch.device("cuda", index) for index in range(torch.cuda.device_count())]
+        for one in each:
+            try:
+                torch.cuda.synchronize(one)
+            except BaseException as error:
+                failed.setdefault(device, error)
+    return failed
+
+
+def quarantine(devices, error):
+    """Closes `devices` for the life of the process: work queued on them was never shown
+    to have run, and `error` is why. Every load of a model to one of them and every
+    placement there is refused from now on with `DEVICE_UNPROVEN`. A job that cannot
+    end does this itself; so does a caller with no job that could not prove its own
+    work done, which keeps what that work uses.
+
+    A device without an index closes every device of its kind, since it stands for
+    whichever one a thread worked on. A device the caller cannot name (None), or no
+    device at all, closes every device but the CPU: nothing can be shown healthy. The
+    CPU is never closed, because nothing is queued on it."""
+    with LOCK:
+        for device in list(devices) or [None]:
+            if device is None or device.type != "cpu":
+                _QUARANTINED.setdefault(device, error)
+
+
+def quarantined(device):
+    """The error that left the work queued on `device` unproven, or None.
+
+    A device with an index is closed by its own entry, by one of its kind without an
+    index and by one nobody could name; a named device of its kind with another index
+    leaves it open. A device without an index, which may be any of its kind, is closed
+    by every entry of its kind, and a device the caller cannot name (None) by every
+    entry."""
+    with LOCK:
+        if device is not None and device.type == "cpu":
+            return None
+        for closed, error in _QUARANTINED.items():
+            if closed is None or device is None or (closed.type == device.type and (
+                    closed.index is None or device.index is None or closed.index == device.index)):
+                return error
+        return None
+
+
+def _ensure_proven(device, requested):
+    """Refuses `requested` bytes on a device that is quarantined."""
+    error = quarantined(device)
+    if error is not None:
+        raise AdmissionRefused(
+            f"work queued on {device} was never shown to have run ({error!r}), and nothing is loaded or placed "
+            "there; waiting for jobs does not help",
+            DEVICE_UNPROVEN, device, requested, 0, False) from error
 
 
 def thread_streams(devices):
@@ -331,8 +515,15 @@ def marked(streams):
 
 def work_done(marks):
     """Returns when the work that `marks` end has run."""
+    first_error = None
     for event in marks:
-        event.synchronize()
+        try:
+            event.synchronize()
+        except BaseException as error:
+            if first_error is None:
+                first_error = error
+    if first_error is not None:
+        raise first_error
 
 
 def job():
@@ -395,9 +586,16 @@ def evicted_on_demand(patcher):
     are taken as left: nothing confirms that an allocation would get them, and room that
     is not there is worse than a load that unloads what an allocation would have taken.
     A model that is not writable has no page-out callback, and its pages always give way."""
+    said = _said_of_allocations(patcher)
+    return said if said is not None else not getattr(patcher.model, "comfy_writable", False)
+
+
+def _said_of_allocations(patcher):
+    """What the library says of whether an allocation takes the pages of `patcher`'s model,
+    or None where it cannot say."""
     vbar = getattr(patcher.model, "dynamic_vbars", {}).get(patcher.load_device)
     asked = getattr(vbar, "evicted_by_allocations", None)
-    return asked() if asked is not None else not getattr(patcher.model, "comfy_writable", False)
+    return asked() if asked is not None else None
 
 
 def _placed(patcher):
@@ -427,16 +625,34 @@ def _claimed(device, me):
     return any(device in active.working for active in _JOBS if active is not me)
 
 
+def _ending(device, me):
+    """Whether a job other than `me` that ends has a claim on `device`. What a job that
+    never ends keeps there is not given back, and waiting for it does not help."""
+    return any(device in active.working for active in _JOBS if active is not me and not active.never_ends)
+
+
+def _outlook(device, me):
+    """What a caller refused for lack of memory on `device` can expect of waiting."""
+    if _ending(device, me):
+        return "it may fit when other jobs end"
+    if _claimed(device, me):
+        return "what is reserved there is kept by a job whose work was never shown to have run"
+    return "no other job has a claim on the device"
+
+
+def _kept_for_good(model):
+    """Whether a job that never ends holds `model`."""
+    return any(model in active.models for active in _JOBS if active.never_ends)
+
+
 def _refusal(reason, device, requested, available, me, needs):
     """The refusal of `requested` bytes on `device` where `me` can count on `available`."""
     total = dinkster_inference.model_management.get_total_memory(device)
-    contended = _claimed(device, me)
+    contended = _ending(device, me)
     if requested > total:
         outlook = f"the device has {total / 2 ** 20:.0f} MiB in all"
-    elif contended:
-        outlook = "it may fit when other jobs end"
     else:
-        outlook = "no other job has a claim on the device"
+        outlook = _outlook(device, me)
     return AdmissionRefused(
         f"{device} has {max(0, available) / 2 ** 20:.0f} MiB that other jobs have not reserved, and "
         + needs.format(f"{requested / 2 ** 20:.0f}") + f"; {outlook}",
@@ -475,15 +691,21 @@ def unreserved(device, unloadable=False):
 
 def spendable(device, free, gives_way=0):
     """What the calling context's job can spend on `device` when it decides how much to
-    run at once: of `free` bytes, and of `gives_way` bytes that AIMDO placed there for
-    weights. What other jobs reserved is not its to spend, nor are the weights of models
-    they hold, nor pages an allocation leaves where they are. Where no other job has a
-    claim on the device and an allocation takes every page, that is all of both."""
+    run at once: of `free` bytes, and of `gives_way` bytes, the library's count of what
+    AIMDO placed there for weights. What other jobs reserved is not its to spend, nor are
+    the weights of models they hold, nor pages an allocation leaves where they are. Where
+    no other job has a claim on the device and an allocation takes every page, that is
+    all of both.
+
+    A library that says which pages an allocation takes has left the others out of its
+    count, and they are not taken out of it again here. One that cannot say counts every
+    page."""
     me = _CURRENT.get()
     with LOCK:
         others = [active for active in _JOBS if active is not me]
-        stay = sum(_placed(patcher) for patcher in _patchers(device).values() if patcher.is_dynamic() and (
-            not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
+        stay = sum(_placed(patcher) for patcher in _patchers(device).values()
+                   if patcher.is_dynamic() and _said_of_allocations(patcher) is not False and (
+                       not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
         gives_way = max(0, gives_way - stay)
         if not _claimed(device, me):
             return free + gives_way
@@ -529,6 +751,8 @@ def join_held(models_to_load):
     load, joined = [], []
     with LOCK:
         for loaded_model in models_to_load:
+            _ensure_proven(loaded_model.device, loaded_model.model.model_size())
+        for loaded_model in models_to_load:
             patcher = loaded_model.model
             _ensure_not_alone(patcher)
             using = None
@@ -550,10 +774,13 @@ def join_held(models_to_load):
                                             and using.model.object_patches == patcher.object_patches):
                 joined.append(using)
             else:
+                for_good = _kept_for_good(patcher.model)
                 raise AdmissionRefused(
                     f"{patcher.model.__class__.__name__} is in use by another job with other patches, and "
-                    "loading it would patch it under that job; it may load when that job ends",
-                    MODEL_IN_USE, using.device, patcher.model_size(), 0, True)
+                    "loading it would patch it under that job; "
+                    + ("that job's work was never shown to have run, and it keeps the model" if for_good
+                       else "it may load when that job ends"),
+                    MODEL_IN_USE, using.device, patcher.model_size(), 0, not for_good)
     return load, joined
 
 
@@ -566,10 +793,13 @@ def ensure_unheld(patchers):
         for patcher in patchers:
             _ensure_not_alone(patcher)
             if held(patcher.model):
+                for_good = _kept_for_good(patcher.model)
                 raise AdmissionRefused(
                     f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded or changed "
-                    "under it; it may be when that job ends",
-                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
+                    "under it; "
+                    + ("that job's work was never shown to have run, and it keeps the model" if for_good
+                       else "it may be when that job ends"),
+                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, not for_good)
 
 
 def _ensure_not_alone(patcher):
@@ -590,8 +820,9 @@ def exclusive(patchers, places=()):
     is left, a job that would load one, plan for one, unload one or change one is refused
     with `MODEL_IN_USE`. What the caller copies is the models as it unloaded them.
 
-    `places` are objects that stand for where the caller puts a model that may not exist
-    yet, and it has them to itself as well: a job that asks for one of them is refused.
+    `places` are what no patcher wraps, and the job has them to itself as well: a module a
+    caller moves, runs and copies itself, or an object that stands for where a model that
+    may not exist yet is put. A job that asks for one of them is refused.
 
     Raises `AdmissionRefused`, with nothing taken, where another job holds one of the
     models or has it or one of the places to itself: the caller asks for all of them
@@ -602,8 +833,9 @@ def exclusive(patchers, places=()):
             ensure_unheld(patchers)
             for place in places:
                 if any(place in active.alone for active in _JOBS if active is not me):
+                    named = place.__class__.__name__ if isinstance(place, torch.nn.Module) else place
                     raise AdmissionRefused(
-                        f"{place} is another job's alone while that job changes it; it may be changed when that is done",
+                        f"{named} is another job's alone while that job changes it; it may be changed when that is done",
                         MODEL_IN_USE, None, 0, 0, True)
             taken = [mine for mine in [*(patcher.model for patcher in patchers), *places] if mine not in me.alone]
             me.alone.update(taken)
@@ -614,46 +846,92 @@ def exclusive(patchers, places=()):
                 me.alone.difference_update(taken)
 
 
+class _Run:
+    """One run of a model by a job: the blocks that are inside it."""
+    blocks = 0
+
+
+# The runs the calling context is inside: its own, and those of the context it was copied from.
+_RUNS = contextvars.ContextVar("dinkster_inference_model_runs", default=frozenset())
+
+
 @contextlib.contextmanager
 def executing(patchers):
     """Says that the calling context's job runs the models of `patchers` for the length of a
     `with` block: from before it prepares them, through their forwards, until it has
-    cleaned up. A run keeps state on the model itself, so two jobs do not run one model at
+    cleaned up. A run keeps state on the model itself, so one model is not run twice at
     once: until the block is left, a job that would run one of them, through the same
     patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
     or not. So is a job that would unload or change one, or load one the running job has
     not loaded yet.
 
+    Inside one job a run belongs to the context that started it and to every context
+    copied from that one afterwards: the thread a pool hands the run's work to, a task the
+    run starts. A block for the same model entered from one of those is part of the run,
+    which is over when the last of its blocks is left. A block entered from any other
+    context of the job is another run of the model, and is refused the same way.
+
     Loaded weights are still shared. A job that only loads a model another job runs, as
     the same patcher or a clone that leaves the model as it is, joins the loaded model
     as before, and may run it once the other run is over.
 
-    Raises `AdmissionRefused`, with none of the models taken, where another job runs one
-    of them or has it to itself: the caller asks before it changes anything for the run.
-    Blocks of one job do not refuse each other. A caller with no job is refused the same
-    way and says nothing: no job is told of its run. Nothing waits for the block, and the
-    lock is not held inside it."""
-    with LOCK:
-        me = current()
-        for patcher in patchers:
-            _ensure_not_alone(patcher)
-            if _run_elsewhere(patcher.model):
-                raise AdmissionRefused(
-                    f"{patcher.model.__class__.__name__} is run by another job, and two jobs do not run one "
-                    "model at once; it may run when that job's run is over",
-                    MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-        run = [patcher.model for patcher in patchers] if me is not None else []
-        for model in run:
-            me.running[model] = me.running.get(model, 0) + 1
+    Raises `AdmissionRefused`, with none of the models taken, where one of them is run
+    already or another job has it to itself: the caller asks before it changes anything
+    for the run. A caller with no job has one for the block, so two callers with no job
+    are told apart as two jobs are. Nothing waits for the block, and the lock is not held
+    inside it."""
+    with job() as me:
+        with LOCK:
+            inside = _RUNS.get()
+            for patcher in patchers:
+                _ensure_not_alone(patcher)
+                mine = me.running.get(patcher.model)
+                if _run_elsewhere(patcher.model) or (mine is not None and mine not in inside):
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
+                        "job, and one model is not run twice at once; it may run when that run is over",
+                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+            runs = [(patcher.model, me.running.setdefault(patcher.model, _Run())) for patcher in patchers]
+            for _, run in runs:
+                run.blocks += 1
+        entered = _RUNS.set(inside.union(run for _, run in runs))
+        try:
+            yield
+        finally:
+            _RUNS.reset(entered)
+            with LOCK:
+                for model, run in runs:
+                    run.blocks -= 1
+                    if run.blocks == 0 and me.running.get(model) is run:
+                        del me.running[model]
+
+
+@contextlib.contextmanager
+def loading(loaded_model):
+    """Wraps the load of one model by `load_models_gpu`, which has unloaded for it what it
+    could. Where the device runs out of memory all the same, a job gets a refusal in place
+    of the error: `DeviceExhausted`, raised from the error, with the device, the bytes of
+    the model as `requested` and the bytes free once the model has been taken off the
+    device again as `available`. It is temporary where another job has a claim on the
+    device. Only PyTorch's out-of-memory error counts, which is also what AIMDO raises for
+    a device that has no memory; no other error is read as one. A caller with no job gets
+    the error as it was."""
     try:
         yield
-    finally:
-        with LOCK:
-            for model in run:
-                if me.running.get(model, 0) > 1:
-                    me.running[model] -= 1
-                else:
-                    me.running.pop(model, None)
+    except torch.OutOfMemoryError as error:
+        me = current()
+        if me is None or isinstance(error, AdmissionRefused):
+            raise
+        patcher, device = loaded_model.model, loaded_model.device
+        try:
+            patcher.detach()
+        finally:
+            free = dinkster_inference.model_management.get_free_memory(device)
+            raise DeviceExhausted(
+                f"{device} ran out of memory while {patcher.model.__class__.__name__} was loaded there, after the load "
+                f"had unloaded what it could; {free / 2 ** 20:.0f} MiB are free with the model taken off again; "
+                + _outlook(device, me),
+                EXHAUSTED, device, patcher.model_size(), free, _ending(device, me)) from error
 
 
 def ensure_room(device, minimum):
@@ -689,9 +967,15 @@ def idle_devices(loaded_models):
                 if all(model in me.idle.get(device, ()) for model in models)}
 
 
-def reserve_loaded(devices, working, loaded_models):
+def reserve_loaded(devices, working, loaded_models, minimum=0):
     """Reserves for the calling context's job what a load took: `working` bytes on each
-    of `devices` where it runs one of the models, and the models."""
+    of `devices` where it runs one of the models, and the models.
+
+    Beside another job's claim the load was checked for `minimum` bytes only, and the
+    rest of `working` is the job's where it is there now that the models are loaded:
+    the job reserves what the device has for it, no less than the minimum and no more
+    than it asked for. A share that was never there is not one the job was admitted
+    for, and is not taken out of what the other jobs can spend."""
     with LOCK:
         me = current()
         if me is None:
@@ -699,4 +983,8 @@ def reserve_loaded(devices, working, loaded_models):
         models = [loaded.model.model for loaded in loaded_models if loaded.model is not None]
         idle = idle_devices(loaded_models)
         for device in devices:
-            _reserve(me, device, working if device.type != "cpu" and device not in idle else 0, models)
+            share = working if device.type != "cpu" and device not in idle else 0
+            admitted = me.working.get(device, 0)
+            if share > max(admitted, minimum) and _claimed(device, me):
+                share = min(share, max(admitted, minimum, _room(device, me, _kept(device, [me]))))
+            _reserve(me, device, share, models)
