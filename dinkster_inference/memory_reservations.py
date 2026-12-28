@@ -62,6 +62,16 @@ until it has cleaned up, and sampling does. A run keeps state on the model, so a
 job that would run the same model meanwhile is refused, loaded or not, while a job that
 only loads it still joins the loaded weights.
 
+While AIMDO places a device's memory, one job at a time uses the device
+(`ONE_JOB_PER_AIMDO_DEVICE`): the library's state of a device is not safe for two threads.
+A job takes a device when it loads to it, plans a share of it, unloads from it or hands
+work to a pool's thread for it, and has it until it ends; another job, or a caller with no
+job, is refused there with `DEVICE_IN_USE` and uses another device meanwhile. Within a job
+one thread works on a device at a time as the library hands work over: the caller waits
+while a pool's thread has the device, and a second pool is refused there until the first
+pool's work is done. This rule is apart from what is reserved, which is counted the same
+with it and without.
+
 This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
 two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
 for an allocation that goes beyond what a job reserved.
@@ -86,12 +96,21 @@ _JOBS = []
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
 PLACEMENT = "placement"  # a share stated with `MemoryJob.place` does not fit
 MODEL_IN_USE = "model_in_use"  # another job holds the model: it is not patched, unloaded or changed under it
+DEVICE_IN_USE = "device_in_use"  # another job uses the device, and AIMDO's state of a device is not safe for two threads
+
+# comfy-aimdo keeps the state of a device (the pins, residency and watermark of each VBAR, and
+# the list of VBARs) without a lock. A call into a VBAR on one thread and an allocation on the
+# device on another fault or corrupt it (Kosinkadink/comfy-vibe-station#2374, comment
+# 8144359427). While this is set and AIMDO is on, a device is used by one job at a time. It is
+# a rule about who runs, apart from what is reserved: turned off, jobs share a device by the
+# memory they reserved, as they do without AIMDO.
+ONE_JOB_PER_AIMDO_DEVICE = True
 
 
 class AdmissionRefused(RuntimeError):
     """A load or a placement was refused, and nothing of it was loaded or reserved.
 
-    `reason` is `WORKING_MEMORY`, `PLACEMENT` or `MODEL_IN_USE`. `requested` and
+    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE` or `DEVICE_IN_USE`. `requested` and
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
@@ -127,6 +146,8 @@ class MemoryJob:
         self.alone = weakref.WeakSet()
         # Models the job runs, inside `executing` blocks, and how many of its blocks run each.
         self.running = weakref.WeakKeyDictionary()
+        # Devices the job uses, where one job at a time uses a device.
+        self.devices = set()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -190,6 +211,7 @@ class MemoryJob:
                 raise RuntimeError("this memory job has ended")
             for patcher in weights or ():
                 _ensure_not_alone(patcher)
+            _use(self, devices)
             for device in devices:
                 admitted, before = self.working.get(device, 0), _kept(device, [self])
                 mine = dict(before)
@@ -283,6 +305,7 @@ def _left(left, marks):
             left.working.clear()
             left.models.clear()
             left.running.clear()
+            left.devices.clear()
             left.weights.clear()
             left.idle.clear()
             left.streams.clear()
@@ -654,6 +677,76 @@ def executing(patchers):
                     me.running[model] -= 1
                 else:
                     me.running.pop(model, None)
+
+
+def _one_job_per_device(device):
+    return (ONE_JOB_PER_AIMDO_DEVICE and dinkster_inference.memory_management.aimdo_enabled
+            and device is not None and device.type != "cpu")
+
+
+def used_elsewhere(device):
+    """Whether a job other than the calling context's uses `device`, where one job at a time
+    uses a device."""
+    me = _CURRENT.get()
+    with LOCK:
+        return _one_job_per_device(device) and any(device in active.devices for active in _JOBS if active is not me)
+
+
+def _use(me, devices):
+    """Takes `devices` for the job `me`, or for none where `me` is None, once no other job uses
+    any of them."""
+    devices = [device for device in devices if _one_job_per_device(device)]
+    for device in devices:
+        if any(device in active.devices for active in _JOBS if active is not me):
+            raise AdmissionRefused(
+                f"{device} is in use by another job, and two jobs do not use one device at the same time "
+                "while AIMDO places its memory; it may be used when that job ends",
+                DEVICE_IN_USE, device, 0, 0, True)
+    if me is not None:
+        me.devices.update(devices)
+
+
+def use_devices(devices):
+    """Says that the calling context's job uses `devices` from now until it ends: it loads
+    to them, unloads from them, or hands work to a thread for them. Where one job at a time
+    uses a device (`ONE_JOB_PER_AIMDO_DEVICE`, with AIMDO on), raises `AdmissionRefused`
+    with reason `DEVICE_IN_USE`, temporary, and none of the devices taken, when another job
+    uses one of them. A job keeps a device until it has ended and the work it queued there
+    has run, however it ends. A caller with no job is refused the same way and takes
+    nothing. Other devices are used beside it, and what is reserved is counted as before."""
+    with LOCK:
+        _use(current(), devices)
+
+
+# Per device, the pool whose thread has unfinished work there and how many pieces of it.
+_HANDED = {}
+
+
+def hand_over(device, pool):
+    """Admits a piece of work that `pool` hands to its thread for `device`, and returns what
+    the thread calls when the work is done, however it ends. Where one job at a time uses a
+    device, the calling job takes the device as with `use_devices`, and the work is refused
+    with `DEVICE_IN_USE` while the thread of another pool has unfinished work there: each
+    pool has a thread of its own for a device, and two of them would be on it at once, also
+    within one job. Work a pool hands to its one thread for the device runs in turn."""
+    if not _one_job_per_device(device):
+        return lambda: None
+    with LOCK:
+        use_devices([device])
+        busy = _HANDED.setdefault(device, [pool, 0])
+        if busy[0] is not pool:
+            raise AdmissionRefused(
+                f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
+                "device at the same time while AIMDO places its memory; it may be used when that work is done",
+                DEVICE_IN_USE, device, 0, 0, True)
+        busy[1] += 1
+
+    def done():
+        with LOCK:
+            busy[1] -= 1
+            if busy[1] == 0 and _HANDED.get(device) is busy:
+                del _HANDED[device]
+    return done
 
 
 def ensure_room(device, minimum):

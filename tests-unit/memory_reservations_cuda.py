@@ -35,6 +35,9 @@ if DYNAMIC:
 from dinkster_inference import memory_management, memory_reservations, model_base, model_management as mm, model_patcher, model_prefetch, model_state, multigpu, ops, samplers, supported_models, utils
 
 memory_management.aimdo_enabled = DYNAMIC
+# The cases below run two jobs on one device to check what each may reserve and load there, one
+# call at a time. One job at a time uses a device under AIMDO; `one_device` turns that on.
+memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
 
 GIB = 2 ** 30
 LAYER = 8192 * 8192 * 2
@@ -601,6 +604,52 @@ def sampling(report):
     settle(a, b)
 
 
+def one_device(report):
+    """While AIMDO places the device's memory, one job at a time uses it."""
+    memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = True
+    try:
+        first, second, resident = patcher_of(2 * GIB), patcher_of(2 * GIB), patcher_of(2 * GIB)
+        mm.load_models_gpu([resident])
+        rows = []
+        for ending in (None, RuntimeError("the job failed"), mm.InterruptProcessingException()):
+            a, b = Thread(), Thread()
+            a.do(mm.load_models_gpu, [first], memory_required=1 * GIB)
+            loaded = [(patcher.loaded_size(), patcher.detached) for patcher in (first, second, resident)]
+            pool = multigpu.MultiGPUThreadPool([device])
+            attempts = {"a load": lambda: b.do(mm.load_models_gpu, [second], memory_required=1 * GIB),
+                        "a placement": lambda: b.do(lambda: memory_reservations.current().place(working={device: 1 * GIB})),
+                        "an unload": lambda: b.do(mm.unload_model_and_clones, resident),
+                        "work for a pool's thread": lambda: b.do(pool.submit, device, scratch, 1024),
+                        "a load with no job": lambda: mm.load_models_gpu([second], memory_required=1 * GIB)}
+            for name, attempt in attempts.items():
+                start = time.perf_counter()
+                try:
+                    attempt()
+                    raise AssertionError(f"{name} by another job was admitted on a device a job uses")
+                except memory_reservations.AdmissionRefused as refusal:
+                    assert refusal.reason == memory_reservations.DEVICE_IN_USE and refusal.temporary, refusal
+                    rows.append({"attempt": name, "ending": repr(ending), "seconds": time.perf_counter() - start, **described(refusal)})
+            b.do(mm.free_memory, 1e30, device)
+            assert loaded == [(patcher.loaded_size(), patcher.detached) for patcher in (first, second, resident)]
+            assert memory_reservations.reserved(device) > 0
+            # The job goes on, on its own thread and through its pool's thread, one after the other.
+            a.do(pool.submit, device, scratch, 1024)
+            assert pool.get_result(device)[1] is None
+            a.do(scratch, 1024)
+            a.end(ending)
+            b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
+            b.do(pool.submit, device, scratch, 1024)
+            assert pool.get_result(device)[1] is None
+            pool.shutdown()
+            b.end()
+            mm.free_memory(1e30, device)
+            mm.load_models_gpu([resident])
+        report["one_job_per_device"] = rows
+        settle()
+    finally:
+        memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
+
+
 def main():
     free = mm.get_free_memory(device)
     assert free > 8 * GIB, "this needs a device with 8 GiB free"
@@ -613,6 +662,7 @@ def main():
         batching(report)
         state(report)
         sampling(report)
+        one_device(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return
 
