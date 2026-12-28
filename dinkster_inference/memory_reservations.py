@@ -1055,8 +1055,7 @@ def _claim_work():
                 taken.append(entry)
                 break
             entry.claim.release()
-            if _run_by_a_job(entry.model):
-                break
+            break
     return taken
 
 
