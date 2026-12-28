@@ -284,3 +284,33 @@ def test_unpublished_cast_failure_releases_only_after_completion(monkeypatch, co
                 job.place({device: 1})
             assert refused.value.reason == memory_reservations.DEVICE_UNPROVEN
         assert not released and layer in state.prefetches
+
+
+def test_direct_success_handoff_releases_acquired_allocation_after_placement_changes(monkeypatch):
+    state = graph_memory.GraphState()
+    monkeypatch.setattr(graph_memory._THREAD, "graphs", state, raising=False)
+    layer = ops.manual_cast.Linear(3, 2, device="meta")
+    initial, acquired, replacement = object(), object(), object()
+    layer._v = initial
+    released = []
+
+    def cast(*args, **kwargs):
+        state.prefetches[layer] = {"signature": "pinned", "allocation": acquired}
+
+    def resolve(*args, **kwargs):
+        layer._v = replacement
+        return torch.tensor([[2., 3., 5.], [7., 11., 13.]]), torch.tensor([17., 19.])
+
+    monkeypatch.setattr(ops, "cast_modules_with_vbar", cast)
+    monkeypatch.setattr(ops, "resolve_cast_module_with_vbar", resolve)
+    monkeypatch.setattr(management, "sync_stream", lambda *args: None)
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    result = ops.cast_bias_weight(layer, dtype=torch.float32, device=torch.device("cuda:0"), offloadable=True)
+    output = torch.nn.functional.linear(torch.tensor([[1., 2., 3.]]), *result[:2])
+    torch.testing.assert_close(output, torch.tensor([[40., 87.]]), rtol=0, atol=0)
+    assert not state.prefetches and not released
+    ops.uncast_bias_weight(layer, *result)
+    ops.uncast_bias_weight(layer, *result)
+    assert released == [acquired]
+    assert not state.casts and layer._v is replacement
