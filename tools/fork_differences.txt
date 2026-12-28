@@ -72,12 +72,15 @@ dinkster_inference/hooks.py
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 dinkster_inference/sd.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
+# Failed bypass activation unwinds only wrappers installed by that patcher.
 dinkster_inference/weight_adapter/bypass.py
 # The loading patcher's explicit graph option selects block units without replacing shared clone storage.
 # Temporary low-VRAM patch views belong to the invocation that consumes them.
 # Configuration-only hooks do not enumerate or allocate weight-patching state.
 # The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
 # Forward wrappers unwind in reverse across injection groups and items.
+# Failed injection callbacks roll back completed injections and preserve the exception.
+# Clones inherit injection definitions without claiming their source's activation.
 dinkster_inference/model_patcher.py
 # Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
 # H3 and Flux expose shared resident-block CUDA replay units.

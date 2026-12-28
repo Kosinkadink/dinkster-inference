@@ -524,8 +524,8 @@ class ModelPatcher:
             n.wrappers[k] = {}
             for k1, w1 in w.items():
                 n.wrappers[k][k1] = w1.copy()
-        # injection
-        n.is_injected = self.is_injected
+        # Injection definitions are shared; a clone has not activated them yet.
+        n.is_injected = False
         n.skip_injection = self.skip_injection
         for k, i in self.injections.items():
             n.injections[k] = i.copy()
@@ -1539,10 +1539,22 @@ class ModelPatcher:
     def inject_model(self):
         if self.is_injected or self.skip_injection:
             return
-        for injections in self.injections.values():
-            for inj in injections:
-                inj.inject(self)
-                self.is_injected = True
+        installed = []
+        try:
+            for injections in self.injections.values():
+                for inj in injections:
+                    inj.inject(self)
+                    installed.append(inj)
+                    self.is_injected = True
+        except BaseException:
+            # Bypass managers unwind their partial work; undo completed injections.
+            for inj in reversed(installed):
+                try:
+                    inj.eject(self)
+                except BaseException:
+                    logging.exception("Failed to roll back a model injection")
+            self.is_injected = False
+            raise
         if self.is_injected:
             for callback in self.get_all_callbacks(CallbacksMP.ON_INJECT_MODEL):
                 callback(self)

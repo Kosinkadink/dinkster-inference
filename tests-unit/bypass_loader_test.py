@@ -9,6 +9,166 @@ args.cpu = True
 
 from dinkster_inference import lora, model_base, ops, sd
 from dinkster_inference.model_patcher import ModelPatcher
+from dinkster_inference.weight_adapter.bypass import BypassForwardHook
+
+
+@pytest.mark.parametrize("activation", ["direct", "normal", "context", "exit_only"])
+def test_direct_clone_activates_after_source_ejection(activation):
+    cpu = torch.device("cpu")
+    model = torch.nn.Module()
+    model.model_config = SimpleNamespace(unet_config={})
+    model.diffusion_model = torch.nn.Sequential(*(torch.nn.Linear(1, 1, bias=False) for _ in range(2)))
+    for layer, weight in zip(model.diffusion_model, (2.0, 3.0)):
+        layer.weight = torch.nn.Parameter(torch.tensor([[weight]]))
+    base = ModelPatcher(model, cpu, cpu)
+    source = base
+    for index, delta in ((0, 4.0), (1, -1.0)):
+        weights = {f"diffusion_model.{index}.lora_up.weight": torch.tensor([[delta]]),
+                   f"diffusion_model.{index}.lora_down.weight": torch.ones(1, 1)}
+        source, _ = sd.load_bypass_lora_for_models(source, None, weights, 1.0, 0.0)
+    original_forwards = [layer.forward for layer in model.diffusion_model]
+    original_weights = [layer.weight.detach().clone() for layer in model.diffusion_model]
+    x = torch.ones(1, 1)
+    source.patch_model(cpu)
+    clone = source.clone()
+    try:
+        for _ in range(3):
+            source.patch_model(cpu)
+            unused = source.clone()
+            unused.detach(unpatch_all=False)
+            assert model.diffusion_model(x).item() == 12.0
+            if activation == "context":
+                # An unactivated clone's context must not adopt source activation.
+                with clone.use_ejected():
+                    assert model.diffusion_model(x).item() == 12.0
+                assert model.diffusion_model(x).item() == 12.0
+            source.eject_model()
+            assert model.diffusion_model(x).item() == 6.0
+            if activation == "normal":
+                clone.patch_model(cpu)
+            elif activation == "exit_only":
+                with clone.use_ejected(skip_and_inject_on_exit_only=True):
+                    clone.patch_model(cpu)
+                    assert model.diffusion_model(x).item() == 6.0
+            else:
+                clone.inject_model()
+            assert model.diffusion_model(x).item() == 12.0
+            # The activated clone owns its suspension and restoration, including
+            # when the context body raises rather than returning normally.
+            with pytest.raises(RuntimeError, match="context body"):
+                with clone.use_ejected():
+                    assert model.diffusion_model(x).item() == 6.0
+                    raise RuntimeError("context body failed")
+            assert model.diffusion_model(x).item() == 12.0
+            clone.eject_model()
+            with clone.use_ejected():
+                assert model.diffusion_model(x).item() == 6.0
+            assert model.diffusion_model(x).item() == 6.0
+            for layer, forward, weight in zip(model.diffusion_model, original_forwards, original_weights):
+                assert layer.forward == forward
+                assert not layer.comfy_force_forward
+                torch.testing.assert_close(layer.weight, weight, rtol=0, atol=0)
+    finally:
+        clone.unpatch_model()
+        source.unpatch_model()
+
+
+@pytest.mark.parametrize("layout", ["single_file", "two_files", "slices"])
+@pytest.mark.parametrize("active_source", [False, True])
+def test_failed_bypass_injection_restores_only_its_own_wrappers(monkeypatch, layout, active_source):
+    cpu = torch.device("cpu")
+
+    def raw(name, up):
+        return {name + ".lora_up.weight": up, name + ".lora_down.weight": torch.ones(1, 1)}
+
+    if layout == "slices":
+        class TinyQwen(model_base.QwenImage):
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+                self.model_config = SimpleNamespace(unet_config={})
+                self.diffusion_model = torch.nn.Module()
+                self.diffusion_model.block = torch.nn.Module()
+                self.diffusion_model.block.img_mlp = torch.nn.Module()
+                self.diffusion_model.block.img_mlp.gate_up = ops.manual_cast.Linear(1, 4, bias=False)
+                self.diffusion_model.block.img_mlp.gate_up.weight = torch.nn.Parameter(torch.tensor([[2.0], [3.0], [5.0], [7.0]]))
+
+        model = TinyQwen()
+        layers = [model.diffusion_model.block.img_mlp.gate_up]
+        forward = layers[0]
+        source_weights = raw("diffusion_model.block.img_mlp.gate_up", torch.full((4, 1), 3.0))
+        first = raw("block.img_mlp.gate_layer", torch.tensor([[4.0], [-2.0]]))
+        second = raw("block.img_mlp.proj", torch.tensor([[-1.0], [8.0]]))
+        expected_weights = [layers[0].weight.detach() + torch.tensor([[4.0], [-2.0], [-1.0], [8.0]])]
+    else:
+        model = torch.nn.Module()
+        model.model_config = SimpleNamespace(unet_config={})
+        model.diffusion_model = torch.nn.Sequential(*(torch.nn.Linear(1, 1, bias=False) for _ in range(2)))
+        layers = list(model.diffusion_model)
+        for layer, weight in zip(layers, (2.0, 3.0)):
+            layer.weight = torch.nn.Parameter(torch.tensor([[weight]]))
+        forward = model.diffusion_model
+        source_weights = raw("diffusion_model.0", torch.tensor([[3.0]]))
+        first = raw("diffusion_model.0", torch.tensor([[4.0]]))
+        second = raw("diffusion_model.1", torch.tensor([[-1.0]]))
+        expected_weights = [torch.tensor([[6.0]]), torch.tensor([[2.0]])]
+
+    base = ModelPatcher(model, cpu, cpu)
+    source, _ = sd.load_bypass_lora_for_models(base, None, source_weights, 1.0, 0.0)
+    target = source if active_source else base
+    if layout == "two_files":
+        for weights in (first, second):
+            target, _ = sd.load_bypass_lora_for_models(target, None, weights, 1.0, 0.0)
+    else:
+        target, _ = sd.load_bypass_lora_for_models(target, None, {**first, **second}, 1.0, 0.0)
+    x = torch.tensor([[2.0]])
+    if active_source:
+        source.patch_model(cpu)
+        expected_weights[0] = expected_weights[0] + 3.0
+    before = forward(x).detach().clone()
+    forwards = [layer.forward for layer in layers]
+    flags = [getattr(layer, "comfy_force_forward", False) for layer in layers]
+    weights = [layer.weight.detach().clone() for layer in layers]
+    expected = x
+    for weight in expected_weights:
+        expected = torch.nn.functional.linear(expected, weight)
+    move = BypassForwardHook._move_adapter_weights_to_device
+    error = MemoryError("second adapter transfer failed")
+    calls = 0
+
+    def fail_second(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise error
+        return move(self, *args, **kwargs)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(BypassForwardHook, "_move_adapter_weights_to_device", fail_second)
+            with pytest.raises(MemoryError) as caught:
+                target.patch_model(cpu)
+            assert caught.value is error
+        # Check rollback before any retry or explicit cleanup can hide the leak.
+        torch.testing.assert_close(forward(x), before, rtol=0, atol=0)
+        assert not target.is_injected
+        target.unpatch_model()
+        for layer, original, flag, weight in zip(layers, forwards, flags, weights):
+            assert layer.forward == original
+            assert getattr(layer, "comfy_force_forward", False) == flag
+            torch.testing.assert_close(layer.weight, weight, rtol=0, atol=0)
+        target.patch_model(cpu)
+        torch.testing.assert_close(forward(x), expected, rtol=0, atol=0)
+        target.unpatch_model()
+        torch.testing.assert_close(forward(x), before, rtol=0, atol=0)
+        for layer, original, flag in zip(layers, forwards, flags):
+            assert layer.forward == original
+            assert getattr(layer, "comfy_force_forward", False) == flag
+        if active_source:
+            assert source.is_injected
+    finally:
+        target.unpatch_model()
+        if active_source:
+            source.unpatch_model()
 
 
 def test_bypass_loader_stacks_and_restores_clones():
