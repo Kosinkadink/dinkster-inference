@@ -1,0 +1,99 @@
+"""CPU transport controls for the public prefetch queue contract, not GPU timing evidence."""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from dinkster_inference.cli_args import args
+
+args.cpu = True
+
+from dinkster_inference import model_management as mm, model_prefetch as prefetch  # noqa: E402
+
+
+@pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched"])
+def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
+    pending = {}
+    copied = []
+    output = []
+    computed = set()
+
+    class Stream:
+        def wait_stream(self, other):
+            # Reusing a slot must follow submission of its last consumer.
+            assert all(s in computed for s in pending.get(self, ()))
+
+        def synchronize(self):
+            for s in pending.get(self, ()):
+                s._prefetch["ready"] = True
+
+    streams = [Stream(), Stream()]
+    cursor = iter(streams * 20)
+    vbar = SimpleNamespace(base_addr=0, get_watermark=lambda: 0)
+    modules = [torch.nn.Linear(n, 1, bias=False) for n in (3, 7, 5, 9)]
+    for i, s in enumerate(modules):
+        s.weight.data.fill_(i + 1)
+        s._v = (vbar, i * (32 << 20), 1024)
+        s._pin_state = {"fast_disk": False}
+
+    def stream(device):
+        return next(cursor)
+
+    def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None):
+        selected = offload_stream or stream(device)
+        assert all(s in computed for s in pending.get(selected, ()))
+        pending[selected] = list(unit)
+        for s in unit:
+            assert s not in copied
+            copied.append(s)
+            s._prefetch = {"signature": None, "ready": False, "value": s.weight.clone()}
+        if stop == "copy" and unit[0] is modules[1]:
+            raise RuntimeError("copy failed")
+        return selected, False
+
+    monkeypatch.setattr(mm, "NUM_STREAMS", 1 if stop == "single_stream" else 2)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
+    monkeypatch.setattr(mm, "current_stream", lambda device: "compute")
+    monkeypatch.setattr(mm, "get_offload_stream", stream)
+    monkeypatch.setattr(mm, "sync_stream", lambda device, selected: selected.synchronize())
+    monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {
+        s: SimpleNamespace(size=lambda: 1 if stop == "capacity" else 4096) for s in streams
+    })
+    monkeypatch.setattr(prefetch.dinkster_inference.ops, "cast_modules_with_vbar", cast)
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
+    monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
+
+    options = {"prefetch_dynamic_vbars": True}
+    if stop == "patched":
+        options["patches_replace"] = {"dit": {("double_block", 0): object()}}
+    queue = prefetch.make_prefetch_queue(modules, "device", options)
+
+    def run(s):
+        assert s._prefetch["ready"]
+        computed.add(s)
+        output.append(s._prefetch["value"].sum().item())
+        if s is modules[0] and stop not in ("capacity", "single_stream", "patched"):
+            # Lookahead is submitted before compute, but compute does not wait for it.
+            assert modules[1] in copied and not modules[1]._prefetch["ready"]
+        if stop == "core":
+            raise RuntimeError("cancelled")
+
+    try:
+        if stop in ("copy", "core"):
+            with pytest.raises(RuntimeError, match="copy failed|cancelled"):
+                prefetch.prefetch_queue_pop(queue, "device", modules[0], core=lambda: run(modules[0]))
+        else:
+            for s in modules:
+                prefetch.prefetch_queue_pop(queue, "device", s, core=lambda: run(s))
+            prefetch.prefetch_queue_pop(queue, "device", None)
+            assert output == [3, 14, 15, 36]
+            assert copied == modules
+    finally:
+        prefetch.cleanup_prefetch_queues()
+    assert all(not hasattr(s, "_prefetch") for s in modules)
+    assert prefetch.PREFETCH_QUEUES == []

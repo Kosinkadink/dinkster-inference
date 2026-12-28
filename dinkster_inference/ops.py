@@ -154,8 +154,8 @@ def vbar_above_watermark(s):
 
 
 # FIXME: add n=1 cache hit fast path
-def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False):
-    offload_stream = None
+def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None):
+    fixed_stream = offload_stream is not None
     cast_buffer = None
     cast_buffer_offset = 0
     if return_faulted:
@@ -167,7 +167,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
         if offload_stream is None:
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-        if offload_stream is None or not check_largest or len(comfy_modules) != 1:
+        if fixed_stream or offload_stream is None or not check_largest or len(comfy_modules) != 1:
             return
 
         current_size = 0 if cast_buffer is None else cast_buffer.size()
@@ -188,7 +188,12 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         if offload_stream is None:
             return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
 
-        cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
+        if fixed_stream:
+            cast_buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(offload_stream)
+            if cast_buffer is None or cast_buffer_offset + buffer_size > cast_buffer.size():
+                raise RuntimeError("Prefetch exceeds admitted cast buffer capacity")
+        else:
+            cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
         buffer = comfy_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
         cast_buffer_offset += buffer_size
         return buffer

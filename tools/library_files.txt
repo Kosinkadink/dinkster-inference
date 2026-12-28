@@ -469,10 +469,12 @@ tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/workflow_comparison_test.py
+tests tests-unit/next_block_prefetch_test.py
 tooling tools/adapted_upstream_tests.json
 tooling tools/check_dependencies.py
 tooling tools/check_library_files.py
 tooling tools/check_upstream_parity.py
+tooling tools/compare_block_streaming.py
 tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
 tooling tools/inference_release.py
