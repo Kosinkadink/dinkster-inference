@@ -447,6 +447,7 @@ tests tests-unit/comfy_test/storage_test.py
 tests tests-unit/comfy_test/system_memory_test.py
 tests tests-unit/comfy_test/tensor_file_test.py
 tests tests-unit/comfy_test/test_ltx_diffusion_vae_dtype.py
+tests tests-unit/comfy_test/test_minimax_bounded_decode.py
 tests tests-unit/comfy_test/test_minimax_h3_model.py
 tests tests-unit/comfy_test/test_minimax_h3_vae.py
 tests tests-unit/comfy_test/test_minimax_text_encoder.py

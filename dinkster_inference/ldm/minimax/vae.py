@@ -408,7 +408,6 @@ class ViT3DDecoder(nn.Module):
 
         h = self.x_embedder(x.flatten(2).transpose(1, 2))  # [B, T*H*W, C]
 
-        num_patches = h.shape[1]
         num_suffix = 1 + self.num_register_tokens
 
         h = torch.cat([h, dinkster_inference.ops.cast_to_input(self.register_tokens, h).expand(B, -1, -1), torch.zeros_like(h[:, 0:1, :])], dim=1)
@@ -422,10 +421,24 @@ class ViT3DDecoder(nn.Module):
         for block in self.transformer_blocks:
             h = block(h, rotary_pos_emb)
 
-        output = self.proj_out(self.norm_out(h))
-
-        return unpatchify(output[:, :num_patches, :], B, latent_T, latent_H, latent_W,
-                          self.out_channels, self.patch_size_t, self.patch_size)
+        # Project one latent frame at a time. The expanded patches and their unpatchified
+        # copy otherwise span the clip together; suffix tokens never become pixels.
+        patches_per_frame = latent_H * latent_W
+        pixels = None
+        for t in range(latent_T):
+            start = t * patches_per_frame
+            output = self.proj_out(self.norm_out(h[:, start:start + patches_per_frame]))
+            part = unpatchify(output, B, 1, latent_H, latent_W,
+                             self.out_channels, self.patch_size_t, self.patch_size)
+            if latent_T == 1:
+                return part
+            if pixels is None:
+                pixels = torch.empty(B, self.out_channels, latent_T * self.patch_size_t,
+                                     latent_H * self.patch_size, latent_W * self.patch_size,
+                                     dtype=part.dtype, device=part.device)
+            pixels[:, :, t * self.patch_size_t:(t + 1) * self.patch_size_t].copy_(part)
+            del output, part
+        return pixels
 
 
 class PH3ImageDecoder(ViT3DDecoder):
