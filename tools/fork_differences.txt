@@ -11,8 +11,9 @@ dinkster_inference/utils.py
 # Qwen-image selects the fork-owned media and generation compatibility adapter.
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
-# Bypass LoRA loaders compose inherited injections and unwind wrappers in reverse.
+# Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 dinkster_inference/sd.py
+# Forward wrappers unwind in reverse across injection groups and items.
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
