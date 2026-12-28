@@ -230,9 +230,19 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
             prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
         graph_memory.ensure_device_available(torch.device("cuda:2"))
         assert not {"current", "candidate", "pending-pin"}.intersection(order)
+        for device in devices:
+            assert reservations.quarantined(device) is error
+            with reservations.job() as job:
+                with pytest.raises(reservations.AdmissionRefused) as refused:
+                    job.place(working={device: 1})
+                assert refused.value.reason == reservations.DEVICE_UNPROVEN
+                assert not refused.value.temporary
         # The failed device remains process-owned in production. Isolate the
         # intentionally poisoned CPU double from the tests that follow it.
         graph_memory._QUARANTINED.clear()
+        # A device quarantined only by job-end must also reject jobless graph use.
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
     else:
         released = ["pending-pin"] if failed_wait == "pending" else ["current", "candidate"]
         for allocation in released:
@@ -758,6 +768,23 @@ def test_h3_failure_unwinds_recording_before_same_job_worker_retry(graph_backend
             assert not graph_backend.recorders[-1].recording
     finally:
         pool.shutdown()
+
+
+def test_job_fences_recorder_stream_without_a_working_claim(graph_backend, monkeypatch):
+    backend = graph_backend
+    completed = []
+    mark = SimpleNamespace(query=lambda: False, synchronize=lambda: completed.append("stream"))
+    monkeypatch.setattr(reservations, "marked", lambda streams: [mark] if streams else [])
+    with reservations.job() as job:
+        with prefetch.graph_execution():
+            with prefetch.malloc_graph_scope(backend.device):
+                pass
+        assert not job.working
+        assert job.streams[backend.device, backend.stream.cuda_stream] is backend.stream
+        assert not completed
+        job.on_release(lambda: completed.append("release"))
+    assert completed == ["stream", "release"]
+    assert not job._graph_resources
 
 
 @pytest.mark.parametrize("wait_fails", [False, True])

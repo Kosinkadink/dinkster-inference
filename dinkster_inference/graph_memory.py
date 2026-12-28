@@ -42,6 +42,8 @@ def quarantine(state, devices, error, modules=()):
                 prefetch["completion_error"] = error
         if not any(owner is state for owner, _, _, _ in _QUARANTINED):
             _QUARANTINED.append((state, frozenset(devices), error, [list(state.graphs.items()), owned]))
+    # Admission and graph reuse share the device block, while this module keeps
+    # strong ownership of jobless resources. Never nest the two owners' locks.
     memory_reservations.quarantine(devices, error)
 
 
