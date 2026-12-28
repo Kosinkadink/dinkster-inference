@@ -180,6 +180,8 @@ class MemoryJob:
         self.running = weakref.WeakKeyDictionary()
         # Devices the job uses, where one job at a time uses a device.
         self.devices = set()
+        # Per device, the pieces of work the job handed to a pool's thread that are not done.
+        self.at_work = {}
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -836,14 +838,86 @@ def ensure_unheld(patchers):
 
 
 def _ensure_not_alone(patcher):
-    """Refuses to load, plan for, unload or change `patcher`'s model while a job other than
-    the calling context's has it to itself."""
+    """Refuses to load, plan for, run, unload or change `patcher`'s model while a job other
+    than the calling context's has it to itself, or another thread is taking pinned memory
+    from it (`taking_pins`)."""
     me = _CURRENT.get()
     if any(patcher.model in active.alone for active in _JOBS if active is not me):
         raise AdmissionRefused(
             f"{patcher.model.__class__.__name__} is another job's alone while that job copies or changes it; "
             "it may be loaded or changed when that is done",
             MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+    if _TAKING_PINS.get(id(patcher.model), threading.get_ident()) != threading.get_ident():
+        raise AdmissionRefused(
+            f"another thread is taking pinned memory from {patcher.model.__class__.__name__}, which nobody was using; "
+            "it may be loaded, run or changed when that is done",
+            MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+
+
+# The models a thread is taking pinned memory from, by `id`, with the thread.
+_TAKING_PINS = {}
+
+
+def _pins_in_use(me, patcher):
+    """Whether somebody other than the calling thread may be using the pinned memory of
+    `patcher`'s model: a job other than `me` that holds the model, runs it or has it to
+    itself, a run of `me` that the calling context is not part of, or a pool's thread that
+    has work of `me` on the model's device, where the caller is not that thread."""
+    model = patcher.model
+    if any(model in active.models or model in active.running or model in active.alone for active in _JOBS if active is not me):
+        return True
+    if me is None:
+        return False
+    run = me.running.get(model)
+    if run is not None and run not in _RUNS.get():
+        return True
+    return ((model in me.models or run is not None) and me.at_work.get(patcher.load_device, 0) > 0
+            and _AT_WORK.get() != patcher.load_device)
+
+
+@contextlib.contextmanager
+def taking_pins(patcher):
+    """Claims the pinned host memory of `patcher`'s model for the calling thread, for the
+    length of a `with` block in which the caller frees pins of it or unregisters them, and
+    yields whether it got the claim. A caller that did not get it leaves the model alone
+    and goes on to the next.
+
+    Pinned memory is one budget for the process, so a thread that needs some takes it from
+    any loaded model. The pins of a model are a stack that one thread at a time may change,
+    and the thread that runs the model adds to it. So there is no claim on a model that a
+    job other than the caller's holds, runs or has to itself, on one that another run of
+    the caller's job runs, or on one another thread has the claim on. A model nobody uses
+    is anyone's to take pins from, and a job takes them from its own.
+
+    A job that runs a model on several devices has a pool's thread on each. While one of
+    them has work on a device, the job's models there are that thread's: it takes pins
+    from them itself, and the job's other threads leave them alone.
+
+    While the claim stands, a job that would load the model, plan for it, run it, unload it
+    or change it is refused with `MODEL_IN_USE`, temporary: it would start on the stack the
+    caller is changing. Whether there is a claim is decided in one step with those, under
+    the lock, and the lock is not held inside the block.
+
+    Nothing waits here. Pins are also taken inside a load, and inside a page-out that the
+    library runs while it holds a lock of its own, so a thread that waited for the lock a
+    load holds could wait for good. Where the lock is not free at once the caller gets no
+    claim, as where the model is in use, and falls back as it does wherever no pin can be
+    had."""
+    key, taken = id(patcher.model), False
+    if LOCK.acquire(blocking=False):
+        try:
+            taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
+            if taken:
+                _TAKING_PINS[key] = threading.get_ident()
+        finally:
+            LOCK.release()
+    try:
+        yield taken
+    finally:
+        if taken:
+            # Without the lock: this ends a claim and admits nothing, and a thread that holds
+            # the lock may be waiting for this one.
+            del _TAKING_PINS[key]
 
 
 @contextlib.contextmanager
@@ -1019,6 +1093,13 @@ def use_devices(devices):
 
 # Per device, the pool whose thread has unfinished work there and how many pieces of it.
 _HANDED = {}
+# The device a pool's thread works on, in the context of the work it was handed.
+_AT_WORK = contextvars.ContextVar("dinkster_inference_device_at_work", default=None)
+
+
+def work_on(device):
+    """Says that the calling context is work a pool handed to its thread for `device`."""
+    _AT_WORK.set(device)
 
 
 def hand_over(device, pool):
@@ -1030,28 +1111,35 @@ def hand_over(device, pool):
     within one job. Work a pool hands to its one thread for the device runs in turn.
 
     A device is the same one under every name it may have (`_may_be`): work handed over for
-    a device named without its index is on every device of that kind."""
-    if not _one_job_per_device(device):
-        return lambda: None
+    a device named without its index is on every device of that kind.
+
+    Under every rule, the calling job counts the work as unfinished on `device` until the
+    thread is done with it (`taking_pins`)."""
+    me, busy = current(), None
     with LOCK:
-        me = current()
-        named = me is not None and device in me.devices
-        _use(me, [device])
-        if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
-            if me is not None and not named:
-                me.devices.discard(device)  # refused, the job uses no more than it did
-            raise AdmissionRefused(
-                f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
-                "device at the same time while AIMDO places its memory; it may be used when that work is done",
-                DEVICE_IN_USE, device, 0, 0, True)
-        busy = _HANDED.setdefault(device, [pool, 0])
-        busy[1] += 1
+        if _one_job_per_device(device):
+            named = me is not None and device in me.devices
+            _use(me, [device])
+            if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
+                if me is not None and not named:
+                    me.devices.discard(device)  # refused, the job uses no more than it did
+                raise AdmissionRefused(
+                    f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
+                    "device at the same time while AIMDO places its memory; it may be used when that work is done",
+                    DEVICE_IN_USE, device, 0, 0, True)
+            busy = _HANDED.setdefault(device, [pool, 0])
+            busy[1] += 1
+        if me is not None:
+            me.at_work[device] = me.at_work.get(device, 0) + 1
 
     def done():
         with LOCK:
-            busy[1] -= 1
-            if busy[1] == 0 and _HANDED.get(device) is busy:
-                del _HANDED[device]
+            if busy is not None:
+                busy[1] -= 1
+                if busy[1] == 0 and _HANDED.get(device) is busy:
+                    del _HANDED[device]
+            if me is not None:
+                me.at_work[device] -= 1
     return done
 
 
