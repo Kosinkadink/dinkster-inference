@@ -8,13 +8,17 @@ whatever the process drew before.
 
 The fixes give each sampling call one generator of its own, on the latent's device:
 
-- dinkster-inference `churn-noise-seed-2374` at 070c6daddefccef1f086676b7b3a8445dd6542bc,
-  one commit on `execution-context-2374` at 5de3ffc50a5b25f1a7965fbbe1775c3ea2383822:
+- dinkster-inference `churn-noise-seed-2374` at 29953f90a70843058c41560a2cb09806cfa167af,
+  on `execution-context-2374` at 5de3ffc50a5b25f1a7965fbbe1775c3ea2383822:
   `step_noise_sampler` in `dinkster_inference/k_diffusion/sampling.py`, used by the four
   samplers.
-- dinkster-nodes `lcm-upscale-seed-2374` at d9e4798c929787eb9c11409985720921c294794e,
-  one commit on main 3be6c067: the same logic inside the sampling pack, which needs no
-  new library function and so also works with the released library.
+- dinkster-nodes `lcm-upscale-seed-2374` at 4ceb063d31425885716550ad3b7db071b644412c,
+  on main 3be6c067: the same logic inside the sampling pack, which needs no new library
+  function and so also works with the released library.
+
+Everything below was measured on 070c6daddefccef1f086676b7b3a8445dd6542bc and
+d9e4798c929787eb9c11409985720921c294794e. The heads differ from them by docstring
+text only.
 
 ## Result
 
@@ -62,21 +66,29 @@ both: a CPU stream that starts at the seed would add the initial noise again as 
 first churn draw, and always skipping one draw would do the same for a sample taken at
 batch index k at draw k - 1.
 
-## What keeping the remaining CPU values would take
+## The CPU difference is accepted
 
-Not implemented; it changes caller interfaces:
+The changed CPU values stay. Keeping them would take either the batch indices passed
+through four sampling signatures or a search for the stream position, and neither is
+done.
 
-1. Pass the batch indices through: an optional `noise_inds` argument on
-   `sample.sample`, `sample_custom`, `samplers.sample` and `CFGGuider.sample`, carried
-   in `extra_args` next to the seed, and replayed by the step noise sampler. The nodes
-   pass `batch_index`.
-2. Accept the changed CPU values for noise taken by batch index. Only CPU sampling with
-   one of these five paths and noise taken by batch index is affected.
-3. Search for the stream position by replaying draws until the given noise appears.
-   Bounded only by a guess at the largest index.
+What changes and what does not, step by step (`steps_cpu_main_against_fixed.txt`, from
+`step_noise_steps.py`: digests of the initial noise and of the latent at every step,
+main 65e50087 against the fix, no CUDA device visible to the interpreter):
 
-Nested latents on the CPU take the offset stream as well, since their noise is not one
-tensor (read in the code, not run).
+- The initial noise is equal in all 29 cases. The fix does not draw it.
+- Ordinary noise, and noise taken by batch index `[0, 1]` at this size: every step and
+  the result are equal.
+- Noise taken by batch index `[3, 5]` or `[5]`, and a latent of two tensors: every draw
+  during the steps differs, from the first one on. The steps before the first draw are
+  equal: with churn at every step the first step already differs, with churn only at
+  sigma 1.5 and below the first four of eight steps are equal, and Sampler LCM Upscale,
+  which adds noise after each step but the last, has an equal first step.
+- Sampler LCM Upscale raises on a latent of two tensors on main and with the fix alike.
+
+A latent of several tensors takes the offset stream because its initial noise reaches
+the sampler packed into one tensor, which is not one draw from the seed. On CUDA no
+value changes.
 
 ## Without churn
 
@@ -116,7 +128,7 @@ device visible (`CUDA_VISIBLE_DEVICES=-1`). `*.log` files are stored as `*.txt`.
 
 ## Checks
 
-- dinkster-inference 070c6dad: `tests-unit/step_noise_test.py` 2 passed, `ruff check`,
+- dinkster-inference 070c6dad, and again on 29953f90: `tests-unit/step_noise_test.py` 2 passed, `ruff check`,
   `tools/check_library_files.py` and `tools/check_dependencies.py` pass. The pytest
   list of the CI workflow on Windows without a CUDA device, checkout on `PYTHONPATH`:
   911 passed, 19 skipped, 16 failed, 22 errors; on the base 5de3ffc5: 909 passed, 19
@@ -124,18 +136,21 @@ device visible (`CUDA_VISIBLE_DEVICES=-1`). `*.log` files are stored as `*.txt`.
   both (`ci_list_fixed.txt`, `ci_list_base.txt`); the two extra passes are the new
   tests.
 - dinkster-nodes d9e4798c: `ruff check`, `ruff format --check`, `pyright` 0 errors,
-  sampling package tests 34 passed. Root tests without a CUDA device: 1587 passed, 3
+  sampling package tests 34 passed. On 4ceb063d: `ruff check`, `ruff format --check`
+  and the 34 package tests again. Root tests without a CUDA device: 1587 passed, 3
   skipped, 1 failed: `tests/test_library_publication.py::test_preflight_accepts_versions_published_by_the_bound_owner`
   lost its connection to the test's local HTTP server (WinError 10053). That file
   passes when run again (14 passed), and an earlier full run passed all 1588.
 - `cpu_test_lists.ps1` runs the library lists. An empty `CUDA_VISIBLE_DEVICES` does not
   hide the device from torch 2.16.0+cu132 on this host; `-1` does.
-- Hosted: the build check on 070c6dad passed. Neither repository runs tests on a branch
-  push and no pull request is open.
+- Hosted: draft pull requests carry the hosted checks: dinkster-inference 483 (on
+  `execution-context-2374`) and dinkster-nodes 612 (on main).
 
 ## Limits
 
 - A small synthetic model; no real checkpoint.
-- Not run: MPS, XPU and other devices, nested latents, masks.
+- Not run: MPS, XPU and other devices, masks, a latent of several tensors on CUDA.
 - The sampling pack version 0.0.35 is also the version draft dinkster-nodes pull
-  request 608 uses; whichever lands second needs the next number.
+  request 608 uses, for different contents. The two merge cleanly because the version
+  lines are identical, so whichever lands second must take the next number first.
+  Pull request 612 says so.
