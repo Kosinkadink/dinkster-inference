@@ -8,6 +8,8 @@ dinkster_inference/model_management.py
 dinkster_inference/context_windows.py
 # Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
 dinkster_inference/samplers.py
+# Persistent device workers must use the submitting job's execution context.
+dinkster_inference/multigpu.py
 # Safetensors files are recognized by their header when the file name has another extension.
 # Shared tiling can dispatch bounded work to caller-owned decoder replicas without changing blending.
 dinkster_inference/utils.py
