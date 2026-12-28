@@ -909,8 +909,42 @@ def extra_reserved_memory():
 def minimum_inference_memory():
     return (1024 * 1024 * 1024) * 0.8 + extra_reserved_memory()
 
-@dinkster_inference.memory_reservations.serialized
-def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins_required=0, ram_required=0):
+def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=False):
+    # Use only the allocator selected by memory_management. Importing another
+    # namespace here could initialize an independent allocator beside it.
+    allocator = getattr(dinkster_inference.memory_management, "dinkster_aimdo", None)
+    trim_pool = getattr(getattr(allocator, "control", None), "trim_pool", None)
+    if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
+            and is_device_cuda(device) and device.index is not None and not torch.version.hip
+            and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"):
+        if for_dynamic:
+            # On-demand weights already give way to allocations. Do not reclaim
+            # cache for bytes that the eviction plan would credit to those weights.
+            for loaded in current_loaded_models:
+                model = loaded.model
+                if (loaded.device == device and loaded not in keep_loaded and not loaded.is_dead()
+                        and not dinkster_inference.memory_reservations.held(model.model)
+                        and not dinkster_inference.memory_reservations.used_elsewhere(device)
+                        and model.is_dynamic() and dinkster_inference.memory_reservations.evicted_on_demand(model)
+                        and (model.model.dynamic_pins[model.load_device]["active"] or not DISABLE_SMART_MEMORY)):
+                    memory_required -= model.loaded_size()
+        with dinkster_inference.memory_reservations.pool_trim(device) as admitted:
+            if admitted:
+                # No eviction candidates survive this wait. The caller rebuilds
+                # its plan after the target exclusion ends and LOCK is reacquired.
+                def reclaim():
+                    with cuda_device_context(device):
+                        if not torch.cuda.is_current_stream_capturing():
+                            free_total, cached = get_free_memory(device, torch_free_too=True)
+                            shortfall = min(cached, max(0, math.ceil(memory_required - (free_total - cached))))
+                            if shortfall > 0:
+                                trim_pool(device.index, int(shortfall))
+                                driver_free, _ = torch.cuda.mem_get_info(device)
+                                logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
+                yield reclaim
+
+
+def _evict_models(memory_required, device, keep_loaded=(), for_dynamic=False, pins_required=0, ram_required=0):
     cleanup_models_gc()
     if not for_dynamic:
         detail("Non dynamic memory free called! memory_required=%s pins_required=%s ram_required=%s", memory_required, pins_required, ram_required)
@@ -954,28 +988,13 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         ensure_pin_budget(pins_required)
         ensure_pin_registerable(pins_required)
 
-    # Use only the allocator selected by memory_management. Importing another
-    # namespace here could initialize an independent allocator beside it.
-    allocator = getattr(dinkster_inference.memory_management, "dinkster_aimdo", None)
-    trim_pool = getattr(getattr(allocator, "control", None), "trim_pool", None)
-    if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
-            and is_device_cuda(device) and device.index is not None and not torch.version.hip
-            and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"):
-        with dinkster_inference.memory_reservations.pool_trim(device) as admitted:
-            if admitted:
-                # All loaded-model mutations above are complete. Admission and
-                # pin changes on this target remain excluded across the wait.
-                def reclaim():
-                    with cuda_device_context(device):
-                        if not torch.cuda.is_current_stream_capturing():
-                            free_total, cached = get_free_memory(device, torch_free_too=True)
-                            shortfall = min(cached, max(0, math.ceil(memory_required - (free_total - cached))))
-                            if shortfall > 0:
-                                trim_pool(device.index, int(shortfall))
-                                driver_free, _ = torch.cuda.mem_get_info(device)
-                                logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
-                yield reclaim
     return unloaded_models
+
+
+@dinkster_inference.memory_reservations.serialized
+def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins_required=0, ram_required=0):
+    yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic)
+    return _evict_models(memory_required, device, keep_loaded, for_dynamic, pins_required, ram_required)
 
 
 def _prepare_model_loads(models):
@@ -1049,7 +1068,13 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         if device != torch.device("cpu") and device not in idle:
             demand = sum(dinkster_inference.memory_reservations.weights_to_load(loaded)
                          for loaded in models_to_load if loaded.device == device)
-            yield from free_memory.__wrapped__(
+            yield from _reclaim_cached_memory(
+                max(demand * 1.1 + extra_mem, minimum_memory_required) + dinkster_inference.memory_reservations.reserved(device),
+                device, for_dynamic=free_for_dynamic)
+            models_to_load, joined_models = _prepare_model_loads(models)
+            demand = sum(dinkster_inference.memory_reservations.weights_to_load(loaded)
+                         for loaded in models_to_load if loaded.device == device)
+            _evict_models(
                 demand * 1.1 + extra_mem + dinkster_inference.memory_reservations.reserved(device),
                 device, for_dynamic=free_for_dynamic, pins_required=total_pins_required.get(device, 0))
             models_to_load, joined_models = _prepare_model_loads(models)
@@ -1060,7 +1085,7 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
             reserved_mem = dinkster_inference.memory_reservations.reserved(device)
             free_mem = get_free_memory_for_load(device) - reserved_mem
             if free_mem < minimum_memory_required:
-                models_l = yield from free_memory.__wrapped__(minimum_memory_required + reserved_mem, device, for_dynamic=free_for_dynamic)
+                models_l = _evict_models(minimum_memory_required + reserved_mem, device, for_dynamic=free_for_dynamic)
                 logging.info("{} models unloaded.".format(len(models_l)))
                 models_to_load, joined_models = _prepare_model_loads(models)
 

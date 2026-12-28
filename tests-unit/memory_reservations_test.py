@@ -3016,6 +3016,58 @@ def test_pressure_trim_excludes_only_its_target_outside_all_admission_locks(worl
         job.end()
 
 
+@pytest.mark.parametrize("released,victim", [(0, False), (0, True), (15, True), (38, True)])
+def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypatch, async_pool, released, victim):
+    state = async_pool
+    state.limit = released
+    state.cached[DEVICE] = 0
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 40)
+    monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
+    neighbor, resident = Patcher(world, 8), Patcher(world, 64, device=OTHER)
+    for patcher in ([neighbor, resident] if victim else [neighbor]):
+        loaded = mm.LoadedModel(patcher)
+        loaded.model_load()
+        mm.current_loaded_models.append(loaded)
+    evictions, errors = [], []
+    unload = resident.partially_unload
+
+    def evict(*args, **kwargs):
+        freed = unload(*args, **kwargs)
+        state.driver[OTHER] += freed
+        evictions.append(freed)
+        return freed
+
+    monkeypatch.setattr(resident, "partially_unload", evict)
+
+    def remove_neighbor():
+        try:
+            mm.free_memory(1000, DEVICE)
+        except BaseException as error:
+            errors.append(error)
+
+    def during_trim():
+        assert not evictions, "weights were evicted before cached bytes were tried"
+        thread = threading.Thread(target=remove_neighbor)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive() and not errors
+        assert neighbor.loaded_size() == 0
+
+    state.before_trim = during_trim
+    incoming = Patcher(world, 16, device=OTHER)
+    job = Job()
+    try:
+        job.run(mm.load_models_gpu, [incoming])
+        # Demand is 16 * 1.1 + 40, with 20 physical bytes already free.
+        assert state.calls == [(OTHER, 38)]
+        assert sum(evictions) == (38 - released if victim else 0)
+        assert resident.loaded_size() == (26 + released if victim else 0)
+        assert incoming.loaded_size() == (16 if victim else 0)
+        assert all(loaded.model is not neighbor for loaded in mm.current_loaded_models)
+    finally:
+        job.end()
+
+
 @pytest.mark.parametrize("backend", ["partial", "declined", "native", "missing-api", "capture", "admission"])
 def test_aimdo_loads_spend_only_physical_room_after_pressure_reclaim(world, monkeypatch, async_pool, backend):
     state = async_pool
