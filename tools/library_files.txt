@@ -482,3 +482,7 @@ tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
+library dinkster_inference/magi2_packed.py
+documentation docs/magi2-packed.md
+tests tests-unit/magi2_packed_test.py
+tooling tools/quantize_magi2.py
