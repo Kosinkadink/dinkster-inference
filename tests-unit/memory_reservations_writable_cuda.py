@@ -2,7 +2,7 @@
 CUDA allocation takes a callback-backed VBAR only once its writebacks are declared complete.
 No answer is set by hand: the reservations ask the VBAR, or decide without an answer.
 
-    python tests-unit/memory_reservations_writable_cuda.py complete|incomplete load|sized
+    python tests-unit/memory_reservations_writable_cuda.py complete|incomplete load|sized|sized-beside
 
 Run alone on a device nothing else is using, each case in a process of its own. Prints what
 it measured as JSON. With a library whose VBAR cannot say whether allocations take it, the
@@ -12,6 +12,7 @@ complete    the writable model's writebacks are declared complete, as the loader
 incomplete  one weight could not be registered: an allocation leaves the VBAR alone
 load        a load whose working memory exceeds free memory by less than the model's pages
 sized       an allocation of what batches would be sized from (`spendable`), less 256 MiB
+sized-beside  the same with a second model on the device whose pages give way
 """
 import json
 import os
@@ -84,13 +85,21 @@ seen = {"mode": mode, "test": test, "vbar_says_allocations_take_it": vbar.evicte
         "free_before_gib": mm.get_free_memory(device) / GIB,
         "room_gib": memory_reservations.unreserved(device) / GIB,
         "room_for_a_plan_gib": memory_reservations.unreserved(device, unloadable=True) / GIB}
-if test == "sized":
+if test in ("sized", "sized-beside"):
     import dinkster_aimdo.model_vbar
 
     with memory_reservations.job():
+        if test == "sized-beside":
+            mm.load_models_gpu([loading], memory_required=1 * GIB)
+            with torch.inference_mode():
+                loading.model(torch.zeros(1, 8192, dtype=torch.float16, device=device))
+            torch.cuda.synchronize(device)
+            beside = loading._vbar_get().loaded_size()
+            seen["placed_beside_gib"] = beside / GIB
         now = mm.get_free_memory(device)
-        sized = memory_reservations.spendable(device, now, dinkster_aimdo.model_vbar.vbars_analyze(device.index))
-        seen["sized_from_gib"] = sized / GIB
+        counted = dinkster_aimdo.model_vbar.vbars_analyze(device.index)
+        sized = memory_reservations.spendable(device, now, counted)
+        seen["free_gib"], seen["library_counts_gib"], seen["sized_from_gib"] = now / GIB, counted / GIB, sized / GIB
         try:
             held = torch.empty(int(sized - 256 * M), dtype=torch.uint8, device=device)
             seen["allocation_of_that"] = "succeeded"
@@ -98,6 +107,8 @@ if test == "sized":
             held = None
             seen["allocation_of_that"] = "out of memory"
         seen["taken_by_the_allocation_gib"] = (placed - vbar.loaded_size()) / GIB
+        if test == "sized-beside":
+            seen["taken_from_the_model_beside_gib"] = (beside - loading._vbar_get().loaded_size()) / GIB
         seen["callbacks_in_the_allocation"] = len(writebacks)
         del held
     torch.cuda.synchronize(device)
