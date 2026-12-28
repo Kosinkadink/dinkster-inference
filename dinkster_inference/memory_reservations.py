@@ -12,25 +12,31 @@ asked for and the models it loaded. Until the job ends, every other caller sees 
 device with the reserved memory taken: its loads are sized without it, `free_memory`
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
-`AdmissionRefused` instead of taking it. Nothing here waits for another job. Within a
-job a device's working memory only grows and its models add up, so a load made in the
-middle of a forward takes nothing from the forward.
+`AdmissionRefused` instead of taking it. So is `unload_model_and_clones` of a model the
+job holds: its caller is about to change the model. Nothing here waits for another
+job. Within a job a device's working memory only grows and its models add up, so a load
+made in the middle of a forward takes nothing from the forward.
 
 The job is the calling context's: code after an await, and a thread or task that runs
 in a copy of the context, are in it. A job ends when the block that opened it and every
 block that joined it, with `job()` or `MemoryJob.attach`, have been left, by return,
-error or cancellation alike, and the work those blocks had queued on the job's devices
-has run. Work that other streams of a device have queued is not waited for. A thread
-that works for the job after the opening block is left joins the job, which keeps what
-it reserved until the thread is done.
+error or cancellation alike, and the work the job queued on its devices has run: what
+each of those blocks had queued on its thread's streams when it left, what is queued on
+the streams the library keeps for those devices, and what is queued on streams the job
+named with `MemoryJob.queues_on`. Work other streams queued is not the job's and is not
+waited for. A thread that works for the job joins it before the opening block is left
+and stays in it while it uses the devices: once the last block has left, nothing joins
+the job, and a context that still carries it opens a job of its own.
 
 Memory is counted once. A job that loads a model another job holds, as the same patcher
 or as a clone that would leave the model exactly as it is, joins the loaded model: it is
-not loaded, detached or patched again. Scratch is taken out of what a job still has
-reserved only where the job says the scratch is its own, with `MemoryJob.owns`, and only
-while it lives. Torch does not say who allocated what, so memory nobody owns takes
-nothing from any reservation: it is allocated and the reservation stands, and other
-jobs are let in for less than is there, never for more.
+not loaded, detached or patched again.
+
+What a job reserved stays reserved while the job lasts, whether it has allocated it or
+not. Torch does not say who allocated what, so memory a job has allocated is not taken
+out of what it reserved: it is no longer free and the reservation stands. Other jobs
+are let in for less than is there, never for more, and a job that asks for more than it
+was admitted for is checked as if it had allocated nothing yet.
 
 A job that spreads a model over devices states its share of each with `MemoryJob.place`,
 for all of them or none: the working memory it allocates on each device and, for a
@@ -48,6 +54,7 @@ for an allocation that goes beyond what a job reserved.
 import contextlib
 import contextvars
 import functools
+import sys
 import threading
 import weakref
 
@@ -102,32 +109,26 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
-        self.scratch = weakref.WeakValueDictionary()
         self.users = 0
-        # The end of the work that each block that left the job had queued on its devices.
-        self.queued = {}
+        # Set when the last block has left: the job keeps what it reserved while the
+        # work it queued runs, and nothing joins it any more.
+        self.ending = False
+        # Streams the job said it queues work on, by device and stream, and the events that
+        # end the work each block that left had queued and that have not happened yet.
+        self.streams = {}
+        self.queued = []
 
     def active(self):
-        return any(self is active for active in _JOBS)
+        return not self.ending and any(self is active for active in _JOBS)
 
-    def unspent(self, device):
-        """Bytes of working memory the job reserved on `device` and has not said it
-        allocated. Scratch beyond what it reserved uses up no other job's reservation."""
-        storages = {}
-        for tensor in list(self.scratch.values()):
-            if tensor.device == device:
-                storage = tensor.untyped_storage()
-                storages[storage.data_ptr()] = storage.nbytes()
-        return max(0, self.working.get(device, 0) - sum(storages.values()))
-
-    def owns(self, *tensors):
-        """Says that `tensors` are working memory the job allocated. While one lives, its
-        bytes are taken out of what the job still has reserved on its device."""
+    def queues_on(self, *streams):
+        """Says that the job queues work on `streams` besides the streams its threads
+        work on: the job does not end before the work queued there has run."""
         with LOCK:
             if not self.active():
                 raise RuntimeError("this memory job has ended")
-            for tensor in tensors:
-                self.scratch[id(tensor)] = tensor
+            for stream in streams:
+                self.streams[stream.device, stream.cuda_stream] = stream
 
     def place(self, working=None, weights=None):
         """Reserves on several devices at once, or on none of them.
@@ -141,6 +142,11 @@ class MemoryJob:
         Raises `AdmissionRefused`, with nothing reserved, when a device has no room for
         its share beside what other jobs hold, after everything a load may unload is
         counted as room. Nothing is unloaded here; the load does that.
+
+        A share the job was admitted for before is its own and is not checked again,
+        however much of it the job has allocated since. A share that adds to it, in
+        working memory or in weights that are not there, is checked whole: the room must
+        hold all the job's working memory on the device, as if it had allocated none.
         """
         working = dict(working or {})
         placed = {}
@@ -151,13 +157,19 @@ class MemoryJob:
             if not self.active():
                 raise RuntimeError("this memory job has ended")
             for device in devices:
-                mine = _kept(device, [self])
+                admitted, before = self.working.get(device, 0), _kept(device, [self])
+                mine = dict(before)
                 for module, amount in placed.get(device, {}).items():
                     mine[id(module)] = max(mine.get(id(module), 0), amount)
                 patchers = _patchers(device)
-                need = working.get(device, 0) + sum(
-                    max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
-                    for module, amount in mine.items())
+
+                def to_come(kept):
+                    return sum(max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
+                               for module, amount in kept.items())
+
+                if working.get(device, 0) <= admitted and to_come(mine) <= to_come(before):
+                    continue
+                need = max(working.get(device, 0), admitted) + to_come(mine)
                 room = _room(device, self, mine, unloadable=True)
                 if room < need:
                     raise _refusal(PLACEMENT, device, need, room, self, "this placement needs {} MiB there")
@@ -196,50 +208,91 @@ def _joined(joined, or_new=False):
     try:
         yield joined
     finally:
-        marks = {}
+        marks = []
         try:
             _CURRENT.reset(token)
             with LOCK:
                 devices = list(joined.working)
-            marks = queued_work(devices)
+            # What this block queued, on the streams its thread works on.
+            marks = marked(thread_streams(devices))
         finally:
-            with LOCK:
-                joined.queued.update(marks)
-                joined.users -= 1
-                queued = dict(joined.queued) if joined.users == 0 else None
-            if queued is not None:
-                # Work the job queued on its devices still uses its models and memory. It
-                # is waited for outside the lock, and the job ends whatever comes of it.
-                try:
-                    work_done(queued)
-                finally:
-                    with LOCK:
-                        if joined.users == 0:
-                            _JOBS[:] = [active for active in _JOBS if active is not joined]
-                            joined.working.clear()
-                            joined.models.clear()
-                            joined.weights.clear()
-                            joined.scratch.clear()
-                            joined.queued.clear()
+            _left(joined, marks)
 
 
-def queued_work(devices):
-    """Marks the end of the work the calling thread has queued so far on each of
-    `devices`: an event on the thread's stream there, by device and stream. Work that
-    other streams of a device have queued is not the job's and is not marked."""
-    marks = {}
+def _left(left, marks):
+    """Takes a block out of the job `left`, and ends the job with the last one.
+
+    The work the job queued on its devices still uses its models and memory. From the
+    moment the last block leaves, nothing joins the job, so one caller waits for all of
+    that work, outside the lock, and the job keeps what it reserved until the wait is
+    over, whatever comes of it.
+
+    Blocks that leave on threads that share a stream get here in any order, so the
+    mark of one does not stand for the mark of another: each is kept until it has
+    happened."""
+    with LOCK:
+        left.queued = [event for event in left.queued if not event.query()] + marks
+        left.users -= 1
+        if left.users > 0:
+            return
+        left.ending = True
+        devices, streams, queued = list(left.working), dict(left.streams), left.queued
+    try:
+        streams.update(shared_streams(devices))
+        work_done(queued + marked(streams))
+    finally:
+        with LOCK:
+            _JOBS[:] = [active for active in _JOBS if active is not left]
+            left.working.clear()
+            left.models.clear()
+            left.weights.clear()
+            left.streams.clear()
+            left.queued.clear()
+
+
+def thread_streams(devices):
+    """The stream the calling thread queues work on, on each of `devices`, by device and
+    stream."""
+    streams = {}
     for device in devices:
         if device.type == "cuda" and torch.cuda.is_initialized():
             stream = torch.cuda.current_stream(device)
-            event = torch.cuda.Event()
-            event.record(stream)
-            marks[device, stream.cuda_stream] = event
+            streams[device, stream.cuda_stream] = stream
+    return streams
+
+
+def shared_streams(devices):
+    """The streams the library keeps for each of `devices`, by device and stream: those
+    for casting weights ahead of their use, for data copies and for captured graphs.
+    Every job on a device queues on them, and a forward that fails can leave work there
+    that its thread's stream never waited for."""
+    management = dinkster_inference.model_management
+    prefetch = sys.modules.get("dinkster_inference.model_prefetch")
+    streams = {}
+    for device in devices:
+        if device.type != "cuda":
+            continue
+        kept = list(management.STREAMS.get(device, ())) + [management.DATA_STREAMS.get(device)]
+        if prefetch is not None:
+            kept.append(prefetch.GRAPH_CAPTURE_STREAMS.get(device))
+        for stream in kept:
+            if stream is not None:
+                streams[device, stream.cuda_stream] = stream
+    return streams
+
+
+def marked(streams):
+    """An event at the end of what is queued now on each of `streams`."""
+    marks = []
+    for stream in streams.values():
+        marks.append(torch.cuda.Event())
+        marks[-1].record(stream)
     return marks
 
 
 def work_done(marks):
     """Returns when the work that `marks` end has run."""
-    for event in marks.values():
+    for event in marks:
         event.synchronize()
 
 
@@ -278,12 +331,11 @@ def _kept(device, jobs):
 
 
 def _reserved(device, me, mine):
-    """Bytes on `device` that jobs other than `me` reserved and that are not theirs yet:
-    working memory they have not said they allocated, and weights they keep there that
-    are not there. `mine` is what `me` keeps of each model there: weights it brings
-    itself are not reserved against it."""
+    """Bytes on `device` that jobs other than `me` reserved: their working memory, and
+    weights they keep there that are not there. `mine` is what `me` keeps of each model
+    there: weights it brings itself are not reserved against it."""
     others = [active for active in _JOBS if active is not me]
-    working = sum(active.unspent(device) for active in others)
+    working = sum(active.working.get(device, 0) for active in others)
     kept = _kept(device, others)
     if not kept:
         return working
@@ -327,9 +379,8 @@ def _refusal(reason, device, requested, available, me, needs):
 
 
 def reserved(device):
-    """Bytes on `device` that jobs other than the calling context's reserved and that
-    are not theirs yet: working memory they have not said they allocated, and weights
-    they keep there that have not come."""
+    """Bytes on `device` that jobs other than the calling context's reserved: their
+    working memory, and weights they keep there that have not come."""
     me = _CURRENT.get()
     with LOCK:
         return _reserved(device, me, _kept(device, [me] if me is not None else []))
@@ -340,10 +391,29 @@ def unreserved(device, unloadable=False):
     weights that are evicted when an allocation needs their place, less what other jobs
     reserved. Models other jobs hold stay, and so does the part of a model the job keeps
     there. With `unloadable`, what a plan made before a load can count on: also the
-    models the load would unload, those no other job holds."""
+    models the load would unload, those no other job holds. Never less than nothing,
+    though jobs that allocated what they reserved are counted for both."""
     me = _CURRENT.get()
     with LOCK:
-        return _room(device, me, _kept(device, [me] if me is not None else []), unloadable)
+        return max(0, _room(device, me, _kept(device, [me] if me is not None else []), unloadable))
+
+
+def spendable(device, free, gives_way=0):
+    """What the calling context's job can spend on `device` when it decides how much to
+    run at once: of `free` bytes, and of `gives_way` bytes of weights there that are
+    evicted when an allocation needs their place. What other jobs reserved is not its to
+    spend, nor are the weights of models they hold. Where no other job has a claim on
+    the device, that is all of both."""
+    me = _CURRENT.get()
+    with LOCK:
+        others = [active for active in _JOBS if active is not me]
+        if not any(device in active.working for active in others):
+            return free + gives_way
+        theirs = sum(patcher.loaded_size() - patcher.model.model_loaded_weight_memory
+                     for patcher in _patchers(device).values()
+                     if patcher.is_dynamic() and any(patcher.model in active.models for active in others))
+        reserved = _reserved(device, me, _kept(device, [me] if me is not None else []))
+        return max(0, free + max(0, gives_way - theirs) - reserved)
 
 
 def weights_to_load(loaded_model):
@@ -397,13 +467,31 @@ def join_held(models_to_load):
     return load, joined
 
 
+def ensure_unheld(loaded_models):
+    """Refuses to unload `loaded_models` where another job holds one of them, and then
+    nothing is unloaded. Whoever unloads a model for good goes on to change it or to
+    copy it, and the job runs it as it is."""
+    with LOCK:
+        for loaded in loaded_models:
+            patcher = loaded.model
+            if patcher is not None and held(patcher.model):
+                raise AdmissionRefused(
+                    f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded under it; "
+                    "it may be unloaded when that job ends",
+                    MODEL_IN_USE, loaded.device, patcher.loaded_size(), 0, True)
+
+
 def ensure_room(device, minimum):
     """Refuses a load whose `minimum` bytes of working memory do not fit on `device`
     beside what other jobs reserved. A device no other job has a claim on refuses
-    nothing: the load is sized as without this module."""
+    nothing: the load is sized as without this module. Nor is a job refused working
+    memory it was admitted for there before: it may have allocated it since, and the
+    load is sized from what is left."""
     me = _CURRENT.get()
     with LOCK:
         if not any(device in active.working for active in _JOBS if active is not me):
+            return
+        if me is not None and minimum - dinkster_inference.model_management.extra_reserved_memory() <= me.working.get(device, 0):
             return
         room = _room(device, me, _kept(device, [me] if me is not None else []))
         if room < minimum:
