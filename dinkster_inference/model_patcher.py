@@ -1779,7 +1779,7 @@ class ModelPatcher:
                 self.current_hooks = None
                 return
             keys = list(self.hook_backup.keys())
-            if whitelist_keys_set:
+            if whitelist_keys_set is not None:
                 for k in keys:
                     if k in whitelist_keys_set:
                         dinkster_inference.utils.copy_to_param(self.model, k, self.hook_backup[k][0].to(device=self.hook_backup[k][1]))
