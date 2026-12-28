@@ -1,5 +1,9 @@
 """Actual Qwen forwards must preserve outputs and KV across resident ranges."""
 
+import contextlib
+import contextvars
+import copy
+
 import pytest
 import torch
 
@@ -200,11 +204,15 @@ def test_single_device_is_unchanged_and_can_hold_only_embedding_or_head_on_an_em
         assert cpu_forward_check(placed, [3, 12, 5, 23])["tokens"] == expected
 
 
-def test_streamed_plan_and_invalid_kv_are_refused_before_execution(model):
+def test_streamed_plan_and_invalid_kv_are_refused_before_execution(model, monkeypatch):
+    from dinkster_inference import memory_reservations
+
     assert not torch.cuda.is_initialized()
-    # No CUDA query or allocation can run: explicit room is short by design.
-    with pytest.raises(PlacementRefused, match="shared Qwen weight staging"):
-        QwenRanges(model, ["cuda:0", "cuda:1"], 16, room=[90000, 90000])
+    # CPU stand-in room: explicit caps cannot bypass a real capacity query.
+    with monkeypatch.context() as controls:
+        controls.setattr(memory_reservations, "unreserved", lambda *a, **k: 10**10)
+        with pytest.raises(PlacementRefused, match="shared Qwen weight staging"):
+            QwenRanges(model, ["cuda:0", "cuda:1"], 16, room=[90000, 90000])
     assert not torch.cuda.is_initialized()
     with place_qwen_ranges(model, [A, B], 16, counts=[1, 2]) as (placed, _):
         caches = placed.init_kv_cache(1, 16, torch.device("cpu"), torch.float32)
@@ -295,4 +303,193 @@ def test_opt_in_fixed_kv_preserves_public_generation_and_cpu_fallback(
             )
     assert results[0] == results[1] == results[2]
     assert not model.model.fixed_kv
+    assert not torch.cuda.is_initialized()
+
+
+@pytest.mark.parametrize("tied", [False, True])
+@pytest.mark.parametrize("outer", [False, True])
+def test_admission_owns_shared_source_through_generation_failure_and_reuse(
+    monkeypatch, tied, outer
+):
+    from dinkster_inference import memory_reservations as reservations, model_management
+    from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+
+    torch.set_num_threads(1)
+    with smoke_checkpoint(tied=tied) as directory:
+        model = load_checkpoint(checkpoint_inventory(directory, capacity=16))
+    monkeypatch.setattr(model_management, "minimum_inference_memory", lambda: 17)
+    monkeypatch.setattr(model_management, "extra_reserved_memory", lambda: 0)
+    prompt = torch.tensor([[3, 11, 5, 23]])
+
+    def generate(placed):
+        with torch.inference_mode():
+            return placed.generate(
+                embeds=placed.get_input_embeddings()(prompt),
+                do_sample=False,
+                max_length=4,
+                stop_tokens=[],
+                execution_dtype=model.dtype,
+            )
+
+    expected = generate(model)
+    cpu = torch.device("cpu")
+    # Independent fixture arithmetic: each rank owns KV and counters, only
+    # the embedding owner owns a tied vocabulary matrix.
+    layer = (2 * 32 + 2 * 128 + 32 * (256 + 128 + 128) + 256 * 32 + 3 * 32 * 48) * 4
+    embedding, norm, kv = 67 * 32 * 4, 32 * 4, 2 * 16 * 128 * 4
+    expected_weights = [
+        layer + embedding + (norm if tied else 0),
+        2 * layer + (0 if tied else embedding + norm),
+    ]
+    expected_working = [kv + 12 + 31, 2 * kv + 12 + 73]
+    # A shallow source with a different core still shares the actual layers.
+    alias = copy.copy(model)
+    alias._modules = dict(model._modules)
+    alias.model = copy.copy(model.model)
+    alias.model._modules = dict(model.model._modules)
+
+    def competing_placement(source):
+        with place_qwen_ranges(source, [A, B], 16, counts=[2, 1]):
+            pytest.fail("overlapping placements of shared layers must be refused")
+
+    with reservations.job() if outer else contextlib.nullcontext() as owner:
+        for failed_scope in (True, False):
+            try:
+                with place_qwen_ranges(
+                    model,
+                    [A, B],
+                    16,
+                    counts=[1, 2],
+                    fixed_kv=True,
+                    replay=True,
+                    workspace=[31, 73],
+                ) as (placed, placement):
+                    job = reservations.current()
+                    assert job is not None and (not outer or job is owner)
+                    memory = placement.describe()["memory"]
+                    assert [row["weight_bytes"] for row in memory] == expected_weights
+                    assert [row["working_bytes"] for row in memory] == expected_working
+                    assert job.working[cpu] == sum(expected_working)
+                    assert sum(job.weights[cpu].values()) == sum(expected_weights)
+                    assert contextvars.Context().run(reservations.reserved, cpu) == sum(
+                        expected_working
+                    )
+                    for source in (model, alias):
+                        with pytest.raises(reservations.AdmissionRefused) as refused:
+                            contextvars.Context().run(competing_placement, source)
+                        assert refused.value.reason == reservations.MODEL_IN_USE
+                    with pytest.raises(reservations.AdmissionRefused):
+                        competing_placement(model)
+
+                    def callback(_tokens):
+                        assert reservations.current() is job
+                        assert all(
+                            patcher.model in job.running
+                            for patcher in placement.patchers
+                        )
+                        raise RuntimeError("callback failed")
+
+                    with (
+                        stream_generated_tokens(callback),
+                        pytest.raises(RuntimeError, match="callback failed"),
+                    ):
+                        generate(placed)
+                    assert placement._request.get() is None
+                    assert generate(placed) == expected
+                    if failed_scope:
+                        # The error must also unwind the placement and its job.
+                        with stream_generated_tokens(callback):
+                            generate(placed)
+            except RuntimeError as error:
+                assert failed_scope and str(error) == "callback failed"
+            assert not placement.active and placement._request.get() is None
+            assert placement.describe()["replay"]["live_graphs"] == 0
+            assert not job.running and not job.alone
+            assert all(
+                parameter.device.type == "cpu" for parameter in model.parameters()
+            )
+            assert reservations.current() is owner
+            if outer:
+                # A job's admitted high-water mark lasts until its outer scope ends.
+                assert owner.working[cpu] == sum(expected_working)
+        assert generate(model) == expected
+    assert reservations.current() is None
+    assert contextvars.Context().run(reservations.reserved, cpu) == 0
+    assert not torch.cuda.is_initialized()
+
+
+def test_asymmetric_device_admission_is_atomic_and_room_only_caps(model, monkeypatch):
+    from dinkster_inference import memory_reservations as reservations, model_management
+
+    # Fake device capacities only. Tensors stay on CPU and loading is stopped
+    # before it can touch CUDA; the real admission API still checks both shares.
+    devices = [torch.device("cuda", 0), torch.device("cuda", 1)]
+    capacity = 10**7
+    monkeypatch.setattr(model_management, "minimum_inference_memory", lambda: 17)
+    monkeypatch.setattr(model_management, "extra_reserved_memory", lambda: 0)
+    monkeypatch.setattr(model_management, "get_free_memory", lambda device: capacity)
+    monkeypatch.setattr(model_management, "get_total_memory", lambda device: capacity)
+    monkeypatch.setattr(model_management, "current_loaded_models", [])
+    layer = (2 * 32 + 2 * 128 + 32 * (256 + 128 + 128) + 256 * 32 + 3 * 32 * 48) * 4
+    embedding, norm, kv = 67 * 32 * 4, 32 * 4, 2 * 16 * 128 * 4
+    weights = [layer + embedding, 2 * layer + embedding + norm]
+    working = [kv + 12 + 31, 2 * kv + 12 + 73]
+    required = [weight + work for weight, work in zip(weights, working)]
+    options = dict(
+        counts=[1, 2], fixed_kv=True, replay=True, workspace=[31, 73], room=[10**12] * 2
+    )
+
+    def load(patchers, **kwargs):
+        for device, expected in zip(devices, required):
+            assert contextvars.Context().run(reservations.reserved, device) == expected
+        assert [patcher.model_size() for patcher in patchers] == weights
+        raise RuntimeError("stopped before CUDA load")
+
+    monkeypatch.setattr(model_management, "load_models_gpu", load)
+    with pytest.raises(RuntimeError, match="stopped before CUDA load"):
+        with place_qwen_ranges(model, devices, 16, **options):
+            pytest.fail("the CPU control must stop before device execution")
+    assert all(reservations.reserved(device) == 0 for device in devices)
+
+    competitor = contextvars.Context()
+    held = contextlib.ExitStack()
+    try:
+        other = competitor.run(held.enter_context, reservations.job())
+        # An explicit huge room cannot spend this claim during planning.
+        competitor.run(other.place, working={devices[1]: capacity - required[1] + 1})
+        with pytest.raises(PlacementRefused):
+            with place_qwen_ranges(model, devices, 16, **options):
+                pytest.fail("room must not override another job's reservation")
+    finally:
+        competitor.run(held.close)
+
+    # Admit a competitor after planning, just before the actual atomic place.
+    original_place = reservations.MemoryJob.place
+    held = contextlib.ExitStack()
+    try:
+        other = competitor.run(held.enter_context, reservations.job())
+
+        def race(job, **kwargs):
+            if kwargs.get("weights"):
+                competitor.run(
+                    original_place,
+                    other,
+                    working={devices[1]: capacity - required[1] + 1},
+                )
+            return original_place(job, **kwargs)
+
+        monkeypatch.setattr(reservations.MemoryJob, "place", race)
+        with reservations.job() as owner:
+            owner.place(working={devices[0]: 7})
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                with place_qwen_ranges(model, devices, 16, **options):
+                    pytest.fail("a failed second share must refuse the whole placement")
+            assert refused.value.reason == reservations.PLACEMENT
+            assert refused.value.device == devices[1] and refused.value.temporary
+            assert owner.working == {devices[0]: 7}
+            assert all(not weights for weights in owner.weights.values())
+            assert not owner.running and not owner.alone
+    finally:
+        competitor.run(held.close)
+    assert all(reservations.reserved(device) == 0 for device in devices)
     assert not torch.cuda.is_initialized()

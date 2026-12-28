@@ -1,7 +1,7 @@
 """Resident dense Qwen ranges using the shared planner and existing forward.
 
 This is an execution-scoped adapter, not a Qwen allocator or a streaming path.
-Room includes weights and live KV, after the caller's working-memory reserve.
+Room includes weights and live KV, after the admitted workspace allowance.
 CPU indices are logical ranks for CPU contract checks, not separate devices.
 """
 
@@ -9,11 +9,12 @@ import contextlib
 import contextvars
 import copy
 import functools
+import math
 import time
 
 import torch
 
-from dinkster_inference import model_management, model_patcher
+from dinkster_inference import memory_reservations, model_management, model_patcher
 from dinkster_inference.block_placement import PlacementRefused, plan_spans
 from dinkster_inference.text_encoders import llama
 
@@ -152,6 +153,8 @@ class _RangeReplay:
                     self.input.copy_(embeds)
                     self.caches = tuple(caches)
                     stream = torch.cuda.Stream(device=self.device)
+                    # A failed setup may leave work off the calling stream.
+                    memory_reservations.current().queues_on(stream)
                     stream.wait_stream(torch.cuda.current_stream())
                     with torch.cuda.stream(stream):
                         for _ in range(2):
@@ -232,6 +235,7 @@ class QwenRanges(torch.nn.Module):
         head_device=None,
         fixed_kv=False,
         replay=False,
+        workspace=None,
     ):
         super().__init__()
         if type(model) not in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
@@ -340,25 +344,47 @@ class QwenRanges(torch.nn.Module):
             outside[self.devices.index(self.head_device)] += (
                 model_management.module_size(core.lm_head)
             )
-        # Reserve the small shared fixed-KV counters even when the CPU fallback uses tuples.
-        if self.fixed_kv:
-            outside = [value + batch * 12 for value in outside]
-        if room is None:
-            reserve = model_management.minimum_inference_memory()
-            room = [
-                max(0, int(model_management.get_free_memory(device) - reserve))
-                for device in self.devices
-            ]
-        if len(room) != len(self.devices) or any(
-            type(value) is not int or value < 0 for value in room
+        floor = math.ceil(model_management.minimum_inference_memory())
+        if workspace is None:
+            workspace = [floor] * len(self.devices)
+        if len(workspace) != len(self.devices) or any(
+            type(value) is not int or value < 0 for value in workspace
+        ):
+            raise PlacementRefused(
+                "workspace needs one nonnegative byte count per device"
+            )
+        workspace = [max(floor, value) for value in workspace]
+        if room is not None and (
+            len(room) != len(self.devices)
+            or any(type(value) is not int or value < 0 for value in room)
         ):
             raise PlacementRefused("room needs one nonnegative byte count per device")
-        self.room, self.outside_bytes = list(room), outside
+        # A supplied room can tighten the plan, never spend another job's claim.
+        have = [
+            max(
+                0,
+                int(
+                    memory_reservations.unreserved(
+                        torch.device("cpu") if device.type == "cpu" else device,
+                        unloadable=True,
+                    )
+                )
+                - reserve,
+            )
+            for device, reserve in zip(self.devices, workspace)
+        ]
+        room = (
+            have if room is None else [min(cap, free) for cap, free in zip(room, have)]
+        )
+        self.room = room
         if any(free < extra for free, extra in zip(room, outside)):
             raise PlacementRefused(
-                "embedding, head or KV counters exceed their owner's room"
+                "embedding or head weights exceed their owner's room"
             )
-        available = [free - extra for free, extra in zip(room, outside)]
+        counters = batch * 12 if self.fixed_kv else 0
+        available = [
+            max(0, free - extra - counters) for free, extra in zip(room, outside)
+        ]
         # A layer's live KV cannot be evicted like its weights. Plan the combined
         # resident cost through the shared planner, without a second cut policy.
         sizes = [weight + self.kv_layer_bytes for weight in self.layer_bytes]
@@ -372,6 +398,31 @@ class QwenRanges(torch.nn.Module):
                     f"Qwen streamed range {span.first}:{span.last} needs {span.bytes - free} more bytes on {span.device}; "
                     "shared Qwen weight staging with protected layer-local KV is not implemented"
                 )
+        self.counter_bytes = [
+            counters if any(span.device == device for span in self.spans) else 0
+            for device in self.devices
+        ]
+        self.outside_bytes = [
+            weight + counter for weight, counter in zip(outside, self.counter_bytes)
+        ]
+        self.kv_bytes = [
+            sum(
+                (span.last - span.first) * self.kv_layer_bytes
+                for span in self.spans
+                if span.device == device
+            )
+            for device in self.devices
+        ]
+        self.workspace_bytes = [
+            reserve if outside[index] or self.kv_bytes[index] else 0
+            for index, reserve in enumerate(workspace)
+        ]
+        self.working_bytes = [
+            kv + counter + reserve
+            for kv, counter, reserve in zip(
+                self.kv_bytes, self.counter_bytes, self.workspace_bytes
+            )
+        ]
         self.groups = torch.nn.ModuleList(torch.nn.Module() for _ in self.devices)
         self.ranges = []
         for span in self.spans:
@@ -431,6 +482,24 @@ class QwenRanges(torch.nn.Module):
             "head_device": str(self.head_device),
             "room": self.room,
             "outside_bytes": self.outside_bytes,
+            "memory": [
+                {
+                    "device": str(device),
+                    "weight_bytes": model_management.module_size(group),
+                    "kv_bytes": kv,
+                    "counter_bytes": counter,
+                    "workspace_bytes": workspace,
+                    "working_bytes": working,
+                }
+                for device, group, kv, counter, workspace, working in zip(
+                    self.devices,
+                    self.groups,
+                    self.kv_bytes,
+                    self.counter_bytes,
+                    self.workspace_bytes,
+                    self.working_bytes,
+                )
+            ],
             "replay": copy.deepcopy(self.replay_stats),
             "host_staged_transfers": self.host_staged_transfers,
             "transfers": [
@@ -644,41 +713,90 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
     Supply an unpatched CPU model. ModelPatcher owns all weight movement and
     unloads to CPU on exit. KV belongs to each generation, never this adapter.
     The original wrapper, block list and state-dict keys remain unchanged.
+
+    `workspace` is a per-device byte allowance for prefill/decode activations,
+    projection, transfers and (when enabled) graph-private memory. Its default
+    and floor are the loader's generic minimum, not a measured replay budget.
+    Callers must size it for their workload; no graph fit is promised. `room`
+    caps weights plus KV/counters after workspace, never unreserved capacity.
+    Reservations join an outer job and last until that job ends, including
+    after a failed generation; this scope always tears down its own resources.
     """
-    placement = QwenRanges(model, devices, capacity, **kwargs)
-    placed = copy.copy(model)
-    placed._modules = dict(model._modules)
-    placed.model = placement
-    if placement.replay_enabled:
-        original_generate = placed.generate
-
-        @functools.wraps(original_generate)
-        def generate(*args, **kwargs):
-            session = _StepReplay(placement)
-            token = placement._request.set(session)
-            try:
-                return original_generate(*args, **kwargs)
-            finally:
-                placement._request.reset(token)
-                session.close()
-
-        placed.generate = generate
-    try:
-        model_management.load_models_gpu(placement.patchers, force_full_load=True)
-        for device, group in zip(placement.devices, placement.groups):
-            expected = torch.device("cpu") if device.type == "cpu" else device
-            if any(parameter.device != expected for parameter in group.parameters()):
-                raise PlacementRefused(
-                    "ModelPatcher did not load a fully resident Qwen range"
+    if type(model) not in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
+        raise PlacementRefused(
+            "range execution supports dense text Qwen3 wrappers only"
+        )
+    with memory_reservations.job() as job, contextlib.ExitStack() as ownership:
+        # Shard wrappers are new objects, but their layers are the source's.
+        # Protect those identities before even preparing a second placement.
+        sources = list(model.model.modules())
+        with memory_reservations.LOCK:
+            if any(source in job.alone for source in sources):
+                raise memory_reservations.AdmissionRefused(
+                    "Qwen source already has an active placement in this job",
+                    memory_reservations.MODEL_IN_USE,
+                    None,
+                    0,
+                    0,
+                    True,
                 )
-        placement.active = True
-        yield placed, placement
-    finally:
-        placement.active = False
-        try:
-            session = placement._request.get()
-            if session is not None:
-                session.close()
-        finally:
-            for patcher in placement.patchers:
+            ownership.enter_context(memory_reservations.exclusive([], places=sources))
+        placement = QwenRanges(model, devices, capacity, **kwargs)
+        ownership.enter_context(memory_reservations.executing(placement.patchers))
+        working = {}
+        for device, amount in zip(placement.devices, placement.working_bytes):
+            if amount:
+                device = torch.device("cpu") if device.type == "cpu" else device
+                working[device] = working.get(device, 0) + amount
+        job.place(
+            working=working,
+            weights={patcher: patcher.model_size() for patcher in placement.patchers},
+        )
+        placed = copy.copy(model)
+        placed._modules = dict(model._modules)
+        placed.model = placement
+        if placement.replay_enabled:
+            original_generate = placed.generate
+
+            @functools.wraps(original_generate)
+            def generate(*args, **kwargs):
+                session = _StepReplay(placement)
+                token = placement._request.set(session)
+                try:
+                    return original_generate(*args, **kwargs)
+                finally:
+                    placement._request.reset(token)
+                    session.close()
+
+            placed.generate = generate
+        # Attempt every detach even if loading, graph teardown or a detach fails.
+        with contextlib.ExitStack() as cleanup:
+
+            def detach(patcher):
                 patcher.detach()
+                # Fresh wrappers of these same source layers may be admitted
+                # again in an outer job. Detached weights are no longer held
+                # as a pending load of the old wrapper.
+                job.place(weights={patcher: 0})
+
+            for patcher in placement.patchers:
+                cleanup.callback(detach, patcher)
+            try:
+                model_management.load_models_gpu(
+                    placement.patchers, force_full_load=True
+                )
+                for device, group in zip(placement.devices, placement.groups):
+                    expected = torch.device("cpu") if device.type == "cpu" else device
+                    if any(
+                        parameter.device != expected for parameter in group.parameters()
+                    ):
+                        raise PlacementRefused(
+                            "ModelPatcher did not load a fully resident Qwen range"
+                        )
+                placement.active = True
+                yield placed, placement
+            finally:
+                placement.active = False
+                session = placement._request.get()
+                if session is not None:
+                    session.close()

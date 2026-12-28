@@ -192,6 +192,32 @@ Neither 24+24 GiB nor a single 48-GiB device holds those resident weights.
 
 ## Request-scoped shard replay prototype
 
+`place_qwen_ranges` opens or joins a memory job. It plans from
+`memory_reservations.unreserved(..., unloadable=True)` and admits all owners'
+weights and working shares atomically before loading any shard. Explicit `room`
+values only cap that unreserved room after workspace; they cannot override a
+competing claim. Working shares contain layer-local KV, one fixed-KV counter set
+per nonempty body owner, and workspace. Weights exclude KV and counters, and a
+tied embedding/projection matrix has one owner. CPU rank indices remain logical:
+their admission shares are summed on the one physical CPU device.
+
+`workspace=[bytes, ...]` specifies each owner's allowance for prefill/decode
+activations, projection, transfers and graph-private memory. Its default and
+floor are the loader's generic minimum inference memory. This is an explicit
+allowance, not a measured graph budget or a promise that capture fits. Callers
+must choose larger values from workload-specific measurements when needed.
+`describe()["memory"]` reports the weight, KV, counter and workspace components
+separately, along with the admitted working share for each logical owner.
+
+The placement guards the shared source modules before preparing shallow shard
+views, not just the fresh group patchers. Overlapping placements of the same
+source, including shallow aliases, are refused before loading. Ownership covers
+generation, replay teardown and every detach. A callback failure can be retried
+inside the same placement, or after re-entering placement. Detached wrappers give
+up their pending weight shares; a joined outer job retains its working-memory
+high-water mark until that outer job ends, also on failure. This uses cooperative
+library admission, not a process-external physical memory reservation.
+
 `place_qwen_ranges(..., fixed_kv=True)` opts into the existing fixed-KV
 implementation as an eager reference. Adding `replay=True` requests one reusable
 decode graph per eligible resident shard per public `generate` call. Defaults remain unchanged. The wrapper
