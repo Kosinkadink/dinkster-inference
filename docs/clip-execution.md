@@ -11,9 +11,9 @@ before whole-model loading. Sequential generation uses `layer_ranges` with
 explicit devices and layer counts, not `pp` or `tp`. Unsupported Prefer
 requests explain fallback; Require and Exactly refuse. An explicit internal
 `weight_split` overrides clone intent. Generation uses eager range placement.
-The ordinary AIMDO-enabled CUDA loader selects a dynamic patcher, which
-still needs a supported VBAR slot/backing handoff before range placement can
-accept it. The caller does not disable dynamic loading to bypass that guard.
+Generation delegates eligible dynamic patchers to the shared placement scope's
+private-slot/backing handoff. Ordinary encoding retains its static float32
+eligibility limit. Neither caller disables dynamic loading to bypass a guard.
 
 The shared node request format is `method`, `require:method`,
 `exact:N:method`, or `exact:N:require:method`. Prefer explains an unsupported
@@ -26,18 +26,38 @@ Explicit device routing runs the model owned by the selected patcher, including
 when retargeting recreated its weights. It does not keep encoding through a
 stale `cond_stage_model` reference.
 
-## Parallel execution is a separate composition
+## Ordinary encoding runs sequential resident ranges
 
-This main-based contract does not claim pipeline or tensor-parallel execution.
-`pp` refuses absent concurrent pipeline scheduling. Sequential whole-block
-placement uses the separate `layer_ranges` method, which requires a composed
-placement adapter. Its CPU correctness checks do not qualify GPU execution or
-performance. Qwen encoding needs its own checked intermediate-output contract;
-generation support alone does not qualify ordinary encoding.
+`layer_ranges` supports plain SD1 CLIP and plain float32 dense Qwen3_06B/4B/8B
+transformers in `SDClipModel` within a plain `SD1ClipModel`. Each device owns
+a sequential contiguous range of whole blocks. SD1 ranges use `plan_spans`
+and ModelPatcher; Qwen encoding reuses `place_qwen_ranges` rather than a second
+placement or loading implementation. Token weighting, masks, negative layer
+indices, selected Qwen layer lists and all-layer output retain ordinary loop
+semantics, including final normalization and pooled/projected outputs.
 
 Explicit range callers may carry `devices` and `counts` in the immutable
-request, but those arguments do not make an absent adapter supported. No
-rolling placement tree is imported by this contract.
+request. Without counts, equal weight shares use the existing span planner;
+without devices, the explicit method uses the visible accelerator list with
+the patcher's load device first when present. `max_gpus` bounds that list.
+Automatic encoding does not select this method or enumerate new devices.
+
+Qwen encoding passes its `source_patcher` to the shared placement scope. That
+scope validates and excludes the source modules before unloading all of its
+device clones, then owns placement cleanup. A conflicting layer owner refuses
+encoding without first changing the source's loaded residency. The encoding
+caller adds no separate source claim or unload. Dynamic backing lifetime and
+managed generation snapshots stay in the same shared placement implementation.
+
+Ordinary encoding still refuses dynamic Qwen patchers, low-precision/quantized
+Qwen encoding, custom or multimodal wrappers, hooks, LoRA and custom patcher
+extensions. It requires nonempty text-only Qwen token sections and resident
+weights. The existing Qwen KV/workspace reservation is conservative for these
+cache-free calls, not a measured encoding-memory budget. CPU correctness tests
+do not qualify large-model CUDA loading, GPU execution or performance.
+
+`pp` refuses absent concurrent pipeline scheduling. `tp` refuses absent tensor
+sharding and collectives. Neither is remapped to `layer_ranges`.
 
 ## Tensor parallel needs rank-local execution
 
