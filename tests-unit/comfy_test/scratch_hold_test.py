@@ -274,7 +274,8 @@ def test_a_private_cast_is_written_only_after_what_the_stream_that_allocated_it_
     stream has just given back with a read of it still queued, by this thread or by
     another that casts on the device. The stream that writes the block is made to wait for
     the calling thread's stream once the block is allocated and before the caller gets it.
-    A cast the calling thread's own stream writes waits for nothing."""
+    A cast the calling thread's own stream writes waits for nothing. A block whose wait
+    fails stays in the record of its cast, which retires it with the others."""
     monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
     monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
     monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
@@ -300,6 +301,15 @@ def test_a_private_cast_is_written_only_after_what_the_stream_that_allocated_it_
         assert done == ["allocated", ("the writer", "waits for", computes)]
         on_its_own_stream = mm.allocate_private_cast(1024, device, prefetch)
         assert done[2:] == ["allocated"]
+
+        def fails(stream):
+            raise RuntimeError("the device did not answer")
+
+        writer.wait_stream = fails
+        with pytest.raises(RuntimeError, match="the device did not answer"):
+            mm.allocate_private_cast(1024, device, prefetch, writer)
+        assert [(allocation.stream, allocation.retired) for allocation in prefetch["private_allocations"]] == [
+            (writer, False), (None, False), (writer, False)]
         for allocation in prefetch["private_allocations"]:
             allocation.retire()
         del on_another_stream, on_its_own_stream
