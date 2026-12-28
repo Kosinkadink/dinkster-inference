@@ -1,0 +1,271 @@
+"""Replica scheduling preserves the shared tiler's numeric and lifetime contract."""
+
+from copy import deepcopy
+from contextvars import Context
+
+import pytest
+import torch
+
+from dinkster_inference.cli_args import args
+
+args.cpu = True
+args.use_pytorch_cross_attention = True
+args.disable_xformers = True
+
+from dinkster_inference import utils, sd, model_patcher, memory_reservations
+from dinkster_inference.ldm.minimax.vae import ViT3DDecoder, MiniMaxH3VideoVAE
+from dinkster_inference.multigpu import MultiGPUThreadPool
+
+
+@pytest.fixture
+def pool():
+    workers = MultiGPUThreadPool([torch.device("cpu", 0), torch.device("cpu", 1)])
+    try:
+        yield workers
+    finally:
+        workers.shutdown()
+
+
+@pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
+def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape, pool):
+    decoder = ViT3DDecoder(
+        patch_size=2,
+        patch_size_t=4,
+        in_channels=4,
+        out_channels=3,
+        num_layers=2,
+        heads=2,
+        dim_head=16,
+    )
+    rng = torch.Generator().manual_seed(2374)
+    with torch.no_grad():
+        for name, parameter in decoder.named_parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=rng) * 0.07)
+            if "norm" in name and name.endswith("weight"):
+                parameter.add_(1)
+    replica = deepcopy(decoder)
+    samples = torch.randn(shape, generator=rng)
+    settings = dict(
+        tile=(5, 3, 4), overlap=(2, 1, 2), upscale_amount=(4, 2, 2), out_channels=3
+    )
+    calls = [0, 0]
+
+    def callback(model, index):
+        @torch.inference_mode()
+        def decode(tile):
+            calls[index] += 1
+            return model(tile)
+
+        return decode
+
+    workers = dict(zip(pool.devices, (callback(decoder, 0), callback(replica, 1))))
+    with torch.inference_mode():
+        expected = utils.tiled_scale_multidim(samples, decoder, **settings)
+        actual = utils.tiled_scale_multidim(
+            samples, decoder, tile_workers=workers, tile_pool=pool, **settings
+        )
+        full = decoder(samples)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert actual.shape == full.shape
+    assert torch.isfinite(actual).all()
+    if shape[2] == 1:
+        torch.testing.assert_close(actual, full, rtol=0, atol=0)
+        assert calls == [1, 0]
+    else:
+        assert all(calls)
+        # Attention sees different context in tiles. Equality to full decode is
+        # not the contract; replica execution must preserve the serial result.
+        assert (actual - full).abs().max() > 1e-4
+
+
+def test_shared_2d_tiles_equal_full_pointwise_decoder_at_seams_and_boundaries(pool):
+    decoder = torch.nn.Conv2d(2, 3, 1)
+    with torch.no_grad():
+        decoder.weight.copy_(
+            torch.tensor([[0.2, -0.7], [1.3, 0.4], [-0.6, 0.9]]).reshape(3, 2, 1, 1)
+        )
+        decoder.bias.copy_(torch.tensor([0.1, -0.3, 0.7]))
+    samples = (
+        torch.arange(2 * 2 * 9 * 13, dtype=torch.float32).reshape(2, 2, 9, 13) / 100
+    )
+    workers = dict(zip(pool.devices, [
+        torch.inference_mode()(replica) for replica in (decoder, deepcopy(decoder))
+    ]))
+
+    class CancelAssembly:
+        def update(self, count):
+            raise RuntimeError("assembly cancelled")
+
+    with torch.inference_mode():
+        full = decoder(samples)
+        with pytest.raises(RuntimeError, match="assembly cancelled"):
+            utils.tiled_scale(
+                samples + 10, decoder, tile_x=6, tile_y=5, overlap=2,
+                upscale_amount=1, out_channels=3, tile_workers=workers,
+                tile_pool=pool, pbar=CancelAssembly(),
+            )
+        # Reuse must not consume results left by the cancelled assembly.
+        tiled = utils.tiled_scale(
+            samples,
+            decoder,
+            tile_x=6,
+            tile_y=5,
+            overlap=2,
+            upscale_amount=1,
+            out_channels=3,
+            tile_workers=workers,
+            tile_pool=pool,
+        )
+    torch.testing.assert_close(tiled, full, rtol=1e-6, atol=1e-6)
+
+
+def wrapped_vae(model, pool, *, owned=False):
+    vae = sd.VAE(no_init=True)
+    vae.first_stage_model = model
+    vae.device, vae.output_device = pool.devices[0], torch.device("cpu")
+    vae.vae_dtype = torch.float32
+    vae.disable_offload = False
+    vae.handles_tiling = owned
+    vae.extra_1d_channel = None
+    vae.latent_dim = 3 if owned else 2
+    vae.output_channels = 3
+    vae.upscale_ratio = (4, 2, 2) if owned else 1
+    vae.upscale_index_formula = vae.upscale_ratio if owned else None
+    vae.process_output = lambda output: output
+    vae.memory_used_decode = lambda shape, dtype: 64 * 1024
+    model.requires_grad_(False)
+    patchers = [model_patcher.ModelPatcher(replica, device, torch.device("cpu"))
+                for device, replica in zip(pool.devices, (model, deepcopy(model)))]
+    vae.patcher = patchers[0]
+    vae.patcher.set_additional_models("multigpu", patchers[1:])
+    return vae
+
+
+def test_vae_caller_replicas_preserve_full_decode_and_release_after_failure(pool, monkeypatch):
+    model = torch.nn.Conv2d(2, 3, 1)
+    model.decode = model.forward
+    vae = wrapped_vae(model, pool)
+    samples = torch.arange(2 * 2 * 9 * 13).reshape(2, 2, 9, 13).float() / 100
+    settings = dict(tile_x=6, tile_y=6, overlap=2)
+    with torch.inference_mode():
+        full = model(samples).movedim(1, -1)
+        serial = vae.decode_tiled(samples, **settings)
+        with memory_reservations.job() as caller:
+            dispatched = vae.decode_tiled(samples, tile_pool=pool, **settings)
+            assert memory_reservations.current() is caller
+        torch.testing.assert_close(dispatched, serial, rtol=0, atol=0)
+        torch.testing.assert_close(dispatched, full, rtol=1e-6, atol=1e-6)
+
+        def cancelled(tile):
+            raise RuntimeError("decode cancelled")
+
+        replica = vae.patcher.get_additional_models_with_key("multigpu")[0]
+        with monkeypatch.context() as patch:
+            patch.setattr(replica.model, "decode", cancelled)
+            with pytest.raises(RuntimeError, match="decode cancelled"):
+                vae.decode_tiled(samples + 10, tile_pool=pool, **settings)
+        assert memory_reservations.current() is None
+        assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
+        reused = vae.decode_tiled(samples, tile_pool=pool, **settings)
+        torch.testing.assert_close(reused, serial, rtol=0, atol=0)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sd.model_management, "get_free_memory", lambda *a, **k: 128 * 1024)
+            with memory_reservations.job() as occupying:
+                occupying.place(working={pool.devices[1]: 100 * 1024})
+                with pytest.raises(memory_reservations.AdmissionRefused):
+                    Context().run(vae.decode_tiled, samples, tile_pool=pool, **settings)
+                assert memory_reservations.reserved(pool.devices[0]) == 0
+                assert Context().run(memory_reservations.reserved, pool.devices[1]) == 100 * 1024
+
+
+def test_loader_backed_replica_preserves_source_and_requires_a_reload_factory(pool, tmp_path, monkeypatch):
+    from dinkster_inference.multigpu import create_multigpu_deepclones
+    from dinkster_inference.taesd.taesd import TAESD
+
+    checkpoint = tmp_path / "decoder.pt"
+    original = TAESD()
+    rng = torch.Generator().manual_seed(2374)
+    weights = {key: torch.randn(value.shape, generator=rng) * 0.01
+               for key, value in original.state_dict().items()}
+    weights["vae_scale"].fill_(1)
+    torch.save(weights, checkpoint)
+    vae = sd.VAE(sd=weights, device=pool.devices[0], dtype=torch.float32)
+    source = vae.patcher
+    source.cached_patcher_init = (sd.load_vae_patcher, (str(checkpoint), None, pool.devices[0]))
+    source_model = source.model
+    before = {key: value.clone() for key, value in source.model.state_dict().items()}
+    monkeypatch.setattr(sd.model_management, "get_all_torch_devices", lambda **kwargs: pool.devices)
+    with memory_reservations.job() as holder:
+        holder.place(weights={source: source.model_size()})
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            Context().run(create_multigpu_deepclones, source, len(pool.devices))
+        assert refused.value.reason == memory_reservations.MODEL_IN_USE
+        assert refused.value.temporary
+        assert source.model is source_model
+        assert source.get_additional_models_with_key("multigpu") == []
+    prepared = create_multigpu_deepclones(source, len(pool.devices))
+    replica, = prepared.get_additional_models_with_key("multigpu")
+    assert source is not prepared and replica is not prepared
+    assert replica.model is not source_model
+    assert all(a.data_ptr() != b.data_ptr() for a, b in zip(source.model.parameters(), replica.model.parameters()))
+    assert source.get_additional_models_with_key("multigpu") == []
+    vae.patcher = prepared
+    samples = torch.arange(4 * 3 * 5).reshape(1, 4, 3, 5).float() / 100
+    expected = vae.decode_tiled(samples, tile_x=4, tile_y=4, overlap=1)
+    actual = vae.decode_tiled(samples, tile_x=4, tile_y=4, overlap=1, tile_pool=pool)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert actual.shape == (1, 24, 40, 3)
+    assert torch.isfinite(actual).all()
+    assert source.model is source_model
+    for key, value in source.model.state_dict().items():
+        torch.testing.assert_close(value, before[key], rtol=0, atol=0)
+    unsupported = model_patcher.ModelPatcher(original, pool.devices[0], torch.device("cpu"))
+    with pytest.raises(RuntimeError, match="loader.*does not support multigpu"):
+        create_multigpu_deepclones(unsupported, len(pool.devices))
+
+
+@pytest.mark.parametrize("frames,free", [(1, 1), (2, 1), (7, 4096), (8, 1)])
+def test_minimax_vae_caller_preserves_rolling_row_batches_and_output_order(frames, free, pool, monkeypatch):
+    model = MiniMaxH3VideoVAE(
+        encoder=False, decoder=False, space_down=(2,), time_down=(4,),
+        tile_size=8, tile_overlap_min=2, clip_length=17, token_drop=3,
+    )
+    model.post_quant_conv = torch.nn.Conv3d(24, 4, 1)
+    model.decoder = ViT3DDecoder(
+        patch_size=2, patch_size_t=4, in_channels=4, out_channels=3,
+        num_layers=2, heads=2, dim_head=16,
+    )
+    generator = torch.Generator().manual_seed(2374)
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.07)
+            if "norm" in name and name.endswith("weight"):
+                parameter.add_(1)
+    vae = wrapped_vae(model, pool, owned=True)
+    samples = torch.randn((2, 24, frames, 7, 19), generator=generator)
+    # Exercise both one-tile and four-tile serial row batches, including a short final group.
+    def free_memory(dev=None, torch_free_too=False):
+        amount = free * 1024 * 1024
+        return (amount, amount) if torch_free_too else amount
+    monkeypatch.setattr(sd.model_management, "get_free_memory", free_memory)
+    monkeypatch.setattr(sd.model_management, "load_models_gpu", lambda *a, **k: None)
+    with torch.inference_mode():
+        serial = vae.decode(samples)
+        dispatched = vae.decode(samples, tile_pool=pool)
+        tiled_entry = vae.decode_tiled(samples, tile_pool=pool)
+    assert dispatched.shape == serial.shape
+    assert torch.isfinite(dispatched).all()
+    torch.testing.assert_close(dispatched, serial, rtol=0, atol=0)
+    torch.testing.assert_close(tiled_entry, serial, rtol=0, atol=0)
+    if frames == 8:
+        replica = vae.patcher.get_additional_models_with_key("multigpu")[0]
+        def cancelled(tile):
+            raise RuntimeError("row cancelled")
+        with monkeypatch.context() as patch:
+            patch.setattr(replica.model, "decode_tile_batch", cancelled)
+            with torch.inference_mode(), pytest.raises(RuntimeError, match="row cancelled"):
+                vae.decode(samples + 1, tile_pool=pool)
+        with torch.inference_mode():
+            reused = vae.decode(samples, tile_pool=pool)
+        torch.testing.assert_close(reused, serial, rtol=0, atol=0)

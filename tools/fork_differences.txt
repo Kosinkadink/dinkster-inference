@@ -21,7 +21,10 @@ dinkster_inference/context_windows.py
 dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
+# Shared VAE tiles use bounded ordered callbacks on the caller-owned device pool.
 dinkster_inference/utils.py
+# MiniMax row batches preserve rolling and blending while using prepared replicas.
+dinkster_inference/ldm/minimax/vae.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
@@ -29,6 +32,7 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# VAE decode atomically admits prepared replicas before shared ordered dispatch.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # No other job loads or changes a control model between its unload and its copy for another device.

@@ -39,6 +39,8 @@ import json
 import time
 import threading
 import warnings
+from contextlib import closing
+from dinkster_inference.window_dispatch import ordered_device_jobs
 
 MMAP_TORCH_FILES = args.mmap_torch_files
 DISABLE_MMAP = args.disable_mmap
@@ -1203,8 +1205,25 @@ def get_tiled_scale_steps(width, height, tile_x, tile_y, overlap):
     return rows * cols
 
 @torch.inference_mode()
-def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_amount=4, out_channels=3, output_device="cpu", downscale=False, index_formulas=None, pbar=None):
+def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_amount=4, out_channels=3, output_device="cpu", downscale=False, index_formulas=None, pbar=None, tile_workers=None, tile_pool=None):
     dims = len(tile)
+    if (tile_workers is None) != (tile_pool is None):
+        raise ValueError("Tile workers and their existing device pool must be supplied together")
+    if tile_workers is not None:
+        devices = tuple(tile_workers)
+        if not devices or not set(devices).issubset(tile_pool.devices):
+            raise ValueError("Tile execution requires eligible pool devices")
+
+    def decode_tile(device, item):
+        return tile_workers[device](item[0]), item[1]
+
+    def decode_tiles(items):
+        if tile_workers is None:
+            for sample, position in items:
+                yield function(sample), position
+        else:
+            with closing(ordered_device_jobs(tile_pool, devices, items, decode_tile)) as results:
+                yield from results
 
     if not (isinstance(upscale_amount, (tuple, list))):
         upscale_amount = [upscale_amount] * dims
@@ -1266,7 +1285,9 @@ def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_am
 
         # handle entire input fitting in a single tile
         if all(s.shape[d+2] <= tile[d] for d in range(dims)):
-            output[b:b+1] = function(s).to(output_device)
+            with closing(decode_tiles([(s, None)])) as decoded:
+                ps, _ = next(decoded)
+                output[b:b+1] = ps.to(output_device)
             if pbar is not None:
                 pbar.update(1)
             continue
@@ -1276,51 +1297,54 @@ def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_am
 
         positions = [range(0, s.shape[d+2] - overlap[d], tile[d] - overlap[d]) if s.shape[d+2] > tile[d] else [0] for d in range(dims)]
 
-        for it in itertools.product(*positions):
-            s_in = s
-            upscaled = []
+        def inputs():
+            for it in itertools.product(*positions):
+                s_in = s
+                upscaled = []
+                for d in range(dims):
+                    pos = max(0, min(s.shape[d + 2] - overlap[d], it[d]))
+                    l = min(tile[d], s.shape[d + 2] - pos)
+                    s_in = s_in.narrow(d + 2, pos, l)
+                    upscaled.append(round(get_pos(d, pos)))
+                yield s_in, upscaled
 
-            for d in range(dims):
-                pos = max(0, min(s.shape[d + 2] - overlap[d], it[d]))
-                l = min(tile[d], s.shape[d + 2] - pos)
-                s_in = s_in.narrow(d + 2, pos, l)
-                upscaled.append(round(get_pos(d, pos)))
+        with closing(decode_tiles(inputs())) as decoded:
+            for ps, upscaled in decoded:
+                ps = ps.to(output_device)
+                mask = torch.ones([1, 1] + list(ps.shape[2:]), device=output_device)
 
-            ps = function(s_in).to(output_device)
-            mask = torch.ones([1, 1] + list(ps.shape[2:]), device=output_device)
+                for d in range(2, dims + 2):
+                    feather = round(get_scale(d - 2, overlap[d - 2]))
+                    if feather >= mask.shape[d]:
+                        continue
+                    for t in range(feather):
+                        a = (t + 1) / feather
+                        mask.narrow(d, t, 1).mul_(a)
+                        mask.narrow(d, mask.shape[d] - 1 - t, 1).mul_(a)
 
-            for d in range(2, dims + 2):
-                feather = round(get_scale(d - 2, overlap[d - 2]))
-                if feather >= mask.shape[d]:
-                    continue
-                for t in range(feather):
-                    a = (t + 1) / feather
-                    mask.narrow(d, t, 1).mul_(a)
-                    mask.narrow(d, mask.shape[d] - 1 - t, 1).mul_(a)
+                o = out
+                o_d = out_div
+                ps_view = ps
+                mask_view = mask
+                for d in range(dims):
+                    l = min(ps_view.shape[d + 2], o.shape[d + 2] - upscaled[d])
+                    o = o.narrow(d + 2, upscaled[d], l)
+                    o_d = o_d.narrow(d + 2, upscaled[d], l)
+                    if l < ps_view.shape[d + 2]:
+                        ps_view = ps_view.narrow(d + 2, 0, l)
+                        mask_view = mask_view.narrow(d + 2, 0, l)
 
-            o = out
-            o_d = out_div
-            ps_view = ps
-            mask_view = mask
-            for d in range(dims):
-                l = min(ps_view.shape[d + 2], o.shape[d + 2] - upscaled[d])
-                o = o.narrow(d + 2, upscaled[d], l)
-                o_d = o_d.narrow(d + 2, upscaled[d], l)
-                if l < ps_view.shape[d + 2]:
-                    ps_view = ps_view.narrow(d + 2, 0, l)
-                    mask_view = mask_view.narrow(d + 2, 0, l)
+                o.add_(ps_view * mask_view)
+                o_d.add_(mask_view)
 
-            o.add_(ps_view * mask_view)
-            o_d.add_(mask_view)
-
-            if pbar is not None:
-                pbar.update(1)
+                if pbar is not None:
+                    pbar.update(1)
 
         out.div_(out_div)
     return output
 
-def tiled_scale(samples, function, tile_x=64, tile_y=64, overlap = 8, upscale_amount = 4, out_channels = 3, output_device="cpu", pbar = None):
-    return tiled_scale_multidim(samples, function, (tile_y, tile_x), overlap=overlap, upscale_amount=upscale_amount, out_channels=out_channels, output_device=output_device, pbar=pbar)
+def tiled_scale(samples, function, tile_x=64, tile_y=64, overlap = 8, upscale_amount = 4, out_channels = 3, output_device="cpu", pbar = None, tile_workers=None, tile_pool=None):
+    return tiled_scale_multidim(samples, function, (tile_y, tile_x), overlap=overlap, upscale_amount=upscale_amount, out_channels=out_channels, output_device=output_device, pbar=pbar, tile_workers=tile_workers, tile_pool=tile_pool)
 
 def model_trange(*args, **kwargs):
     if not dinkster_inference.memory_management.aimdo_enabled:

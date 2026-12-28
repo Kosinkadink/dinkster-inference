@@ -484,3 +484,8 @@ tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
+library dinkster_inference/window_dispatch.py
+documentation docs/vae_context_cpu.json
+documentation docs/vae_tile_execution.md
+tests tests-unit/tile_execution_test.py
+tooling tools/measure_minimax_vae_context.py

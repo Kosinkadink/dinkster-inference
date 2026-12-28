@@ -1,6 +1,7 @@
 # MiniMax H3 video VAE: 3D causal CNN encoder + ViT3D decoder. The image VAEs pair the encoder with a single-frame ViT decoder.
 
 import math
+from contextlib import closing
 
 import torch
 import torch.nn as nn
@@ -10,6 +11,7 @@ import dinkster_inference.model_management
 import dinkster_inference.ops
 import dinkster_inference.quant_ops
 import dinkster_inference.rmsnorm
+from dinkster_inference.window_dispatch import ordered_device_jobs
 from dinkster_inference.ldm.modules.attention import COMFY_KITCHEN_INT8_ATTENTION_IS_AVAILABLE, optimized_attention
 
 ops = dinkster_inference.ops.disable_weight_init
@@ -651,6 +653,10 @@ class MiniMaxH3VideoVAE(nn.Module):
     def _decode_pixels(self, z):
         return self.decoder(self.post_quant_conv(z))
 
+    def decode_tile_batch(self, z):
+        """Decode a raw spatial tile batch before temporal assembly and pixel finalization."""
+        return self._decode_pixels(z)
+
     def _normalize_pixels(self, x):
         return x.add(1.0).mul_(0.5).sub_(self.pixel_mean.to(x)).div_(self.pixel_std.to(x))
 
@@ -659,7 +665,7 @@ class MiniMaxH3VideoVAE(nn.Module):
         part = part * self.pixel_std.to(device=part.device, dtype=torch.float32)
         return part.add_(self.pixel_mean.to(device=part.device, dtype=torch.float32)).clamp_(0.0, 1.0)
 
-    def decode_output_shape(self, input_shape):
+    def decode_output_shape(self, input_shape, *, tile_workers=None, tile_pool=None):
         b, c, t, h, w = input_shape
         if self.noncausal:
             # four frames per latent, the first latent of every 5-latent block keeps one
@@ -676,9 +682,9 @@ class MiniMaxH3VideoVAE(nn.Module):
             return self.tiled_encode(x)
         return self._encode_moments(x)
 
-    def _adaptive_decode(self, z, frames=slice(None)):
+    def _adaptive_decode(self, z, frames=slice(None), *, tile_workers=None, tile_pool=None):
         if self.tiling:
-            return self.tiled_decode(z, frames)
+            return self.tiled_decode(z, frames, tile_workers=tile_workers, tile_pool=tile_pool)
         return self._decode_pixels(z)[:, :, frames]
 
     # spatial tiling
@@ -764,17 +770,24 @@ class MiniMaxH3VideoVAE(nn.Module):
             result_rows.append(torch.cat(result_row, dim=-1))
         return torch.cat(result_rows, dim=-2)
 
-    def _decode_tile_row(self, z_row, x_idx, x_len):
+    def _decode_tile_row(self, z_row, x_idx, x_len, *, tile_workers=None, tile_pool=None):
         # clip tiles hold ~100 MB of activations each; a single-frame tile up to ~8 MB per dtype byte, so stills batch up to a whole row
         max_tiles, tile_bytes = (len(x_idx), 10 * 2**20 * z_row.element_size()) if z_row.shape[2] == 1 else (4, 128 * 2**20)
         free = dinkster_inference.model_management.get_free_memory(z_row.device)
         batch = int(max(1, min(max_tiles, free // (tile_bytes * z_row.shape[0]))))
         slices = [z_row[..., j_pos // self.vae_ratio:(j_pos + j_len) // self.vae_ratio] for j_pos, j_len in zip(x_idx, x_len)]
-        for k in range(0, len(slices), batch):
-            group = slices[k:k + batch]
-            yield from self._decode_pixels(torch.cat(group)).chunk(len(group))
+        groups = (slices[k:k + batch] for k in range(0, len(slices), batch))
+        if tile_workers is None:
+            for group in groups:
+                yield from self.decode_tile_batch(torch.cat(group)).chunk(len(group))
+        else:
+            def evaluate(device, group):
+                return tile_workers[device](torch.cat(group)), len(group)
+            with closing(ordered_device_jobs(tile_pool, tile_workers, groups, evaluate)) as results:
+                for decoded, count in results:
+                    yield from decoded.chunk(count)
 
-    def tiled_decode(self, z, frames=slice(None)):
+    def tiled_decode(self, z, frames=slice(None), *, tile_workers=None, tile_pool=None):
         height, width = z.shape[-2] * self.vae_ratio, z.shape[-1] * self.vae_ratio
         y_idx, y_len, y_overlap = self.split_tiles(height)
         x_idx, x_len, x_overlap = self.split_tiles(width)
@@ -786,31 +799,32 @@ class MiniMaxH3VideoVAE(nn.Module):
         out_y = 0
         for i, (i_pos, i_len) in enumerate(zip(y_idx, y_len)):
             zi, zl = i_pos // self.vae_ratio, i_len // self.vae_ratio
-            tiles = self._decode_tile_row(z[..., zi:zi + zl, :], x_idx, x_len)
+            tiles = self._decode_tile_row(z[..., zi:zi + zl, :], x_idx, x_len, tile_workers=tile_workers, tile_pool=tile_pool)
             new_strip = None
             left_tail = None
             out_x = 0
             # enumerate would retain the previous tile while the next batch decodes.
-            for j in range(len(x_idx)):
-                tile = next(tiles)[:, :, frames]
-                if i > 0:
-                    tile = self.blend(strip[..., :, x_idx[j]:x_idx[j] + x_len[j]], tile, y_overlap[i - 1], dim=-2)
-                if j > 0:
-                    tile = self.blend(left_tail, tile, x_overlap[j - 1], dim=-1)
-                left_tail = tile[..., :, -x_overlap[j]:].clone() if j < len(x_idx) - 1 else None
-                if j < len(x_idx) - 1:
-                    tile = tile[..., :, :-x_overlap[j]]
-                if canvas is None:
-                    canvas = torch.empty(*tile.shape[:-2], height, width, dtype=tile.dtype, device=tile.device)
-                if i < len(y_idx) - 1:
-                    if new_strip is None:
-                        new_strip = torch.empty(*tile.shape[:-2], y_overlap[i], width, dtype=tile.dtype, device=tile.device)
-                    new_strip[..., :, out_x:out_x + tile.shape[-1]] = tile[..., -y_overlap[i]:, :]
-                    tile = tile[..., :-y_overlap[i], :]
-                canvas[..., out_y:out_y + tile.shape[-2], out_x:out_x + tile.shape[-1]].copy_(tile)
-                tile_height = tile.shape[-2]
-                out_x += tile.shape[-1]
-                del tile
+            with closing(tiles):
+                for j in range(len(x_idx)):
+                    tile = next(tiles)[:, :, frames]
+                    if i > 0:
+                        tile = self.blend(strip[..., :, x_idx[j]:x_idx[j] + x_len[j]], tile, y_overlap[i - 1], dim=-2)
+                    if j > 0:
+                        tile = self.blend(left_tail, tile, x_overlap[j - 1], dim=-1)
+                    left_tail = tile[..., :, -x_overlap[j]:].clone() if j < len(x_idx) - 1 else None
+                    if j < len(x_idx) - 1:
+                        tile = tile[..., :, :-x_overlap[j]]
+                    if canvas is None:
+                        canvas = torch.empty(*tile.shape[:-2], height, width, dtype=tile.dtype, device=tile.device)
+                    if i < len(y_idx) - 1:
+                        if new_strip is None:
+                            new_strip = torch.empty(*tile.shape[:-2], y_overlap[i], width, dtype=tile.dtype, device=tile.device)
+                        new_strip[..., :, out_x:out_x + tile.shape[-1]] = tile[..., -y_overlap[i]:, :]
+                        tile = tile[..., :-y_overlap[i], :]
+                    canvas[..., out_y:out_y + tile.shape[-2], out_x:out_x + tile.shape[-1]].copy_(tile)
+                    tile_height = tile.shape[-2]
+                    out_x += tile.shape[-1]
+                    del tile
             strip = new_strip
             out_y += tile_height
         return canvas
@@ -900,7 +914,7 @@ class MiniMaxH3VideoVAE(nn.Module):
                 output_buffer[i:i + 1, :, f0:f0 + part.shape[2]].copy_(self._finalize_pixels(part))
         return output_buffer
 
-    def decode_temporal(self, z, output_buffer=None):
+    def decode_temporal(self, z, output_buffer=None, *, tile_workers=None, tile_pool=None):
         chunk_dec = self.tokens_chunk_size * self.vae_ratio_t
         split_count = int(self.token_drop > 0) + 1
 
@@ -936,7 +950,7 @@ class MiniMaxH3VideoVAE(nn.Module):
             t_end_idx = t_start_idx + self.tokens_chunk_size + self.token_overlap
             clip_z = z[:, :, t_start_idx:t_end_idx, :, :]
 
-            clip_dec = self._adaptive_decode(clip_z)
+            clip_dec = self._adaptive_decode(clip_z, tile_workers=tile_workers, tile_pool=tile_pool)
 
             for j in range(split_count):
                 f_start_idx = j * chunk_dec
@@ -988,10 +1002,14 @@ class MiniMaxH3VideoVAE(nn.Module):
 
     def decode_tiled(self, z, **kwargs):
         # tiling is always on internally (the Sol decoder cannot tile at all); ignore tiling fallbacks
-        return self.decode(z)
+        return self.decode(z, tile_workers=kwargs.get("tile_workers"), tile_pool=kwargs.get("tile_pool"))
 
-    def decode(self, z, output_buffer=None):
+    def decode(self, z, output_buffer=None, *, tile_workers=None, tile_pool=None):
         # z: [B, 24, T_lat, H_lat, W_lat] normalized latents -> float32 pixels [B, 3, T, H, W] in [0, 1]
+        if (tile_workers is None) != (tile_pool is None):
+            raise ValueError("Tile workers and their pool must be supplied together")
+        if tile_workers is not None and (self.noncausal or not self.tiling):
+            raise ValueError("Replica tile dispatch requires a spatially tiled decoder")
         latents_mean = self.latents_mean.view(1, -1, 1, 1, 1).to(z)
         latents_std = self.latents_std.view(1, -1, 1, 1, 1).to(z)
         z = z * latents_std + latents_mean
@@ -1000,18 +1018,18 @@ class MiniMaxH3VideoVAE(nn.Module):
             return self.decode_noncausal(z, output_buffer)
         if z.shape[2] == 1:
             if self.still_frame is not None:
-                dec = self._adaptive_decode(z, slice(self.still_frame, self.still_frame + 1))
+                dec = self._adaptive_decode(z, slice(self.still_frame, self.still_frame + 1), tile_workers=tile_workers, tile_pool=tile_pool)
             else:
                 # A still latent is the first latent of a clip and decodes badly alone: decode it as a
                 # full clip of copies and keep only its first real frame.
                 first = slice(self.frame_pre_padding, self.frame_pre_padding + 1)
-                dec = self._adaptive_decode(z.repeat(1, 1, self.tokens_chunk_size, 1, 1), first)
+                dec = self._adaptive_decode(z.repeat(1, 1, self.tokens_chunk_size, 1, 1), first, tile_workers=tile_workers, tile_pool=tile_pool)
             dec = self._finalize_pixels(dec)
             if output_buffer is None:
                 return dec
             output_buffer.copy_(dec)
             return output_buffer
-        return self.decode_temporal(z, output_buffer)
+        return self.decode_temporal(z, output_buffer, tile_workers=tile_workers, tile_pool=tile_pool)
 
 
 class H3ImageVAE(MiniMaxH3VideoVAE):
@@ -1028,10 +1046,10 @@ class H3ImageVAE(MiniMaxH3VideoVAE):
         latents = torch.addcmul(mean, torch.exp(0.5 * logvar.clamp(-30.0, 20.0)), noise)
         return (latents - self.latents_mean.view(1, -1, 1, 1, 1).to(latents)) / self.latents_std.view(1, -1, 1, 1, 1).to(latents)
 
-    def decode(self, z, output_buffer=None):
+    def decode(self, z, output_buffer=None, *, tile_workers=None, tile_pool=None):
         if z.shape[2] != 1:
             raise ValueError(f"This image VAE decodes single-frame image latents only, got {z.shape[2]} latent frames")
-        return super().decode(z, output_buffer)
+        return super().decode(z, output_buffer, tile_workers=tile_workers, tile_pool=tile_pool)
 
 
 class PH3ImageVAE(H3ImageVAE):
