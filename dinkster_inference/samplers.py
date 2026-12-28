@@ -407,11 +407,15 @@ def _eval_cond_batches(model, batches, x_in, timestep, model_options, num_conds,
             batch, x_in, timestep, model_options,
             dinkster_inference.model_patcher.current_patcher(model).apply_hooks(hooks=batch.hooks))
         c['transformer_options'] = transformer_options
-        if prepared_inputs:
-            transformer_options['control_inputs'] = batch.control_inputs
         control = batch.items[-1][0].control
         if control is not None:
-            c['control'] = control.get_control(input_x, timestep_, c, batch_chunks, transformer_options)
+            if prepared_inputs:
+                transformer_options['control_inputs'] = batch.control_inputs
+            try:
+                c['control'] = control.get_control(input_x, timestep_, c, batch_chunks, transformer_options)
+            finally:
+                if prepared_inputs:
+                    transformer_options.pop('control_inputs', None)
 
         if 'model_function_wrapper' in model_options:
             output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
@@ -638,8 +642,11 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
 
                     if control is not None:
                         transformer_options['control_inputs'] = control_inputs
-                        device_control = control.get_instance_for_device(device)
-                        c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
+                        try:
+                            device_control = control.get_instance_for_device(device)
+                            c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
+                        finally:
+                            transformer_options.pop('control_inputs', None)
 
                     if 'model_function_wrapper' in model_options:
                         output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond})
