@@ -1778,7 +1778,7 @@ def cleanup_cast_module(s):
                         last_of_the_model = dinkster_inference.memory_reservations.staging_reader_gone(pins) or last_of_the_model
                 if last_of_the_model:
                     # The work of a patcher that has gone waited for the readers.
-                    dinkster_inference.memory_reservations.settle()
+                    dinkster_inference.memory_reservations.settle_after_cleanup()
     except BaseException:
         if first_error is None:
             raise
@@ -1874,6 +1874,7 @@ def completion_fallback(devices, *, error=None, modules=(), owner=None):
                 quarantine(state, failed, error, modules=modules)
     return complete
 
+@dinkster_inference.memory_reservations.cleaning_up()
 def cleanup_vbar_casts():
     state = graph_state()
     if state.resources.completion_error is not None:

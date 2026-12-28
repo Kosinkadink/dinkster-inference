@@ -4313,6 +4313,28 @@ def test_the_work_of_a_clone_that_goes_waits_for_staging_readers_and_keeps_no_ne
     assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
 
 
+def test_the_work_that_waited_for_a_staging_reader_is_done_after_the_cleanup_of_its_unit(world, monkeypatch, caplog):
+    """A staged unit of two modules is cleaned up, and the first of them has the only
+    reader of the model, which a clone that has gone waits for. The work of the clone
+    calls callbacks: it is done once the cast of the second module is given back as
+    well, not between the two."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    first, second = pinned.model[3], pinned.model[2]
+    still_cast = []
+    going = [pinned.patchers[0].clone()]
+    going[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe",
+                                   lambda *arguments: still_cast.append(second in mm.PREFETCHED_CASTS))
+    assert staging.start(first)
+    mm.PREFETCHED_CASTS[second] = {"signature": None, "resident": False, "allocation": None}
+    going.clear()
+    gc.collect()
+    waiting = list(still_cast)
+    model_patcher.dinkster_inference.model_prefetch.cleanup_prefetched_modules(pinned.model, [first, second])
+    assert (waiting, still_cast) == ([], [False])
+    assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
+
+
 def test_a_staging_reader_that_goes_inside_a_run_of_a_job_leaves_the_work_to_the_run(world, monkeypatch, caplog):
     """A job runs a model, staging reads a pin of it inside the run, and a clone goes
     meanwhile. The reader is let in as ever. Taking it off does not do the work of the
