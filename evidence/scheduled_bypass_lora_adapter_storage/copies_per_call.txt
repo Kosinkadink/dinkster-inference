@@ -2,22 +2,45 @@ Device copies the hook code holds after each model call, MiB, and the LoRAs on t
 
 hook-on-off | run44 cedff0ea | copies: 290 580 580 580 580 580 580 580 580 580 580 580
 hook-on-off | run44 cedff0ea | LoRAs:  A@1 A@1 A@1 A@1 A@1 A@1 none none none none none none
-hook-on-off | run45 0cc9d679 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
-hook-on-off | run45 0cc9d679 | LoRAs:  A@1 A@1 A@1 A@1 A@1 A@1 none none none none none none
+hook-on-off | run47 5a9d68b5 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
+hook-on-off | run47 5a9d68b5 | LoRAs:  A@1 A@1 A@1 A@1 A@1 A@1 none none none none none none
 hook-A-B-alternating | run44 cedff0ea | copies: 290 580 870 1159 1159 1159 1159 1159 1159 1159 1159 1159
 hook-A-B-alternating | run44 cedff0ea | LoRAs:  A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1
-hook-A-B-alternating | run45 0cc9d679 | copies: 290 290 580 580 580 580 580 580 580 580 580 580
-hook-A-B-alternating | run45 0cc9d679 | LoRAs:  A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1
+hook-A-B-alternating | run47 5a9d68b5 | copies: 290 290 580 580 580 580 580 580 580 580 580 580
+hook-A-B-alternating | run47 5a9d68b5 | LoRAs:  A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1
 hook-crossed-alternating | run44 cedff0ea | copies: 290 580 870 1159 1159 1159 1159 1159 1159 1159 1159 1159
 hook-crossed-alternating | run44 cedff0ea | LoRAs:  A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
-hook-crossed-alternating | run45 0cc9d679 | copies: 290 580 580 580 580 580 580 580 580 580 580 580
-hook-crossed-alternating | run45 0cc9d679 | LoRAs:  A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+hook-crossed-alternating | run47 5a9d68b5 | copies: 290 580 580 580 580 580 580 580 580 580 580 580
+hook-crossed-alternating | run47 5a9d68b5 | LoRAs:  A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
 hook-A-two-strengths | run44 cedff0ea | copies: 290 580 580 580 580 580 580 580 580 580 580 580
 hook-A-two-strengths | run44 cedff0ea | LoRAs:  A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
+hook-A-two-strengths | run47 5a9d68b5 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
+hook-A-two-strengths | run47 5a9d68b5 | LoRAs:  A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
+
+run44 cedff0ea against run47 5a9d68b5, 14 runs in both: final latents equal True; input and output of every model call equal True
+
+----
+
+Device copies the hook code holds after each model call, MiB, and the LoRAs on the model at that call.
+
+hook-on-off | run47 5a9d68b5 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
+hook-on-off | run47 5a9d68b5 | LoRAs:  A@1 A@1 A@1 A@1 A@1 A@1 none none none none none none
+hook-on-off | run45 0cc9d679 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
+hook-on-off | run45 0cc9d679 | LoRAs:  A@1 A@1 A@1 A@1 A@1 A@1 none none none none none none
+hook-A-B-alternating | run47 5a9d68b5 | copies: 290 290 580 580 580 580 580 580 580 580 580 580
+hook-A-B-alternating | run47 5a9d68b5 | LoRAs:  A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1
+hook-A-B-alternating | run45 0cc9d679 | copies: 290 290 580 580 580 580 580 580 580 580 580 580
+hook-A-B-alternating | run45 0cc9d679 | LoRAs:  A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1
+hook-crossed-alternating | run47 5a9d68b5 | copies: 290 580 580 580 580 580 580 580 580 580 580 580
+hook-crossed-alternating | run47 5a9d68b5 | LoRAs:  A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+hook-crossed-alternating | run45 0cc9d679 | copies: 290 580 580 580 580 580 580 580 580 580 580 580
+hook-crossed-alternating | run45 0cc9d679 | LoRAs:  A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+hook-A-two-strengths | run47 5a9d68b5 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
+hook-A-two-strengths | run47 5a9d68b5 | LoRAs:  A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
 hook-A-two-strengths | run45 0cc9d679 | copies: 290 290 290 290 290 290 290 290 290 290 290 290
 hook-A-two-strengths | run45 0cc9d679 | LoRAs:  A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
 
-run44 cedff0ea against run45 0cc9d679, 14 runs in both: final latents equal True; input and output of every model call equal True
+run47 5a9d68b5 against run45 0cc9d679, 14 runs in both: final latents equal True; input and output of every model call equal True
 
 ----
 

@@ -17,6 +17,25 @@
    hook-A-two-strengths | 579.7 | 3131 | 19425 to 19425 | 16.81 | d6573f84fca1
    base-again | 0.0 | 1522 | 20001 to 20001 | 15.33 | 806c21594f1e
 
+== run47-storage-pin-5a9d68b5: library 5a9d68b534090743f3321bf3a585eb2e460e66ff, sampler euler, cfg 2.0, size full
+   LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
+   checks: 16 pass, 0 fail 
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent
+   base | 0.0 | 1233 | 20001 to 20001 | 15.17 | 806c21594f1e
+   static-A-1 | 0.0 | 2549 | 19777 to 19777 | 16.77 | 4b8b500e95e6
+   reference-nothing | 0.0 | 1522 | 20001 to 20001 | 15.66 | 806c21594f1e
+   reference-A-1 | 0.0 | 2840 | 19585 to 19585 | 17.12 | 4b8b500e95e6
+   reference-B-1 | 0.0 | 2840 | 19521 to 19521 | 17.16 | 689dbd68729d
+   reference-on-off | 0.0 | 2840 | 19681 to 19681 | 16.21 | 1a459e58a023
+   hook-on-off | 289.9 | 2841 | 19553 to 19553 | 16.22 | 1a459e58a023
+   reference-A-B-alternating | 0.0 | 3131 | 19425 to 19681 | 17.14 | ce42c1fd6080
+   hook-A-B-alternating | 579.7 | 3132 | 19425 to 19585 | 17.14 | ce42c1fd6080
+   reference-crossed-alternating | 0.0 | 3131 | 19425 to 19425 | 17.12 | 0a0da2c2202e
+   hook-crossed-alternating | 579.7 | 3131 | 19425 to 19425 | 17.14 | 0a0da2c2202e
+   reference-A-two-strengths | 0.0 | 2840 | 19681 to 19681 | 17.14 | d6573f84fca1
+   hook-A-two-strengths | 289.9 | 2841 | 19585 to 19585 | 17.15 | d6573f84fca1
+   base-again | 0.0 | 1522 | 20001 to 20001 | 15.62 | 806c21594f1e
+
 == run45-storage-stable-0cc9d679: library 0cc9d6798f3c5743adc4a472f1f0b7b431028197, sampler euler, cfg 2.0, size full
    LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
    checks: 16 pass, 0 fail 

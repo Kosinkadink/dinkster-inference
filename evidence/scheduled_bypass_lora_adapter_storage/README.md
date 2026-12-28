@@ -13,7 +13,8 @@ after that change, with the harness of the earlier passes.
 | Revision | What keeps the copies |
 | --- | --- |
 | cedff0ea8eee1adec29b8ff5692db2ac647b9c65 (parent of 5a9d68b5; same storage code as the prototype 165990ac) | `HookAdapters.device_weights`, keyed by the adapter object of one hook on one layer. Filled at the layer's first forward with that hook, kept across hook switches, cleared by `release()` from `ModelPatcherDynamic.clean_hooks()`. |
-| 0cc9d6798f3c5743adc4a472f1f0b7b431028197 (`compose/controls-output-slices-2374`, the newest commit on the remote that changes `hook_bypass.py`) | Keyed by (matrix tensor identity, device, dtype) with the tensor's version counter; alpha and strength are not stored. The copies belong to the memory job of the calling context and go when that job is released; a caller in no job uses a store that `release()` clears. |
+| 5a9d68b534090743f3321bf3a585eb2e460e66ff (`serialized-adapter-matrices-2374`, one commit on cedff0ea) | Keyed by (matrix tensor identity, device, dtype) with the tensor's version counter; alpha and strength are not stored. One store per model, cleared by `release()`. The revision has no memory jobs. |
+| 0cc9d6798f3c5743adc4a472f1f0b7b431028197 (`compose/controls-output-slices-2374`, the newest commit on the remote that changes `hook_bypass.py`) | The same key. The copies belong to the memory job of the calling context and go when that job is released; a caller in no job uses a store that `release()` clears. |
 
 ## Result
 
@@ -31,18 +32,25 @@ alternate positive and negative conditioning. A and B are two rank 16 LoRAs on t
 
 Before is run44 on cedff0ea, after is run45 on 0cc9d679. Peaks and loaded sizes are MiB.
 
+run47 is the sharing commit 5a9d68b5 alone, the same four pairs. Its copies and torch
+peaks equal run45's in every row (290, 580, 580, 290 MiB; 2841, 3132, 3131, 2841), and
+the least model loaded is 19553, 19425, 19425 and 19585 MiB. So the whole reduction
+comes from that one commit, and the later commits up to 0cc9d679 do not change it.
+
 - After the change the copies are one per LoRA, the torch peak equals the reference's,
   and the two runs with four hooks no longer push about 900 MiB of the model off the
   device (18529 MiB before, 19425 after, which is what their references keep).
-- Nothing else changed: all 14 runs give the same final latent on both revisions, and
-  the input and output of every model call are the same (`copies_per_call.txt`).
-- Every hooked run is bit-identical to its reference on both revisions, with the
+- Nothing else changed: all 14 runs give the same final latent on the three revisions,
+  and the input and output of every model call are the same (`copies_per_call.txt`).
+- Every hooked run is bit-identical to its reference on the three revisions, with the
   intended LoRA and strength on the model at every call. That includes A-two-strengths,
   where the two conditionings use the same matrices at different strengths in
   alternating calls: the shared copy carries no strength.
-- Step times are unchanged (15.9 to 16.9 s per step in both runs, one sample each).
+- Step times of a hooked run equal its reference's within 0.07 s on every revision.
+  run47 as a whole ran about 0.3 s per step slower than run44 and run45, references
+  included, so that is the machine and not the revision. One sample each.
 - After each pass no copies are left, no hook patches remain, and the no-LoRA run
-  repeats bit for bit. All checks pass: 16 of 16 in run44 and in run45.
+  repeats bit for bit. All checks pass: 16 of 16 in run44, run45 and run47.
 
 `copies_per_call.txt` has the copies after each model call. Before, a hook's copy
 appears at its first call (290, 580, 870, 1159 for four hooks). After, a second hook on
@@ -81,8 +89,9 @@ the case sharing by tensor identity covers.
 - Sharing is by tensor identity. A LoRA file loaded twice into two state dicts has
   different tensors and would be copied twice. The harness does not test that, and no
   node path was run.
-- 5a9d68b5 itself was not run, only its parent and the composed revision 0cc9d679.
-- One job at a time on one device. Two jobs at once, on one model or two, were not run.
+- The harness is one process with one loaded model and makes one sampling call at a
+  time. It shows nothing about jobs that run at once. 5a9d68b5 keeps one store and one
+  set of applied adapters per model, which this replay does not stress.
 - H3 runs the two conditionings as separate model calls; no call carried both.
 - Synthetic LoRAs, the int8 checkpoint, Windows, one sample per timing.
 - `regional-conditioning-2374` at 1d9a5a9b2d87aa99357bdd4e55242c933d54290a is based on
@@ -96,13 +105,14 @@ dynamic patcher. `../scheduled_bypass_lora_exact/hooks_exact_chain.ps1` takes th
 and runs `hooks_exact_gpu.py candidate` with the checkout under test first on
 `PYTHONPATH`:
 
-- run44, run45: `--plan evaluations --cfg 2 --no-chains --pairs on-off,A-B-alternating,crossed-alternating,A-two-strengths`
+- run44, run45, run47: `--plan evaluations --cfg 2 --no-chains --pairs on-off,A-B-alternating,crossed-alternating,A-two-strengths`
 - run43: the same with `--size small --pairs crossed-alternating,A-two-strengths`
 - run46: `--size small --job --pairs on-off,crossed-alternating,A-two-strengths`
 
 The harness gained `--pairs` (a subset of the hooked pairs), the A-two-strengths pair,
 `--job`, and reads the adapters on the model from either revision's `HookAdapters`.
-`--job` and the per-call job record were added after run44 and run45 had started.
+`--job` and the per-call job record were added after run44 and run45 had started; 5a9d68b5
+has no `memory_reservations` module, so run47 has no memory job.
 `hooks_storage_summary.py` prints `summary_storage.txt`; `hooks_storage_calls.py` prints
 `copies_per_call.txt`. Each run directory has `results.json`, the log, the checkout's
 head and the device state before and after.
