@@ -1901,7 +1901,6 @@ def finish_cast_reset():
                     objects.discard(obj)
     reclaim_reset_backing()
     reclaim_reset_pins()
-    _trim_reset_cache([default.device] if default is not None else [])
 
 def reclaim_reset_backing():
     # Direct CPU model reads need not cast their weights. Until every loaded
@@ -1931,32 +1930,6 @@ def reclaim_reset_backing():
                 elif hasattr(obj, "_comfy_cross_step_state"):
                     del obj._comfy_cross_step_state
                 del RESET_READERS[obj]
-
-def _trim_reset_cache(devices):
-    # Trimming the process allocator can wait for unrelated events. Defer it to
-    # final job completion, when no submitter can join and the exclusive AIMDO
-    # device claim still stands. Shared Torch jobs reuse freed allocator pages.
-    state = graph_state()
-    state.resources.reset_trim_devices.update(device for device in devices if device is not None and device.type == "cuda")
-    authority = dinkster_inference.memory_reservations
-    me = state.job
-    with authority.LOCK:
-        if me is None or not me.ending or me.users or not any(me is active for active in authority._JOBS):
-            return
-        exclusive = [device for device in state.resources.reset_trim_devices
-                     if device in me.devices and authority._one_job_per_device(device)]
-    with SCRATCH_LOCK:
-        exclusive = [device for device in exclusive
-                     if not any(hold.device is None or authority._may_be(device, hold.device) for hold in SCRATCH_HOLDS.values())]
-    for device in exclusive:
-        ensure_device_available(device)
-        try:
-            with cuda_device_context(device):
-                torch.cuda.empty_cache()
-        except BaseException as error:
-            completion_fallback([device], error=error)
-            raise
-        state.resources.reset_trim_devices.discard(device)
 
 def reclaim_reset_pins(completed_models=None):
     """Retry skipped pins, using invocation fences or a released job's proof."""
@@ -2004,7 +1977,6 @@ def reset_cast_buffers():
             LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
     if unsupported:
         warnings.warn("Untracked None-stream cast buffer is unsupported; retaining its bounded slot until teardown", RuntimeWarning, stacklevel=2)
-    freed_devices = set()
     for stream in streams:
         reader = object()
         with SCRATCH_LOCK:
@@ -2038,7 +2010,6 @@ def reset_cast_buffers():
                 SCRATCH_COMPLETIONS.pop(stream, None)
         finally:
             release_scratch(hold, reader, ordered=True)
-        freed_devices.add(hold.device)
         buffers.clear()
     with RESET_LOCK:
         for loaded_model in current_loaded_models:
@@ -2046,7 +2017,6 @@ def reset_cast_buffers():
             if model is not None and model.is_dynamic():
                 RESET_PINS[id(model.model)] = model
     finish_cast_reset()
-    _trim_reset_cache(freed_devices)
 
 def new_stream(device):
     if is_device_cuda(device):

@@ -69,7 +69,6 @@ class GraphResources:
         self.malloc_graph_breaks = 0
         self.malloc_graph_rogues = 0
         self.malloc_graph_used = False
-        self.reset_trim_devices = set()
         self.completion_error = None
 
 

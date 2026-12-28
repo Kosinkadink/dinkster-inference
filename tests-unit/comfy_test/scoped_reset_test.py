@@ -21,13 +21,14 @@ from dinkster_inference import model_prefetch as prefetch
 @pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
 def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch, failure, aimdo):
     cpu, device = torch.device("cpu"), torch.device("cuda:0")
+    independent = torch.device("cuda:1")
     ready, finish, resumed = threading.Event(), threading.Event(), threading.Event()
     last_use = threading.Event()
     foreign_done = threading.Event()
     own_done = threading.Event()
     own_done.set()
     local = threading.local()
-    errors, released, bounces = [], [], []
+    errors, released, bounces, process_trims = [], [], [], []
 
     class Fence:
         def __init__(self, done):
@@ -59,7 +60,13 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
                             partially_unload_ram=lambda *a, **kw: released.append(module))
     for name in ("STREAM_CAST_BUFFERS", "STREAM_AIMDO_CAST_BUFFERS", "SCRATCH_HOLDS", "SCRATCH_COMPLETIONS", "RESET_READERS", "RESET_PINS"):
         monkeypatch.setattr(mm, name, {})
-    monkeypatch.setattr(mm, "current_loaded_models", [SimpleNamespace(model=model)])
+    monkeypatch.setattr(mm, "current_loaded_models", [SimpleNamespace(model=model, device=cpu)])
+    monkeypatch.setattr(mm, "STREAMS", {})
+    monkeypatch.setattr(mm, "DATA_STREAMS", {})
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 2 ** 30)
+    monkeypatch.setattr(mm.dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: process_trims.append(1))
     monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(mm, "current_stream", lambda device: local.stream)
     monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object())
@@ -78,19 +85,20 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
     monkeypatch.setattr(mm, "synchronize", wide_wait)
     monkeypatch.setattr(mm, "soft_empty_cache", wide_wait)
 
-    def read_shared_backing():
+    def read_shared_backing(target=device):
         mm.mark_mmap_dirty(SimpleNamespace(_comfy_tensor_mmap_refs=[mapping]))
         mm._register_cross_step(module)
-        mm.record_cast_completion(device, local.stream)
+        mm.record_cast_completion(target, local.stream)
 
     def worker():
         local.stream = Stream(own_done)
         try:
             with reservations.executing([model]), prefetch.graph_execution():
+                reservations.current().place({device: 0})
                 cached = get_buffer(device)
                 cached.fill_(7)
                 assert get_buffer(device) is cached
-                other_device = get_buffer(torch.device("cuda:1"))
+                other_device = get_buffer(independent)
                 assert other_device.data_ptr() != cached.data_ptr()
                 other_device.fill_(9)
                 read_shared_backing()
@@ -115,16 +123,17 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
     try:
         assert ready.wait(5) and not errors
         local.stream = Stream(own_done)
-        with reservations.job(), prefetch.graph_execution():
-            read_shared_backing()
+        with reservations.job() as completing, prefetch.graph_execution():
+            completing.place({independent: 0})
+            read_shared_backing(independent)
             cached = cache[None]
             private = get_buffer(device)
             assert private.data_ptr() != cached.data_ptr()
             idle = Stream(own_done)
-            idle.device = device
+            idle.device = independent
             idle.wait_stream = lambda other: None
             reader = object()
-            hold = mm.claim_scratch(idle, device, reader)
+            hold = mm.claim_scratch(idle, independent, reader)
             hold.submitted = True
             mm.STREAM_CAST_BUFFERS[idle] = torch.empty(8)
             mm.release_scratch(hold, reader)
@@ -136,6 +145,10 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
             assert cache[None] is cached
             assert not bounces and not released
             assert hasattr(module, "_comfy_cross_step_state")
+        # This device's job ended, but another device still has a live reader.
+        # empty_cache is process-wide even inside a device context.
+        assert not process_trims and not foreign_done.is_set()
+        assert cache[None] is cached and not bounces and not released
         finish.set()
         assert resumed.wait(5)
         assert last_use.wait(5)
@@ -146,6 +159,7 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
         finish.set()
         thread.join(10)
     assert not thread.is_alive() and not errors
+    assert not process_trims
     assert bounces == [1] and released == [module]
     assert not hasattr(module, "_comfy_cross_step_state")
     assert not mm.STREAM_CAST_BUFFERS and not mm.STREAM_AIMDO_CAST_BUFFERS and not mm.SCRATCH_HOLDS

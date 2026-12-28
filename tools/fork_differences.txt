@@ -8,7 +8,7 @@
 # Stream scratch stays held by its readers until proven cleanup, including failed waits.
 # Resets claim idle scratch and model pins while mmap and cross-step registries stay invocation-owned.
 # Reset completion belongs to its readers; the last reader reclaims shared backing and deferred pins.
-# Allocator trimming requires the existing exclusive AIMDO device claim.
+# Reset and final job release leave process-wide allocator trimming to explicit pressure reclamation.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 # While AIMDO places a device's memory, a load or an unload there is refused while another job uses the device.
