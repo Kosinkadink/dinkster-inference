@@ -191,13 +191,24 @@ record["library_loaded"] = loaded
 if loaded != [str(library)]:
     finish(3, "the library loaded is not the one beside the module")
 
-import dinkster_inference
 from dinkster_inference import memory_management, memory_reservations, model_patcher, ops
 from dinkster_inference import model_management as mm
 
 memory_management.aimdo_enabled = True
-record["tree"] = str(Path(dinkster_inference.__file__).resolve().parents[1])
-if os.environ.get("CACHE_FIRST_TREE", record["tree"]) != record["tree"] or Path(mm.__file__).resolve().parents[1] != Path(record["tree"]):
+record["tree"] = str(Path(mm.__file__).resolve().parents[1])
+
+
+def strays():
+    """Modules of the library or of Aimdo that were not imported from the tree or the build.
+    The library is a namespace package: an installed copy is searched after the tree."""
+    roots = {"dinkster_inference": Path(record["tree"]), "dinkster_aimdo": library.parents[1]}
+    return sorted(name for name, module in list(sys.modules.items())
+                  if name.split(".")[0] in roots and getattr(module, "__file__", None)
+                  and roots[name.split(".")[0]] not in Path(module.__file__).resolve().parents)
+
+
+if os.environ.get("CACHE_FIRST_TREE", record["tree"]) != record["tree"] or strays():
+    record["strays"] = strays()
     finish(3, "dinkster_inference is not imported from the tree that was to be measured")
 if getattr(getattr(memory_management, "dinkster_aimdo", None), "control", None) is not aimdo:
     finish(3, "the library's allocator is not the build that was imported")
@@ -351,7 +362,11 @@ def trial():
     record["left_loaded"] = len(mm.current_loaded_models)
     record["left_jobs"] = len(memory_reservations._JOBS)
     record["trims_in_cleanup"] = len([trim for trim in trims if trim["phase"] == "cleanup"])
+    record["strays"] = strays()
+    record["library_modules"] = len([name for name in sys.modules if name.split(".")[0] == "dinkster_inference"])
 
+    if record["strays"]:
+        finish(4, "a module was imported from outside the tree or the build")
     if not record["held_output_intact"]:
         finish(4, "the output held across the load lost its values")
     if not record["reloaded_output_equal"]:
