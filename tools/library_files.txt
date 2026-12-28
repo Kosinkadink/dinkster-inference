@@ -531,3 +531,6 @@ tooling tools/qwen_replay_probe.py
 tooling tools/regenerate_upstream_library.py
 tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py
+documentation qualification/README.md
+tooling qualification/qualify-shared-unload.py
+tooling qualification/shared-harness-checks.py
