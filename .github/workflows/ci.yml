@@ -46,4 +46,21 @@ jobs:
       - name: Check inference and packaging lint
         run: python -m ruff check dinkster_inference comfy node_helpers.py tools
       - name: Run retained library tests
-        run: python -m pytest -vv tests-unit/memory_reservations_test.py
+        # One process for each test: a test that fails leaves its jobs open, and what
+        # their end does to a device must not reach the next test.
+        run: |
+          failed=0
+          for test in \
+            "test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_is_over" \
+            "test_a_job_joins_the_weights_that_are_on_a_held_model_and_not_those_of_the_patcher_it_names" \
+            "test_a_patcher_joins_with_the_run_of_its_own_and_with_what_the_load_put_on_the_model" \
+            "test_what_the_options_of_a_joining_patcher_bring_to_a_forward_goes_to_the_device" \
+            "test_a_load_joins_what_a_patcher_that_is_gone_left_loaded_and_not_what_its_parent_would_load[False]" \
+            "test_a_load_joins_what_a_patcher_that_is_gone_left_loaded_and_not_what_its_parent_would_load[True]" \
+            "test_a_dynamic_patcher_joins_by_what_its_load_applied"; do
+            echo "::group::$test"
+            python -m pytest -q "tests-unit/memory_reservations_test.py::$test" || failed=$((failed + 1))
+            echo "::endgroup::"
+          done
+          echo "tests that failed in a process of their own: $failed of 7"
+          exit $failed
