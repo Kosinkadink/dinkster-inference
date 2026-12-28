@@ -91,6 +91,13 @@ def halves(left, right):
     return mask
 
 
+def windows(index_lists, dim=2):
+    return context_windows.IndexListContextHandler(
+        context_windows.ContextSchedule("test", lambda *a: index_lists),
+        context_windows.ContextFuseMethod(context_windows.ContextFuseMethods.FLAT, context_windows.create_weights_flat),
+        context_length=len(index_lists[0]), context_overlap=0, dim=dim)
+
+
 @pytest.mark.parametrize("regions,sigma,left,right,calls", [
     # fractional masks that overlap: above full coverage the weights are normalized, below it the base takes the rest
     (lambda: [{"conditioning": prompt(FIRST), "mask": halves(0.5, 0.5)}, {"conditioning": prompt(SECOND), "mask": halves(0.75, 0.25)}],
@@ -147,12 +154,7 @@ def test_region_follows_video_frames_through_context_windows(packed, windowed):
         model = make_model(model_base.BaseModel)
         mask = torch.tensor([1.0, 1.0, 0.5, 0.0, 0.0, 0.0]).reshape(6, 1, 1).expand(6, 2, 2).clone()
         x = torch.zeros(1, 1, 6, 2, 2)
-    handler = None
-    if windowed:
-        handler = context_windows.IndexListContextHandler(
-            context_windows.ContextSchedule("test", lambda *a: [[0, 1, 2], [3, 4, 5]]),
-            context_windows.ContextFuseMethod(context_windows.ContextFuseMethods.FLAT, context_windows.create_weights_flat),
-            context_length=3, context_overlap=0, dim=2)
+    handler = windows([[0, 1, 2], [3, 4, 5]]) if windowed else None
     positive = regional_conditioning.regions_over_base(prompt(BASE), [{"conditioning": prompt(FIRST), "mask": mask}])
     out = predict(model, positive, x, latent_shapes=shapes, handler=handler)
 
@@ -163,6 +165,76 @@ def test_region_follows_video_frames_through_context_windows(packed, windowed):
         torch.testing.assert_close(out[..., 24:], torch.full((1, 1, 36), BASE))
     # the second window holds no frame of the region, so only the base is evaluated there
     assert sorted(model.calls) == ([BASE, BASE, FIRST] if windowed else [BASE, FIRST])
+
+
+LATENT_WEIGHTS = [0.0, 0.25, 0.5, 0.75, 1.0, 0.125]
+# one weight per source frame of a packed video whose six latents span frames 0, 1-4, 5-8, 9-12, 13-16 and 17:
+# the means over those spans are LATENT_WEIGHTS
+SOURCE_WEIGHTS = [0.0] + [0.0, 0.0, 0.5, 0.5] + [0.5] * 4 + [0.5, 0.5, 1.0, 1.0] + [1.0] * 4 + [0.125]
+
+
+@pytest.mark.parametrize("layout", ["video", "packed", "batch"])
+@pytest.mark.parametrize("index_lists", [None, [[0, 1, 2, 3], [2, 3, 4, 5]], [[0, 2, 4], [1, 3, 5]]])
+@pytest.mark.parametrize("masked", [False, True])
+def test_frame_strengths_weight_a_lora_on_their_own_frames_through_overlapping_and_strided_windows(layout, index_lists, masked):
+    shapes, strengths, dim = None, LATENT_WEIGHTS, 2
+    if layout == "video":
+        model, x = make_model(model_base.BaseModel), torch.zeros(1, 1, 6, 2, 2)
+    elif layout == "packed":
+        shapes, strengths = ((1, 1, 6, 2, 2), (1, 1, 2, 18)), SOURCE_WEIGHTS
+        model, x = make_model(model_base.MiniMaxH3, shapes), torch.zeros(1, 1, 24 + 36)
+    else:
+        # pictures of a batch as the frames
+        model, x, dim = make_model(model_base.BaseModel), torch.zeros(6, 1, 2, 2), 0
+    region = {"frame_strengths": strengths, "hooks": lora([(0.0, 0.0), (0.5, 0.5)])}
+    if masked:
+        region["mask"] = torch.tensor([[1.0, 0.0], [1.0, 0.0]])
+    positive = regional_conditioning.regions_over_base(prompt(BASE), [region])
+    out = predict(model, positive, x, sigma=0.4, latent_shapes=shapes, handler=windows(index_lists, dim) if index_lists else None)
+
+    # the LoRA is scheduled to half strength by now, where its prediction is the base's plus 50: every frame shows its own weight
+    frames = (BASE + 50.0 * torch.tensor(LATENT_WEIGHTS)).reshape(6, 1).expand(6, 2)
+    video = out.flatten()[:24].reshape(6, 2, 2)
+    torch.testing.assert_close(video[..., 0], frames)
+    torch.testing.assert_close(video[..., 1], torch.full((6, 2), BASE) if masked else frames)
+    if layout == "packed":
+        torch.testing.assert_close(out[..., 24:], torch.full((1, 1, 36), BASE))
+
+
+@pytest.mark.parametrize("layout,region", [
+    # neither one weight per latent frame nor one per source frame
+    ("video", lambda: {"frame_strengths": [1.0] * 5}),
+    ("packed", lambda: {"frame_strengths": [1.0] * 12}),
+    ("batch", lambda: {"frame_strengths": [1.0] * 8}),
+    # one frame strength is a weight for one frame, not for all of them
+    ("video", lambda: {"frame_strengths": [0.5]}),
+    # a mask with frames that are not the latent's is not stretched over it
+    ("video", lambda: {"mask": torch.ones(5, 2, 2)}),
+    ("packed", lambda: {"mask": torch.ones(12, 2, 2)}),
+    ("batch", lambda: {"mask": torch.ones(8, 2, 2)}),
+    # a stream of pictures without frames
+    ("pictures", lambda: {"frame_strengths": [1.0] * 6}),
+    ("video", lambda: {"frame_strengths": [0.5] * 6, "mask": torch.ones(3, 2, 2)}),
+    ("video", lambda: {"frame_strengths": [0.0, 0.5, 1.0, 1.5, 1.0, 0.0]}),
+    ("video", lambda: {"frame_strengths": [0.0, 0.5, float("nan"), 1.0, 1.0, 0.0]}),
+    ("video", lambda: {"frame_strengths": []}),
+    ("video", lambda: {}),
+])
+def test_frame_weights_that_do_not_name_the_frames_of_the_latent_raise(layout, region):
+    shapes = None
+    if layout == "video":
+        model, x = make_model(model_base.BaseModel), torch.zeros(1, 1, 6, 2, 2)
+    elif layout == "packed":
+        shapes = ((1, 1, 6, 2, 2), (1, 1, 2, 18))
+        model, x = make_model(model_base.MiniMaxH3, shapes), torch.zeros(1, 1, 24 + 36)
+    elif layout == "pictures":
+        shapes = ((1, 1, 2, 2), (1, 1, 2, 18))
+        model, x = make_model(model_base.MiniMaxH3, shapes), torch.zeros(1, 1, 4 + 36)
+    else:
+        model, x = make_model(model_base.BaseModel), torch.zeros(6, 1, 2, 2)
+    with pytest.raises(ValueError):
+        predict(model, regional_conditioning.regions_over_base(prompt(BASE), [region()]), x, latent_shapes=shapes)
+    assert model.calls == []
 
 
 def test_curve_holds_from_each_point_with_one_before_the_first_and_no_guaranteed_step():
