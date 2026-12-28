@@ -5,7 +5,7 @@
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py
-# A model state does not read out or replace the values of a model that another job runs.
+# One job at a time selects a model state for an owner, and none selects one into a model that another job runs.
 dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
 # Work queued for a device worker belongs to the submitting memory job until it is done.
