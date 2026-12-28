@@ -82,7 +82,7 @@ def test_bounded_head_major_routing_uses_bias_for_selection_only():
     moe = Magi2Block(2, SMALL).mlp.moe_mlp
     moe.router.weight.zero_()
     moe.router.expert_bias.fill_(-10)
-    # First head has a trimmed range with a gap; second spans two tiles.
+    # First head skips the tile prefix and interior; second spans two tiles.
     moe.router.expert_bias[[3, 11, 17, 33]] = torch.tensor([1., 2., 3., 4.])
     moe.router.weight[[11, 33], 0] = math.log(3)
 
@@ -91,12 +91,13 @@ def test_bounded_head_major_routing_uses_bias_for_selection_only():
 
         @contextmanager
         def acquire(self, layer, start, stop, *, device, dtype):
-            assert not self.live and layer == 2 and 0 < stop - start <= 16
-            assert start // 17 == (stop - 1) // 17
+            assert not self.live and layer == 2
+            assert (start, stop) in ((0, 16), (17, 33), (33, 34))
             self.live = True
             pair = torch.zeros(stop - start, 4, 2, device=device, dtype=dtype)
-            pair[:, 0, 0] = 1
-            pair[:, 2, 1] = 1
+            active = [3, 11] if start == 0 else [0]
+            pair[active, 0, 0] = 1
+            pair[active, 2, 1] = 1
             down = torch.zeros(stop - start, 2, 2, device=device, dtype=dtype)
             down[:, 0, 0] = torch.arange(start + 1, stop + 1, device=device)
 
