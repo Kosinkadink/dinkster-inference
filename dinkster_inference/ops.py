@@ -1204,9 +1204,11 @@ def linear_input_act(linear, x, input_act, act_weight=None, act_eps=0.0,
     run_every_op()
     weight = linear.weight
     quantized = isinstance(weight, QuantizedTensor)
+    hook_adapters = getattr(linear, "_dynamic_hook_adapters", None)
     # A plain dtype change would dequantize the weight, fail the fused op's
     # layout check and repeat the cast in the module's forward.
     if (dinkster_inference.model_management.in_training or getattr(linear, "comfy_force_forward", False) or getattr(linear, "_full_precision_mm", False)
+            or (hook_adapters is not None and hook_adapters.selected(linear) is not None)
             or (quantized and weight.dtype != x.dtype and not _has_linear_cast_hooks(linear))
             or not (quantized or _fp16_linear_wanted(x))):
         out = linear(_eager_input_act(x, input_act, act_weight, act_eps))

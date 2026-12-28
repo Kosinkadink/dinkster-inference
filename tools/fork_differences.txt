@@ -6,9 +6,12 @@
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py
+# Residual and block-injection controls share core timing, strength and layer weights.
+dinkster_inference/controlnet.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
 dinkster_inference/model_prefetch.py
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
+# Fused linear calls use the invoking context's adapter selection without changing shared flags.
 dinkster_inference/ops.py
 dinkster_inference/ldm/qwen_image21/model.py
 # A model state does not read out or replace the values of a model that another job runs.
@@ -29,6 +32,8 @@ dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
+# Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
+dinkster_inference/hooks.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
@@ -39,7 +44,14 @@ dinkster_inference/utils.py
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 dinkster_inference/sd.py
 # Temporary low-VRAM patch views belong to the invocation that consumes them.
+# Configuration-only hooks do not enumerate or allocate weight-patching state.
+# The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
 dinkster_inference/model_patcher.py
+# Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
+dinkster_inference/model_base.py
+# Configuration and supported forward-adapter hooks keep capable dynamic patchers.
+# Unsupported hooks keep the entire conditioning on the static delegate.
+# Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
