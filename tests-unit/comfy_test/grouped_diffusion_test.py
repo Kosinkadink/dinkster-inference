@@ -92,8 +92,8 @@ def test_unit_discovery_does_not_change_default_or_inherited_layouts(monkeypatch
         assert model.get_dynamic_vram__graph_units() == ((blocks, []) if enabled and cls in (model_base.Flux, model_base.MiniMaxH3) else ([], []))
 
 
-@pytest.mark.parametrize("initial", [None, 0])
-def test_shared_clone_layout_switch_preserves_storage_and_declines_stale_spans(monkeypatch, initial):
+@pytest.mark.parametrize("initial", [None, 0, 4])
+def test_shared_clone_replay_switch_preserves_ordinary_storage(monkeypatch, initial):
     class VBAR:
         base_addr = 4096
 
@@ -167,13 +167,10 @@ def test_shared_clone_layout_switch_preserves_storage_and_declines_stale_spans(m
             if layout is None:
                 layout = slots
             assert slots == layout
+            assert slots[0][1] < slots[2][1] < slots[1][1]
             assert not get_vbar(patcher).closed
-            # Even stale spans must not make a clone loaded on the wrong layout eligible.
-            for block in model.blocks:
-                if not hasattr(block, "_v_block"):
-                    block._v_block = block._v
             size = model_prefetch.diffusion_graph_group_size(model.blocks, device, patcher.model_options["transformer_options"])
-            assert size == (4 if patcher is positive and initial == 0 else 0)
+            assert size == (4 if patcher is positive or patcher is base and initial == 4 else 0)
             torch.testing.assert_close(model(x), expected, rtol=0, atol=0)
     assert base.model_options["transformer_options"].get("diffusion_graph_group_size") == initial
 
@@ -188,7 +185,7 @@ def test_capture_never_skips_python_execution_boundaries(monkeypatch, boundary, 
     monkeypatch.setattr(args, "disable_cuda_graphs", False)
     block = torch.nn.Linear(2, 2)
     vbar = object()
-    block._v_block = (vbar, 0, 0)
+    block._v = (vbar, 0, 1024)
     block._comfy_diffusion_layout = id(vbar)
     options = {"diffusion_graph_group_size": size}
     with torch.inference_mode():

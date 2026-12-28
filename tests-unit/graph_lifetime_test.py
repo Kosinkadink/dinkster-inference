@@ -227,6 +227,55 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
     assert not hasattr(module, "_v_blocks_faulted")
 
 
+def test_ordinary_replay_pins_members_not_holes_and_skips_evicted_members(graph_backend, monkeypatch):
+    page = 32 << 20
+
+    class VBAR:
+        base_addr = 4096
+        pages = [1, 0, 1, 0]
+
+        def get_residency(self):
+            return self.pages
+
+    bar = VBAR()
+    root = torch.nn.Sequential(torch.nn.Linear(1, 1), torch.nn.Linear(1, 1))
+    root._comfy_diffusion_layout = id(bar)
+    for child, offset in zip(root, (page - 1024, 2 * page + 1024)):
+        child._v = (bar, bar.base_addr + offset, 1024)
+        child._v_signature = object()
+    faults, released, calls = [], [], []
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda slot: faults.append(slot) or "resident")
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(management, "cleanup_cast_module", lambda module: None)
+
+    def run(key=()):
+        with prefetch.malloc_graph_scope(graph_backend.device):
+            queue = [None, root, None]
+            prefetch.prefetch_queue_pop(queue, graph_backend.device, root, core=lambda: calls.append(1),
+                                        enable_graph=True, graph_key=key)
+            prefetch.prefetch_queue_pop(queue, graph_backend.device, None)
+
+    with prefetch.graph_execution():
+        run()
+        run()
+        run()
+        assert len(calls) == 2 and graph_backend.captured[0].replays == 2
+        assert faults == [child._v for child in root] * 2
+        assert released == faults
+        bar.pages[2] = 0
+        run()
+        assert len(calls) == 3 and len(faults) == 4
+        assert graph_backend.captured[0].replays == 2
+        bar.pages[2] = 1
+        run(key=("changed",))
+        assert graph_backend.captured[0].resets == 1
+        assert graph_backend.captured[1].replays == 1
+    assert released == faults
+    assert all(graph.resets == 1 for graph in graph_backend.captured)
+    assert not hasattr(root, "_v_blocks_faulted")
+    assert not hasattr(root, "_comfy_graph")
+
+
 @pytest.mark.parametrize("keyed", [False, True])
 def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, keyed):
     backend = graph_backend

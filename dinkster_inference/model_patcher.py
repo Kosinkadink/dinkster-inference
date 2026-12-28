@@ -1887,7 +1887,6 @@ class ModelPatcherDynamic(ModelPatcher):
                 "active": False,
                 "prompt_refs": 0,
                 "load_modules": None,
-                "diffusion_graph_units": (),
             }
 
     def is_dynamic(self):
@@ -2032,12 +2031,10 @@ class ModelPatcherDynamic(ModelPatcher):
             for root in graph_roots:
                 root._comfy_diffusion_layout = None
             options = self.model_options.get("transformer_options", {})
-            requested_graph_units = ()
             if get_graph_units is not None and "diffusion_graph_group_size" in options:
                 size = options["diffusion_graph_group_size"]
                 if not isinstance(size, int) or isinstance(size, bool) or size < 0:
                     raise ValueError("diffusion_graph_group_size must be a nonnegative integer")
-                requested_graph_units = (tuple(graph_units), tuple(last_graph_units))
             get_modules = getattr(self.model, "get_dynamic_vram__modules", None)
             modules = None if get_modules is None else frozenset(m for root in get_modules() for m in root.modules())
             if modules != pin_state["load_modules"] and self._vbar_get() is not None:
@@ -2051,15 +2048,8 @@ class ModelPatcherDynamic(ModelPatcher):
                         group._v = group._v_weight = None
                 self.model.dynamic_vbars.pop(self.load_device).close()
             pin_state["load_modules"] = modules
-            # Clones share existing slots. A different requested unit order cannot
-            # reconstruct contiguous spans without changing that shared storage.
-            if self._vbar_get() is None:
-                pin_state["diffusion_graph_units"] = requested_graph_units
-            graph_layout_compatible = bool(graph_roots and requested_graph_units
-                                           and requested_graph_units == pin_state["diffusion_graph_units"])
-            if graph_layout_compatible:
-                dynamic_units.extend(graph_units)
-                last_dynamic_units.extend(last_graph_units)
+            # Replay follows actual member slots; enabling it never reorders shared
+            # allocations or changes the residency seen by an eager clone.
             vbar = self._vbar_get(create=True)
             if not pin_state["hostbufs_initialized"]:
                 hostbuf_size = dinkster_inference.model_management.pinned_hostbuf_size(self.model_size())
@@ -2225,7 +2215,7 @@ class ModelPatcherDynamic(ModelPatcher):
             self.model.device = device_to
             self.model.current_weight_patches_uuid = self.patches_uuid
             for root in graph_roots:
-                root._comfy_diffusion_layout = id(vbar) if graph_layout_compatible and vbar is not None else None
+                root._comfy_diffusion_layout = id(vbar) if vbar is not None else None
 
             for callback in self.get_all_callbacks(CallbacksMP.ON_LOAD):
                 #These are all super dangerous. Who knows what the custom nodes actually do here...

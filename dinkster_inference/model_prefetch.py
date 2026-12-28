@@ -546,6 +546,28 @@ def _graph_weights(roots):
                 weights.append((name, id(value), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
     return tuple(weights)
 
+def _graph_allocations(root):
+    if getattr(root, "_comfy_diffusion_layout", None) is not None:
+        return [s._v for s in root.modules() if getattr(s, "_v", None) is not None]
+    allocation = getattr(root, "_v_block", None)
+    return [] if allocation is None else [allocation]
+
+def _graph_allocations_resident(allocations, residency=None):
+    if not allocations:
+        return False
+    residency = {} if residency is None else residency
+    for vbar, address, length in allocations:
+        if vbar not in residency:
+            residency[vbar] = vbar.get_residency()
+        # Check only touched pages, never the hull between disjoint members.
+        page_size = 32 << 20
+        first = (address - vbar.base_addr) // page_size
+        stop = (address - vbar.base_addr + length + page_size - 1) // page_size
+        pages = residency[vbar][first:stop]
+        if first < 0 or length <= 0 or len(pages) != stop - first or not all(p & 1 for p in pages):
+            return False
+    return True
+
 def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None):
     """Replay only when the caller supplies a key for every captured input.
 
@@ -562,7 +584,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     if malloc_graph is not None and not malloc_graph._comfy_active:
         malloc_graph = None
     lookahead = lookahead and malloc_graph is None
-    enable_graph = enable_graph and graph_key is not None and malloc_graph is not None and not args.disable_cuda_graphs and dinkster_inference.model_management.is_device_cuda(device) and getattr(module, "_v_block", None) is not None
+    enable_graph = enable_graph and graph_key is not None and malloc_graph is not None and not args.disable_cuda_graphs and dinkster_inference.model_management.is_device_cuda(device) and bool(_graph_allocations(module))
     if queue is None:
         if malloc_graph is not None and malloc_scope is not None:
             if malloc_close_scope and module is not None and malloc_graph.iterate(None):
@@ -576,6 +598,12 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
 
     if not any(owned is queue for owned in PREFETCH_QUEUES):
         PREFETCH_QUEUES.append(queue)
+    prefetch = queue[1]
+    prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
+    blocks = [allocation for root in prefetch_modules if root is not None for allocation in _graph_allocations(root)] if enable_graph else []
+    ordinary_layout = any(getattr(root, "_comfy_diffusion_layout", None) is not None for root in prefetch_modules)
+    if enable_graph and ordinary_layout:
+        enable_graph = _graph_allocations_resident(blocks)
     capture_stream = None
     if enable_graph:
         capture_stream = GRAPH_CAPTURE_STREAMS.get(device)
@@ -593,11 +621,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             if job is not None:
                 job.queues_on(capture_stream)
 
-    prefetch = queue[1]
-    prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
     comfy_modules = [s for root in prefetch_modules if root is not None for s in root.modules() if hasattr(s, "_v")]
     runtime_weights = any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
-    blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     signatures = None
     graph_hit = False
     graph = _graph_state().graphs.get(module, getattr(module, "_comfy_graph", None)) if enable_graph else None
@@ -622,7 +647,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                               or weight_signatures != graph.get("weight_signatures", ())):
         _drop_graph(module)
         graph = None
-    if graph is not None:
+    if graph is not None and (not ordinary_layout or _graph_allocations_resident(blocks)):
         signatures = fault_graph_blocks(module, blocks)
         if signatures is not None:
             graph_hit = (graph.get("key") == graph_key and len(signatures) == len(graph["signatures"])
@@ -681,7 +706,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     if core is not None:
         dinkster_inference.model_management.throw_exception_if_processing_interrupted()
         if enable_graph and fully_faulted and not runtime_weights and module in GRAPH_WARMED_MODULES:
-            if signatures is None:
+            if signatures is None and (not ordinary_layout or _graph_allocations_resident(blocks)):
                 signatures = fault_graph_blocks(module, blocks)
             if signatures is not None:
                 _drop_graph(module)
@@ -746,8 +771,8 @@ def make_prefetch_queue(queue, device, transformer_options):
 def diffusion_graph_layout_compatible(blocks):
     return bool(blocks) and all(
         getattr(block, "_comfy_diffusion_layout", None) is not None
-        and getattr(block, "_v_block", None) is not None
-        and block._comfy_diffusion_layout == id(block._v_block[0])
+        and bool(_graph_allocations(block))
+        and all(block._comfy_diffusion_layout == id(allocation[0]) for allocation in _graph_allocations(block))
         for block in blocks
     )
 
@@ -802,17 +827,8 @@ def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_
     residency = {}
     for i, block in enumerate(blocks):
         resident = False
-        allocation = getattr(block, "_v_block", None)
-        if group_size > 1 and allocation is not None:
-            vbar, address, length = allocation
-            if vbar not in residency:
-                residency[vbar] = vbar.get_residency()
-            # ModelVBAR pages are 32 MiB; intervals can start and end within a page.
-            page_size = 32 * 1024 ** 2
-            first = (address - vbar.base_addr) // page_size
-            stop = (address - vbar.base_addr + length + page_size - 1) // page_size
-            pages = residency[vbar][first:stop]
-            resident = bool(pages) and len(pages) == stop - first and all(p & 1 for p in pages)
+        if group_size:
+            resident = _graph_allocations_resident(_graph_allocations(block), residency)
         if resident and groups and groups[-1][2] and len(groups[-1][1]) < group_size:
             groups[-1][1].append(block)
         else:
@@ -829,14 +845,15 @@ def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_
         return value
 
     inputs_key = signature(graph_inputs) if enable_graph else None
-    for start, group, _ in groups:
+    for start, group, resident in groups:
         dinkster_inference.model_management.throw_exception_if_processing_interrupted()
+        capture_group = enable_graph and resident
 
         def run():
             for i, block in enumerate(group, start):
-                core(i, block, enable_graph)
+                core(i, block, capture_group)
 
-        prefetch_queue_pop(queue, device, group[0], dtype, core=run, enable_graph=enable_graph,
+        prefetch_queue_pop(queue, device, group[0], dtype, core=run, enable_graph=capture_group,
                            malloc_scope="block", graph_key=(tuple(id(b) for b in group), inputs_key))
     prefetch_queue_pop(queue, device, None, malloc_scope="block")
     dinkster_inference.model_management.throw_exception_if_processing_interrupted()
