@@ -154,10 +154,15 @@ def vbar_above_watermark(s):
 
 
 # FIXME: add n=1 cache hit fast path
-def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False):
+def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False, scratch=True):
+    """`scratch` is whether the caller cleans the modules up, or gives the cast back, when
+    it has used the weights: only then may a weight without a place of its own be written
+    into the scratch of the offload stream, which is the caller's until then. The hold is
+    recorded in the `_prefetch` of every module that uses it."""
     offload_stream = None
     cast_buffer = None
     cast_buffer_offset = 0
+    hold = None
     if return_faulted:
         fully_faulted = all(not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias"))
 
@@ -181,12 +186,17 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         nonlocal offload_stream
         nonlocal cast_buffer
         nonlocal cast_buffer_offset
+        nonlocal hold
 
         if buffer_size == 0:
             return None
 
-        if offload_stream is None:
+        if hold is None and scratch and offload_stream is not None:
+            hold = dinkster_inference.model_management.hold_scratch(offload_stream, device)
+        if hold is None:
+            # No stream, or another caster's bytes are live in the scratch of this one.
             return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
+        s._prefetch["scratch"] = hold
 
         cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
         buffer = comfy_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
@@ -439,7 +449,9 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
         offload_stream = None
         try:
             if not prefetched:
-                offload_stream = cast_modules_with_vbar([s], dtype, device, bias_dtype, non_blocking)
+                # A caller that does not give the cast back keeps its weight for as long as
+                # it likes: it gets memory of its own, not the stream's scratch.
+                offload_stream = cast_modules_with_vbar([s], dtype, device, bias_dtype, non_blocking, scratch=offloadable)
                 dinkster_inference.model_management.sync_stream(device, offload_stream)
             weight, bias = resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant)
         except BaseException:
@@ -450,13 +462,14 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
         offload_state = (offload_stream, None, None)
         if not prefetched:
             prefetch = s._prefetch
+            offload_state = (offload_stream, None, None, prefetch.get("scratch"))
             for param_key in ("weight", "bias"):
                 lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
                 if lowvram_fn is not None:
                     lowvram_fn.clear_prepared()
             delattr(s, "_prefetch")
             if prefetch["signature"] is not None:
-                offload_state = (offload_stream, device, object())
+                offload_state = (offload_stream, device, object(), prefetch.get("scratch"))
                 dinkster_inference.model_management.PENDING_VBAR_CASTS[offload_state[2]] = (s._v, offload_state)
         return format_return((weight, bias, offload_state), offloadable)
 
@@ -470,43 +483,58 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
     bias = None
     weight = None
 
+    hold = None
     if offload_stream is not None and not args.cuda_malloc:
         cast_buffer_size = dinkster_inference.memory_management.vram_aligned_size([ s.weight, s.bias ])
-        cast_buffer = dinkster_inference.model_management.get_cast_buffer(offload_stream, device, cast_buffer_size, s)
-        #The streams can be uneven in buffer capability and reject us. Retry to get the other stream
-        if cast_buffer is None:
+        cast_buffer = None
+        # A stream's scratch can hold another cast's bytes, and the streams can be uneven in
+        # buffer capability and reject us. Try each stream once; a cast that finds no
+        # scratch allocates memory of its own below.
+        for _ in range(dinkster_inference.model_management.NUM_STREAMS):
+            hold = dinkster_inference.model_management.hold_scratch(offload_stream, device)
+            if hold is not None:
+                cast_buffer = dinkster_inference.model_management.get_cast_buffer(offload_stream, device, cast_buffer_size, s)
+                if cast_buffer is not None:
+                    break
+                dinkster_inference.model_management.release_scratch(hold)
+                hold = None
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-            cast_buffer = dinkster_inference.model_management.get_cast_buffer(offload_stream, device, cast_buffer_size, s)
-        params = dinkster_inference.memory_management.interpret_gathered_like([ s.weight, s.bias ], cast_buffer)
-        weight = params[0]
-        bias = params[1]
+        if cast_buffer is not None:
+            params = dinkster_inference.memory_management.interpret_gathered_like([ s.weight, s.bias ], cast_buffer)
+            weight = params[0]
+            bias = params[1]
 
     weight_has_function = len(s.weight_function) > 0
     bias_has_function = len(s.bias_function) > 0
 
-    weight = dinkster_inference.model_management.cast_to(s.weight, None, device, non_blocking=non_blocking, copy=weight_has_function, stream=offload_stream, r=weight)
+    try:
+        weight = dinkster_inference.model_management.cast_to(s.weight, None, device, non_blocking=non_blocking, copy=weight_has_function, stream=offload_stream, r=weight)
 
-    if s.bias is not None:
-        bias = dinkster_inference.model_management.cast_to(s.bias, None, device, non_blocking=non_blocking, copy=bias_has_function, stream=offload_stream, r=bias)
+        if s.bias is not None:
+            bias = dinkster_inference.model_management.cast_to(s.bias, None, device, non_blocking=non_blocking, copy=bias_has_function, stream=offload_stream, r=bias)
 
-    dinkster_inference.model_management.sync_stream(device, offload_stream)
+        dinkster_inference.model_management.sync_stream(device, offload_stream)
 
-    bias_a = bias
-    weight_a = weight
+        bias_a = bias
+        weight_a = weight
 
-    if s.bias is not None:
-        bias = bias.to(dtype=bias_dtype)
-        for f in s.bias_function:
-            bias = f(bias)
+        if s.bias is not None:
+            bias = bias.to(dtype=bias_dtype)
+            for f in s.bias_function:
+                bias = f(bias)
 
-    if weight_has_function or weight.dtype != dtype:
-        weight = weight.to(dtype=dtype)
-        if isinstance(weight, QuantizedTensor):
-            weight = weight.dequantize()
-        for f in s.weight_function:
-            weight = f(weight)
+        if weight_has_function or weight.dtype != dtype:
+            weight = weight.to(dtype=dtype)
+            if isinstance(weight, QuantizedTensor):
+                weight = weight.dequantize()
+            for f in s.weight_function:
+                weight = f(weight)
+    except BaseException:
+        # A cast that fails gives the scratch back: nothing of it is used.
+        dinkster_inference.model_management.release_scratch(hold)
+        raise
 
-    return format_return((weight, bias, (offload_stream, weight_a, bias_a)), offloadable)
+    return format_return((weight, bias, (offload_stream, weight_a, bias_a, hold)), offloadable)
 
 
 def uncast_bias_weight(s, weight, bias, offload_stream):

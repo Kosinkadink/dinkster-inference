@@ -1414,6 +1414,52 @@ CROSS_STEP_STATE = weakref.WeakSet()
 
 DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3
 
+# A cast that has no place of its own for a weight writes it into scratch memory of an
+# offload stream: STREAM_CAST_BUFFERS and STREAM_AIMDO_CAST_BUFFERS, one range per stream,
+# written from its start by every cast that uses it. The scratch of a stream is one
+# caster's from hold_scratch until release_scratch: a cast until it is given back with
+# uncast_weights, a prefetched group of modules until it is cleaned up. Whoever finds
+# the scratch of its stream held, from the same thread or another, allocates memory of
+# its own for the weight instead, so a cast waits for no other and overwrites none.
+# A hold lives in what the caster keeps of its cast, so the scratch of a cast that is
+# dropped without being given back, as when the forward that used it fails, is free again.
+SCRATCH_LOCK = threading.Lock()
+HELD_SCRATCH = weakref.WeakValueDictionary()
+
+
+class ScratchHold:
+    def __init__(self, stream, device):
+        self.stream = stream
+        self.device = device
+
+
+def hold_scratch(offload_stream, device):
+    """Takes the scratch of `offload_stream` for one caster, or returns None where another
+    caster's bytes are live in it."""
+    with SCRATCH_LOCK:
+        if offload_stream is None or offload_stream in HELD_SCRATCH:
+            return None
+        hold = HELD_SCRATCH[offload_stream] = ScratchHold(offload_stream, device)
+        return hold
+
+
+def release_scratch(hold):
+    """Gives the scratch of a stream back, from the thread that used what was in it: what
+    is written there next is queued behind the work that thread has queued. Releasing a
+    hold twice, or None, does nothing."""
+    if hold is None:
+        return
+    with SCRATCH_LOCK:
+        if HELD_SCRATCH.get(hold.stream) is not hold:
+            return
+        try:
+            with cuda_device_context(hold.device):
+                current = current_stream(hold.device)
+                if current is not None:
+                    hold.stream.wait_stream(current)
+        finally:
+            del HELD_SCRATCH[hold.stream]
+
 # NOTE: devs/agents: this is temporary and will be removed in a future dinkster_inference. Not supported for custom node use.
 def _register_cross_step(module):
     CROSS_STEP_STATE.add(module)
@@ -1470,33 +1516,41 @@ def cleanup_cast_module(s):
             comfy_aimdo.model_vbar.vbar_unpin(s._v)
     finally:
         delattr(s, "_prefetch")
+        # The modules of a group share one hold and are cleaned up together.
+        release_scratch(prefetch.get("scratch"))
 
 def uncast_weights(offload_state):
     if offload_state is None:
         return
-    offload_stream, weight_a, bias_a = offload_state
-    allocation = None
-    if isinstance(weight_a, torch.device):
-        cast = PENDING_VBAR_CASTS.pop(bias_a, None)
-        if cast is None:
+    offload_stream, weight_a, bias_a, *hold = offload_state
+    hold = hold[0] if hold else None
+    try:
+        allocation = None
+        if isinstance(weight_a, torch.device):
+            cast = PENDING_VBAR_CASTS.pop(bias_a, None)
+            if cast is None:
+                return
+            allocation, _ = cast
+            device = weight_a
+        elif offload_stream is None:
             return
-        allocation, _ = cast
-        device = weight_a
-    elif offload_stream is None:
-        return
-    elif weight_a is not None:
-        device = weight_a.device
-    elif bias_a is not None:
-        device = bias_a.device
-    else:
-        return
-    with cuda_device_context(device) if allocation is not None else nullcontext():
-        try:
-            if offload_stream is not None:
-                offload_stream.wait_stream(current_stream(device))
-        finally:
-            if allocation is not None:
-                comfy_aimdo.model_vbar.vbar_unpin(allocation)
+        elif weight_a is not None:
+            device = weight_a.device
+        elif bias_a is not None:
+            device = bias_a.device
+        else:
+            return
+        with cuda_device_context(device) if allocation is not None else nullcontext():
+            try:
+                # Giving scratch back below makes the stream wait as well.
+                if offload_stream is not None and hold is None:
+                    offload_stream.wait_stream(current_stream(device))
+            finally:
+                if allocation is not None:
+                    comfy_aimdo.model_vbar.vbar_unpin(allocation)
+    finally:
+        # Scratch the cast wrote into is the next caster's from here.
+        release_scratch(hold)
 
 def cleanup_vbar_casts():
     first_error = None
@@ -1545,8 +1599,11 @@ def reset_cast_buffers():
             for subset in ("patches", "patches-loaded", "patches-fast"):
                 pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
 
-    STREAM_CAST_BUFFERS.clear()
-    STREAM_AIMDO_CAST_BUFFERS.clear()
+    # Scratch a caster holds has its bytes in use: it stays until a reset finds it free.
+    with SCRATCH_LOCK:
+        for buffers in (STREAM_CAST_BUFFERS, STREAM_AIMDO_CAST_BUFFERS):
+            for offload_stream in [stream for stream in buffers if stream not in HELD_SCRATCH]:
+                del buffers[offload_stream]
     soft_empty_cache()
 
 def new_stream(device):
@@ -1565,27 +1622,29 @@ def new_stream(device):
     return s
 
 def get_offload_stream(device):
-    stream_counter = stream_counters.get(device, 0)
     if NUM_STREAMS == 0:
         return None
 
     if torch.compiler.is_compiling():
         return None
 
-    if device in STREAMS:
-        ss = STREAMS[device]
-        #Sync the oldest stream in the queue with the current
-        ss[stream_counter].wait_stream(current_stream(device))
-        stream_counter = (stream_counter + 1) % len(ss)
+    # Threads that cast on one device take turns at its streams.
+    with SCRATCH_LOCK:
+        stream_counter = stream_counters.get(device, 0)
+        if device in STREAMS:
+            ss = STREAMS[device]
+            #Sync the oldest stream in the queue with the current
+            ss[stream_counter].wait_stream(current_stream(device))
+            stream_counter = (stream_counter + 1) % len(ss)
+            stream_counters[device] = stream_counter
+            return ss[stream_counter]
+        s = new_stream(device)
+        if s is None:
+            return None
+        ss = [s] + [new_stream(device) for _ in range(NUM_STREAMS - 1)]
+        STREAMS[device] = ss
         stream_counters[device] = stream_counter
         return ss[stream_counter]
-    s = new_stream(device)
-    if s is None:
-        return None
-    ss = [s] + [new_stream(device) for _ in range(NUM_STREAMS - 1)]
-    STREAMS[device] = ss
-    stream_counters[device] = stream_counter
-    return ss[stream_counter]
 
 DATA_STREAMS = {}
 
