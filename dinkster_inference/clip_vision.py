@@ -6,6 +6,7 @@ import logging
 import dinkster_inference.ops
 import dinkster_inference.model_patcher
 import dinkster_inference.model_management
+import dinkster_inference.memory_reservations
 import dinkster_inference.storage
 import dinkster_inference.utils
 import dinkster_inference.clip_model
@@ -64,26 +65,27 @@ class ClipVisionModel():
         return self.model.state_dict()
 
     def encode_image(self, image, crop=True):
-        dinkster_inference.model_management.load_model_gpu(self.patcher)
-        if self.model_type == "siglip2_vision_model":
-            pixel_values = dinkster_inference.clip_model.siglip2_preprocess(image.to(self.load_device), size=self.image_size, patch_size=self.config.get("patch_size", 16), num_patches=self.config.get("num_patches", 256), mean=self.image_mean, std=self.image_std, crop=crop).float()
-        else:
-            pixel_values = dinkster_inference.clip_model.clip_preprocess(image.to(self.load_device), size=self.image_size, mean=self.image_mean, std=self.image_std, crop=crop).float()
-        out = self.model(pixel_values=pixel_values, intermediate_output='all' if self.return_all_hidden_states else -2)
+        with dinkster_inference.memory_reservations.job(), dinkster_inference.memory_reservations.executing([self.patcher]):
+            dinkster_inference.model_management.load_model_gpu(self.patcher)
+            if self.model_type == "siglip2_vision_model":
+                pixel_values = dinkster_inference.clip_model.siglip2_preprocess(image.to(self.load_device), size=self.image_size, patch_size=self.config.get("patch_size", 16), num_patches=self.config.get("num_patches", 256), mean=self.image_mean, std=self.image_std, crop=crop).float()
+            else:
+                pixel_values = dinkster_inference.clip_model.clip_preprocess(image.to(self.load_device), size=self.image_size, mean=self.image_mean, std=self.image_std, crop=crop).float()
+            out = self.model(pixel_values=pixel_values, intermediate_output='all' if self.return_all_hidden_states else -2)
 
-        outputs = Output()
-        outputs["last_hidden_state"] = out[0].to(dinkster_inference.model_management.intermediate_device())
-        outputs["image_embeds"] = out[2].to(dinkster_inference.model_management.intermediate_device())
-        outputs["image_sizes"] = [pixel_values.shape[1:]] * pixel_values.shape[0]
-        if self.return_all_hidden_states:
-            all_hs = out[1].to(dinkster_inference.model_management.intermediate_device())
-            outputs["penultimate_hidden_states"] = all_hs[:, -2]
-            outputs["all_hidden_states"] = all_hs
-        else:
-            outputs["penultimate_hidden_states"] = out[1].to(dinkster_inference.model_management.intermediate_device())
+            outputs = Output()
+            outputs["last_hidden_state"] = out[0].to(dinkster_inference.model_management.intermediate_device())
+            outputs["image_embeds"] = out[2].to(dinkster_inference.model_management.intermediate_device())
+            outputs["image_sizes"] = [pixel_values.shape[1:]] * pixel_values.shape[0]
+            if self.return_all_hidden_states:
+                all_hs = out[1].to(dinkster_inference.model_management.intermediate_device())
+                outputs["penultimate_hidden_states"] = all_hs[:, -2]
+                outputs["all_hidden_states"] = all_hs
+            else:
+                outputs["penultimate_hidden_states"] = out[1].to(dinkster_inference.model_management.intermediate_device())
 
-        outputs["mm_projected"] = out[3]
-        return outputs
+            outputs["mm_projected"] = out[3]
+            return outputs
 
 def convert_to_transformers(sd, prefix):
     sd_k = sd.keys()
