@@ -63,13 +63,15 @@ def copy_window_value(value, device):
     return local(value)
 
 
-def ordered_device_jobs(pool, devices, jobs, evaluate):
+def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
     """Evaluate lazy jobs as ``evaluate(device, job)`` on existing pool workers.
 
     Yield in submission order, with at most one outstanding job or result per
     device. The caller owns the pool, payload preparation, and result assembly,
     and must use contextlib.closing when it may stop consuming early. Closing
     or failing drains submitted work before returning; it does not cancel it.
+    When supplied, ``prepare(device, job)`` runs on the caller before enqueue,
+    so workers need not allocate on a payload's source device.
     """
     devices = tuple(devices)
     if not devices or len(set(devices)) != len(devices) or not set(devices).issubset(pool.devices):
@@ -82,6 +84,8 @@ def ordered_device_jobs(pool, devices, jobs, evaluate):
         job = next(jobs, exhausted)
         if job is exhausted:
             return
+        if prepare is not None:
+            job = prepare(device, job)
         pool.submit(device, evaluate, device, job)
         pending.append(device)
 

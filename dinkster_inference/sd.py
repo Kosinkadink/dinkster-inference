@@ -1371,9 +1371,9 @@ class VAE:
             def callback(device, model):
                 decode = model.decode_tile_batch if self.handles_tiling else model.decode
                 def evaluate(tile):
-                    output = decode(tile.to(device=device, dtype=self.vae_dtype))
                     if self.handles_tiling:
-                        return output.to(self.device)
+                        return decode(tile)
+                    output = decode(tile.to(device=device, dtype=self.vae_dtype))
                     return output.to(dtype=self.vae_output_dtype())
                 return evaluate
             yield {device: callback(device, patcher.model) for device, patcher in replicas.items()}

@@ -781,11 +781,16 @@ class MiniMaxH3VideoVAE(nn.Module):
             for group in groups:
                 yield from self.decode_tile_batch(torch.cat(group)).chunk(len(group))
         else:
-            def evaluate(device, group):
-                return tile_workers[device](torch.cat(group)), len(group)
-            with closing(ordered_device_jobs(tile_pool, tile_workers, groups, evaluate)) as results:
+            def prepare(device, group):
+                return torch.cat(group).to(device), len(group)
+            def evaluate(device, item):
+                batch, count = item
+                return tile_workers[device](batch), count
+            with closing(ordered_device_jobs(tile_pool, tile_workers, groups, evaluate, prepare=prepare)) as results:
                 for decoded, count in results:
+                    decoded = decoded.to(z_row.device)
                     yield from decoded.chunk(count)
+                    del decoded
 
     def tiled_decode(self, z, frames=slice(None), *, tile_workers=None, tile_pool=None):
         height, width = z.shape[-2] * self.vae_ratio, z.shape[-1] * self.vae_ratio

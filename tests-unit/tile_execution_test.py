@@ -331,11 +331,36 @@ def test_minimax_vae_caller_preserves_rolling_row_batches_and_output_order(frame
         return (amount, amount) if torch_free_too else amount
     monkeypatch.setattr(sd.model_management, "get_free_memory", free_memory)
     monkeypatch.setattr(sd.model_management, "load_models_gpu", lambda *a, **k: None)
+    caller = threading.get_ident()
+    cat, to = torch.cat, torch.Tensor.to
+    input_threads, output_threads, narrowed = [], [], []
+
+    def recorded_cat(tensors, *args, **kwargs):
+        if tensors[0].ndim == 5 and tensors[0].shape[1] == 24:
+            input_threads.append(threading.get_ident())
+            narrowed.append(any(not tensor.is_contiguous() for tensor in tensors))
+        return cat(tensors, *args, **kwargs)
+
+    def recorded_to(tensor, *args, **kwargs):
+        destination = kwargs.get("device", args[0] if args else None)
+        if tensor.ndim == 5 and isinstance(destination, torch.device):
+            if tensor.shape[1] == 24:
+                input_threads.append(threading.get_ident())
+            elif tensor.shape[1] == 3:
+                output_threads.append(threading.get_ident())
+        return to(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", recorded_cat)
+    monkeypatch.setattr(torch.Tensor, "to", recorded_to)
     with torch.inference_mode():
         serial = vae.decode(samples)
         dispatched = vae.decode(samples, tile_pool=pool)
         tiled_entry = vae.decode_tiled(samples, tile_pool=pool)
+    assert input_threads and set(input_threads) == {caller}, "latent groups allocated on a worker"
+    assert output_threads and set(output_threads) == {caller}, "decoded batches copied on a worker"
+    assert any(narrowed)
     assert dispatched.shape == serial.shape
+    assert dispatched.dtype == serial.dtype and dispatched.device == serial.device
     assert torch.isfinite(dispatched).all()
     torch.testing.assert_close(dispatched, serial, rtol=0, atol=0)
     torch.testing.assert_close(tiled_entry, serial, rtol=0, atol=0)
@@ -350,3 +375,62 @@ def test_minimax_vae_caller_preserves_rolling_row_batches_and_output_order(frame
         with torch.inference_mode():
             reused = vae.decode(samples, tile_pool=pool)
         torch.testing.assert_close(reused, serial, rtol=0, atol=0)
+
+        unused = deepcopy(model)
+        for channels, held_patcher in ((24, vae.patcher), (3, replica)):
+            entered, release, draining, copied = (threading.Event() for _ in range(4))
+            original_decode, get_result = held_patcher.model.decode_tile_batch, pool.get_result
+
+            def held(tile):
+                entered.set()
+                assert release.wait(30)
+                return original_decode(tile)
+
+            def fail_copy(tensor, *args, **kwargs):
+                destination = kwargs.get("device", args[0] if args else None)
+                if (tensor.ndim == 5 and tensor.shape[1] == channels
+                        and isinstance(destination, torch.device) and not copied.is_set()
+                        and (channels == 3 or destination == replica.load_device)):
+                    assert entered.wait(30)
+                    assert memory_reservations.current() is not None
+                    copied.set()
+                    raise RuntimeError("batch copy failed")
+                return to(tensor, *args, **kwargs)
+
+            def result(device):
+                if device == held_patcher.load_device and copied.is_set():
+                    draining.set()
+                return get_result(device)
+
+            def decode():
+                with torch.inference_mode():
+                    return vae.decode(samples, tile_pool=pool)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(held_patcher.model, "decode_tile_batch", held)
+                patch.setattr(torch.Tensor, "to", fail_copy)
+                patch.setattr(pool, "get_result", result)
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    pending = executor.submit(decode)
+                    try:
+                        assert draining.wait(30)
+                        for patcher in (vae.patcher, replica):
+                            other = copy(vae)
+                            other.patcher, other.first_stage_model, other.device = patcher, patcher.model, patcher.load_device
+                            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                                other.decode(samples)
+                            assert refused.value.reason == memory_reservations.MODEL_IN_USE
+                        assert not pending.done()
+                        other = copy(vae)
+                        other.first_stage_model, other.device = unused, torch.device("cpu", 2)
+                        other.patcher = model_patcher.ModelPatcher(unused, other.device, torch.device("cpu"))
+                        with torch.inference_mode():
+                            torch.testing.assert_close(other.decode(samples), serial, rtol=0, atol=0)
+                    finally:
+                        release.set()
+                    with pytest.raises(RuntimeError, match="batch copy failed"):
+                        pending.result(timeout=30)
+            assert copied.is_set()
+            assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
+            with torch.inference_mode():
+                torch.testing.assert_close(decode(), serial, rtol=0, atol=0)

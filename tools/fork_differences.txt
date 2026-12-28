@@ -30,6 +30,7 @@ dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Shared VAE tiles use bounded ordered callbacks on the caller-owned device pool.
 dinkster_inference/utils.py
 # MiniMax row batches preserve rolling and blending while using prepared replicas.
+# The caller packs and transfers bounded batches so workers allocate only on their own device.
 dinkster_inference/ldm/minimax/vae.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
