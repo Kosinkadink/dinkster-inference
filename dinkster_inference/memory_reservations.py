@@ -57,6 +57,12 @@ for it: a load has one figure of working memory for every device it loads to. A 
 checked for that figure on every device another job has a claim on (`claimed`), also one
 where no byte is reserved, so a share is stated whole there.
 
+Memory is counted for a device with its index. A CUDA device named without one is the
+device the calling thread is on when it hands the name in, to a placement, a load or a
+query, and what was counted stays with that device whatever thread asks about it later.
+A thread that cannot say which device it is on has the name counted as a device of its
+own.
+
 A caller that unloads models to copy them has them to itself with `exclusive`, from
 before it unloads the first until its copies are made: a job that loaded one in between
 would have it copied from its device, with the job's patches in it. `ModelState.load`
@@ -111,6 +117,55 @@ DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown
 
 # The error of the wait that left the work queued on a device unproven, by device.
 _QUARANTINED = {}
+
+# The device of a model whose patcher names a CUDA device without its index, by the model:
+# the one the thread that placed or loaded it was on.
+_NAMED = weakref.WeakKeyDictionary()
+
+
+def _resolved(device):
+    """`device` as memory is counted for it. A CUDA device named without its index is the
+    one the calling thread is on, which only that thread can say, and only now: the name
+    is resolved here, where the caller hands it in, and what is recorded and compared
+    from then on is the device with its index. A thread that cannot say which device it
+    is on leaves the name as it is, and it is counted as a device of its own, not as
+    every device it may be."""
+    if device is None or device.type != "cuda" or device.index is not None:
+        return device
+    try:
+        return torch.device("cuda", torch.cuda.current_device())
+    except Exception:
+        return device
+
+
+def _name(patcher):
+    """The load device of `patcher` with its index, for the thread that places or loads the
+    model. What it resolves a name without an index to is kept for the model while the
+    model is on the device or a job has stated or loaded it: what was counted for one
+    device is not moved to another because another thread asks."""
+    device = patcher.load_device
+    if device.type != "cuda" or device.index is not None:
+        return device
+    with LOCK:
+        known, model = _NAMED.get(patcher.model), patcher.model
+        if known is None or not (patcher.loaded_size() or any(
+                model in active.models or any(model in kept for kept in active.weights.values())
+                or any(model in idle for idle in active.idle.values()) for active in _JOBS)):
+            known = _resolved(device)
+            if known.index is None:
+                _NAMED.pop(model, None)
+            else:
+                _NAMED[model] = known
+        return known
+
+
+def _on(loaded):
+    """The device a loaded model is on, with the index its name was resolved to when it was
+    placed or loaded. Nothing is resolved here: this is asked on any thread."""
+    device = loaded.device
+    if loaded.model is not None and device.type == "cuda" and device.index is None:
+        return _NAMED.get(loaded.model.model, device)
+    return device
 
 
 class AdmissionRefused(RuntimeError):
@@ -193,7 +248,10 @@ class MemoryJob:
     def place(self, working=None, weights=None, idle=()):
         """Reserves on several devices at once, or on none of them.
 
-        `working` maps a device to the working memory the job allocates there. `weights`
+        `working` maps a device to the working memory the job allocates there. A CUDA
+        device named without its index is the one the calling thread is on: it is
+        resolved here, and the share stays with that device whatever thread asks about
+        it later. `weights`
         maps a patcher to the bytes of its model the job keeps on the patcher's load
         device, for a patcher that brings there a part of its model. The part is reserved
         until it is on the device, and a load of the patcher frees room for the part, not
@@ -218,10 +276,15 @@ class MemoryJob:
         working memory or in weights that are not there, is checked whole: the room must
         hold all the job's working memory on the device, as if it had allocated none.
         """
-        working = dict(working or {})
+        named, working = working or {}, {}
+        for device, amount in named.items():
+            if _resolved(device) in working:
+                raise ValueError(f"the placement names {_resolved(device)} twice, once without its index; "
+                                 "a device has one share of working memory")
+            working[_resolved(device)] = amount
         placed = {}
         for patcher, amount in (weights or {}).items():
-            placed.setdefault(patcher.load_device, {})[patcher.model] = int(amount)
+            placed.setdefault(_name(patcher), {})[patcher.model] = int(amount)
         devices = [*working, *(device for device in placed if device not in working)]
         with LOCK:
             if not self.active():
@@ -254,7 +317,7 @@ class MemoryJob:
                     kept[module] = amount
                     self.idle.setdefault(device, weakref.WeakSet()).discard(module)
             for patcher in idle:
-                self.idle.setdefault(patcher.load_device, weakref.WeakSet()).add(patcher.model)
+                self.idle.setdefault(_name(patcher), weakref.WeakSet()).add(patcher.model)
 
     def attach(self):
         """Joins the job for the length of a `with` block: it is the job of the calling
@@ -545,7 +608,7 @@ def _patchers(device):
     patchers = {}
     for loaded in dinkster_inference.model_management.current_loaded_models:
         patcher = loaded.model
-        if patcher is not None and loaded.device == device:
+        if patcher is not None and _on(loaded) == device:
             patchers[id(patcher.model)] = patcher
     return patchers
 
@@ -662,7 +725,7 @@ def _refusal(reason, device, requested, available, me, needs):
 def reserved(device):
     """Bytes on `device` that jobs other than the calling context's reserved: their
     working memory, and weights they keep there that have not come."""
-    me = _CURRENT.get()
+    me, device = _CURRENT.get(), _resolved(device)
     with LOCK:
         return _reserved(device, me, _kept(device, [me] if me is not None else []))
 
@@ -674,7 +737,7 @@ def claimed(device):
     refusal there is temporary. `reserved` can be nothing on such a device: a job that
     runs nothing there and has its weights on it reserves no byte, and its model stays."""
     with LOCK:
-        return _claimed(device, _CURRENT.get())
+        return _claimed(_resolved(device), _CURRENT.get())
 
 
 def unreserved(device, unloadable=False):
@@ -684,7 +747,7 @@ def unreserved(device, unloadable=False):
     there. With `unloadable`, what a plan made before a load can count on: also the
     models the load would unload, those no other job holds. Never less than nothing,
     though jobs that allocated what they reserved are counted for both."""
-    me = _CURRENT.get()
+    me, device = _CURRENT.get(), _resolved(device)
     with LOCK:
         return max(0, _room(device, me, _kept(device, [me] if me is not None else []), unloadable))
 
@@ -700,7 +763,7 @@ def spendable(device, free, gives_way=0):
     A library that says which pages an allocation takes has left the others out of its
     count, and they are not taken out of it again here. One that cannot say counts every
     page."""
-    me = _CURRENT.get()
+    me, device = _CURRENT.get(), _resolved(device)
     with LOCK:
         others = [active for active in _JOBS if active is not me]
         stay = sum(_placed(patcher) for patcher in _patchers(device).values()
@@ -721,7 +784,7 @@ def weights_to_load(loaded_model):
     if me is None:
         return required
     with LOCK:
-        kept = me.weights.get(device, {}).get(loaded_model.model.model)
+        kept = me.weights.get(_on(loaded_model), {}).get(loaded_model.model.model)
     if kept is None:
         return required
     return min(required, max(0, kept - loaded_model.model_loaded_memory()))
@@ -751,7 +814,7 @@ def join_held(models_to_load):
     load, joined = [], []
     with LOCK:
         for loaded_model in models_to_load:
-            _ensure_proven(loaded_model.device, loaded_model.model.model_size())
+            _ensure_proven(_name(loaded_model.model), loaded_model.model.model_size())
         for loaded_model in models_to_load:
             patcher = loaded_model.model
             _ensure_not_alone(patcher)
@@ -825,12 +888,22 @@ def exclusive(patchers, places=()):
     may not exist yet is put. A job that asks for one of them is refused.
 
     Raises `AdmissionRefused`, with nothing taken, where another job holds one of the
-    models or has it or one of the places to itself: the caller asks for all of them
-    before it touches any. A caller with no job has one for the block. Nothing waits for
-    the block, and loads and frees of other models go on beside it."""
+    models or has it or one of the places to itself, or where a run of the caller's own
+    job that the calling context is not part of runs one of the models: the caller asks
+    for all of them before it touches any. A call from inside the run changes the model
+    the run is the only one to use. A caller with no job has one for the block. Nothing
+    waits for the block, and loads and frees of other models go on beside it."""
     with job() as me:
         with LOCK:
             ensure_unheld(patchers)
+            inside = _RUNS.get()
+            for patcher in patchers:
+                mine = me.running.get(patcher.model)
+                if mine is not None and mine not in inside:
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another run of this job and is not unloaded "
+                        "or changed under it; it may be when that run is over",
+                        MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
             for place in places:
                 if any(place in active.alone for active in _JOBS if active is not me):
                     named = place.__class__.__name__ if isinstance(place, torch.nn.Module) else place
@@ -922,7 +995,7 @@ def loading(loaded_model):
         me = current()
         if me is None or isinstance(error, AdmissionRefused):
             raise
-        patcher, device = loaded_model.model, loaded_model.device
+        patcher, device = loaded_model.model, _on(loaded_model)
         try:
             patcher.detach()
         finally:
@@ -940,7 +1013,7 @@ def ensure_room(device, minimum):
     nothing: the load is sized as without this module. Nor is a job refused working
     memory it was admitted for there before: it may have allocated it since, and the
     load is sized from what is left."""
-    me = _CURRENT.get()
+    me, device = _CURRENT.get(), _resolved(device)
     with LOCK:
         if not _claimed(device, me):
             return
@@ -962,9 +1035,11 @@ def idle_devices(loaded_models):
         there = {}
         for loaded in loaded_models:
             if loaded.model is not None:
-                there.setdefault(loaded.device, []).append(loaded.model.model)
-        return {device for device, models in there.items()
+                there.setdefault(_on(loaded), []).append(loaded.model.model)
+        idle = {device for device, models in there.items()
                 if all(model in me.idle.get(device, ()) for model in models)}
+        # The caller knows a device by the name its models have for it.
+        return {loaded.device for loaded in loaded_models if loaded.model is not None and _on(loaded) in idle}
 
 
 def reserve_loaded(devices, working, loaded_models, minimum=0):
@@ -982,9 +1057,13 @@ def reserve_loaded(devices, working, loaded_models, minimum=0):
             return
         models = [loaded.model.model for loaded in loaded_models if loaded.model is not None]
         idle = idle_devices(loaded_models)
-        for device in devices:
-            share = working if device.type != "cpu" and device not in idle else 0
-            admitted = me.working.get(device, 0)
-            if share > max(admitted, minimum) and _claimed(device, me):
-                share = min(share, max(admitted, minimum, _room(device, me, _kept(device, [me]))))
-            _reserve(me, device, share, models)
+        for named in devices:
+            # A name without an index is the device its models were loaded to, so two names of
+            # one device take one share there.
+            for device in dict.fromkeys(_on(loaded) for loaded in loaded_models
+                                        if loaded.model is not None and loaded.device == named) or [named]:
+                share = working if named.type != "cpu" and named not in idle else 0
+                admitted = me.working.get(device, 0)
+                if share > max(admitted, minimum) and _claimed(device, me):
+                    share = min(share, max(admitted, minimum, _room(device, me, _kept(device, [me]))))
+                _reserve(me, device, share, models)
