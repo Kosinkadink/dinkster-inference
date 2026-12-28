@@ -108,6 +108,7 @@ a job reserved.
 import contextlib
 import contextvars
 import functools
+import logging
 import sys
 import threading
 import weakref
@@ -144,9 +145,15 @@ _QUARANTINED = {}
 # the one the thread that placed or loaded it was on.
 _NAMED = weakref.WeakKeyDictionary()
 
-# The patcher that last loaded a model, weakly, and what its load left on the model
-# (`_applies`), by the model.
+# The patcher that last loaded a model, weakly and by its `id`, and what its load left on
+# the model (`_applies`), by the model. The `id` tells the patcher in its own finalizer,
+# where a weak reference to it may be dead already, and is None once that finalizer has
+# done its work.
 _APPLIED = weakref.WeakKeyDictionary()
+
+# Patchers that went while a job ran their model, each with the work its finalizer does on
+# the model. They are kept until the run is over (`leaving`).
+_LEFT = []
 
 
 def _resolved(device):
@@ -914,7 +921,7 @@ def _leaves_as_it_is(loaded, patcher):
     record = _APPLIED.get(patcher.model)
     if record is None:
         return False
-    loader, (uuid, patched, objects, forced) = record[0](), record[1]
+    loader, (uuid, patched, objects, forced) = record[0](), record[2]
     its_uuid, its_patched, its_objects, _ = _applies(patcher)
     if (uuid != its_uuid and (patched or its_patched)) or objects != its_objects:
         return False
@@ -935,6 +942,70 @@ def _leaves_as_it_is(loaded, patcher):
         named.current_hooks == patcher.current_hooks and named.hook_patches.keys() == patcher.hook_patches.keys()
         and named.attachments.keys() == patcher.attachments.keys()
         and named.additional_models.keys() == patcher.additional_models.keys())
+
+
+def loaded_by(patcher):
+    """Whether what the last load left on `patcher`'s model is `patcher`'s own: its
+    injections are the model's, and the callbacks of its load ran. A clone says of itself
+    that it has injected because the patcher it was made from had; this says whether it
+    did. True also where no load was recorded for the model, as for one patched outside
+    `load_models_gpu`: nothing then says whose the injections are."""
+    record = _APPLIED.get(patcher.model)
+    if record is None:
+        return True
+    loader = record[0]()
+    return loader is patcher or (loader is None and record[1] == id(patcher))
+
+
+def _run_by_a_job(model):
+    return any(model in active.running for active in list(_JOBS))
+
+
+def leaving(patcher, work):
+    """Called by the finalizer of `patcher` with `work`, what it does on the patcher's
+    model: it takes off injections, calls the callbacks of an unload and gives up pins,
+    all on a model the patcher shares with its clones.
+
+    While a job runs the model the work waits: the run has the model as its patcher left
+    it, and a forward in the middle of which injections go or pins are given up computes
+    something else. The patcher is kept, with everything that names it weakly still
+    naming it, and the work is done once, when the run is over, before another run can
+    start. Otherwise the work is done here, as it always was. Nothing waits for the lock:
+    where another thread holds it the work is kept too, and is done when a run next ends
+    or a load next starts (`settle`)."""
+    if LOCK.acquire(blocking=False):
+        try:
+            running = _run_by_a_job(patcher.model)
+        finally:
+            LOCK.release()
+        if not running:
+            _leave(patcher, work)
+            return
+    _LEFT.append((patcher, work))
+
+
+def _leave(patcher, work):
+    try:
+        work()
+    finally:
+        record = _APPLIED.get(patcher.model)
+        if record is not None and record[1] == id(patcher) and record[0]() in (None, patcher):
+            # Its `id` is another patcher's from now on.
+            _APPLIED[patcher.model] = (record[0], None, record[2])
+
+
+def settle():
+    """Does the finalizer work of the patchers that went during a run that is over."""
+    with LOCK:
+        for entry in list(_LEFT):
+            if _run_by_a_job(entry[0].model):
+                continue
+            _LEFT.remove(entry)
+            try:
+                _leave(*entry)
+            except Exception:
+                logging.exception("The finalizer work of a patcher failed after the run it had waited for")
+            del entry
 
 
 def join_held(models_to_load):
@@ -1205,6 +1276,9 @@ def executing(patchers, *, places=()):
                     run.blocks -= 1
                     if run.blocks == 0 and me.running.get(model) is run:
                         del me.running[model]
+                # Patchers that went during the run do their work on the model now, before
+                # another run of it can start.
+                settle()
 
 
 @contextlib.contextmanager
@@ -1225,7 +1299,7 @@ def loading(loaded_model):
     _APPLIED.pop(patcher.model, None)
     try:
         yield
-        _APPLIED[patcher.model] = (weakref.ref(patcher), _applies(patcher))
+        _APPLIED[patcher.model] = (weakref.ref(patcher), id(patcher), _applies(patcher))
     except torch.OutOfMemoryError as error:
         me = current()
         if me is None or isinstance(error, AdmissionRefused):

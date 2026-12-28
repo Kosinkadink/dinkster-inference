@@ -2939,17 +2939,18 @@ def test_a_patcher_joins_with_the_run_of_its_own_and_with_what_the_load_put_on_t
     b.end()
 
 
+class Brought:
+    """A patch of a patcher's options, which a load takes to the device and the dtype."""
+
+    def __init__(self):
+        self.went = []
+
+    def to(self, where):
+        self.went.append(where)
+        return self
+
+
 def test_what_the_options_of_a_joining_patcher_bring_to_a_forward_goes_to_the_device(world, monkeypatch):
-    class Brought:
-        """A patch of a patcher's options, which a load takes to the device and the dtype."""
-
-        def __init__(self):
-            self.went = []
-
-        def to(self, where):
-            self.went.append(where)
-            return self
-
     base, loads = sampled_model(), count_loads(monkeypatch)
     loading, joining, other = base.clone(), base.clone(), base.clone()
     mine, unmoved = Brought(), Brought()
@@ -3037,3 +3038,132 @@ def test_a_dynamic_patcher_joins_by_what_its_load_applied(world, monkeypatch):
     assert staged == [False, True]
     b.end()
     c.end()
+
+
+class Injected:
+    """A model with an injection that changes what it computes, which one ejection undoes
+    exactly, a callback of an unload and a patch in its options: what the finalizer of a
+    patcher touches on the model its clones share."""
+
+    def __init__(self):
+        self.base, self.done, self.brought = sampled_model(), [], Brought()
+        self.original = self.weight().detach().clone()
+        self.shared = self.base.clone()
+        self.shared.set_injections("flip", [patcher_extension.PatcherInjection(inject=self.flip("inject"), eject=self.flip("eject"))])
+        self.shared.add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe", lambda *arguments: self.done.append("detach"))
+        self.shared.set_model_patch(self.brought, "attn1_patch")
+        self.plain, self.with_injection = self.alone(self.base.clone()), self.alone(self.shared.clone())
+        assert not torch.equal(self.plain, self.with_injection) and self.seen()[2:] == ("as loaded", 0)
+        self.reached, self.resume = threading.Event(), threading.Event()
+
+    def weight(self):
+        return self.base.model.diffusion_model.input_blocks[0][0].weight
+
+    def flip(self, what):
+        def flipped(patcher):
+            self.done.append(what)
+            self.weight().data.neg_()
+        return flipped
+
+    def alone(self, patcher):
+        result = contextvars.Context().run(sample, patcher)
+        mm.free_memory(1e30, torch.device("cpu"))
+        return result
+
+    def seen(self):
+        """What has been done to the model so far, and how it is: the calls, the moves of the
+        patch, the weight the injection flips, and the injections made and not taken off."""
+        weight = "as loaded" if torch.equal(self.weight(), self.original) else "flipped" if torch.equal(self.weight(), -self.original) else "neither"
+        return list(self.done), list(self.brought.went), weight, self.done.count("inject") - self.done.count("eject")
+
+    def held_up(self, *arguments):
+        if not self.reached.is_set():
+            self.reached.set()
+            assert self.resume.wait(10)
+
+    def between_two_steps(self, job, patcher):
+        """Starts a sampling of `patcher` in `job` and returns once it is between two steps,
+        with the thread and the list its result goes to."""
+        results = []
+        sampling = threading.Thread(target=lambda: results.append(job.run(sample, patcher, self.held_up)))
+        sampling.start()
+        assert self.reached.wait(10)
+        return sampling, results
+
+    def ended(self, sampling, results):
+        self.resume.set()
+        sampling.join(10)
+        assert not sampling.is_alive() and len(results) == 1
+        return results[0]
+
+
+def test_a_clone_that_goes_while_a_job_runs_the_model_leaves_the_model_to_the_run(world):
+    """When a clone of the patcher a job samples goes, between two steps of that sampling,
+    its finalizer would call the unload callbacks and take the shared patches off the
+    device. The injections are not its own: a clone has made none until it injects."""
+    model = Injected()
+    a, b = Job(), Job()
+    loading = model.shared.clone()
+    sampling, results = model.between_two_steps(a, loading)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1) and loading.is_injected
+
+    def refused_and_dropped():
+        # Another job is told that the model is run, and drops the clone it made for it.
+        clone = loading.clone()
+        try:
+            b.run(sample, clone)
+        except memory_reservations.AdmissionRefused as refused:
+            return refused.reason
+
+    assert refused_and_dropped() == memory_reservations.MODEL_IN_USE
+    loading.clone()
+    gc.collect()
+    # The run has the model as its patcher left it.
+    assert model.seen() == before and loading.is_injected
+    assert torch.equal(model.ended(sampling, results), model.with_injection)
+    # The run is over. The clones have called their callbacks and taken nothing off: the
+    # injections are the loading patcher's, which still has them on the model.
+    after = model.seen()
+    assert after[2:] == ("flipped", 1) and loading.is_injected and after[0].count("detach") == before[0].count("detach") + 2
+    assert torch.equal(b.run(sample, loading), model.with_injection)
+    a.end()
+    b.end()
+    mm.free_memory(1e30, torch.device("cpu"))
+    # Unloaded, the model is as it was: every injection was taken off once.
+    assert model.seen()[2:] == ("as loaded", 0)
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
+
+
+def test_the_patcher_that_loaded_a_model_takes_its_injections_off_once_the_run_of_a_job_that_joined_is_over(world):
+    model = Injected()
+    a, b = Job(), Job()
+    # Made before the model is loaded: it does not say of itself that it has injected.
+    joining = model.shared.clone()
+    loading = model.shared.clone()
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    sampling, results = model.between_two_steps(b, joining)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1) and len(mm.current_loaded_models) == 1
+    # The job that loaded the model drops its patcher and goes on holding the model, while
+    # the job that joined is between two steps.
+    del loading
+    gc.collect()
+    assert model.seen() == before
+    assert torch.equal(model.ended(sampling, results), model.with_injection)
+    gc.collect()
+    # The run is over: the patcher has taken its injections off and called its callback,
+    # once, and the loaded model names its parent.
+    after = model.seen()
+    assert after[2:] == ("as loaded", 0) and after[0][len(before[0]):].count("eject") == 1
+    assert after[0][len(before[0]):].count("detach") == 1 and mm.current_loaded_models[0].model is model.shared
+    # Nothing would make the injections again for a patcher that joins what is left.
+    refused_in_use(b.run, sample, joining)
+    a.end()
+    assert torch.equal(b.run(sample, joining), model.with_injection)
+    b.end()
+    del joining
+    gc.collect()
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert model.seen()[2:] == ("as loaded", 0)
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
