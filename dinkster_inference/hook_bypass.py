@@ -89,6 +89,8 @@ class _ModuleAdapters:
                     if version is not None:
                         self.device_weights[key] = entry
                 matrices.append(entry[2])
+            # Overlapping calls must not overwrite or clear each other's temporary weights.
+            adapter = copy.copy(adapter)
             adapter.weights = (*matrices, source.weights[2], None, None, None)
             try:
                 out = out + adapter.h(x, out)
