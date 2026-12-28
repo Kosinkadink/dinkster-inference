@@ -477,8 +477,10 @@ tooling tools/check_library_files.py
 tooling tools/check_upstream_parity.py
 tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
+tooling tools/gguf_reference_cpu.cpp
 tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
 tooling tools/verify_gguf_cpu.py
+tooling tools/verify_qwen_gguf_cpu.py

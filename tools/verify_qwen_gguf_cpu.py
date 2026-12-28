@@ -11,13 +11,14 @@ import torch
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint")
+    parser.add_argument("--reference-prefix", type=Path,
+                        help="Prefix of independent -logits.f32 and .json outputs")
     options = parser.parse_args()
     from dinkster_inference.cli_args import args
     args.cpu = True
     from dinkster_inference.gguf import GGUFWeightTensor, load_gguf_state_dict
     from dinkster_inference.gguf_ops import GGUFOps
-    from dinkster_inference.text_encoders.llama import Qwen3_8B
-    from dinkster_inference.text_encoders.tokenizer import Qwen2Tokenizer
+    from dinkster_inference.text_encoders.flux import KleinTokenizer8B, Qwen3_8BModel
 
     torch.set_num_threads(4)
     state, info = load_gguf_state_dict(options.checkpoint, text_model=True, dequant_dtype=torch.float32)
@@ -29,29 +30,51 @@ def main():
         "rms_norm_eps": "attention.layer_norm_rms_epsilon", "rope_theta": "rope.freq_base",
     }.items():
         config[target] = info.metadata["qwen3." + source]
-    model = Qwen3_8B(config, torch.float32, "cpu", GGUFOps).eval()
+    model = Qwen3_8BModel(dtype=torch.float32, model_options={
+        "custom_operations": GGUFOps, "model_name": "qwen3_8b",
+        "qwen3_8b_model_config": config,
+    }).eval()
     state["model.lm_head.weight"] = state.pop("lm_head.weight")
-    model.load_state_dict(state, strict=True)
+    model.transformer.load_state_dict(state, strict=True)
     packed_count = sum(isinstance(value, GGUFWeightTensor) for value in state.values())
     del state
-    tokenizer_path = Path(__file__).resolve().parents[1] / "dinkster_inference/text_encoders/qwen25_tokenizer"
-    tokenizer = Qwen2Tokenizer.from_pretrained(str(tokenizer_path))
-    prompt = "The capital of France is"
-    ids = tokenizer.encode(prompt)
-    assert tokenizer.decode(ids) == prompt
-    inputs = torch.tensor([ids], dtype=torch.long)
+    tokenizer = KleinTokenizer8B()
+    prompt = "What is the capital of France?"
+    tokens = tokenizer.tokenize_with_weights(prompt)
+    padded = [token[0] for token in tokens["qwen3_8b"][0]]
+    model.execution_device = torch.device("cpu")
     with torch.inference_mode():
-        hidden, _ = model.model(inputs, dtype=torch.float32)
-        logits = model.logits(hidden)
+        _, mask, counts, _ = model.process_tokens([padded], model.execution_device)
+        inputs = torch.tensor([padded], dtype=torch.long)[:, mask[0].bool()]
+        ids = inputs[0].tolist()
+        assert counts == [len(ids)]
+        assert mask.tolist() == [[1] * len(ids) + [0] * (len(padded) - len(ids))]
+        hidden, _ = model.transformer.model(inputs, dtype=torch.float32)
+        logits = model.transformer.logits(hidden)
         assert torch.isfinite(logits).all()
         direct_token = int(logits[0, -1].argmax())
-        embeds = model.model.embed_tokens(inputs, out_dtype=torch.float32)
-        generated = model.generate(embeds=embeds, do_sample=False, max_length=2, execution_dtype=torch.float32)
+        generated = model.generate(tokens, do_sample=False, max_length=3, temperature=1.0,
+                                   top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=42)
     assert generated[0] == direct_token, (generated, direct_token)
+    reference_report = None
+    if options.reference_prefix is not None:
+        import numpy as np
+        prefix = str(options.reference_prefix)
+        reference = json.loads(Path(prefix + ".json").read_text())
+        assert reference["prompt_ids"] == ids
+        assert reference["generated_ids"] == generated
+        reference_logits = torch.from_numpy(np.fromfile(prefix + "-logits.f32", dtype=np.float32))
+        assert reference_logits.shape == logits[0, -1].shape
+        assert torch.isfinite(reference_logits).all()
+        difference = logits[0, -1] - reference_logits
+        reference_report = {"ids_and_greedy_match": True,
+                            "logit_max_abs": float(difference.abs().max()),
+                            "logit_rmse": float(difference.square().mean().sqrt())}
     sys.stdout.write(json.dumps({"checkpoint": options.checkpoint, "packed_tensors": packed_count,
         "prompt_ids": ids, "logits_shape": list(logits.shape), "finite_logits": True,
-        "generated_ids": generated, "decoded": tokenizer.decode(generated),
-        "first_token_matches_direct_forward": True}) + "\n")
+        "padding_count": len(padded) - len(ids), "generated_ids": generated,
+        "decoded": tokenizer.qwen3_8b.tokenizer.decode(generated),
+        "first_token_matches_direct_forward": True, "reference": reference_report}) + "\n")
 
 
 if __name__ == "__main__":

@@ -101,22 +101,55 @@ shared dynamic residency remain unverified.
 ## Complete Qwen CPU smoke
 
 `tools/verify_qwen_gguf_cpu.py` loads the complete checkpoint strictly into the
-existing Qwen3 model with GGUFOps, runs the bundled Qwen tokenizer, a direct
-forward and two greedy generation steps. It compares the first generated token
-with direct-forward argmax and rejects nonfinite logits:
+existing Qwen3_8BModel with GGUFOps and runs KleinTokenizer8B's ordinary chat
+caller, a direct forward and three greedy generation steps. It compares the
+first generated token with direct-forward argmax and rejects nonfinite logits:
 
 ```sh
 CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verify_qwen_gguf_cpu.py /path/to/Qwen3-8B-Q4_K_M.gguf
 ```
 
-Both pinned official 8B Q4_K_M and Q5_0 files completed this CPU FP32 path with
-254 packed tensors each. The prompt `The capital of France is` round-tripped
-through the existing tokenizer as IDs [785, 6722, 315, 9625, 374]. Both produced
-finite [1, 1, 151936] logits and greedy IDs [12095, 13], decoded as ` Paris.`.
-The direct forward and generation agreed on the first token. The smoke uses
-explicit FP32 decode and compute, not the default mixed-precision policy.
-This is complete-file execution evidence, not independent reference-logit,
-quality, tokenizer/chat-template parity, speed or accelerator acceptance.
+Both pinned official 8B Q4_K_M and Q5_0 files completed CPU FP32 execution with
+254 packed tensors each. For `What is the capital of France?`, the GGUF's Jinja
+template with enable_thinking=False and the ordinary tokenizer produced the
+same 19 chat IDs as llama.cpp's tokenizer. The ordinary caller adds 493 right
+pads to reach 512. Before the shared padding fix, both files generated token
+83913 from the padded input instead of the unpadded/reference token 785. The
+caller now selects valid embeddings using process_tokens' attention mask;
+valid chat special tokens remain. Both padded and unpadded first tokens agree.
+A dense, non-GGUF regression also checks left padding, right padding and a
+valid interior token with the same ID as padding when the mask admits it.
+
+The independent reference is llama.cpp at
+7635c1fd4ea1183536bbefe7bf1f2d5aafafdad9, compiled with GGML_CUDA=OFF, four
+CPU threads and FP32 KV. `tools/gguf_reference_cpu.cpp` calls its existing model,
+tokenizer and decode APIs on the exact same packed file; it defines no model.
+Both implementations produced [785, 6722, 315], or `The capital of`.
+Raw first logits are finite [151936] vectors but are not numerically equal:
+
+| File | First-logit RMSE | Maximum absolute difference | Top-10 overlap |
+| --- | --- | --- | --- |
+| Q4_K_M | 0.171835 | 0.865196 | 9/10 |
+| Q5_0 | 0.119756 | 0.500205 | 10/10 |
+
+These measurements establish chat-ID and short greedy agreement for this
+prompt, not exact logit parity. The reference's quantized CPU arithmetic differs
+from the explicit FP32 dequantize-and-matmul path. No cause for the remaining
+logit differences has been isolated. Broader Unicode, multi-turn/tool templates,
+unequal-length batch generation, default mixed precision and CUDA remain open.
+
+To reproduce, build that llama.cpp revision's llama target with a CPU-only
+configuration, then compile the API driver against its headers and libllama:
+
+```sh
+c++ -O2 -std=c++17 -I/path/to/llama.cpp/include -I/path/to/llama.cpp/ggml/include tools/gguf_reference_cpu.cpp -L/path/to/llama.cpp/build/bin -Wl,-rpath,/path/to/llama.cpp/build/bin -lllama -o /path/to/reference-cpu
+printf '<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n' > /path/to/prompt.txt
+CUDA_VISIBLE_DEVICES="" /path/to/reference-cpu /path/to/model.gguf /path/to/prompt.txt /path/to/reference-logits.f32 /path/to/reference.json
+CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verify_qwen_gguf_cpu.py /path/to/model.gguf --reference-prefix /path/to/reference
+```
+
+The comparison rejects mismatched chat IDs or greedy continuations and reports
+raw logit errors without labeling numerical differences as a parity pass.
 
 ## Source comparison and missing coverage
 
@@ -147,10 +180,14 @@ Both `sd.load_clip` and `sd.load_diffusion_model` install GGUFOps and force
 1. `ModelPatcherDynamic.load.setup_param` recognizes QuantizedTensor but not
    GGUFWeightTensor. It constructs dense logical TensorGeometry rather than
    distinguishing packed backing from decoded compute bytes.
+   On the real Q4_K layer-zero query, packed storage is 9437184 bytes, the
+   inferred dense uint8 geometry is 16777216, and decoded FP32 is 67108864.
 2. `GGUFLayer._gguf_weight` transfers packed data directly, decodes and applies
    functions. It bypasses `ops.cast_bias_weight`'s VBAR/prefetch/pin lifecycle and
    `uncast_bias_weight`'s release path. The Embedding row path also transfers
    through its own `.to` call.
+   A real packed query row with a raising weight_lowvram_function still runs,
+   establishing that the existing low-VRAM patch hook is ignored on this path.
 3. Shared geometry and transfer handling must preserve GGML type and logical
    shape while accounting packed transfer, bounded decoded temporary storage
    and patched output separately. LowVramPatch preparation must run on decoded
