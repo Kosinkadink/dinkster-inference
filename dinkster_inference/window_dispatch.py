@@ -134,8 +134,19 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
         result = evaluate(device, job)
         return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
 
+    def close_plans(value):
+        if isinstance(value, PreparedCondBatch):
+            value.close()
+        elif isinstance(value, dict):
+            for item in value.values():
+                close_plans(item)
+        elif isinstance(value, (tuple, list, deque)):
+            for item in value:
+                close_plans(item)
+
     batch = deque()
     results = deque()
+    job = None
     try:
         while True:
             for device in devices:
@@ -143,7 +154,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
                 if job is exhausted:
                     break
                 batch.append((device, prepare(device, job) if prepare is not None else job))
-            del job
+            job = None
             if not batch:
                 return
             while batch:
@@ -151,7 +162,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
                 ready = memory_reservations.marked(memory_reservations.thread_streams([device]))
                 pool.submit(device, evaluate_ready, device, job, ready)
                 pending.append(device)
-                del job
+                job = None
             while pending:
                 device = pending.popleft()
                 completed, error = pool.get_result(device)
@@ -171,6 +182,8 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
             while pending:
                 pool.get_result(pending.popleft())
         finally:
+            close_plans(batch)
+            close_plans(job)
             batch.clear()
             results.clear()
             job = completed = result = None
