@@ -1,5 +1,7 @@
 import tomllib
 
+import pytest
+
 from tools.regenerate_upstream_library import regenerate
 
 
@@ -65,7 +67,8 @@ def test_regenerate_carries_fork_changes_and_rewrites_upstream_scope(tmp_path):
     assert (destination / "dinkster_inference" / "future_model.py").read_text() == "fork_only = True\n"
 
 
-def test_regenerate_stops_on_an_overlapping_fork_change(tmp_path):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_regenerate_stops_on_an_overlapping_fork_change(tmp_path, reverse):
     baseline = tmp_path / "baseline"
     upstream = tmp_path / "upstream"
     destination = tmp_path / "fork"
@@ -77,9 +80,5 @@ def test_regenerate_stops_on_an_overlapping_fork_change(tmp_path):
     (destination / "dinkster_inference" / "library.py").write_text("value = 'fork'\n")
     (destination / "node_helpers.py").write_text("pass\n")
 
-    try:
-        regenerate(baseline, upstream, destination)
-    except SystemExit as error:
-        assert "cannot carry fork change" in str(error)
-    else:
-        raise AssertionError("expected an overlapping fork change to stop regeneration")
+    with pytest.raises(SystemExit, match="cannot carry fork change"):
+        regenerate(baseline, upstream, destination, reverse=reverse)
