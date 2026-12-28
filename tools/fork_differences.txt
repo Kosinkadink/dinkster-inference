@@ -24,6 +24,9 @@ dinkster_inference/model_patcher.py
 dinkster_inference/sampler_helpers.py
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
 dinkster_inference/samplers.py
+# Packed latent boundaries belong to each sampling call and sequential window, never the shared model.
+dinkster_inference/model_base.py
+dinkster_inference/context_windows.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.

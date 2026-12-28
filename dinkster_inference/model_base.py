@@ -206,7 +206,6 @@ class BaseModel(torch.nn.Module):
 
         self.model_type = model_type
         self.model_sampling = model_sampling(model_config, model_type)
-        self.latent_shapes = None  # set by the sampler for models that pack several streams into one latent
 
         self.adm_channels = unet_config.get("adm_in_channels", None)
         if self.adm_channels is None:
@@ -401,10 +400,10 @@ class BaseModel(torch.nn.Module):
         del to_load
         return self
 
-    def process_latent_in(self, latent):
+    def process_latent_in(self, latent, latent_shapes=None):
         return self.latent_format.process_in(latent)
 
-    def process_latent_out(self, latent):
+    def process_latent_out(self, latent, latent_shapes=None):
         return self.latent_format.process_out(latent)
 
     def state_dict_for_saving(self, unet_state_dict, clip_state_dict=None, vae_state_dict=None, clip_vision_state_dict=None):
@@ -2270,29 +2269,29 @@ class MiniMaxH3(BaseModel):
     def __init__(self, model_config, model_type=ModelType.FLOW_AV, device=None, unet_model=dinkster_inference.ldm.minimax.model.MiniMaxH3Model):
         super().__init__(model_config, model_type, device=device, unet_model=unet_model)
 
-    def audio_scale(self):
+    def audio_scale(self, latent_shapes=None):
         """Scale the sampler carries the audio stream at, 1.0 when not sampling the packed latent."""
-        if self.latent_shapes is None or len(self.latent_shapes) < 2:
+        if latent_shapes is None or len(latent_shapes) < 2:
             return 1.0
         return getattr(self.model_sampling, "audio_scale", 1.0)
 
-    def _scale_audio_slice(self, latent, scale):
+    def _scale_audio_slice(self, latent, scale, latent_shapes):
         # the sampler carries the audio stream scaled onto the video schedule
         if scale == 1.0:
             return latent
         if latent.is_nested:  # the x0 output hands back the unpacked view
             streams = latent.unbind()
             return dinkster_inference.nested_tensor.NestedTensor([streams[0], streams[1] * scale] + list(streams[2:]))
-        n = math.prod(self.latent_shapes[0][1:])
+        n = math.prod(latent_shapes[0][1:])
         latent = latent.clone()
         latent[..., n:] *= scale
         return latent
 
-    def process_latent_in(self, latent):
-        return self._scale_audio_slice(super().process_latent_in(latent), self.audio_scale())
+    def process_latent_in(self, latent, latent_shapes=None):
+        return self._scale_audio_slice(super().process_latent_in(latent), self.audio_scale(latent_shapes), latent_shapes)
 
-    def process_latent_out(self, latent):
-        return super().process_latent_out(self._scale_audio_slice(latent, 1.0 / self.audio_scale()))
+    def process_latent_out(self, latent, latent_shapes=None):
+        return super().process_latent_out(self._scale_audio_slice(latent, 1.0 / self.audio_scale(latent_shapes), latent_shapes))
 
     def extra_conds(self, **kwargs):
         out = super().extra_conds(**kwargs)
@@ -2327,7 +2326,7 @@ class MiniMaxH3(BaseModel):
             payload["audio_cond_noise_aug"] = kwargs["minimax_audio_cond_noise_aug"]
         payload["seed"] = kwargs.get("seed", 0)
         # same value process_latent_in/out used, so the model never undoes a scale that was not applied
-        payload["audio_scale"] = self.audio_scale()
+        payload["audio_scale"] = self.audio_scale(latent_shapes)
 
         denoise_mask = kwargs.get("denoise_mask", None)
         if denoise_mask is not None:
@@ -2458,14 +2457,14 @@ class MiniMaxH3(BaseModel):
 
     def scale_latent_inpaint(self, sigma, noise, latent_image, x=None, denoise_mask=None, **kwargs):
         # preserved regions run at the cond timestep, inject them at cond strength
-        shapes = self.latent_shapes
+        shapes = kwargs.get("latent_shapes")
         if shapes is None or len(shapes) < 2:
             return super().scale_latent_inpaint(sigma=sigma, noise=noise, latent_image=latent_image, **kwargs)
         cleans = utils.unpack_latents(latent_image, shapes)
         noises = utils.unpack_latents(noise, shapes)
         aug = dinkster_inference.ldm.minimax.model.VISUAL_COND_TIMESTEP # H3's video timestep is 0.999 by default
         cleans[0] = aug * cleans[0] + (1.0 - aug) * noises[0]
-        scale = self.audio_scale()
+        scale = self.audio_scale(shapes)
         if scale != 1.0:
             # the sampler carries audio as (sigma_v / sigma_a) * x_audio and latent_image
             # holds audio_scale * x_audio, so rescale for the model to see it clean

@@ -468,6 +468,7 @@ tests tests-unit/comfy_test/vbar_cast_failure_test.py
 tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/configuration_hooks_test.py
 tests tests-unit/dependencies_test.py
+tests tests-unit/execution_latent_shapes_test.py
 tests tests-unit/gguf_test.py
 tests tests-unit/hook_bypass_test.py
 tests tests-unit/hook_schedule_test.py
