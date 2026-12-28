@@ -485,3 +485,4 @@ tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
 tooling tools/verify_gguf_cpu.py
+tooling tools/verify_qwen_gguf_cpu.py

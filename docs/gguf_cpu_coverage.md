@@ -1,9 +1,10 @@
 # GGUF CPU coverage
 
-Packed Q2_K, Q3_K and IQ4_XS decode through the existing loader and operations.
-Real checkpoint samples match an independent reference. This is not full-model
-inference, tokenizer equivalence, dynamic residency support or accelerator
-evidence. Qwen architecture support remains open.
+Packed Q2_K, Q3_K, IQ4_XS and Q5_0 decode through the existing loader and
+operations. Qwen3 GGUF names map to the ordinary model names. The complete
+official Qwen3-8B Q4_K_M and Q5_0 files also run through the public text loader
+and managed CPU generation. This is not dynamic residency or accelerator
+evidence, and native-reference logits are not identical.
 
 ## Reproduce sampled verification
 
@@ -101,5 +102,58 @@ Both `sd.load_clip` and `sd.load_diffusion_model` install GGUFOps and force
    overrides and verify CPU, CUDA, patches, pressure, eviction and reload.
 
 No shared memory, placement, allocator or model-forward code changes in this
-unit. Full Flux/UMT5 outputs, Qwen generation from mixed GGUF, remaining IQ types,
-tokenizer/logit checks and real hardware residency measurements remain required.
+unit. Full Flux/UMT5 outputs, remaining IQ types, broader tokenizer/logit checks
+and real hardware residency measurements remain required.
+
+## Qwen3 and Q5_0 follow-up
+
+This follow-up is based on integration head
+42f30d87c06bcde2ff9a04e9b32354249a2e7856. It adds Q5_0 and the Qwen3 name
+mapping without importing packed residency or repeating the integrated
+Q2_K/Q3_K/IQ4_XS decoders and shared prompt-padding fix. Both public GGUF
+dynamic guards remain enabled.
+
+Retained official fixtures come from
+[Qwen/Qwen3-8B-GGUF](https://huggingface.co/Qwen/Qwen3-8B-GGUF/tree/7c41481f57cb95916b40956ab2f0b139b296d974).
+No new files were downloaded for this follow-up.
+
+| File | Bytes | SHA256 | Packed tensors |
+| --- | --- | --- | --- |
+| Qwen3-8B-Q4_K_M.gguf | 5027783488 | d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785 | 217 Q4_K, 37 Q6_K |
+| Qwen3-8B-Q5_0.gguf | 5720761152 | c034cdfb0ad5b3edc5cf4ac07bff3b1b214aa541e633b37191c19c3a7b119727 | 253 Q5_0, 1 Q6_K |
+
+`tools/verify_qwen_gguf_cpu.py` runs `sd.load_clip` with normal architecture
+detection and tokenizer selection, then `CLIP.generate`. It records original
+packed data pointers, storage identities, shapes, types and SHA256 before
+installation and checks them after loading, generation and unpatching. A
+rejecting `CoreModelPatcher` sentinel verifies that the public GGUF guard
+remains effective even on CPU, where the core default is itself static.
+
+Each complete file has 399 source tensors, including 254 packed tensors.
+For `What is the capital of France?`, the bundled Klein tokenizer produces
+19 valid chat IDs and 493 right pads. The first generation logits match the
+unpadded direct forward exactly over all 151936 vocabulary entries. Both
+files generate [785, 6722, 315], or `The capital of`, matching retained
+same-file llama.cpp CPU reference outputs at
+7635c1fd4ea1183536bbefe7bf1f2d5aafafdad9 (FP32 KV, four threads).
+Native first-logit RMSE remains 0.171834573 for Q4_K_M and 0.119756371 for
+Q5_0; this is short greedy agreement, not numerical parity.
+
+The official vocabulary's 151669 non-padding IDs and 151387 merges match the
+bundled tokenizer, so these files need no tokenizer replacement. This does
+not establish arbitrary GGUF vocabulary compatibility or all chat templates.
+The public-load/generate regression uses a small packed Q5_0 checkpoint with
+the real Qwen3-8B detection width, the existing model's reduced configuration
+and the bundled tokenizer. It exercises format mapping, model selection and
+managed generation without committing a model fixture.
+
+```sh
+CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verify_qwen_gguf_cpu.py /path/to/Qwen3-8B-Q5_0.gguf
+CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verify_gguf_cpu.py --load-as text /path/to/Qwen3-8B-Q5_0.gguf
+python -m pytest -q tests-unit/gguf_test.py tests-unit/qwen_generation_padding_test.py
+```
+
+Pass `--reference-prefix` to the full-file tool to compare retained `.json`
+prompt/generated IDs and `-logits.f32` native outputs. The tool reports
+numerical differences without treating them as parity. All checks here use
+CPU tensors; accelerator, eviction/reload and placement acceptance are separate.
