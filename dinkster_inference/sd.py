@@ -522,10 +522,8 @@ def _runs_vae(operation):
     @functools.wraps(operation)
     def run(self, *args, **kwargs):
         self.throw_exception_if_invalid()
-        # Direct callers need a job too; nested calls join the caller's existing job.
-        with dinkster_inference.memory_reservations.job():
-            with dinkster_inference.memory_reservations.executing([self.patcher]):
-                return operation(self, *args, **kwargs)
+        with dinkster_inference.memory_reservations.executing([self.patcher]):
+            return operation(self, *args, **kwargs)
     return run
 
 
@@ -1364,8 +1362,8 @@ class VAE:
         replicas = {device: replicas[device] for device in pool.devices}
         if len({id(patcher.model) for patcher in replicas.values()}) != len(replicas):
             raise ValueError("VAE tile workers require independent decoder models")
-        with (dinkster_inference.memory_reservations.job() as job,
-              dinkster_inference.memory_reservations.executing(list(replicas.values()))):
+        with dinkster_inference.memory_reservations.executing(list(replicas.values())):
+            job = dinkster_inference.memory_reservations.current()
             job.place(working={device: memory_used for device in replicas},
                       weights={patcher: patcher.model_size() for patcher in replicas.values()})
             model_management.load_models_gpu(list(replicas.values()), memory_required=memory_used,

@@ -108,7 +108,14 @@ def test_vae_joins_caller_job_on_device_workers_and_nested_calls(monkeypatch):
         devices = [torch.device("cpu", index) for index in range(2)]
         pool = MultiGPUThreadPool(devices)
         try:
+            sibling = contextvars.copy_context()
             with memory_reservations.executing([vae.patcher for vae in vaes]):
+                # A sibling context has the job but did not inherit this run.
+                pool.submit(devices[0], sibling.run, vaes[0].decode, samples)
+                output, error = pool.get_result(devices[0])
+                assert output is None
+                assert isinstance(error, memory_reservations.AdmissionRefused)
+                assert error.reason == memory_reservations.MODEL_IN_USE and error.temporary
                 for device, vae in zip(devices, vaes):
                     pool.submit(device, contextvars.copy_context().run, vae.decode, samples)
                 for device in devices:

@@ -601,6 +601,31 @@ def sampling(report):
     settle(a, b)
 
 
+def exhausted(report):
+    """A load the device runs out of memory for is refused with the error as its cause."""
+    patcher = patcher_of(4 * GIB)
+    a = Thread()
+    # Memory nobody reserved is taken, as another process takes it: the load is admitted and
+    # the device has no room for the whole model.
+    taken = scratch(mm.get_free_memory(device) - 2 * GIB)
+    try:
+        a.do(mm.load_models_gpu, [patcher], force_full_load=True)
+        raise AssertionError("a model of 4 GiB loaded whole into 2 GiB")
+    except memory_reservations.DeviceExhausted as refusal:
+        assert refusal.reason == memory_reservations.EXHAUSTED and not refusal.temporary, refusal
+        assert isinstance(refusal.__cause__, torch.OutOfMemoryError) and not isinstance(refusal.__cause__, memory_reservations.AdmissionRefused)
+        assert mm.is_oom(refusal)
+        report["exhausted"] = {**described(refusal), "cause": type(refusal.__cause__).__name__, "cause_message": str(refusal.__cause__).splitlines()[0]}
+    assert patcher.loaded_size() == 0 and all(loaded.model is not patcher for loaded in mm.current_loaded_models)
+    report["exhausted"]["free_after_refusal_mib"] = mm.get_free_memory(device) / 2 ** 20
+    assert abs(mm.get_free_memory(device) - report["exhausted"]["available_mib"] * 2 ** 20) < 64 * 2 ** 20
+    del taken
+    mm.soft_empty_cache()
+    a.do(mm.load_models_gpu, [patcher], force_full_load=True)
+    assert patcher.loaded_size() == patcher.model_size()
+    settle(a)
+
+
 def main():
     free = mm.get_free_memory(device)
     assert free > 8 * GIB, "this needs a device with 8 GiB free"
@@ -697,6 +722,9 @@ def main():
 
     # 9. A model one job samples is sampled by no other job meanwhile.
     sampling(report)
+
+    # 10. A load the device runs out of memory for is refused, and loads when there is memory.
+    exhausted(report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 
