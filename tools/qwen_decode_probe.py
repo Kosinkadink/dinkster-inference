@@ -30,6 +30,9 @@ def main():
     parser.add_argument("--logit-check", action="store_true")
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--disable-graphs", action="store_true")
+    parser.add_argument("--attribute-transfers", action="store_true")
+    parser.add_argument("--host-embedding", action="store_true")
+    parser.add_argument("--head-chunk-rows", type=int, default=0)
     args = parser.parse_args()
     if args.runs < 2:
         parser.error("--runs must include at least one warmup and one measured run")
@@ -72,6 +75,58 @@ def main():
     weights["model.lm_head.weight"] = weights.pop("lm_head.weight")
     model.load_state_dict(weights, strict=True)
     del weights
+    transfer_bytes = {}
+    transfer_scope = ["other"]
+    if args.attribute_transfers and dynamic:
+        original_cast = ops.cast_modules_with_vbar
+        original_gather = mm.cast_to_gathered
+        names = {id(m): name for name, m in model.named_modules()}
+        def attributed_cast(modules, *a, **kw):
+            previous = transfer_scope[0]
+            transfer_scope[0] = ",".join(names[id(m)] for m in modules)
+            try:
+                return original_cast(modules, *a, **kw)
+            finally:
+                transfer_scope[0] = previous
+        def attributed_gather(tensors, r, *a, r2=None, **kw):
+            if any(dest is not None and dest.device.type == "cuda" for dest in (r, r2)):
+                size = sum(t.numel() * t.element_size() for t in tensors if t is not None and t.device.type == "cpu")
+                key = transfer_scope[0]
+                transfer_bytes[key] = transfer_bytes.get(key, 0) + size
+            return original_gather(tensors, r, *a, r2=r2, **kw)
+        ops.cast_modules_with_vbar = attributed_cast
+        mm.cast_to_gathered = attributed_gather
+    if args.host_embedding:
+        if not dynamic:
+            parser.error("--host-embedding requires a dynamic placement mode")
+        original_host_rows = model.model.embed_tokens.host_rows
+        def host_rows(input, out_dtype=None):
+            size = input.numel() * model.model.embed_tokens.weight.shape[1] * model.model.embed_tokens.weight.element_size()
+            transfer_bytes["embedding_rows"] = transfer_bytes.get("embedding_rows", 0) + size
+            return original_host_rows(input, out_dtype=out_dtype)
+        model.model.embed_tokens.host_rows = host_rows
+        model.model.embed_tokens.forward = host_rows
+    if args.head_chunk_rows:
+        if not dynamic or not args.host_embedding or args.head_chunk_rows < 1:
+            parser.error("--head-chunk-rows requires dynamic placement, --host-embedding and positive rows")
+        # Keep only a bounded transfer buffer on device. The immutable BF16 head
+        # stays pinned on host; the model still computes every output logit.
+        head = model.model.lm_head
+        original_logits = model.logits
+        host_head = head.weight.detach().pin_memory()
+        head_buffer = torch.empty((min(args.head_chunk_rows, host_head.shape[0]), host_head.shape[1]), dtype=host_head.dtype, device="cuda")
+        def chunked_logits(x):
+            x = x[:, -1:]
+            chunks = []
+            for begin in range(0, host_head.shape[0], head_buffer.shape[0]):
+                rows = host_head[begin:begin + head_buffer.shape[0]]
+                weight = head_buffer[:rows.shape[0]]
+                weight.copy_(rows, non_blocking=True)
+                transfer_bytes["chunked_head"] = transfer_bytes.get("chunked_head", 0) + rows.numel() * rows.element_size()
+                chunks.append(F.linear(x, weight))
+            return torch.cat(chunks, dim=-1)
+        model.logits = chunked_logits
+        model.get_dynamic_vram__modules = lambda: [*model.model.layers, model.model.norm]
     if dynamic:
         memory_management.aimdo_enabled = True
         patcher = model_patcher.ModelPatcherDynamic(model, torch.device("cuda", 0), torch.device("cpu"))
@@ -270,6 +325,7 @@ def main():
             begin = time.perf_counter()
             callbacks = []
             previous_graph_counts = graph_counts.copy()
+            transfer_bytes.clear()
             with stream_generated_tokens(lambda tokens: callbacks.append(tokens[-1])):
                 out = session.generate(n, args.stream) if session else normal(n)
             torch.cuda.synchronize()
@@ -279,8 +335,11 @@ def main():
             mismatch = next((i for i, (a, b) in enumerate(zip(out, expected)) if a != b), None)
             row = {"wall_ms": elapsed, "tokens": out, "exact_control": out == expected, "first_mismatch": mismatch, "stage_gpu_ms": stages, "allocated": torch.cuda.memory_allocated(), "peak_allocated": torch.cuda.max_memory_allocated(), "reserved": torch.cuda.memory_reserved(), "callbacks": callbacks}
             row["block_graphs"] = {key: graph_counts[key] - previous_graph_counts[key] for key in graph_counts}
+            row["host_to_device_weight_bytes"] = transfer_bytes.copy()
+            if dynamic:
+                row["cast_buffer_bytes"] = [buffer.size() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values()]
             rows.append(row)
-            print(json.dumps({"n": n, "run": run, **{k: v for k, v in row.items() if k not in ("tokens", "callbacks")}}), flush=True)  # noqa: T201
+            print(json.dumps({"n": n, "run": run, **{k: v for k, v in row.items() if k not in ("tokens", "callbacks", "host_to_device_weight_bytes")}}), flush=True)  # noqa: T201
         data[str(n)] = {"runs": rows, "warm_median_ms": statistics.median(r["wall_ms"] for r in rows[1:])}
     if args.validate_extra and session:
         checks = []
@@ -294,6 +353,23 @@ def main():
             with stream_generated_tokens(lambda tokens: observed.append(tokens[-1])):
                 actual = session.generate(output_length, True)
             checks.append({"case": label, "tokens": actual, "reference": reference, "exact": actual == reference, "stream_exact": actual == observed})
+        data["extra_checks"] = checks
+        prompt = original_prompt
+    if args.validate_extra and args.head_chunk_rows:
+        checks = []
+        original_prompt = prompt.clone()
+        chunked = model.logits
+        for label, length, n in (("short-output", 512, 7), ("short-prompt", 256, 7), ("changed-prompt", 512, 128)):
+            prompt = original_prompt[:, :length].clone()
+            if label == "changed-prompt":
+                prompt[0, 10] = ids[11]
+            model.logits = original_logits
+            reference = normal(n)
+            model.logits = chunked
+            observed = []
+            with stream_generated_tokens(lambda tokens: observed.append(tokens[-1])):
+                actual = normal(n)
+            checks.append({"case": label, "reference": reference, "tokens": actual, "exact": actual == reference, "stream_exact": actual == observed})
         data["extra_checks"] = checks
         prompt = original_prompt
     if args.logit_check:
