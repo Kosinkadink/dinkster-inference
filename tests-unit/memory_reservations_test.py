@@ -1823,6 +1823,7 @@ def test_a_job_that_never_ends_gives_up_the_devices_that_answered(world, devices
     monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])
     third = torch.device("cuda", 2)
     devices.lost = {DEVICE}
+    devices.contend = memory_reservations.use_devices
     with pytest.raises(RuntimeError, match="wait failed"):
         with memory_reservations.job() as kept:
             kept.place(working={DEVICE: GIB, OTHER: GIB})
@@ -1831,6 +1832,8 @@ def test_a_job_that_never_ends_gives_up_the_devices_that_answered(world, devices
     monkeypatch.setattr(memory_reservations, "marked", lambda streams: [])
     try:
         assert devices.waited == [DEVICE, OTHER, third] and memory_reservations._JOBS == [kept]
+        # The job gave its devices up and closed the one that failed in one step: nobody took that one in between.
+        assert devices.closed == [DEVICE] and not devices.admitted
         with memory_reservations.job() as next_job:
             # The devices that answered are the next job's to use, beside what is kept there.
             memory_reservations.use_devices([OTHER, third])
@@ -1957,3 +1960,36 @@ def test_one_pool_thread_at_a_time_works_on_a_device_whose_memory_aimdo_places(w
         go_on.set()
         for pool in (first, second, third):
             pool.shutdown()
+
+
+def test_a_device_named_without_its_index_is_any_of_its_kind_to_the_rule(world, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    whichever, first_pool, second_pool = torch.device("cuda"), object(), object()
+    assert whichever != DEVICE, "Torch itself tells the two names apart"
+
+    def refused(use, *arguments):
+        with pytest.raises(memory_reservations.AdmissionRefused) as refusal:
+            use(*arguments)
+        assert (refusal.value.reason, refusal.value.temporary) == (memory_reservations.DEVICE_IN_USE, True)
+
+    # One job names the device with its index and the other without, in either order.
+    for taken, asked in ((DEVICE, whichever), (whichever, DEVICE), (whichever, whichever)):
+        a, b = Job(), Job()
+        a.run(memory_reservations.use_devices, [taken])
+        refused(b.run, memory_reservations.use_devices, [asked])
+        refused(memory_reservations.use_devices, [asked])
+        refused(b.run, b.run(memory_reservations.current).place, {asked: GIB})
+        assert b.run(memory_reservations.used_elsewhere, asked) and not a.run(memory_reservations.used_elsewhere, asked)
+        # A pool's thread for the device under one name is on it under the other. The work
+        # refused, the job uses the name it used.
+        done = a.run(memory_reservations.hand_over, taken, first_pool)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="thread of another pool"):
+            a.run(memory_reservations.hand_over, asked, second_pool)
+        assert a.run(memory_reservations.current).devices == {taken}
+        done()
+        assert memory_reservations._HANDED == {}
+        # A device of another kind, and with an index one of another index, is another device.
+        b.run(memory_reservations.use_devices, [torch.device("xpu", 0)] + ([OTHER] if taken == DEVICE else []))
+        a.end()
+        b.run(memory_reservations.use_devices, [asked])
+        b.end()
