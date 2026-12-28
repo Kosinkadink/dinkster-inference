@@ -17,6 +17,7 @@
 # A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
 # Pinned memory is taken from no model that another job, another run or another thread is using.
 # Private cast charges remain until reader completion and the last storage alias.
+# Taking the last staging reader of a model off does the work of its patchers that have gone.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
@@ -53,6 +54,7 @@ dinkster_inference/model_prefetch.py
 dinkster_inference/ops.py
 # Speculative admission inspects host pins without registering unused storage.
 # Live staged sources cannot be stolen while their invocation owns a transfer.
+# A staged source keeps its model busy: the work of a patcher that has gone waits for it.
 dinkster_inference/pinned_memory.py
 dinkster_inference/ldm/qwen_image21/model.py
 # One job at a time selects a model state for an owner, and none selects one into a model that another job runs.

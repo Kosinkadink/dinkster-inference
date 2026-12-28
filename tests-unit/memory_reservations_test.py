@@ -4198,6 +4198,149 @@ def test_a_clone_that_goes_beside_another_patcher_leaves_the_pins_of_their_model
     assert finalizers_that_failed(caplog) == [] and memory_reservations._TAKING_PINS == {}
 
 
+class StagingReaders:
+    """Readers of the pins of a `Pinned` model, put down and taken off as the staging of a
+    block that has not run yet does: `registered_packed_source` keeps the pin for a copy
+    that is queued out of it, and `cleanup_cast_module` gives it back once that copy is
+    proven over."""
+
+    def __init__(self, monkeypatch, pinned):
+        monkeypatch.setattr(dinkster_inference.memory_management, "vram_aligned_size", lambda tensors: PIN)
+        for layer in pinned.model:
+            layer._pin_state = pinned.model.dynamic_pins[DEVICE]
+            layer._pins[pinned.subset]["registered"] = True
+
+    def start(self, layer):
+        source = model_patcher.dinkster_inference.pinned_memory.registered_packed_source(layer, acquire=True)
+        if source is not None:
+            mm.PREFETCHED_CASTS[layer] = {"signature": None, "resident": False, "allocation": None,
+                                          "planned_scratch": True, "packed_source": source}
+        return source is not None
+
+    def end(self, layer):
+        mm.cleanup_cast_module(layer)
+
+
+@pytest.mark.parametrize("readers", [1, 2])
+def test_the_last_patcher_of_a_model_gives_up_no_pin_while_staging_reads_one(world, monkeypatch, caplog, readers):
+    """Staging reads pins of a dynamic model that no job runs, and the only patcher of the
+    model goes. Its work waits for the readers: it could not give up a pin that is read,
+    nor one under it. Whoever takes the last reader off does the work, with no job and
+    with nobody else looking."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    read = list(pinned.model)[-readers:]
+    assert all(staging.start(layer) for layer in read)
+    pinned.patchers.clear()
+    gc.collect()
+    waiting = (pinned.pins(), len(memory_reservations._LEFT), pinned.named())
+    for layer in read[:-1]:
+        staging.end(layer)
+    with_one_left = (pinned.pins(), len(memory_reservations._LEFT))
+    staging.end(read[-1])
+    assert waiting == ((4, 4, 0), 1, [True]) and with_one_left == ((4, 4, 0), 1)
+    assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((0, 0, 0), [], [])
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
+
+
+def test_the_work_of_a_patcher_keeps_waiting_for_a_staging_reader_whose_copy_is_not_proven_over(world, monkeypatch, caplog):
+    """The wait for the copy a reader read for fails, so the reader keeps its pin and is
+    not taken off. The only patcher of the model goes: its work keeps waiting, whoever
+    looks. Once the copy is proven over, taking the reader off does the work."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    top = pinned.model[3]
+    assert staging.start(top)
+    mm.PREFETCHED_CASTS[top]["completion_error"] = RuntimeError("the device did not answer")
+    pinned.patchers.clear()
+    gc.collect()
+    with pytest.raises(RuntimeError, match="unproven completion"):
+        staging.end(top)
+    memory_reservations.settle()
+    unproven = (pinned.pins(), len(memory_reservations._LEFT), top._pins["weights"]["staging_readers"])
+    del mm.PREFETCHED_CASTS[top]["completion_error"]
+    staging.end(top)
+    assert unproven == ((4, 4, 0), 1, 1)
+    assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((0, 0, 0), [], [])
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
+
+
+def test_staging_reads_no_pin_of_a_model_while_its_last_patcher_gives_them_up(world, monkeypatch, caplog):
+    """The finalizer of the only patcher of a model is held up at the first pin it gives
+    up, the one on top. Staging then asks for the pin at the bottom, which the finalizer
+    has not reached: it gets none and casts without it, and every pin is given up."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    bottom = pinned.model[0]
+    dropping = dropped_on_a_thread(pinned.patchers)
+    held = HeldAtAPin(monkeypatch, lambda: dropping)
+    dropping.start()
+    assert held.reached.wait(10), "the finalizer of the only patcher gave up no pin"
+    try:
+        admitted, counted = staging.start(bottom), pinned.model.dynamic_pins[DEVICE].get("staging_readers", 0)
+    finally:
+        held.resume.set()
+        dropping.join(10)
+    assert not dropping.is_alive()
+    assert (admitted, counted, bottom._pins["weights"].get("staging_readers", 0)) == (False, 0, 0)
+    assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((0, 0, 0), [], [])
+
+
+def test_the_work_of_a_clone_that_goes_waits_for_staging_readers_and_keeps_no_new_clone_out(world, monkeypatch, caplog):
+    """A clone goes beside the patcher that stays while staging reads a pin of their model.
+    Its work waits for the reader as that of the last patcher does. A clone made meanwhile
+    is loaded by a job as ever, and neither that load nor the end of the job does the
+    work. It is done once, when the reader is taken off, and touches no pin."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    detached = []
+    going = [pinned.patchers[0].clone()]
+    going[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe", lambda *arguments: detached.append(1))
+    assert staging.start(pinned.model[3])
+    going.clear()
+    gc.collect()
+    waiting = list(detached)
+    new = pinned.patchers[0].clone()
+    job = Job()
+    try:
+        job.run(mm.load_models_gpu, [new])
+    finally:
+        job.end()
+    after_the_job = list(detached)
+    staging.end(pinned.model[3])
+    assert (waiting, after_the_job, detached) == ([], [], [1])
+    assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
+
+
+def test_a_staging_reader_that_goes_inside_a_run_of_a_job_leaves_the_work_to_the_run(world, monkeypatch, caplog):
+    """A job runs a model, staging reads a pin of it inside the run, and a clone goes
+    meanwhile. The reader is let in as ever. Taking it off does not do the work of the
+    clone: the run is busy with the model, and its work waits for the run as before."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    detached = []
+    going = [pinned.patchers[0].clone()]
+    going[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe", lambda *arguments: detached.append(1))
+
+    def run():
+        with memory_reservations.executing([pinned.patchers[0]]):
+            admitted = staging.start(pinned.model[3])
+            going.clear()
+            gc.collect()
+            staging.end(pinned.model[3])
+            return admitted, list(detached)
+
+    job = Job()
+    try:
+        inside = job.run(run)
+    finally:
+        job.end()
+    assert inside == (True, []) and detached == [1]
+    assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
+
+
 import pin_claims_beside_finalizer_cuda as pin_probe  # noqa: E402
 
 # What a run of the device probe is started on, as its arguments and as each process reads them.

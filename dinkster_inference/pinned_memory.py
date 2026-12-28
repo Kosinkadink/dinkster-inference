@@ -124,6 +124,12 @@ def registered_packed_source(module, expected=None, *, acquire=False):
             if expected is not None and (subset != expected[0] or entry is not expected[1] or pin is not expected[2]):
                 return None
             if acquire:
+                # The reader keeps the model busy; the work of a patcher that has gone
+                # is under way where it is refused.
+                if not entry.get("staging_readers", 0):
+                    if not dinkster_inference.memory_reservations.staging_reader(module._pin_state):
+                        return None
+                    entry["staging_pin_state"] = module._pin_state
                 entry["staging_readers"] = entry.get("staging_readers", 0) + 1
             return subset, entry, pin
     return None
