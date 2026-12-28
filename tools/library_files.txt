@@ -538,3 +538,6 @@ documentation docs/vae_context_cpu.json
 documentation docs/vae_tile_execution.md
 tests tests-unit/tile_execution_test.py
 tooling tools/measure_minimax_vae_context.py
+tooling .github/qualify/summary.py
+tooling .github/qualify/where_test.py
+tooling .github/qualify/ungate.py
