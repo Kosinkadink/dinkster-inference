@@ -11,6 +11,7 @@ import contextvars
 import gc
 import itertools
 import math
+import sys
 import threading
 import time
 import types
@@ -2825,7 +2826,9 @@ def async_pool(world, monkeypatch):
     monkeypatch.setattr(mm, "cuda_device_context", context)
     monkeypatch.setattr(mm, "get_free_memory", free)
     monkeypatch.setattr(torch.cuda, "mem_get_info", driver_free)
-    monkeypatch.setattr(mm.comfy_aimdo.control, "trim_pool", trim, raising=False)
+    state.allocator = types.SimpleNamespace(control=types.SimpleNamespace(trim_pool=trim))
+    monkeypatch.setattr(dinkster_inference.memory_management, "dinkster_aimdo", state.allocator, raising=False)
+    monkeypatch.setattr(mm.comfy_aimdo.control, "trim_pool", global_trim, raising=False)
     monkeypatch.setattr(mm, "soft_empty_cache", global_trim)
     for name in ("empty_cache", "ipc_collect", "synchronize"):
         monkeypatch.setattr(torch.cuda, name, global_trim)
@@ -2833,7 +2836,7 @@ def async_pool(world, monkeypatch):
 
 
 @pytest.mark.parametrize("case", ["pressure", "partial", "declined", "failure", "unloaded", "dead", "zero", "enough-driver", "no-cache", "no-device",
-                                 "unindexed", "cpu", "native", "rocm", "disabled", "missing-api", "capture", "foreign",
+                                 "unindexed", "cpu", "native", "rocm", "disabled", "missing-api", "legacy-only", "missing-control", "foreign-import", "capture", "foreign",
                                  "busy", "jobless-busy", "quarantine", "containment-off", "fractional", "bounded"])
 def test_free_memory_only_trims_an_idle_explicit_async_device_under_pressure(world, monkeypatch, async_pool, case):
     state, device, required = async_pool, OTHER, 95
@@ -2874,7 +2877,13 @@ def test_free_memory_only_trims_an_idle_explicit_async_device_under_pressure(wor
     elif case == "disabled":
         monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", False)
     elif case == "missing-api":
-        monkeypatch.delattr(mm.comfy_aimdo.control, "trim_pool")
+        monkeypatch.delattr(state.allocator.control, "trim_pool")
+    elif case in ("legacy-only", "foreign-import"):
+        monkeypatch.delattr(dinkster_inference.memory_management, "dinkster_aimdo")
+        if case == "foreign-import":
+            monkeypatch.setitem(sys.modules, "dinkster_aimdo", state.allocator)
+    elif case == "missing-control":
+        monkeypatch.delattr(state.allocator, "control")
     elif case == "capture":
         state.capturing = True
     elif case == "foreign":
@@ -3015,7 +3024,7 @@ def test_aimdo_loads_spend_only_physical_room_after_pressure_reclaim(world, monk
     if backend == "native":
         monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "native")
     elif backend == "missing-api":
-        monkeypatch.delattr(mm.comfy_aimdo.control, "trim_pool")
+        monkeypatch.delattr(state.allocator.control, "trim_pool")
     elif backend == "capture":
         state.capturing = True
     model = Patcher(world, 16, device=OTHER)

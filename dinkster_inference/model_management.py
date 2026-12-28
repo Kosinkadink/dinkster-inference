@@ -36,7 +36,6 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.system_memory
 import dinkster_inference.utils
 import dinkster_inference.quant_ops
-import comfy_aimdo.control
 import comfy_aimdo.host_buffer
 import comfy_aimdo.model_vbar
 import comfy_aimdo.vram_buffer
@@ -955,7 +954,10 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         ensure_pin_budget(pins_required)
         ensure_pin_registerable(pins_required)
 
-    trim_pool = getattr(comfy_aimdo.control, "trim_pool", None)
+    # Use only the allocator selected by memory_management. Importing another
+    # namespace here could initialize an independent allocator beside it.
+    allocator = getattr(dinkster_inference.memory_management, "dinkster_aimdo", None)
+    trim_pool = getattr(getattr(allocator, "control", None), "trim_pool", None)
     if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
             and is_device_cuda(device) and device.index is not None and not torch.version.hip
             and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"):
