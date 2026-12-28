@@ -3,7 +3,9 @@
 import asyncio
 import contextlib
 import contextvars
+import gc
 import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -256,6 +258,92 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
             assert order.count("current") == order.count("candidate") == 1
         for allocation in ("orphan", "reset"):
             assert order.index(allocation) > max(order.index(device) for device in devices)
+
+
+@pytest.mark.parametrize("jobbed", [False, True])
+def test_unproven_worker_storage_survives_exit_without_recovery(monkeypatch, caplog, jobbed):
+    from dinkster_inference import graph_memory
+
+    # Expected-error log records must not retain the worker's exception frames.
+    caplog.set_level("CRITICAL")
+    device = torch.device("cuda:0")
+    error = RuntimeError("worker completion failed")
+    blocked = [True]
+    alive, released = {}, []
+
+    def wait():
+        if blocked[0]:
+            raise error
+
+    stream = SimpleNamespace(device=device, cuda_stream=29, synchronize=wait)
+    mark = SimpleNamespace(query=lambda: False, synchronize=wait)
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(reservations, "_JOBS", [])
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "marked", lambda streams: [mark] if streams else [])
+    monkeypatch.setattr(reservations, "_room", lambda *args, **kwargs: 1024)
+    monkeypatch.setattr(management, "get_total_memory", lambda device: 1024)
+    monkeypatch.setattr(management, "set_torch_device", lambda device: None)
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(management, "current_stream", lambda device: stream)
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device: wait())
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+
+    def forward():
+        state = prefetch._graph_state()
+        head, candidate = torch.nn.Module(), torch.nn.Module()
+        for module, name in ((head, "head"), (candidate, "staged")):
+            module._v = name
+            module._prefetch = {"signature": "pinned", "allocation": name, "xfer_dest": torch.empty(3)}
+            alive[name] = weakref.ref(module._prefetch["xfer_dest"])
+        queue = prefetch._PrefetchQueue([(None, (head, [head])), "tail", None])
+        queue.consumer_stream = stream
+        queue.staged = (stream, (candidate, [candidate]), False)
+        state.queues.append(queue)
+        state.devices.add(device)
+        state.graphs[head] = {"device": device, "graph": SimpleNamespace(reset=lambda: released.append("reset"))}
+        orphan = torch.empty(7)
+        state.casts[37] = (orphan, (None, device, 37))
+        alive["orphan"], alive["state"] = weakref.ref(orphan), weakref.ref(state)
+        job = reservations.current()
+        if job is not None:
+            job.queues_on(stream)
+
+    pool = MultiGPUThreadPool([device])
+    try:
+        with pytest.raises(RuntimeError, match="worker completion failed") if jobbed else contextlib.nullcontext():
+            with reservations.job() if jobbed else contextlib.nullcontext() as job:
+                if jobbed:
+                    job.place(working={device: 128})
+                pool.submit(device, forward)
+                result, caught = pool.get_result(device)
+                assert result is None and caught is error
+    finally:
+        pool.shutdown()
+    assert all(not worker.is_alive() for worker in pool._workers)
+    # Exception tracebacks are not the ownership mechanism being tested.
+    error.__traceback__ = error.__context__ = error.__cause__ = None
+    gc.collect()
+    assert all(reference() is not None for reference in alive.values())
+    assert alive["state"]().closed and not released
+    assert reservations.current() is None
+    if jobbed:
+        assert job in reservations._JOBS and job.working == {device: 128}
+        assert job._graph_resources and job._release
+
+    # Even a later healthy device cannot implicitly revive permanent quarantine.
+    blocked[0] = False
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            prefetch._release_graph_resources(alive["state"]().resources)
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            prefetch.make_prefetch_queue([], device, {"prefetch_dynamic_vbars": True})
+    gc.collect()
+    assert all(reference() is not None for reference in alive.values())
+    assert not released
 
 
 @pytest.fixture
