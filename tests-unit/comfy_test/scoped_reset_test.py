@@ -17,8 +17,9 @@ from dinkster_inference import model_management as mm
 from dinkster_inference import model_prefetch as prefetch
 
 
+@pytest.mark.parametrize("aimdo", [False, True], ids=["torch", "aimdo"])
 @pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
-def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch, failure):
+def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch, failure, aimdo):
     cpu, device = torch.device("cpu"), torch.device("cuda:0")
     ready, finish, resumed = threading.Event(), threading.Event(), threading.Event()
     last_use = threading.Event()
@@ -64,10 +65,14 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
     monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *a: object())
     allocate = torch.empty
     def cpu_allocation(*a, **kw):
-        if kw.get("device") == device:
+        if isinstance(kw.get("device"), torch.device) and kw["device"].type == "cuda":
             kw["device"] = cpu
         return allocate(*a, **kw)
     monkeypatch.setattr(torch, "empty", cpu_allocation)
+    monkeypatch.setattr(mm.comfy_aimdo.vram_buffer, "VRAMBuffer", lambda *a: allocate(16, dtype=torch.int8))
+    cache = mm.STREAM_AIMDO_CAST_BUFFERS if aimdo else mm.STREAM_CAST_BUFFERS
+    def get_buffer(target):
+        return mm.get_aimdo_cast_buffer(None, target) if aimdo else mm.get_cast_buffer(None, target, 16, object())
     def wide_wait():
         pytest.fail("normal reset waited for a whole device")
     monkeypatch.setattr(mm, "synchronize", wide_wait)
@@ -82,8 +87,12 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
         local.stream = Stream(own_done)
         try:
             with reservations.executing([model]), prefetch.graph_execution():
-                cached = mm.get_cast_buffer(None, device, 16, object())
+                cached = get_buffer(device)
                 cached.fill_(7)
+                assert get_buffer(device) is cached
+                other_device = get_buffer(torch.device("cuda:1"))
+                assert other_device.data_ptr() != cached.data_ptr()
+                other_device.fill_(9)
                 read_shared_backing()
                 # Acquisition and the earlier copies completed. A later use on
                 # the saved producer is still pending when reset changes streams.
@@ -108,8 +117,8 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
         local.stream = Stream(own_done)
         with reservations.job(), prefetch.graph_execution():
             read_shared_backing()
-            cached = mm.STREAM_CAST_BUFFERS[None]
-            private = mm.get_cast_buffer(None, device, 16, object())
+            cached = cache[None]
+            private = get_buffer(device)
             assert private.data_ptr() != cached.data_ptr()
             idle = Stream(own_done)
             idle.device = device
@@ -124,13 +133,13 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
             idle.synchronize = wide_wait
             mm.reset_cast_buffers()
             assert idle not in mm.STREAM_CAST_BUFFERS
-            assert mm.STREAM_CAST_BUFFERS[None] is cached
+            assert cache[None] is cached
             assert not bounces and not released
             assert hasattr(module, "_comfy_cross_step_state")
         finish.set()
         assert resumed.wait(5)
         assert last_use.wait(5)
-        assert mm.STREAM_CAST_BUFFERS[None] is cached
+        assert cache[None] is cached
         assert not bounces and not released
     finally:
         foreign_done.set()
@@ -139,5 +148,5 @@ def test_reset_defers_shared_backing_until_its_last_reader_finishes(monkeypatch,
     assert not thread.is_alive() and not errors
     assert bounces == [1] and released == [module]
     assert not hasattr(module, "_comfy_cross_step_state")
-    assert not mm.STREAM_CAST_BUFFERS and not mm.SCRATCH_HOLDS
+    assert not mm.STREAM_CAST_BUFFERS and not mm.STREAM_AIMDO_CAST_BUFFERS and not mm.SCRATCH_HOLDS
     assert not mm.RESET_READERS and not mm.RESET_PINS
