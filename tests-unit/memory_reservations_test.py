@@ -7,6 +7,7 @@ same rules on a real one.
 import asyncio
 import contextlib
 import contextvars
+import itertools
 import math
 import threading
 import time
@@ -125,6 +126,16 @@ class Scratch:
 
     def nbytes(self):
         return self.size
+
+
+class Mark:
+    """The end of the work that was queued on `stream` when a block left, which has not run."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def query(self):
+        return False
 
 
 class World:
@@ -431,15 +442,14 @@ def test_jobs_that_load_at_the_same_moment_do_not_take_the_same_memory(world):
 def test_a_job_lasts_until_its_blocks_are_left_and_its_device_work_has_run(world, monkeypatch):
     seen, waits = {}, []
     joined, leave, draining, finish = (threading.Event() for _ in range(4))
-    # Streams and events are stood in for by their keys.
     monkeypatch.setattr(memory_reservations, "thread_streams",
                         lambda devices: {(device, threading.get_ident()): None for device in devices})
     monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {(device, "library"): None for device in devices})
-    monkeypatch.setattr(memory_reservations, "marked", lambda streams: dict.fromkeys(streams, "queued"))
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
 
     def work_done(marks):
         if marks:
-            waits.append((sorted(marks, key=str), memory_reservations.reserved(DEVICE)))
+            waits.append((sorted((mark.stream for mark in marks), key=str), memory_reservations.reserved(DEVICE)))
             draining.set()
             finish.wait(10)
 
@@ -503,3 +513,43 @@ def test_a_job_lasts_until_its_blocks_are_left_and_its_device_work_has_run(world
             failing.place(working={DEVICE: 2 * GIB})
             raise RuntimeError("failed")
     assert waits[1] == (sorted(streams[::2], key=str), 2 * GIB) and memory_reservations.reserved(DEVICE) == 0
+
+
+def test_a_job_waits_for_every_block_that_left_on_a_stream_they_share(world, monkeypatch):
+    order, waits = itertools.count(), []
+    attached, leave, marked_early, go_on = (threading.Event() for _ in range(4))
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "shared"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: waits.append(sorted(mark.stream for mark in marks)))
+
+    def marked(streams):
+        marks = [Mark(next(order)) for _ in streams]
+        if marks and threading.current_thread() is early:
+            marked_early.set()
+            go_on.wait(10)
+        return marks
+
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+
+    def work(job, until=None):
+        with job.attach():
+            attached.set()
+            if until is not None:
+                until.wait(10)
+
+    with memory_reservations.job() as job:
+        job.place(working={DEVICE: GIB})
+        early = threading.Thread(target=work, args=(job, leave))
+        early.start()
+        attached.wait(10)
+    # One thread marks the end of its work and is held up before the job knows of it. Another
+    # queues more on the stream after that, marks its end and has left when the first goes on.
+    leave.set()
+    assert marked_early.wait(10)
+    late = threading.Thread(target=work, args=(job,))
+    late.start()
+    late.join()
+    go_on.set()
+    early.join()
+    # The mark that came to the job last is the earlier one, and the job waited for the later one too.
+    assert waits == [[0, 1, 2]]

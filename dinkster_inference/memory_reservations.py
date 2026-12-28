@@ -111,10 +111,10 @@ class MemoryJob:
         # Set when the last block has left: the job keeps what it reserved while the
         # work it queued runs, and nothing joins it any more.
         self.ending = False
-        # Streams the job said it queues work on, and the end of the work that each block
-        # that left had queued, both by device and stream.
+        # Streams the job said it queues work on, by device and stream, and the events that
+        # end the work each block that left had queued and that have not happened yet.
         self.streams = {}
-        self.queued = {}
+        self.queued = []
 
     def active(self):
         return not self.ending and any(self is active for active in _JOBS)
@@ -214,7 +214,7 @@ def _joined(joined, or_new=False):
     try:
         yield joined
     finally:
-        marks = {}
+        marks = []
         try:
             _CURRENT.reset(token)
             with LOCK:
@@ -231,18 +231,21 @@ def _left(left, marks):
     The work the job queued on its devices still uses its models and memory. From the
     moment the last block leaves, nothing joins the job, so one caller waits for all of
     that work, outside the lock, and the job keeps what it reserved until the wait is
-    over, whatever comes of it."""
+    over, whatever comes of it.
+
+    Blocks that leave on threads that share a stream get here in any order, so the
+    mark of one does not stand for the mark of another: each is kept until it has
+    happened."""
     with LOCK:
-        left.queued.update(marks)
+        left.queued = [event for event in left.queued if not event.query()] + marks
         left.users -= 1
         if left.users > 0:
             return
         left.ending = True
-        devices, streams, queued = list(left.working), dict(left.streams), dict(left.queued)
+        devices, streams, queued = list(left.working), dict(left.streams), left.queued
     try:
         streams.update(shared_streams(devices))
-        queued.update(marked(streams))
-        work_done(queued)
+        work_done(queued + marked(streams))
     finally:
         with LOCK:
             _JOBS[:] = [active for active in _JOBS if active is not left]
@@ -286,17 +289,17 @@ def shared_streams(devices):
 
 
 def marked(streams):
-    """An event at the end of what is queued now on each of `streams`, under its key."""
-    marks = {}
-    for key, stream in streams.items():
-        marks[key] = torch.cuda.Event()
-        marks[key].record(stream)
+    """An event at the end of what is queued now on each of `streams`."""
+    marks = []
+    for stream in streams.values():
+        marks.append(torch.cuda.Event())
+        marks[-1].record(stream)
     return marks
 
 
 def work_done(marks):
     """Returns when the work that `marks` end has run."""
-    for event in marks.values():
+    for event in marks:
         event.synchronize()
 
 
