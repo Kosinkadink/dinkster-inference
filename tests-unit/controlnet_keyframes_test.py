@@ -22,6 +22,41 @@ class ResidualModel(torch.nn.Module):
                 'output': [residual, residual]}
 
 
+def test_multigpu_control_clones_declare_their_destination_and_keep_chain_local():
+    from dinkster_inference import model_patcher, sampler_helpers
+    from dinkster_inference.window_dispatch import prepare_window_control
+
+    source_device, destination = torch.device('cuda', 0), torch.device('cuda', 1)
+    cpu = torch.device('cpu')
+    previous = ControlNet(torch.nn.Linear(2, 3), load_device=source_device)
+    source = ControlNet(torch.nn.Linear(3, 4), load_device=source_device)
+    source.set_previous_controlnet(previous)
+    denoiser = model_patcher.ModelPatcher(torch.nn.Linear(1, 1), source_device, cpu)
+    replica = model_patcher.ModelPatcher(torch.nn.Linear(1, 1), destination, cpu)
+    denoiser.set_additional_models('multigpu', [replica])
+
+    # CUDA names are placement metadata only; cloning never loads the weights.
+    assert not torch.cuda.is_initialized()
+    sampler_helpers.preprocess_multigpu_conds({'positive': [{'control': source}]}, denoiser, {})
+    selected = prepare_window_control(source, destination)
+    assert selected is source.get_instance_for_device(destination)
+    assert selected.previous_controlnet is previous.get_instance_for_device(destination)
+    assert source.previous_controlnet is previous
+    for original, cloned in ((source, selected), (previous, selected.previous_controlnet)):
+        assert original.load_device == original.control_model_wrapped.load_device == source_device
+        assert cloned.load_device == cloned.control_model_wrapped.load_device == destination
+        for weight, copied in zip(original.control_model.parameters(), cloned.control_model.parameters()):
+            assert weight.device == copied.device == cpu
+            assert weight.data_ptr() != copied.data_ptr()
+            torch.testing.assert_close(copied, weight, rtol=0, atol=0)
+
+    # A genuinely incomplete destination chain must still fail the guard.
+    selected.set_previous_controlnet(previous)
+    with pytest.raises(ValueError, match='complete device-local control chain'):
+        prepare_window_control(source, destination)
+    assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize('temporal_dim', [0, 2])
 def test_effects_follow_original_reordered_frames_windows_and_chunk_areas(temporal_dim):
     full = torch.arange(3).reshape(3, 1, 1, 1) * 100 + torch.arange(3).reshape(1, 1, 3, 1) * 10 + torch.arange(4)

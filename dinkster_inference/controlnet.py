@@ -521,6 +521,7 @@ class ControlNet(ControlBase):
 
     def deepclone_multigpu(self, load_device, autoregister=False):
         c = self.copy()
+        c.load_device = load_device
         c.control_model = copy.deepcopy(c.control_model)
         c.control_model_wrapped = dinkster_inference.model_patcher.ModelPatcher(c.control_model, load_device=load_device, offload_device=dinkster_inference.model_management.unet_offload_device(), fast_disk=self.control_model_wrapped.fast_disk)
         if autoregister:
