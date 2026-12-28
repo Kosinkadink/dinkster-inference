@@ -89,6 +89,7 @@ dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 dinkster_inference/utils.py
 # Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
 dinkster_inference/hooks.py
+# Ordinary Qwen generation admits explicit weight ranges before whole-model loading.
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
@@ -101,6 +102,8 @@ dinkster_inference/hooks.py
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
 dinkster_inference/sd.py
+# Text generation can use a scoped placement without replacing the shared transformer.
+dinkster_inference/sd1_clip.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
 # Failed bypass activation unwinds only wrappers installed by that patcher.
 dinkster_inference/weight_adapter/bypass.py

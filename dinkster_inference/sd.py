@@ -1,4 +1,5 @@
 import json
+import numbers
 import torch
 from enum import Enum
 import logging
@@ -494,8 +495,54 @@ class CLIP:
     def get_key_patches(self):
         return self.patcher.get_key_patches()
 
-    def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None):
+    def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None, *, weight_split=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
+        if weight_split is not None:
+            from dinkster_inference.block_placement import PlacementRefused
+            from dinkster_inference.qwen_placement import place_qwen_ranges
+
+            if not isinstance(weight_split, dict) or set(weight_split) != {"devices", "counts"}:
+                raise PlacementRefused("weight_split requires only explicit devices and layer counts")
+            if state is not None:
+                raise PlacementRefused("weight-split generation does not support ModelState continuation")
+            patcher = self.patcher
+            if (patcher.is_dynamic() or patcher.patches
+                    or any(key != "manual_cast_dtype" or value != torch.float32 for key, value in patcher.object_patches.items())
+                    or patcher.weight_wrapper_patches or patcher.hook_patches
+                    or patcher.forced_hooks or patcher.injections or patcher.additional_models
+                    or patcher.model_options != {"transformer_options": {}}):
+                raise PlacementRefused("weight-split generation requires an unpatched, non-dynamic CLIP")
+            outer = self.cond_stage_model
+            if not isinstance(outer, sd1_clip.SD1ClipModel):
+                raise PlacementRefused("weight-split generation requires a dense text Qwen CLIP")
+            encoder = getattr(outer, outer.clip)
+            if not isinstance(encoder, sd1_clip.SDClipModel):
+                raise PlacementRefused("weight-split generation requires a dense text Qwen encoder")
+            batches = next(iter(tokens.values())) if isinstance(tokens, dict) else tokens
+            if (not batches or any(not batch for batch in batches)
+                    or any(not isinstance(token[0], numbers.Integral) for batch in batches for token in batch)):
+                raise PlacementRefused("weight-split generation requires nonempty text token batches")
+            if type(max_length) is not int or max_length < 1:
+                raise PlacementRefused("weight-split generation requires a positive output length")
+            model = encoder.transformer
+            capacity = max(len(batch) for batch in batches) + max_length
+            # Unloading and range placement must exclude every clone of these weights.
+            with dinkster_inference.memory_reservations.job(), dinkster_inference.memory_reservations.exclusive(
+                [patcher], places=list(outer.modules())
+            ):
+                model_management.unload_model_and_clones(patcher, all_devices=True)
+                with place_qwen_ranges(
+                    model, weight_split["devices"], capacity,
+                    counts=weight_split["counts"], batch=len(batches), replay=False,
+                ) as (placed, placement):
+                    with model_management.cuda_device_context(placement.embedding_device):
+                        return encoder.generate(
+                            tokens, do_sample=do_sample, max_length=max_length,
+                            temperature=temperature, top_k=top_k, top_p=top_p,
+                            min_p=min_p, repetition_penalty=repetition_penalty,
+                            seed=seed, presence_penalty=presence_penalty, mtp=mtp,
+                            generation_model=placed, execution_device=placement.embedding_device,
+                        )
         self.cond_stage_model.reset_clip_options()
         self.cond_stage_model.set_clip_options({"mtp": mtp})
 

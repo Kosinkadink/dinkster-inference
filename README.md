@@ -104,6 +104,25 @@ non-finite value is a failure, and the exit status is zero only when every
 selected case is identical. `comparison.json` in the output directory records
 input hashes, package provenance and per-case differences.
 
+## Explicit Qwen generation placement
+
+`CLIP.generate(..., weight_split={"devices": ["cuda:0", "cuda:1"],
+"counts": [12, 24]})` admits dense Qwen3 layer ranges through
+`place_qwen_ranges` before whole-model loading. Counts must cover every layer;
+CUDA device indices refer to the calling process. Shared admission accounts
+for weights, prompt/output KV and the existing workspace floor. Callers do
+not supply a separate memory budget. The scope owns loading, generation,
+token callbacks and cleanup, including callback failure.
+
+This explicit path requires an unpatched, non-dynamic dense text Qwen3 CLIP.
+It rejects ModelState continuation and returns only generated token IDs.
+It does not enable replay, streaming or reclaim, or fall back to one device
+when admission fails. Omitting `weight_split` preserves ordinary loading and
+state handling. The node helper accepts the same request and returns no
+ModelState for split generation. The TextGenerate node schemas do not expose
+placement; a workflow placement-intent caller remains necessary before a
+graph can select it.
+
 ## Releases
 
 Consumers pin exact versions and PyPI wheel hashes. After a landed upstream
