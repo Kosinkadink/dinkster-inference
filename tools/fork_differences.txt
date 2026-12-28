@@ -60,6 +60,8 @@ dinkster_inference/sample.py
 # Model-carried hooks reach every conditioning before whole-run capability routing.
 # Reused guiders validate retained roles against their source patcher before selecting a delegate.
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
+# The thread of one device does not concatenate or copy its inputs on another device; the caller does, before any thread starts.
+# A step on several devices is handed to the thread of every device or to none.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py

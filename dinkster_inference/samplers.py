@@ -479,16 +479,19 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
         cond_or_uncond: Any
         error: Exception = None
 
-    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result]):
+    def _batch_inputs(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple]):
+        """The latents and the conds of each batch of `batch_tuple`, concatenated and on `device`."""
+        return [(torch.cat([x[0].input_x for x in to_batch]).to(device), cond_cat([x[0].conditioning for x in to_batch], device=device))
+                for _, to_batch in batch_tuple]
+
+    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result], inputs: list):
         try:
             dinkster_inference.model_management.set_torch_device(device)
             model_current: BaseModel = model_options["multigpu_clones"][device].model
             # run every hooked_to_run separately
             with torch.no_grad():
                 for hooks, to_batch in batch_tuple:
-                    input_x = []
                     mult = []
-                    c = []
                     cond_or_uncond = []
                     uuids = []
                     area = []
@@ -497,9 +500,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                     for x in to_batch:
                         o = x
                         p = o[0]
-                        input_x.append(p.input_x)
                         mult.append(p.mult)
-                        c.append(p.conditioning)
                         area.append(p.area)
                         cond_or_uncond.append(o[1])
                         uuids.append(p.uuid)
@@ -507,8 +508,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         patches = p.patches
 
                     batch_chunks = len(cond_or_uncond)
-                    input_x = torch.cat(input_x).to(device)
-                    c = cond_cat(c, device=device)
+                    input_x, c = inputs.pop(0)
                     timestep_ = torch.cat([timestep.to(device)] * batch_chunks)
 
                     transformer_options = dinkster_inference.model_patcher.current_patcher(model_current).apply_hooks(hooks=hooks)
@@ -556,23 +556,32 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             raise
 
 
-    def _handle_batch_pooled(device, batch_tuple):
+    def _handle_batch_pooled(device, batch_tuple, inputs):
         worker_results = []
-        _handle_batch(device, batch_tuple, worker_results)
+        _handle_batch(device, batch_tuple, worker_results, inputs)
         return worker_results
 
     results: list[thread_result] = []
     thread_pool: dinkster_inference.multigpu.MultiGPUThreadPool = model_options.get("multigpu_thread_pool")
 
-    # Submit all GPU work to pool threads
+    # A pool's thread allocates on its own device only. Concatenating a batch allocates on the
+    # device its pieces are on, and copying a view from there can as well: beside the thread that
+    # runs a model on that device, that is a second thread allocating there. So the caller makes
+    # the inputs of every device before the first thread starts.
+    pool_inputs = {}
+    if thread_pool is not None:
+        pool_inputs = {device: _batch_inputs(device, batch_tuple) for device, batch_tuple in device_batched_hooked_to_run.items()}
+
+    # Submit all GPU work to pool threads: to every device's or to none.
     pool_devices = []
-    for device, batch_tuple in device_batched_hooked_to_run.items():
-        if thread_pool is not None:
-            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple)
-            pool_devices.append(device)
-        else:
+    if thread_pool is not None:
+        thread_pool.submit_each({device: (_handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
+                                 for device, batch_tuple in device_batched_hooked_to_run.items()})
+        pool_devices = list(device_batched_hooked_to_run)
+    else:
+        for device, batch_tuple in device_batched_hooked_to_run.items():
             # Fallback: no pool, run everything on main thread
-            _handle_batch(device, batch_tuple, results)
+            _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
 
     # Collect results from pool workers. Every device is waited for before an error is
     # raised: the caller unloads and cleans up next, and no worker may still be running.
