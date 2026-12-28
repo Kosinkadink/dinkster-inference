@@ -104,32 +104,61 @@ The ControlNet owner holds the shared evaluator (`strength_schedule.py`, frozen 
 a21dd15a89b271ae62b287bb288148e7948523d3). The LoRA side has no evaluator of its own:
 a LoRA takes one scalar per model call, hook strength times keyframe strength, and at
 zero no adapter is on the layers. One curve gives the two effects different results in
-three places today (read):
+four places today (the first three read, the fourth run):
 
 | Case | LoRA (policy `hooks`) | ControlNet (policy `control`) |
 | --- | --- | --- |
 | Before the first point | the first value | 1 |
 | Minimum uses | hook nodes give the first keyframe one guaranteed step | none |
-| End of a range | a zero keyframe takes effect at its exact start, so the end is exclusive | start and end are both inclusive |
+| End of a range | a zero keyframe takes effect at its exact start, so the end is exclusive, unless an earlier keyframe's minimum uses postpone it | start and end are both inclusive |
+| A model call above a sigma already passed | the cursor never moves back, so the later value stays | the value for that sigma |
 
-Proposed for the shared editor only, sent to the ControlNet owner; imported hook nodes
-and the existing start and end inputs keep their behavior:
+The last row was found by the ControlNet owner and is reproduced in
+`../hook_schedule_sampler_semantics` (`schedule_rewind_probe.py`): of 33 samplers driven,
+6 return to a higher sigma, and in `heunpp2` the two readings of one curve differ at 6
+of 21 model calls.
+
+Agreed with the ControlNet owner as numerical constraints for a new, explicit curve
+mode. No node design or wiring is approved by this, and imported hook nodes and the
+existing start and end inputs keep their behavior:
 
 - A curve is a pure function of the sigma of the model call: points on denoise
-  percent, start inclusive, held until the next point, no minimum uses.
-- Every compiled curve has a value at percent 0, so both policies agree and new LoRA
-  curves need no state.
+  percent compiled to sigma starts, start inclusive, held until the next start, no
+  minimum uses. The sigma is the actual one of the call, not a step number. Of equal
+  starts the last one in caller order applies.
+- A new curve gets its first point extended back to percent 0. That removes the
+  difference before the first point for calls inside the curve's range only. A call
+  above the sigma of percent 0 still gets 1 from the `control` policy.
+- **A new LoRA curve must be evaluated statelessly, with the `control` policy.** Feeding
+  it through `HookKeyframesFromCurve` and `HookKeyframeGroup` keeps the cursor and
+  differs wherever a sampler returns to a higher sigma. The candidates measured here
+  schedule LoRAs through `HookKeyframeGroup`, so they implement the imported hook
+  behavior, not this mode. The stateless LoRA path is not written.
 - Gain is base strength times curve value, signed, at the actual sigma of every model
-  call, sampler substeps included.
-- A LoRA takes no per-frame adapter gain and no effect mask: inside one forward of a
-  video transformer that is the single-pass masking the plan excludes. Frame and region
-  limits for a LoRA go through regional conditioning. Per-frame strengths and effect
-  masks stay ControlNet inputs; the two share the mask coordinate convention.
+  call, sampler substeps included, with one percent to sigma conversion and one
+  boundary dtype for both consumers. The evaluator accepts finite negative values; a
+  node widget with minimum 0 is not a backend limit. ControlNet keeps its per-layer
+  gain, base to the layer exponent times curve times layer weight.
+- A LoRA takes one scalar: no per-frame adapter gain and no effect mask. Frame and
+  region limits for a LoRA go through regional conditioning, which blends separate
+  predictions. A control effect mask multiplies one control's residual. Checkpoint
+  source masks are a third thing. The three share coordinates only through an explicit
+  mapping, never by tensor shape.
 
-The ControlNet owner has not answered these four points, so none of them is agreed.
-Three questions to it are open as well: whether Apply ControlNet can take the curve
-type instead of keyframe rows, whether linear interpolation is planned in the
-evaluator, and whether its effect masks handle packed latents with several streams.
+Answers to the three questions:
+
+- Apply ControlNet's backend can take the curve's step points for scalar strength,
+  through a node adapter that turns points into control keyframe records. The curve
+  cannot carry the per-stream weights its keyframe rows have, so it does not replace
+  the rows.
+- No linear interpolation exists or is planned in the evaluator. A ramp linear in
+  denoise percent needs an extension that keeps percent coordinates; interpolating
+  between sigma starts is not linear in percent.
+- Control effect masks do not handle packed latents with several streams. They take
+  masks in original latent coordinates for one modality and reject packed masks,
+  several window mappings and temporal compression. Missing contract 2 above is
+  therefore open on the control side as well, and the regional candidate's mask
+  coordinates (`regional-conditioning-2374`) cover conditioning masks only.
 
 ## Node overlap
 

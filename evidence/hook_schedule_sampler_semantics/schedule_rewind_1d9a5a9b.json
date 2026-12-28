@@ -1,0 +1,306 @@
+{
+ "evaluator": "dinkster_inference/strength_schedule.py at 1d9a5a9b2d87aa99357bdd4e55242c933d54290a (the file of a21dd15a)",
+ "rising_sequence": {
+  "starts": [
+   10.0,
+   8.0,
+   5.0
+  ],
+  "values": [
+   2.0,
+   3.0,
+   7.0
+  ],
+  "call_sigmas": [
+   10.0,
+   4.0,
+   9.0
+  ],
+  "stateless": [
+   2.0,
+   7.0,
+   2.0
+  ],
+  "evaluator_hook_state": [
+   2.0,
+   7.0,
+   7.0
+  ],
+  "HookKeyframeGroup": [
+   2.0,
+   7.0,
+   7.0
+  ]
+ },
+ "sampler_sigmas": [
+  14.600001,
+  7.909833,
+  4.040346,
+  1.921631,
+  0.836646,
+  0.32558,
+  0.109338,
+  0.03,
+  0.0
+ ],
+ "curve_starts": [
+  14.600001,
+  5.975089,
+  2.980988,
+  1.379138,
+  0.581113,
+  0.217459,
+  0.069669
+ ],
+ "samplers": {
+  "euler": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "euler_ancestral": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "heun": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "heunpp2": {
+   "model_calls": 21,
+   "calls_above_a_sigma_already_passed": 6,
+   "calls_where_stateless_and_hook_state_differ": 6,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": {
+    "call": 3,
+    "sigma": 7.909833,
+    "previous_sigma": 4.040346,
+    "stateless": 1.0,
+    "hook_state": 2.0
+   }
+  },
+  "exp_heun_2_x0": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 2,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "exp_heun_2_x0_sde": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 2,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpm_2": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpm_2_ancestral": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 5,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "lms": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "ab3": {
+   "model_calls": 9,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2s_ancestral": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 5,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2s_ancestral_cfg_pp": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 5,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_sde": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_sde_gpu": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2m": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2m_sde": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2m_sde_gpu": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2m_sde_heun": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_2m_sde_heun_gpu": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_3m_sde": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "dpmpp_3m_sde_gpu": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "ddpm": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "ipndm": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "ipndm_v": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "deis": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "res_multistep": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "res_multistep_ancestral": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "gradient_estimation": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "er_sde": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "seeds_2": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "seeds_3": {
+   "model_calls": 22,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "sa_solver": {
+   "model_calls": 8,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  },
+  "sa_solver_pece": {
+   "model_calls": 15,
+   "calls_above_a_sigma_already_passed": 0,
+   "calls_where_stateless_and_hook_state_differ": 0,
+   "evaluator_hook_state_equals_HookKeyframeGroup": true,
+   "first_difference": null
+  }
+ },
+ "not_driven": {
+  "euler_cfg_pp": "TypeError: unsupported operand type(s) for *: 'Tensor' and 'NoneType'",
+  "euler_ancestral_cfg_pp": "TypeError: unsupported operand type(s) for *: 'Tensor' and 'NoneType'",
+  "dpm_fast": "TypeError: sample_dpm_fast() missing 2 required positional arguments: 'sigma_max' and 'n'",
+  "dpm_adaptive": "TypeError: sample_dpm_adaptive() missing 1 required positional argument: 'sigma_max'",
+  "dpmpp_2m_cfg_pp": "TypeError: unsupported operand type(s) for *: 'Tensor' and 'NoneType'",
+  "lcm": "AttributeError: 'ModelSamplingDiscrete' object has no attribute 'noise_scaling'",
+  "cfgpp_ud10_ab": "TypeError: unsupported operand type(s) for *: 'Tensor' and 'NoneType'",
+  "res_multistep_cfg_pp": "TypeError: unsupported operand type(s) for -: 'Tensor' and 'NoneType'",
+  "res_multistep_ancestral_cfg_pp": "TypeError: unsupported operand type(s) for -: 'Tensor' and 'NoneType'",
+  "gradient_estimation_cfg_pp": "TypeError: unsupported operand type(s) for -: 'Tensor' and 'NoneType'"
+ }
+}

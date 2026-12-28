@@ -116,3 +116,29 @@ head. The same comparison on 571e5e2c (`evaluator_parity_571e5e2c.json`): 0 of 5
 differ in the selected keyframe or strength, and 9 differ in `changed`, all in the
 equal-strengths schedule and all at a transition where the strength stays the same. There
 ComfyUI reports a change and the evaluator does not.
+
+## A curve read statelessly differs from the same curve read through hook state
+
+`schedule_rewind_probe.py` reads one step curve with no minimum uses two ways at the
+sigma of every model call: the evaluator's `control` policy, a pure function of sigma,
+and its `hooks` policy, which keeps a cursor. The unmodified `HookKeyframeGroup` is read
+beside them (`schedule_rewind_1d9a5a9b.json`, CPU, evaluator file of a21dd15a).
+
+- The cursor never moves back. With starts 10, 8, 5, values 2, 3, 7 and call sigmas 10,
+  4, 9, the stateless reading gives 2, 7, 2 and both hook readings give 2, 7, 7. This is
+  the evaluator owner's probe, reproduced.
+- Real samplers do return to a higher sigma. Of 33 samplers driven on 8 Karras steps, 6
+  make model calls above a sigma they already passed: `heunpp2` (6 of 21 calls),
+  `dpm_2_ancestral`, `dpmpp_2s_ancestral` and `dpmpp_2s_ancestral_cfg_pp` (5 of 15 each),
+  `exp_heun_2_x0` and `exp_heun_2_x0_sde` (2 of 15 each). The other 27 never do.
+- With a curve point in the middle of every step interval, the two readings differ in
+  `heunpp2` at 6 of 21 calls: it evaluates the step after next and then returns, so the
+  cursor keeps the later value where the stateless reading gives the earlier one. In the
+  other five samplers the return is smaller than the distance to a point of this curve
+  and the readings agree; a point between the two sigmas would separate them.
+- The evaluator's hook policy equals `HookKeyframeGroup` at every call of all 33.
+
+So a new curve that is to be a pure function of sigma cannot be fed through
+`HookKeyframeGroup`: a point at percent 0 removes the difference before the first point,
+not this one. Ten samplers were not driven by the stand-in model (the `cfg_pp` variants,
+`lcm`, `dpm_fast`, `dpm_adaptive`); the file lists them.
