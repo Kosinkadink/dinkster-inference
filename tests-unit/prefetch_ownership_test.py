@@ -272,6 +272,9 @@ def test_unpublished_cast_failure_releases_only_after_completion(monkeypatch, co
         management.cleanup_cast_module(layer)
         prefetch._drop_graph(layer)
         peer_allocation = object()
+        layer._v = peer_allocation
+        if hasattr(layer, "weight_lowvram_function"):
+            del layer.weight_lowvram_function
         peer.prefetches[layer] = {"signature": "peer", "allocation": peer_allocation}
         management.cleanup_cast_module(layer)
         assert not peer.prefetches and released == [peer_allocation]

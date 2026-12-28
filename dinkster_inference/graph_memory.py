@@ -49,20 +49,14 @@ def quarantine(state, devices, error, modules=()):
 
 def ensure_device_available(device):
     # Keep the ordinary compiled cast path free of Python locks. Dynamo guards
-    # these containers and invalidates compiled calls when quarantine changes.
-    if not _QUARANTINED and not memory_reservations._QUARANTINED:
+    # the admission authority and invalidates compiled calls when it changes.
+    if not memory_reservations._QUARANTINED:
         return
     if device is not None:
         device = torch.device(device)
     error = memory_reservations.quarantined(device)
     if error is not None:
         raise RuntimeError("device has resources with unproven completion; restart the process") from error
-    with _QUARANTINE_LOCK:
-        for _, devices, error, _ in _QUARANTINED:
-            if not devices or any(other == device or other is None or device is None or
-                                  (getattr(other, "type", None) == getattr(device, "type", None) == "cuda" and
-                                   (other.index is None or device.index is None)) for other in devices):
-                raise RuntimeError("device has resources with unproven completion; restart the process") from error
 
 
 class GraphResources:

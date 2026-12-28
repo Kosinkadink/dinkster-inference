@@ -1156,13 +1156,29 @@ def test_a_refusal_that_only_a_job_that_never_ends_causes_is_not_temporary(world
     assert (called, released) == ([GIB], [GIB]) and memory_reservations.reserved(OTHER) == 0
     with pytest.raises(RuntimeError, match="ended"):
         job.on_release(fails)
-def test_a_device_closed_without_an_index_or_a_name_closes_every_device_it_may_be(world, devices, monkeypatch):
+
+
+@pytest.mark.parametrize("source", ["graph", "admission"])
+def test_a_device_closed_without_an_index_or_a_name_closes_every_device_it_may_be(world, devices, monkeypatch, source):
+    from dinkster_inference import graph_memory
+
     any_cuda, cpu, other_kind, error = torch.device("cuda"), torch.device("cpu"), torch.device("mps"), RuntimeError("lost")
     closed = memory_reservations.quarantined
 
     def closes(*entries):
         monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
-        memory_reservations.quarantine(entries, error)
+        monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+        if source == "graph":
+            graph_memory.quarantine(graph_memory.GraphState(), entries, error)
+        else:
+            memory_reservations.quarantine(entries, error)
+        for device in (DEVICE, OTHER, any_cuda, other_kind, None, cpu):
+            if closed(device) is error:
+                with pytest.raises(RuntimeError, match="unproven completion") as caught:
+                    graph_memory.ensure_device_available(device)
+                assert caught.value.__cause__ is error
+            else:
+                graph_memory.ensure_device_available(device)
         return [device for device in (DEVICE, OTHER, any_cuda, other_kind, None, cpu) if closed(device) is error]
 
     # A device closed by its index leaves a named peer open. The device without an index may be
@@ -1191,8 +1207,12 @@ def test_a_device_closed_without_an_index_or_a_name_closes_every_device_it_may_b
     devices.lost = {DEVICE}
     devices.waited.clear()
     assert list(memory_reservations.unfinished([any_cuda])) == [any_cuda] and devices.waited == [any_cuda, DEVICE, OTHER]
+    devices.waited.clear()
+    assert not mm.completion_fallback([any_cuda]) and devices.waited == [any_cuda, DEVICE, OTHER]
     devices.lost = set()
     assert not memory_reservations.unfinished([any_cuda, DEVICE, cpu])
+    assert mm.completion_fallback([any_cuda, DEVICE, cpu])
+    assert not mm.completion_fallback([None]) and mm.completion_fallback([cpu])
     # A job whose wait failed and whose device cannot be waited for is kept.
     devices.lost = {DEVICE}
     monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])

@@ -1549,17 +1549,17 @@ def completion_fallback(devices):
     affected CUDA device must complete; missing or unsupported devices fail closed.
     The caller still raises its original wait error after safe cleanup.
     """
-    complete = bool(devices)
-    for device in set(devices):
+    normalized = set()
+    for device in devices:
         try:
-            if device is not None:
-                device = torch.device(device)
-            if device is not None and device.type == "cpu":
-                continue
-            if device is None or device.type != "cuda":
+            normalized.add(torch.device(device) if device is not None else None)
+        except (TypeError, RuntimeError):
+            normalized.add(None)
+    complete = bool(normalized)
+    for device in normalized:
+        try:
+            if dinkster_inference.memory_reservations.unfinished([device]):
                 complete = False
-                continue
-            torch.cuda.synchronize(device)
         except BaseException:
             logging.exception("Failed to prove CUDA completion on %s", device)
             complete = False
