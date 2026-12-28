@@ -218,14 +218,11 @@ _CLAIMS = weakref.WeakKeyDictionary()
 
 
 class _Leaving:
-    """A patcher that has gone and the work of its finalizer, with the claim of its model
-    and the device the model is placed on, where that work gives up pins and takes patches
-    off."""
+    """A patcher that has gone and the work of its finalizer, with the claim of its model."""
 
     def __init__(self, patcher, work):
         self.patcher, self.work, self.model = patcher, work, patcher.model
         self.claim = _CLAIMS.setdefault(self.model, threading.Lock())
-        self.device = placed_device(patcher)
 
 
 def _resolved(device):
@@ -1775,11 +1772,6 @@ def idle_for_pool_trim(device):
     Called under LOCK before taking a target exclusion. Existing pool work,
     including this job's, must finish first. Foreign reservations and pin
     reclamation remain protected. Without containment jobless work is untracked.
-
-    The work of a patcher that has gone gives up the pins of a model placed here and
-    is no job's: while its claim is taken there is no trim. The caller is inside a
-    load or an unload (`serialized`), which was under way before this looks, so a
-    claim that is free here is not taken until the trim is over (`_claim_work`).
     """
     me = _CURRENT.get()
     with LOCK:
@@ -1789,8 +1781,7 @@ def idle_for_pool_trim(device):
                 and not _used_by_another(me, device)
                 and not any(_may_be(device, handed) for handed in _HANDED)
                 and not any(_may_be(device, captured) for captured in _CAPTURING)
-                and not any(_may_be(device, there) for _, there, _ in _TAKING_PINS.values())
-                and not any(left.claim.locked() and _may_be(device, left.device) for left in list(_LEFT)))
+                and not any(_may_be(device, there) for _, there, _ in _TAKING_PINS.values()))
 
 
 @contextlib.contextmanager

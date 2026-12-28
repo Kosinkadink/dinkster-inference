@@ -5196,3 +5196,103 @@ def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_
     assert meanwhile == [((("flipped", 1), []), False)]
     assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
     assert not memory_reservations._LEFT
+
+
+def test_probe_work_of_a_patcher_beside_a_trim_entered_outside_a_call_that_loads_or_frees(world, monkeypatch, request):
+    """Not a retained test. `pool_trim` is entered under the lock by itself, as no caller in
+    the library does: nothing counts a load or an unload as under way. Shows whether the
+    work of a patcher whose model is placed on the trimmed device starts beside it."""
+    cleanup = Cleanup(monkeypatch)
+    placed_on(monkeypatch, cleanup, OTHER)
+    request.getfixturevalue("async_pool")
+    with memory_reservations.LOCK:
+        trim = memory_reservations.pool_trim(OTHER)
+        assert trim.__enter__()
+    try:
+        dropping = dropped_on_a_thread(cleanup.loading)
+        dropping.start()
+        dropping.join(10)
+        assert not dropping.is_alive()
+        beside = cleanup.since_the_load()
+    finally:
+        with memory_reservations.LOCK:
+            trim.__exit__(None, None, None)
+    memory_reservations.settle()
+    print("beside a trim entered by itself:", beside, "afterwards:", cleanup.since_the_load())
+    assert beside == (("flipped", 1), [])
+
+
+def explicit_looks_only():
+    """Stands in for a lock that does no work of a finalizer where it is let go. The looks
+    that are left are the ones somebody calls: a patcher that goes, and `settle`."""
+    def let_go(self, look=True):
+        self._thread.taken -= 1
+    return let_go
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_probe_a_trim_beside_work_under_way_with_explicit_looks_only(world, monkeypatch, request, place):
+    """Not a retained test. The finalizer-first order, with the lock's own look taken out."""
+    cleanup = Cleanup(monkeypatch, place)
+    placed_on(monkeypatch, cleanup, OTHER)
+    state = request.getfixturevalue("async_pool")
+    memory_reservations.settle()
+    monkeypatch.setattr(memory_reservations._Lock, "_let_go", explicit_looks_only())
+    cleanup.on_a_thread()
+    assert memory_reservations.finalizing(cleanup.model.base.model)
+    job = Job()
+    try:
+        assert job.run(mm.free_memory, 95, OTHER) == []
+        beside = list(state.calls)
+        cleanup.finish()
+    finally:
+        cleanup.go_on.set()
+        job.end()
+    print("explicit looks only, trims beside work held", place + ":", beside)
+    assert beside == []
+
+
+@pytest.mark.parametrize("work", ["of a patcher that goes during the trim", "that waited for a run that is over during the trim"])
+def test_probe_work_beside_a_trim_under_way_with_explicit_looks_only(world, monkeypatch, request, work):
+    """Not a retained test. The trim-first order, with the lock's own look taken out: the
+    patcher's own look, the look of another thread and that of the trimming thread are all
+    that is left during the trim, and one look after the call stands for the one a call
+    that loads or frees makes when it ends."""
+    cleanup = Cleanup(monkeypatch)
+    placed_on(monkeypatch, cleanup, OTHER)
+    state = request.getfixturevalue("async_pool")
+    model, meanwhile = cleanup.model.base.model, []
+    standing, run_by_a_job = [work.startswith("that waited")], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda asked: (standing[0] and asked is model) or run_by_a_job(asked))
+    memory_reservations.settle()
+    monkeypatch.setattr(memory_reservations._Lock, "_let_go", explicit_looks_only())
+
+    def finished(thread):
+        thread.start()
+        thread.join(10)
+        assert not thread.is_alive()
+
+    if standing[0]:
+        finished(dropped_on_a_thread(cleanup.loading))
+
+    def during_trim():
+        if standing[0]:
+            standing[0] = False
+        else:
+            finished(dropped_on_a_thread(cleanup.loading))
+        finished(threading.Thread(target=memory_reservations.settle))
+        memory_reservations.settle()
+        meanwhile.append((cleanup.since_the_load(), memory_reservations.finalizing(model)))
+
+    state.before_trim = during_trim
+    job = Job()
+    try:
+        assert job.run(mm.free_memory, 95, OTHER) == []
+        after_the_call = cleanup.since_the_load()
+        memory_reservations.settle()
+        after_the_look = cleanup.since_the_load()
+    finally:
+        job.end()
+    print("explicit looks only,", work + ": during the trim", meanwhile, "after the call", after_the_call, "after one look", after_the_look)
+    assert state.calls == [(OTHER, 75)] and meanwhile == [((("flipped", 1), []), False)]
+    assert after_the_look[0] == ("as loaded", 0) and (after_the_look[1].count("eject"), after_the_look[1].count("detach")) == (1, 1)
