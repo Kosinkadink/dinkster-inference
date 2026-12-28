@@ -76,6 +76,7 @@ def evaluate_schedule(schedule: StrengthSchedule, sigma: float, *, policy: Liter
     The caller converts sigma to a host scalar once. Hook state belongs to the
     sampling job and is advanced before dispatching replicas or windows, never
     once per residual evaluation. Frame selection is independent of this call.
+    Hook changed reports effective scalar changes, not same-strength transitions.
     """
     if policy not in ('control', 'hooks'):
         raise ValueError('Schedule policy must be control or hooks')
@@ -105,7 +106,7 @@ def evaluate_schedule(schedule: StrengthSchedule, sigma: float, *, policy: Liter
             if guarantee(index) > 0:
                 break
     next_state = ScheduleState(index, used + 1, sigma, strength)
-    changed = index != state.index and strength != state.strength
+    changed = schedule.values[index].strength != schedule.values[state.index].strength
     return ScheduleEvaluation(schedule.values[index], next_state, changed)
 
 
