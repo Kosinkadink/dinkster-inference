@@ -117,6 +117,8 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None, cleanup=
     When supplied, cleanup(payload) releases every returned preparation payload
     after its round drains, including unsubmitted payloads on failure. Preparation
     owns partial state when it raises before returning a payload.
+    Tensor references are snapshotted before submission and retained until drain,
+    independently of an evaluator consuming a mutable conditioning plan.
     """
     from dinkster_inference.conds import CONDRegular
     from dinkster_inference.samplers import PreparedCondBatch
@@ -128,28 +130,36 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None, cleanup=
     pending = deque()
     exhausted = object()
 
-    def record_tensors(value, stream):
+    def tensors(value):
         if isinstance(value, torch.Tensor):
-            if value.device == stream.device:
-                value.record_stream(stream)
+            yield value
         elif isinstance(value, CONDRegular):
-            record_tensors(value.cond, stream)
+            yield from tensors(value.cond)
         elif isinstance(value, PreparedCondBatch):
-            record_tensors((value.x_in, value.timestep, value.model_options, value.batches), stream)
+            yield from tensors((value.x_in, value.timestep, value.model_options, value.batches))
         elif isinstance(value, dict):
             for item in value.values():
-                record_tensors(item, stream)
+                yield from tensors(item)
         elif isinstance(value, (tuple, list)):
             for item in value:
-                record_tensors(item, stream)
+                yield from tensors(item)
 
-    def evaluate_ready(device, job, ready):
-        for stream in memory_reservations.thread_streams([device]).values():
-            for event in ready:
-                stream.wait_event(event)
-            record_tensors(job, stream)
-        result = evaluate(device, job)
-        return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
+    def record_tensors(value, stream):
+        for tensor in tensors(value):
+            if tensor.device == stream.device:
+                tensor.record_stream(stream)
+
+    def evaluate_ready(device, payload, ready):
+        job, snapshot = payload
+        try:
+            for stream in memory_reservations.thread_streams([device]).values():
+                for event in ready:
+                    stream.wait_event(event)
+                record_tensors(snapshot, stream)
+            result = evaluate(device, job)
+            return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
+        finally:
+            job = snapshot = None
 
     batch = deque()
     results = deque()
@@ -187,8 +197,12 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None, cleanup=
             while batch:
                 device, job = batch.popleft()
                 ready = memory_reservations.marked(memory_reservations.thread_streams([device]))
-                submitted.append(job)
-                calls[device] = (evaluate_ready, device, job, ready)
+                # Worker decorators may retain their arguments in tracebacks.
+                # Clear this envelope after drain without changing caller payloads.
+                payload = [job, tuple(tensors(job))]
+                submitted.append(payload)
+                calls[device] = (evaluate_ready, device, payload, ready)
+                del payload
                 del job
             pool.submit_each(calls)
             pending.extend(calls)
@@ -206,7 +220,10 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None, cleanup=
                 results.append(result)
                 del completed, result
             cleanup_round()
+            for payload in submitted:
+                payload.clear()
             submitted.clear()
+            payload = None
             while results:
                 yield results.popleft()
     finally:
@@ -219,9 +236,11 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None, cleanup=
             finally:
                 batch.clear()
                 results.clear()
+                for payload in submitted:
+                    payload.clear()
                 submitted.clear()
                 calls.clear()
-                job = completed = result = None
+                job = completed = result = payload = None
 
 
 def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep,

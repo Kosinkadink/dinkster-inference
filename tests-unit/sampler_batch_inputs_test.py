@@ -121,7 +121,9 @@ def test_dispatch_cleanup_closes_all_returned_plans_after_drain(monkeypatch, fai
         pool.shutdown()
 
 
-def test_dispatch_retains_plan_snapshot_until_the_whole_round_drains(monkeypatch):
+@pytest.mark.parametrize('failure', [False, True])
+@pytest.mark.parametrize('snapshot', [False, True])
+def test_dispatch_retains_plan_snapshot_until_the_whole_round_drains(monkeypatch, failure, snapshot):
     from dinkster_inference.window_dispatch import ordered_device_jobs
 
     devices = (torch.device('cpu', 0), torch.device('cpu', 1))
@@ -134,13 +136,18 @@ def test_dispatch_retains_plan_snapshot_until_the_whole_round_drains(monkeypatch
         tensor = torch.ones(1)
         plan = samplers.PreparedCondBatch(tensor, tensor, {}, 0, [])
         tensors.append(weakref.ref(tensor))
-        return plan, (plan.x_in, plan.timestep, plan.model_options, tuple(plan.batches))
+        if snapshot:
+            return plan, (plan.x_in, plan.timestep, plan.model_options, tuple(plan.batches))
+        return plan
 
     def evaluate(device, payload):
-        plan, _ = payload
+        plan = payload[0] if snapshot else payload
+        del payload
         plan.close()
         if device == devices[0]:
             consumed.set()
+            if failure:
+                raise ValueError('consumed plan failed')
         else:
             assert release.wait(10)
         return 3
@@ -154,7 +161,12 @@ def test_dispatch_retains_plan_snapshot_until_the_whole_round_drains(monkeypatch
 
     monkeypatch.setattr(pool, 'get_result', collect)
     try:
-        assert list(ordered_device_jobs(pool, devices, range(2), evaluate, prepare=prepare)) == [3, 3]
+        if failure:
+            with pytest.raises(ValueError, match='consumed plan failed') as retained:
+                list(ordered_device_jobs(pool, devices, range(2), evaluate, prepare=prepare))
+            assert retained.value.__traceback__ is not None
+        else:
+            assert list(ordered_device_jobs(pool, devices, range(2), evaluate, prepare=prepare)) == [3, 3]
         assert all(tensor() is None for tensor in tensors)
     finally:
         release.set()
