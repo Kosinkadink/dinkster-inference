@@ -117,8 +117,9 @@ def settle(*threads):
 
 def pressure(free, in_job):
     """Job A loads and asks for working memory; job B loads beside it; then both allocate."""
-    first, second = patcher_of(2 * GIB), patcher_of(0.5 * free)
-    working = int(0.4 * free)
+    # The second model and the working memory are more than is free together, whatever the card has.
+    first, second = patcher_of(2 * GIB), patcher_of(0.6 * free)
+    working = int(0.5 * free)
     a, b = Thread(in_job), Thread(in_job)
     held = []
     try:
