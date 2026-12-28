@@ -23,6 +23,8 @@ import math
 import os
 import logging
 import copy
+from dataclasses import dataclass
+from types import MappingProxyType
 import dinkster_inference.utils
 import dinkster_inference.model_management
 import dinkster_inference.model_detection
@@ -66,6 +68,32 @@ class StrengthType(Enum):
     CONSTANT = 1
     LINEAR_UP = 2
 
+@dataclass(frozen=True)
+class ControlKeyframe:
+    """Piecewise-constant residual strength and weights in stream execution order.
+
+    Missing streams inherit earlier weights unless inherit_missing is false.
+    Strength always replaces the preceding keyframe's strength. Before the first
+    keyframe, strength and layer weights are one. No step-count holds are applied.
+    """
+    start_percent: float
+    strength: float = 1.0
+    weights: dict[str, tuple[float, ...]] | None = None
+    inherit_missing: bool = True
+
+    def __post_init__(self):
+        if not math.isfinite(self.start_percent) or not 0.0 <= self.start_percent <= 1.0:
+            raise ValueError("Control keyframe start_percent must be between 0 and 1")
+        if not math.isfinite(self.strength):
+            raise ValueError("Control keyframe strength must be finite")
+        weights = {} if self.weights is None else {key: tuple(values) for key, values in self.weights.items()}
+        for key, values in weights.items():
+            if key not in ('input', 'middle', 'output'):
+                raise ValueError(f"Unknown control residual stream: {key}")
+            if not all(math.isfinite(value) for value in values):
+                raise ValueError("Control layer weights must be finite")
+        object.__setattr__(self, 'weights', MappingProxyType(weights))
+
 class ControlIsolation:
     '''Temporarily set a ControlBase object's previous_controlnet to None to prevent cascading calls.'''
     def __init__(self, control: ControlBase):
@@ -100,6 +128,14 @@ class ControlBase:
         self.extra_hooks: HookGroup = None
         self.preprocess_image = lambda a: a
         self.multigpu_clones: dict[torch.device, ControlBase] = {}
+        self.keyframes = ()
+        self._keyframe_timesteps = None
+
+    def set_keyframes(self, keyframes):
+        """Set a schedule before pre_run; equal starts use the last keyframe."""
+        self.keyframes = tuple(sorted(keyframes, key=lambda frame: frame.start_percent))
+        self._keyframe_timesteps = None
+        return self
 
     def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
         self.cond_hint_original = cond_hint
@@ -116,6 +152,7 @@ class ControlBase:
 
     def pre_run(self, model, percent_to_timestep_function):
         self.timestep_range = (percent_to_timestep_function(self.timestep_percent_range[0]), percent_to_timestep_function(self.timestep_percent_range[1]))
+        self._keyframe_timesteps = tuple(float(percent_to_timestep_function(frame.start_percent)) for frame in self.keyframes)
         if self.previous_controlnet is not None:
             self.previous_controlnet.pre_run(model, percent_to_timestep_function)
 
@@ -132,6 +169,7 @@ class ControlBase:
         self.cond_hint = None
         self.extra_concat = None
         self.timestep_range = None
+        self._keyframe_timesteps = None
 
     def get_models(self):
         out = []
@@ -182,14 +220,33 @@ class ControlBase:
         c.extra_concat_orig = self.extra_concat_orig.copy()
         c.extra_hooks = self.extra_hooks.clone() if self.extra_hooks else None
         c.preprocess_image = self.preprocess_image
+        c.keyframes = self.keyframes
+        c._keyframe_timesteps = None
 
     def inference_memory_requirements(self, dtype):
         if self.previous_controlnet is not None:
             return self.previous_controlnet.inference_memory_requirements(dtype)
         return 0
 
-    def control_merge(self, control, control_prev, output_dtype):
+    def control_merge(self, control, control_prev, output_dtype, timestep=None):
         out = {'input':[], 'middle':[], 'output': []}
+        scheduled_strength = 1.0
+        weights = {}
+        if self.keyframes:
+            if self._keyframe_timesteps is None or timestep is None:
+                raise RuntimeError("Scheduled control requires pre_run and a current timestep")
+            # Compare in sampling dtype, just like the active timestep range.
+            current_timestep = timestep[0]
+            for frame, start in zip(self.keyframes, self._keyframe_timesteps):
+                if current_timestep > start:
+                    break
+                scheduled_strength = frame.strength
+                if not frame.inherit_missing:
+                    weights = {}
+                weights.update(frame.weights)
+            for key, values in weights.items():
+                if len(values) != len(control.get(key, ())):
+                    raise ValueError(f"Control weights for {key} require {len(control.get(key, ()))} values, got {len(values)}")
 
         for key in control:
             control_output = control[key]
@@ -200,7 +257,14 @@ class ControlBase:
                     if self.global_average_pooling:
                         x = torch.mean(x, dim=(2, 3), keepdim=True).repeat(1, 1, x.shape[2], x.shape[3])
 
-                    if x not in applied_to: #memory saving strategy, allow shared tensors and only apply strength to shared tensors once
+                    if self.keyframes:
+                        # Distinct slots can share a tensor but have different weights.
+                        strength = self.strength
+                        if self.strength_type == StrengthType.LINEAR_UP:
+                            strength **= float(len(control_output) - i)
+                        layer_weight = weights[key][i] if key in weights else 1.0
+                        x = x * (strength * scheduled_strength * layer_weight)
+                    elif x not in applied_to: #memory saving strategy, allow shared tensors and only apply strength to shared tensors once
                         applied_to.add(x)
                         if self.strength_type == StrengthType.CONSTANT:
                             x *= self.strength
@@ -311,7 +375,7 @@ class ControlNet(ControlBase):
         x_noisy = self.model_sampling_current.calculate_input(t, x_noisy)
 
         control = self.control_model(x=x_noisy.to(dtype), hint=self.cond_hint, timesteps=timestep.to(dtype), context=dinkster_inference.model_management.cast_to_device(context, x_noisy.device, dtype), **extra)
-        return self.control_merge(control, control_prev, output_dtype=None)
+        return self.control_merge(control, control_prev, output_dtype=None, timestep=t)
 
     def copy(self):
         c = ControlNet(None, global_average_pooling=self.global_average_pooling, load_device=self.load_device, manual_cast_dtype=self.manual_cast_dtype)
@@ -945,7 +1009,7 @@ class T2IAdapter(ControlBase):
         for k in self.control_input:
             control_input[k] = list(map(lambda a: None if a is None else a.clone(), self.control_input[k]))
 
-        return self.control_merge(control_input, control_prev, x_noisy.dtype)
+        return self.control_merge(control_input, control_prev, x_noisy.dtype, timestep=t)
 
     def copy(self):
         c = T2IAdapter(self.t2i_model, self.channels_in, self.compression_ratio, self.upscale_algorithm)

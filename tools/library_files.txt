@@ -7,6 +7,7 @@ documentation AGENTS.md
 LICENSE LICENSE
 packaging README.md
 tooling UPSTREAM_SYNC_GUARDED_PATHS
+documentation docs/control-keyframes.md
 library comfy/__init__.py
 library dinkster_inference/anonymous_file.py
 library dinkster_inference/audio.py
@@ -414,6 +415,7 @@ library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
 tests tests-unit/checkpoint_metadata_test.py
+tests tests-unit/controlnet_keyframes_test.py
 tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/ace_music_flash_test.py
 tests tests-unit/comfy_test/anonymous_file_test.py
