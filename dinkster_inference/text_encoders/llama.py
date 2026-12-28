@@ -764,7 +764,9 @@ def precompute_freqs_cis(head_dim, position_ids, theta, rope_scale=None, rope_di
 
         inv_freq_expanded = inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1)
         position_ids_expanded = position_ids[:, None, :].float()
-        freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(1, 2)
+        # The reduction dimension is one; multiply keeps FP32 under autocast
+        # and avoids the singleton-position matmul dispatch during CUDA capture.
+        freqs = (inv_freq_expanded * position_ids_expanded).transpose(1, 2)
         if rope_dims is not None and position_ids.shape[0] > 1 and interleaved_mrope:
             # Qwen3-VL interleaved MRoPE: T-freqs by default, H/W replace every 3rd dim.
             freqs_inter = freqs[0].clone()
