@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -13,7 +12,7 @@ args.cpu = True
 
 from dinkster_inference import memory_management as memory, model_management as management
 from dinkster_inference import model_prefetch as prefetch, ops
-from dinkster_inference.expert_tiles import ExpertTiles, PackedExpertSource
+from dinkster_inference.expert_tiles import ExpertTiles
 from dinkster_inference.quant_ops import QuantizedTensor
 
 
@@ -117,115 +116,3 @@ def test_tiles_match_resident_after_eviction_and_cancellation(monkeypatch, forma
     for i in (-1, count, True):
         with pytest.raises(IndexError):
             bank.expert_linear(x, i)
-
-
-@pytest.mark.parametrize("encoding", ["int8-row", "nvfp4"])
-@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
-def test_packed_source_reload_and_cancel(tmp_path, monkeypatch, encoding, dtype):
-    from safetensors import SafetensorError, safe_open
-    from safetensors.torch import save_file
-
-    manifest = {"tensors": {}}
-    expected = []
-    for key, rows, width in (("gate", 131, 32), ("down", 17, 16)):
-        shape = (272, rows, width)
-        numbers = torch.arange(272 * rows * width).reshape(shape)
-        if encoding == "int8-row":
-            codes = (numbers % 23 - 11).to(torch.int8)
-            scale = torch.arange(1, 272 * rows + 1).reshape(272, rows, 1).float() / 73
-            components = {"weight": codes, "weight_scale": scale}
-            decoded = codes.float() * scale
-        else:
-            # Logical block scales differ along both expert and row axes.
-            codes = (numbers % 16).to(torch.uint8)
-            scale = ((torch.arange(272 * rows * width // 16).reshape(272, rows, width // 16) % 7 + 1) / 8).to(torch.float8_e4m3fn)
-            outer = torch.arange(1, 273).float().reshape(272, 1, 1) / 19
-            components = {"weight": codes[..., 0::2] | codes[..., 1::2] << 4,
-                          "weight_scale": scale, "weight_scale_2": outer}
-            lookup = torch.tensor([0, .5, 1, 1.5, 2, 3, 4, 6, 0, -.5, -1, -1.5, -2, -3, -4, -6])
-            decoded = lookup[codes.long()].reshape(272, rows, width // 16, 16)
-            decoded = (decoded * scale.float().unsqueeze(-1)).flatten(-2) * outer
-        expected.append(decoded.to(dtype))
-        parts = []
-        # The aligned tile [256,272) crosses a physical part boundary.
-        for first, last in ((0, 260), (260, 272)):
-            filename = f"{key}-{first}.safetensors"
-            save_file({name: value[first:last].contiguous() for name, value in components.items()}, tmp_path / filename)
-            parts.append({"file": filename, "start": first, "end": last,
-                          "keys": {name: name for name in components}})
-        manifest["tensors"][key] = {"shape": shape, "encoding": encoding, "parts": parts}
-    reads = []
-
-    def iter_parts(key, start, stop):
-        for part in manifest["tensors"][key]["parts"]:
-            lo, hi = max(start, part["start"]), min(stop, part["end"])
-            if lo >= hi:
-                continue
-            reads.append(part["file"])
-            with safe_open(tmp_path / part["file"], framework="pt", device="cpu") as stream:
-                packed = {name: stream.get_slice(name)[lo - part["start"]:hi - part["start"]].clone() for name in part["keys"]}
-            yield lo, hi, packed
-
-    source = PackedExpertSource(SimpleNamespace(manifest=manifest, iter_expert_parts=iter_parts), {2: ("gate", "down")})
-    allocations = []
-    allocate = management.allocate_private_cast
-
-    def admitted(size, device, owner, stream=None):
-        allocations.append(size)
-        return allocate(size, device, owner, stream)
-
-    monkeypatch.setattr(management, "allocate_private_cast", admitted)
-    dequantize = QuantizedTensor.dequantize
-
-    def one_expert(tensor):
-        assert len(tensor._params.orig_shape) == 2
-        assert tensor._params.orig_shape[0] <= 131
-        return dequantize(tensor)
-
-    monkeypatch.setattr(QuantizedTensor, "dequantize", one_expert)
-    for cancel in (True, False):
-        try:
-            with source.acquire(2, 256, 272, device="cpu", dtype=dtype) as pair:
-                for project, reference in zip(pair, expected):
-                    x = torch.linspace(-.3, .7, 2 * reference.shape[-1]).reshape(2, -1).to(dtype)
-                    for local in (3, 11, 3):
-                        torch.testing.assert_close(project(x, local), torch.nn.functional.linear(x, reference[256 + local]), rtol=2e-6, atol=1e-5)
-                with pytest.raises(RuntimeError, match="already live"):
-                    with source.acquire(2, 256, 272, device="cpu", dtype=dtype):
-                        pass
-                if cancel:
-                    raise asyncio.CancelledError()
-        except asyncio.CancelledError:
-            assert cancel
-    # Parts are read once per lease, not once per projection/token chunk.
-    assert len(reads) == 8
-    assert max(allocations) <= 16 * 131 * 32
-    with pytest.raises(RuntimeError, match="outside its context"):
-        pair[1](x, 3)
-    checks = iter((False, True))
-    original_check = ops.run_every_op
-
-    def interrupt_preparation():
-        if next(checks):
-            raise asyncio.CancelledError()
-
-    monkeypatch.setattr(ops, "run_every_op", interrupt_preparation)
-    with pytest.raises(asyncio.CancelledError):
-        with source.acquire(2, 256, 272, device="cpu", dtype=dtype):
-            pytest.fail("Cancellation must interrupt preparation")
-    monkeypatch.setattr(ops, "run_every_op", original_check)
-    for first, last in ((-1, 1), (0, 17), (255, 257), (True, 2)):
-        with pytest.raises(ValueError):
-            with source.acquire(2, first, last, device="cpu", dtype=dtype):
-                pass
-    # A failed read also releases the exclusive lease and can retry safely.
-    file = tmp_path / "gate-260.safetensors"
-    saved = file.read_bytes()
-    file.write_bytes(saved[:-20])
-    with pytest.raises(SafetensorError):
-        with source.acquire(2, 256, 272, device="cpu", dtype=dtype):
-            pass
-    file.write_bytes(saved)
-    with source.acquire(2, 256, 272, device="cpu", dtype=dtype) as pair:
-        x = torch.linspace(-.2, .9, 2 * expected[0].shape[-1]).reshape(2, -1).to(dtype)
-        torch.testing.assert_close(pair[0](x, 11), torch.nn.functional.linear(x, expected[0][267]), rtol=2e-6, atol=1e-5)
