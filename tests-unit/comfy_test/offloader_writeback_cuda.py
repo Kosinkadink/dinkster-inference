@@ -22,12 +22,13 @@ is unloaded.
   discarded the writes are discarded, so nothing is saved and the file keeps its zeros
   reloaded  the model is laid out again before anything asks what was saved: the pins
             the displaced weights went to still reach the file
-  refused   one weight cannot be registered: the allocation fails instead of taking the
-            model's pages, and the callback still saves everything in a VBAR call
-  raced     the allocation lands while the pins are being freed, between the look at a
-            weight and its registration to the file, as one made by another thread can:
-            the weight was saved to its pin, the pin is flushed, and later allocations
-            still take the model's pages
+  refused   one weight cannot be registered: the allocation leaves the model's pages
+            alone, and fails unless the driver lends it memory the card does not have, as
+            Windows does; the callback still saves everything in a VBAR call
+  raced     weights changed since the last flush are saved to their pins while the pins
+            are being freed: the allocation lands between the look at a weight and its
+            registration to the file, as one made by another thread can. The pins reach
+            the file, and allocations still take the model's remaining pages
 """
 import gc
 import os
@@ -142,6 +143,13 @@ if case == "flushed":
     patcher.flush_writes()
     assert all(pin_of(layer) is not None for layer in model)
     expected = [write(layer) for layer in model]
+if case == "raced":
+    patcher.flush_writes()
+    previous = expected
+    expected = [write(layer) for layer in model]
+    assert all(not torch.equal(old, new) for old, new in zip(previous, expected))
+    assert all(torch.equal(in_file(layer), old) for layer, old in zip(model, previous))
+    assert all(not layer._pins[layer._pin_subset]["dirty"] for layer in model)
 if case == "discarded":
     patcher.discard_writes()
     expected = [torch.zeros_like(value) for value in expected]
@@ -167,12 +175,17 @@ keep = make_collection_due() if case.endswith("-due") else None
 gc.enable()
 if case == "refused":
     try:
-        torch.empty([640 * M], dtype=torch.uint8, device=device)
+        taken = torch.empty([640 * M], dtype=torch.uint8, device=device)
     except torch.OutOfMemoryError:
-        pass
-    else:
-        raise AssertionError("the allocation took pages only the callback can save")
-    assert vbar.loaded_size() == loaded and not writebacks
+        taken = None
+    free_after, _ = torch.cuda.mem_get_info(device)
+    print(f"OFFLOADER_WRITEBACK refused: allocation {'succeeded' if taken is not None else 'failed'}, model resident "
+          f"{vbar.loaded_size() // M} of {loaded // M} MiB, callbacks {len(writebacks)}, card free {free // M} MiB before "
+          f"the held {held.numel() // M} MiB and {free_after // M} MiB after", flush=True)
+    assert vbar.loaded_size() == loaded and not writebacks, "the allocation took pages only the callback can save"
+    # Only shared memory, which Windows lends a CUDA allocation the card has no room for, lets it succeed.
+    assert taken is None or sys.platform == "win32", "the allocation fit without the model's pages"
+    del taken
     assert not vbar.evicted_by_allocations()
     assert vbar.free_memory(loaded) == loaded
     assert len(writebacks) == len(model)
@@ -189,12 +202,15 @@ elif case == "raced":
     patcher.partially_unload_ram(1e32)
     assert taken and vbar.loaded_size() < loaded, "the allocation did not need the model's pages"
     assert not writebacks, "the page-out callback ran inside the allocation"
-    assert vbar.evicted_by_allocations(), "a weight the offloader saved was taken for one only the callback can save"
     assert patcher.loaded_ram_size() == 0
-    displaced = [layer for layer in model if layer._v_signature is None]
+    residency = vbar.get_residency()
+    displaced = [layer for layer in model
+                 if not all(residency[page] & 1 for page in range((layer._v[1] - vbar.base_addr) // PAGE,
+                                                                (layer._v[1] - vbar.base_addr + layer._v[2] - 1) // PAGE + 1))]
     assert len(displaced) >= 3
     for layer in displaced:
-        assert bool((in_file(layer) == expected[list(model).index(layer)]).all()), "a weight saved to a pin that was then freed is not in the file"
+        assert torch.equal(in_file(layer), expected[list(model).index(layer)]), "a pin freed during the race lost changes since the last flush"
+    assert vbar.evicted_by_allocations(), "a completed save must not protect the model's remaining pages"
     del taken
 else:
     # With a collection due, the list is the allocation that schedules it; no Python runs before the hook.
