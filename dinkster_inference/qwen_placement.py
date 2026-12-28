@@ -669,21 +669,27 @@ class QwenRanges(torch.nn.Module):
     def forward(
         self,
         x=None,
+        attention_mask=None,
         *,
         embeds=None,
         past_key_values=None,
-        attention_mask=None,
         position_ids=None,
         input_ids=None,
         embeds_info=None,
+        intermediate_output=None,
+        final_layer_norm_intermediate=True,
+        num_tokens=None,
+        dtype=None,
         **kwargs,
     ):
         if not self.active:
             raise PlacementRefused("Qwen ranges are outside their execution scope")
         if kwargs or embeds_info:
             raise PlacementRefused(
-                "range execution supports dense generation without intermediate or multimodal options"
+                "range execution supports dense text without multimodal or custom options"
             )
+        if past_key_values is not None and intermediate_output is not None:
+            raise PlacementRefused("intermediate range outputs require a cache-free encoding call")
         if embeds is None:
             if x is None:
                 raise PlacementRefused("supply token IDs or embeddings")
@@ -770,14 +776,23 @@ class QwenRanges(torch.nn.Module):
                 raise PlacementRefused(
                     "Qwen layer KV positions must agree before the forward"
                 )
-        result = self._forward_ranges(embeds, caches, attention_mask, position_ids)
+        result = self._forward_ranges(
+            embeds, caches, attention_mask, position_ids,
+            intermediate_output, final_layer_norm_intermediate,
+        )
         for rank in range(len(self.ranges)):
             self.range_calls[rank] += 1
         return result
 
-    def _forward_ranges(self, embeds, caches, attention_mask, position_ids):
+    def _forward_ranges(self, embeds, caches, attention_mask, position_ids,
+                        intermediate_output=None, final_layer_norm_intermediate=True):
         source = self.embedding_device
         next_caches = []
+        intermediate = None
+        collected = []
+        count = self.config.num_hidden_layers
+        if isinstance(intermediate_output, int) and intermediate_output < 0:
+            intermediate_output += count
         session = self._request.get()
         for span, view in self.ranges:
             embeds = self._move(embeds, source, span.device, "hidden")
@@ -794,6 +809,15 @@ class QwenRanges(torch.nn.Module):
                 "positions",
             )
             cache = None if caches is None else caches[span.first : span.last]
+            local_output = None
+            if intermediate_output == "all":
+                local_output = "all"
+            elif isinstance(intermediate_output, list):
+                local_output = [index - span.first for index in intermediate_output
+                                if span.first <= index < span.last or (index == count and span.last == count)]
+                local_output = local_output or None
+            elif isinstance(intermediate_output, int) and span.first <= intermediate_output < span.last:
+                local_output = intermediate_output - span.first
             with (
                 torch.cuda.device(span.device)
                 if span.device.type == "cuda"
@@ -801,7 +825,7 @@ class QwenRanges(torch.nn.Module):
             ):
                 result = (
                     session.run_range(span, view, embeds, cache, mask, positions)
-                    if session is not None
+                    if session is not None and intermediate_output is None
                     else None
                 )
                 if result is None:
@@ -811,9 +835,22 @@ class QwenRanges(torch.nn.Module):
                         past_key_values=cache,
                         attention_mask=mask,
                         position_ids=positions,
+                        intermediate_output=local_output,
+                        final_layer_norm_intermediate=False,
                     )
                     self.replay_stats["eager"] += 1
             embeds = result[0]
+            if result[1] is not None:
+                hidden = result[1]
+                if intermediate_output == "all":
+                    # Each local loop includes its end; the next loop owns that
+                    # boundary, and the global final output is normalized below.
+                    hidden = hidden[:, :-1]
+                hidden = self._move(hidden, span.device, self.head_device, "intermediate")
+                if isinstance(intermediate_output, list) or intermediate_output == "all":
+                    collected.append(hidden)
+                else:
+                    intermediate = hidden
             if caches is not None:
                 next_caches.extend(result[2])
             source = span.device
@@ -823,8 +860,15 @@ class QwenRanges(torch.nn.Module):
             if self.head_device.type == "cuda"
             else contextlib.nullcontext()
         ):
-            embeds = self.groups[self.devices.index(self.head_device)].norm(embeds)
-        return (embeds, None, next_caches) if caches is not None else (embeds, None)
+            norm = self.groups[self.devices.index(self.head_device)].norm
+            embeds = norm(embeds)
+            if intermediate_output == "all":
+                collected.append(embeds.unsqueeze(1).clone())
+            if collected:
+                intermediate = torch.cat(collected, dim=1)
+            if intermediate is not None and final_layer_norm_intermediate:
+                intermediate = norm(intermediate)
+        return (embeds, intermediate, next_caches) if caches is not None else (embeds, intermediate)
 
 
 @contextlib.contextmanager
