@@ -1,0 +1,54 @@
+== run29-order size full cfg 1.0 latent [480, 832, 56] library 165990acda9c74d2cfc79ecc271c2e014531134d
+   one-sum-B-A | final latent rel per stream ['0', '0'] | first model call that differs None
+   one-after-the-other-B-A | final latent rel per stream ['0.0271', '0.068'] | first model call that differs (0, 'output', ['0.0391'])
+   one-sum-A-B | final latent rel per stream ['0.0231', '0.117'] | first model call that differs (0, 'output', ['0.0385'])
+   one-sum-A-B against one-after-the-other-A-B | final latent rel per stream ['0.0297', '0.133'] | first model call that differs (0, 'output', ['0.0443'])
+   base-again | final latent rel per stream ['0', '0'] | first model call that differs None
+   base a0fc1ee9443e 47.3 s torch peak 1198 MiB
+   one-after-the-other-A-B 35aa22fcb5dc 59.0 s torch peak 2883 MiB
+   one-after-the-other-B-A 903277e93419 59.1 s torch peak 2883 MiB
+   one-sum-A-B 9f27f1d7f113 124.7 s torch peak 5275 MiB
+   one-sum-B-A 9f27f1d7f113 58.9 s torch peak 3501 MiB
+   base-again a0fc1ee9443e 46.2 s torch peak 1198 MiB
+   layer runs on the first model call 350 compared 21 skipped []
+   torch.bfloat16 18 layer runs, B-A against A-B: share of elements that differ 0.0044 to 0.0199, rel 2.78e-05 to 0.000137, largest difference in last places of the largest term 2.0
+   torch.bfloat16 18 layer runs, one sum against A-B: share of elements that differ 0.0967 to 0.2199, rel 0.000445 to 0.0016, largest difference in last places of the largest term 2.0
+   torch.float32 3 layer runs, B-A against A-B: share of elements that differ 0.0519 to 0.0816, rel 7.28e-09 to 7.53e-09, largest difference in last places of the largest term 2.0
+   torch.float32 3 layer runs, one sum against A-B: share of elements that differ 0.2506 to 0.2566, rel 4.07e-08 to 4.36e-08, largest difference in last places of the largest term 2.0
+
+== run30-order-small size small cfg 1.0 latent [320, 512, 22] library 165990acda9c74d2cfc79ecc271c2e014531134d
+   one-sum-B-A | final latent rel per stream ['0', '0'] | first model call that differs None
+   one-after-the-other-B-A | final latent rel per stream ['0.142', '0.0321'] | first model call that differs (0, 'output', ['0.0647'])
+   one-sum-A-B | final latent rel per stream ['0.169', '0.0366'] | first model call that differs (0, 'output', ['0.0787'])
+   one-sum-A-B against one-after-the-other-A-B | final latent rel per stream ['0.121', '0.0295'] | first model call that differs (0, 'output', ['0.065'])
+   base-again | final latent rel per stream ['0', '0'] | first model call that differs None
+   base d0e0c1b166eb 24.1 s torch peak 757 MiB
+   one-after-the-other-A-B 63e74a99f9a7 30.9 s torch peak 2030 MiB
+   one-after-the-other-B-A c4f519e8a107 31.0 s torch peak 2030 MiB
+   one-sum-A-B a601b3ee4dc4 65.9 s torch peak 3534 MiB
+   one-sum-B-A a601b3ee4dc4 31.0 s torch peak 2418 MiB
+   base-again d0e0c1b166eb 22.8 s torch peak 757 MiB
+   layer runs on the first model call 350 compared 21 skipped []
+   torch.bfloat16 18 layer runs, B-A against A-B: share of elements that differ 0.0043 to 0.0186, rel 2.97e-05 to 0.000142, largest difference in last places of the largest term 2.0
+   torch.bfloat16 18 layer runs, one sum against A-B: share of elements that differ 0.0956 to 0.2163, rel 0.000451 to 0.00162, largest difference in last places of the largest term 2.0
+   torch.float32 3 layer runs, B-A against A-B: share of elements that differ 0.0519 to 0.0816, rel 7.28e-09 to 7.53e-09, largest difference in last places of the largest term 2.0
+   torch.float32 3 layer runs, one sum against A-B: share of elements that differ 0.2506 to 0.2566, rel 4.07e-08 to 4.36e-08, largest difference in last places of the largest term 2.0
+
+== run31-order-guidance-small size small cfg 2.0 latent [320, 512, 22] library 165990acda9c74d2cfc79ecc271c2e014531134d
+   one-sum-B-A | final latent rel per stream ['0', '0'] | first model call that differs None
+   one-after-the-other-B-A | final latent rel per stream ['0.359', '0.182'] | first model call that differs (0, 'output', ['0.0647'])
+   one-sum-A-B | final latent rel per stream ['0.286', '0.192'] | first model call that differs (0, 'output', ['0.0787'])
+   one-sum-A-B against one-after-the-other-A-B | final latent rel per stream ['0.367', '0.084'] | first model call that differs (0, 'output', ['0.065'])
+   base-again | final latent rel per stream ['0', '0'] | first model call that differs None
+   base 7a36af9f39fe 46.8 s torch peak 789 MiB
+   one-after-the-other-A-B d5f966674ad7 59.1 s torch peak 2063 MiB
+   one-after-the-other-B-A a43c50362814 59.2 s torch peak 2063 MiB
+   one-sum-A-B cea0ad82abcf 94.6 s torch peak 3566 MiB
+   one-sum-B-A cea0ad82abcf 59.1 s torch peak 2451 MiB
+   base-again 7a36af9f39fe 45.6 s torch peak 789 MiB
+   layer runs on the first model call 350 compared 21 skipped []
+   torch.bfloat16 18 layer runs, B-A against A-B: share of elements that differ 0.0043 to 0.0186, rel 2.97e-05 to 0.000142, largest difference in last places of the largest term 2.0
+   torch.bfloat16 18 layer runs, one sum against A-B: share of elements that differ 0.0956 to 0.2163, rel 0.000451 to 0.00162, largest difference in last places of the largest term 2.0
+   torch.float32 3 layer runs, B-A against A-B: share of elements that differ 0.0519 to 0.0816, rel 7.28e-09 to 7.53e-09, largest difference in last places of the largest term 2.0
+   torch.float32 3 layer runs, one sum against A-B: share of elements that differ 0.2506 to 0.2566, rel 4.07e-08 to 4.36e-08, largest difference in last places of the largest term 2.0
+

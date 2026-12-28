@@ -1,0 +1,102 @@
+sampler euler sigmas [1.0, 0.98368, 0.96006, 0.92308, 0.85751, 0.70638, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate); 'note' marks an observation about the library, not a pass or fail
+  ok   one_sum_is_the_same_in_both_orders: True
+  note note_one_after_the_other_is_the_same_in_both_orders: False
+  note note_one_sum_equals_one_after_the_other_A_B: False
+  note note_one_sum_equals_one_after_the_other_B_A: False
+  ok   both_loras_reach_the_result: True
+  ok   orders_first_differ_at_a_layer_run_with_the_same_input: True
+  note note_orders_first_lora_layer_largest_difference_in_last_places: 512.0
+  note note_orders_first_lora_layer_rel: 7.534244295720166e-09
+  note note_orders_last_lora_layer_rel: 0.2006072956222089
+  ok   one_sum_layers_are_the_same_in_both_orders: True
+  ok   computed_one_sum_is_the_layer_output_of_the_one_sum_run: True
+  ok   computed_A-B_is_the_layer_output_of_the_stacked_run_on_the_same_input: True
+  note note_layers_with_the_same_input_as_the_stacked_run_A-B: [[0, 'blocks.0.adaln_proj.linear', 'torch.float32'], [1, 'blocks.0.attn.qkv_proj', 'torch.bfloat16'], [7, 'blocks.1.adaln_proj.linear', 'torch.float32']]
+  ok   computed_B-A_is_the_layer_output_of_the_stacked_run_on_the_same_input: True
+  note note_layers_with_the_same_input_as_the_stacked_run_B-A: [[0, 'blocks.0.adaln_proj.linear', 'torch.float32'], [1, 'blocks.0.attn.qkv_proj', 'torch.bfloat16'], [7, 'blocks.1.adaln_proj.linear', 'torch.float32']]
+  note note_layers_compared_on_one_input: 21
+  note note_largest_difference_between_groupings_on_one_input_in_last_places_of_the_largest_term: 2.0
+  note note_largest_rel_between_orders_on_one_input: 0.00014245794014837283
+  ok   base_repeats_at_the_end: True
+
+== comparisons (candidate), latent rel per stream
+  one-sum-B-A against one-sum-A-B: identical True, rel ['0', '0'], first difference None
+  one-after-the-other-B-A against one-after-the-other-A-B: identical False, rel ['0.359', '0.182'], first difference call 0 output at sigma 1.00000
+  one-sum-A-B against one-after-the-other-B-A: identical False, rel ['0.286', '0.192'], first difference call 0 output at sigma 1.00000
+  one-sum-A-B against one-after-the-other-A-B against one-after-the-other-A-B: identical False, rel ['0.367', '0.084'], first difference call 0 output at sigma 1.00000
+  base-again against base: identical True, rel ['0', '0'], first difference None
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  base | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [9.15, 7.52, 7.53, 7.54, 7.53, 7.54] | 22532 | 0 | 790 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  one-after-the-other-A-B | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [12.4, 9.32, 9.33, 9.34, 9.34, 9.34] | 23892 | 1 | 2064 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  one-after-the-other-B-A | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [12.52, 9.33, 9.34, 9.34, 9.34, 9.35] | 23906 | 1 | 2064 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  one-sum-A-B | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [47.87, 9.37, 9.44, 9.31, 9.32, 9.33] | 24244 | 1 | 3567 | 0 | [18721, 18721, 18721, 18721, 18721, 18721]
+  one-sum-B-A | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [12.47, 9.32, 9.32, 9.33, 9.34, 9.34] | 24358 | 1 | 2452 | 0 | [19969, 19969, 19969, 19969, 19969, 19969]
+  base-again | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [7.84, 7.54, 7.55, 7.55, 7.55, 7.55] | 24314 | 1 | 790 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+
+== the LoRA layers on the first model call, which starts from the same latent in every run
+  one-after-the-other-B-A against one-after-the-other-A-B: layer runs [16, 16], same layers in the same order True, with a different output 16, first of them 0, same input and a different output at [0, 1, 7, 14]
+    first layer to run blocks.0.adaln_proj.linear (torch.float32): 15798 of 193536 elements differ, rel 7.53e-09, largest difference 512.0 last places, elements by last places {'at most 1': 14348, 'over 1 to 2': 957, 'over 2': 493}
+    last layer to run blocks.49.mlp.fc2 (torch.bfloat16): 24458730 of 25385472 elements differ, rel 0.201, largest difference 510.0 last places, elements by last places {'at most 1': 1821310, 'over 1 to 2': 1722625, 'over 2': 20914795}
+  one-sum-A-B against one-after-the-other-A-B: layer runs [16, 16], same layers in the same order True, with a different output 16, first of them 0, same input and a different output at [0, 1, 7, 14]
+    first layer to run blocks.0.adaln_proj.linear (torch.float32): 49660 of 193536 elements differ, rel 4.07e-08, largest difference 512.0 last places, elements by last places {'at most 1': 48354, 'over 1 to 2': 777, 'over 2': 529}
+    last layer to run blocks.49.mlp.fc2 (torch.bfloat16): 24438433 of 25385472 elements differ, rel 0.191, largest difference 510.0 last places, elements by last places {'at most 1': 1858438, 'over 1 to 2': 1756298, 'over 2': 20823697}
+  one-sum-B-A against one-sum-A-B: layer runs [16, 16], same layers in the same order True, with a different output 0, first of them None, same input and a different output at []
+    first layer to run blocks.0.adaln_proj.linear (torch.float32): 0 of 193536 elements differ, rel 0, largest difference 0.0 last places, elements by last places {'at most 1': 0, 'over 1 to 2': 0, 'over 2': 0}
+    last layer to run blocks.49.mlp.fc2 (torch.bfloat16): 0 of 25385472 elements differ, rel 0, largest difference 0.0 last places, elements by last places {'at most 1': 0, 'over 1 to 2': 0, 'over 2': 0}
+
+== the three ways to add a layer's base output and two LoRA paths, on one input: sampled from the 350 layer runs of the first model call of one-sum-A-B; last places are those of the largest term
+  0 blocks.0.adaln_proj.linear (torch.float32) B-A against A-B: 15798 of 193536 elements differ, rel 7.53e-09, largest difference 2.0 last places, elements by last places {'at most 1': 15639, 'over 1 to 2': 159, 'over 2': 0}
+  0 blocks.0.adaln_proj.linear (torch.float32) one sum against A-B: 49660 of 193536 elements differ, rel 4.07e-08, largest difference 2.0 last places, elements by last places {'at most 1': 49585, 'over 1 to 2': 75, 'over 2': 0}
+  1 blocks.0.attn.qkv_proj (torch.bfloat16) B-A against A-B: 2375507 of 203105280 elements differ, rel 7.66e-05, largest difference 2.0 last places, elements by last places {'at most 1': 2357456, 'over 1 to 2': 18051, 'over 2': 0}
+  1 blocks.0.attn.qkv_proj (torch.bfloat16) one sum against A-B: 37157976 of 203105280 elements differ, rel 0.000905, largest difference 2.0 last places, elements by last places {'at most 1': 37153871, 'over 1 to 2': 4105, 'over 2': 0}
+  2 blocks.0.attn.out_proj (torch.bfloat16) B-A against A-B: 942208 of 50776320 elements differ, rel 8.37e-05, largest difference 2.0 last places, elements by last places {'at most 1': 934470, 'over 1 to 2': 7738, 'over 2': 0}
+  2 blocks.0.attn.out_proj (torch.bfloat16) one sum against A-B: 10981184 of 50776320 elements differ, rel 0.000833, largest difference 2.0 last places, elements by last places {'at most 1': 10979347, 'over 1 to 2': 1837, 'over 2': 0}
+  3 blocks.0.mlp.fc1 (torch.bfloat16) B-A against A-B: 1864147 of 135417856 elements differ, rel 0.000142, largest difference 2.0 last places, elements by last places {'at most 1': 1850361, 'over 1 to 2': 13786, 'over 2': 0}
+  3 blocks.0.mlp.fc1 (torch.bfloat16) one sum against A-B: 28146353 of 135417856 elements differ, rel 0.00162, largest difference 2.0 last places, elements by last places {'at most 1': 28143317, 'over 1 to 2': 3036, 'over 2': 0}
+  4 blocks.0.mlp.fc2 (torch.bfloat16) B-A against A-B: 309786 of 25390848 elements differ, rel 2.97e-05, largest difference 2.0 last places, elements by last places {'at most 1': 307563, 'over 1 to 2': 2223, 'over 2': 0}
+  4 blocks.0.mlp.fc2 (torch.bfloat16) one sum against A-B: 4835993 of 25390848 elements differ, rel 0.000451, largest difference 2.0 last places, elements by last places {'at most 1': 4835464, 'over 1 to 2': 529, 'over 2': 0}
+  5 blocks.0.mlp.fc1 (torch.bfloat16) B-A against A-B: 1690407 of 135389184 elements differ, rel 0.000124, largest difference 2.0 last places, elements by last places {'at most 1': 1677853, 'over 1 to 2': 12554, 'over 2': 0}
+  5 blocks.0.mlp.fc1 (torch.bfloat16) one sum against A-B: 26553447 of 135389184 elements differ, rel 0.00151, largest difference 2.0 last places, elements by last places {'at most 1': 26550917, 'over 1 to 2': 2530, 'over 2': 0}
+  6 blocks.0.mlp.fc2 (torch.bfloat16) B-A against A-B: 264447 of 25385472 elements differ, rel 4.28e-05, largest difference 2.0 last places, elements by last places {'at most 1': 262544, 'over 1 to 2': 1903, 'over 2': 0}
+  6 blocks.0.mlp.fc2 (torch.bfloat16) one sum against A-B: 4441361 of 25385472 elements differ, rel 0.000523, largest difference 2.0 last places, elements by last places {'at most 1': 4440919, 'over 1 to 2': 442, 'over 2': 0}
+  7 blocks.1.adaln_proj.linear (torch.float32) B-A against A-B: 14889 of 193536 elements differ, rel 7.5e-09, largest difference 2.0 last places, elements by last places {'at most 1': 14738, 'over 1 to 2': 151, 'over 2': 0}
+  7 blocks.1.adaln_proj.linear (torch.float32) one sum against A-B: 49609 of 193536 elements differ, rel 4.16e-08, largest difference 2.0 last places, elements by last places {'at most 1': 49559, 'over 1 to 2': 50, 'over 2': 0}
+  25 blocks.3.mlp.fc2 (torch.bfloat16) B-A against A-B: 117054 of 25390848 elements differ, rel 3.56e-05, largest difference 2.0 last places, elements by last places {'at most 1': 116203, 'over 1 to 2': 851, 'over 2': 0}
+  25 blocks.3.mlp.fc2 (torch.bfloat16) one sum against A-B: 2574338 of 25390848 elements differ, rel 0.000547, largest difference 2.0 last places, elements by last places {'at most 1': 2574169, 'over 1 to 2': 169, 'over 2': 0}
+  50 blocks.7.attn.qkv_proj (torch.bfloat16) B-A against A-B: 2115580 of 203105280 elements differ, rel 9.18e-05, largest difference 2.0 last places, elements by last places {'at most 1': 2100256, 'over 1 to 2': 15324, 'over 2': 0}
+  50 blocks.7.attn.qkv_proj (torch.bfloat16) one sum against A-B: 36157175 of 203105280 elements differ, rel 0.00114, largest difference 2.0 last places, elements by last places {'at most 1': 36153742, 'over 1 to 2': 3433, 'over 2': 0}
+  75 blocks.10.mlp.fc1 (torch.bfloat16) B-A against A-B: 1501723 of 135389184 elements differ, rel 0.000103, largest difference 2.0 last places, elements by last places {'at most 1': 1490698, 'over 1 to 2': 11025, 'over 2': 0}
+  75 blocks.10.mlp.fc1 (torch.bfloat16) one sum against A-B: 24451985 of 135389184 elements differ, rel 0.0013, largest difference 2.0 last places, elements by last places {'at most 1': 24449353, 'over 1 to 2': 2632, 'over 2': 0}
+  100 blocks.14.attn.out_proj (torch.bfloat16) B-A against A-B: 454988 of 50776320 elements differ, rel 7.25e-05, largest difference 2.0 last places, elements by last places {'at most 1': 451696, 'over 1 to 2': 3292, 'over 2': 0}
+  100 blocks.14.attn.out_proj (torch.bfloat16) one sum against A-B: 7955055 of 50776320 elements differ, rel 0.000979, largest difference 2.0 last places, elements by last places {'at most 1': 7954284, 'over 1 to 2': 771, 'over 2': 0}
+  125 blocks.17.mlp.fc2 (torch.bfloat16) B-A against A-B: 156486 of 25385472 elements differ, rel 4.25e-05, largest difference 2.0 last places, elements by last places {'at most 1': 155332, 'over 1 to 2': 1154, 'over 2': 0}
+  125 blocks.17.mlp.fc2 (torch.bfloat16) one sum against A-B: 2991892 of 25385472 elements differ, rel 0.000625, largest difference 2.0 last places, elements by last places {'at most 1': 2991609, 'over 1 to 2': 283, 'over 2': 0}
+  150 blocks.21.mlp.fc1 (torch.bfloat16) B-A against A-B: 1119436 of 135417856 elements differ, rel 7.97e-05, largest difference 2.0 last places, elements by last places {'at most 1': 1111250, 'over 1 to 2': 8186, 'over 2': 0}
+  150 blocks.21.mlp.fc1 (torch.bfloat16) one sum against A-B: 21368000 of 135417856 elements differ, rel 0.00109, largest difference 2.0 last places, elements by last places {'at most 1': 21366140, 'over 1 to 2': 1860, 'over 2': 0}
+  175 blocks.25.adaln_proj.linear (torch.float32) B-A against A-B: 10043 of 193536 elements differ, rel 7.28e-09, largest difference 2.0 last places, elements by last places {'at most 1': 10008, 'over 1 to 2': 35, 'over 2': 0}
+  175 blocks.25.adaln_proj.linear (torch.float32) one sum against A-B: 48502 of 193536 elements differ, rel 4.36e-08, largest difference 2.0 last places, elements by last places {'at most 1': 48492, 'over 1 to 2': 10, 'over 2': 0}
+  200 blocks.28.mlp.fc2 (torch.bfloat16) B-A against A-B: 109078 of 25390848 elements differ, rel 3.31e-05, largest difference 2.0 last places, elements by last places {'at most 1': 108289, 'over 1 to 2': 789, 'over 2': 0}
+  200 blocks.28.mlp.fc2 (torch.bfloat16) one sum against A-B: 2426974 of 25390848 elements differ, rel 0.000528, largest difference 2.0 last places, elements by last places {'at most 1': 2426806, 'over 1 to 2': 168, 'over 2': 0}
+  225 blocks.32.attn.qkv_proj (torch.bfloat16) B-A against A-B: 1611769 of 203105280 elements differ, rel 6.47e-05, largest difference 2.0 last places, elements by last places {'at most 1': 1600187, 'over 1 to 2': 11582, 'over 2': 0}
+  225 blocks.32.attn.qkv_proj (torch.bfloat16) one sum against A-B: 29938779 of 203105280 elements differ, rel 0.000889, largest difference 2.0 last places, elements by last places {'at most 1': 29936029, 'over 1 to 2': 2750, 'over 2': 0}
+  250 blocks.35.mlp.fc1 (torch.bfloat16) B-A against A-B: 942902 of 135389184 elements differ, rel 7.15e-05, largest difference 2.0 last places, elements by last places {'at most 1': 936105, 'over 1 to 2': 6797, 'over 2': 0}
+  250 blocks.35.mlp.fc1 (torch.bfloat16) one sum against A-B: 19389550 of 135389184 elements differ, rel 0.00104, largest difference 2.0 last places, elements by last places {'at most 1': 19388057, 'over 1 to 2': 1493, 'over 2': 0}
+  275 blocks.39.attn.out_proj (torch.bfloat16) B-A against A-B: 414055 of 50776320 elements differ, rel 7.37e-05, largest difference 2.0 last places, elements by last places {'at most 1': 411038, 'over 1 to 2': 3017, 'over 2': 0}
+  275 blocks.39.attn.out_proj (torch.bfloat16) one sum against A-B: 7989609 of 50776320 elements differ, rel 0.000997, largest difference 2.0 last places, elements by last places {'at most 1': 7988914, 'over 1 to 2': 695, 'over 2': 0}
+  300 blocks.42.mlp.fc2 (torch.bfloat16) B-A against A-B: 138959 of 25385472 elements differ, rel 4.66e-05, largest difference 2.0 last places, elements by last places {'at most 1': 137945, 'over 1 to 2': 1014, 'over 2': 0}
+  300 blocks.42.mlp.fc2 (torch.bfloat16) one sum against A-B: 2973343 of 25385472 elements differ, rel 0.000708, largest difference 2.0 last places, elements by last places {'at most 1': 2973130, 'over 1 to 2': 213, 'over 2': 0}
+  325 blocks.46.mlp.fc1 (torch.bfloat16) B-A against A-B: 1013525 of 135417856 elements differ, rel 7.89e-05, largest difference 2.0 last places, elements by last places {'at most 1': 1006229, 'over 1 to 2': 7296, 'over 2': 0}
+  325 blocks.46.mlp.fc1 (torch.bfloat16) one sum against A-B: 20487438 of 135417856 elements differ, rel 0.00112, largest difference 2.0 last places, elements by last places {'at most 1': 20485815, 'over 1 to 2': 1623, 'over 2': 0}
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  base: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  one-after-the-other-A-B: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  one-after-the-other-B-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  one-sum-A-B: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  one-sum-B-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  base-again: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
