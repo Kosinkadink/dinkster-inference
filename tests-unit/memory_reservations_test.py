@@ -1364,6 +1364,11 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
             mm.load_models_gpu([model], memory_required=3 * GIB)
             job.place(working={OTHER: GIB})
             job.on_release(lambda: released.append(memory_reservations.reserved(DEVICE)))
+            # The job runs its model on a stream of its own.
+            monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "its own"): None for device in devices})
+            with memory_reservations.executing([model]):
+                pass
+            monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {})
             assert not devices.waited, "devices are waited for whole after an error only"
     # Every device of the job was waited for, the second after the first had failed, outside the lock.
     assert devices.waited == [DEVICE, OTHER] and devices.locked == [False, False]
@@ -1402,6 +1407,11 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
                 memory_reservations.DEVICE_UNPROVEN, DEVICE, False)
             assert refused.value.__cause__ is memory_reservations.quarantined(DEVICE)
         assert newcomer.loads == 0 and memory_reservations.reserved(OTHER) == GIB
+        # Nor is the model run by anybody else: what its run queued was never shown to have run.
+        with pytest.raises(memory_reservations.AdmissionRefused, match="never shown to have run") as refused:
+            with memory_reservations.executing([alive()]):
+                pass
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, False)
         with memory_reservations.job() as beside:
             beside.place(working={OTHER: 2 * GIB})
     finally:
@@ -1719,6 +1729,92 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
         b.run(sample, same)
     assert torch.equal(b.run(sample, running.clone()), alone) and patcher.model.current_patcher is None
     a.end()
+    b.end()
+
+
+def test_a_model_is_run_by_no_other_job_while_work_its_last_run_queued_on_another_stream_has_not_run(world, monkeypatch):
+    class Queued(Mark):
+        ran = False
+
+        def query(self):
+            return self.ran
+
+    stream, queued = ["default"], []
+
+    def marked(streams):
+        queued.extend(Queued(key) for key in streams)
+        return queued[len(queued) - len(streams):]
+
+    # A thread is on the device's default stream, unless a test puts it on one of its own.
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, stream[0]): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: [setattr(mark, "ran", True) for mark in marks])
+    model, other = Patcher(world, GIB), Patcher(world, GIB)
+    a, b = Job(), Job()
+
+    def run(patcher):
+        with memory_reservations.executing([patcher]):
+            pass
+
+    def refused(job=None):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="the work that run queued has not run") as refusal:
+            job.run(run, model) if job is not None else run(model)
+        assert (refusal.value.reason, refusal.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+
+    def has_run(on=None):
+        for mark in queued:
+            mark.ran = mark.ran or on in (None, mark.stream[1])
+
+    a.run(mm.load_models_gpu, [model], memory_required=GIB)
+    # Both jobs on the default stream: the stream runs what the first queued before what the
+    # second queues, and the second runs the model as soon as the first run is over.
+    a.run(run, model)
+    b.run(run, model)
+    assert not any(mark.ran for mark in queued)
+
+    # The first job goes to a stream of its own. What the second queued on the default stream
+    # has not run, and nothing puts another stream's work behind it.
+    stream[0] = "its own"
+    refused(a)
+    has_run()
+    # It has: the first job runs the model there, and that run is over while the work it
+    # queued on its stream has not run.
+    a.run(run, model)
+    stream[0] = "default"
+    refused(b)
+    refused()  # a caller with no job
+    assert not b.run(memory_reservations.current).running, "a refused run is no run"
+    # Another model is run, and the job that ran the model runs it again, on any stream.
+    b.run(run, other)
+    a.run(run, model)
+    has_run("default")
+    # A job that is on the stream the work is queued on runs the model: its work comes after.
+    stream[0] = "its own"
+    b.run(run, model)
+    stream[0] = "default"
+    refused(b)
+    # A load of the model is still shared meanwhile.
+    b.run(mm.load_models_gpu, [model], memory_required=0)
+
+    # The work has run: the model is the next job's to run.
+    has_run()
+    b.run(run, model)
+    has_run()
+
+    # A block that could not mark what it had queued: nothing is known to come after that, on
+    # whatever stream, until the job has ended, which proves it by its devices.
+    def unmarkable(streams):
+        raise RuntimeError("no event")
+
+    monkeypatch.setattr(memory_reservations, "marked", unmarkable)
+    with pytest.raises(RuntimeError, match="no event"):
+        a.run(run, model)
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    refused(b)
+    monkeypatch.setattr(memory_reservations, "unfinished", lambda devices: {})
+    a.end()
+    b.run(run, model)
     b.end()
 
 
