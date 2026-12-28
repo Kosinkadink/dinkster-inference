@@ -1779,6 +1779,11 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
 
     assert len(pool.blocks) == 1 and json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
     wrong = {"by": ["first", 0, 1], "values": 2, "of": 8, "first": 0, "last": 1, "read_as_zero": 2}
+    readings = report["trace"]["rows_read_back"]["differ_from_the_weight"]
+    # A reading has the device's time for it: between the layer's mark for its read and the mark behind its compute.
+    copy = next(line.split() for line in report["trace"]["copies"] if line.split()[:3] == ["first", "0", "1"])
+    sampled = [each.pop("sampled_ms") for each in readings]
+    assert sampled == sorted(sampled) and all(float(copy[-2]) < each < float(copy[-1]) for each in sampled)
     assert report["trace"]["rows_read_back"] == {"layers": 12, "differ_from_the_weight": [{**wrong, "when": when} for when in ("before", "after")[wrong_from == "after":]]}
     if wrong_from == "after":
         # The layer computed with the weight as it was: nothing differs.

@@ -8,17 +8,14 @@
 # memory_reservations_concurrent_cuda.py of the tree this file is in, fresh each time.
 # Run alone on the device.
 #
-#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C, default B]
+#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C, default all three]
 #
-# Set B, the library, one job (--streaming --one-job --trace), in this order:
+# Set B, the library, one job with the scratch of every stream held, so that every layer
+# takes memory of its own on the streams in turn, every layer held back by a sleep
+# (--streaming --one-job --scratch-held --trace --lag all --lag-by sleep):
 #
-#   b-1-base-held-lag    the tree without the wait, the scratch of every stream held, so
-#                        every layer takes memory of its own, every layer held back by a
-#                        sleep;
-#   b-2-wait-held-lag    the same with the tree that waits;
-#   b-3-base-scratch     the tree without the wait, the scratch free, nothing held back;
-#   b-4-base-held        the tree without the wait, the scratch held, nothing held back;
-#   b-5-wait-held        the tree that waits, the scratch held, nothing held back.
+#   b-1-base-held-lag    the tree without the wait;
+#   b-2-wait-held-lag    the tree that waits.
 #
 # Set A, PyTorch alone on one thread with nothing of the library in the process
 # (--torch-only --one-thread --own-memory --drop), every layer held back by a sleep:
@@ -26,9 +23,14 @@
 #   a-1-torch-drop       the offload stream is not made to wait;
 #   a-2-torch-drop-wait  it is (--wait).
 #
-# Set C, PyTorch alone on two threads, every layer held back by products, the first row of
-# a weight in memory of its own read back (--torch-only --read-back): c-1 to c-5, and no
-# more after one that found something.
+# Set C, PyTorch alone on two threads, every layer held back by products, memory of a
+# layer's own kept until the device has read it, and the first row of a weight in such
+# memory read back (--torch-only --read-back):
+#
+#   c-1-torch-read-back       the offload stream is not made to wait;
+#   c-2-torch-read-back-wait  it is (--wait).
+#
+# Six processes at most, each once.
 #
 # What a process had is said in a line that begins RESULT: the copies to memory of a
 # layer's own, how many of them went to memory an earlier copy went to, in another stream
@@ -65,7 +67,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/.." && pwd)
-PY=${1:?python} LOGS=${2:?directory for the logs} BASE_TREE=${3:?tree without the wait} WAIT_TREE=${4:?tree with the wait} SETS=${5:-B}
+PY=${1:?python} LOGS=${2:?directory for the logs} BASE_TREE=${3:?tree without the wait} WAIT_TREE=${4:?tree with the wait} SETS=${5:-ABC}
 SCRIPT=$HERE/memory_reservations_concurrent_cuda.py
 START=$(date +%s)
 ALL=570 EACH=60 WATCH=40
@@ -141,9 +143,9 @@ ran() {
 }
 
 # What the log of the process just run says. The arguments are the kind (torch or
-# library), the threads or jobs, what holds the layers back (sleep, products or none),
-# and what the process was asked for: of PyTorch alone, own, drop, wait and read, each 1
-# or 0; of the library, the tree and whether the scratch was held. Returns 0 where the
+# library), the threads or jobs, what holds the layers back (sleep or products), and
+# what the process was asked for: of PyTorch alone, own, drop, wait and read, each 1 or
+# 0; of the library, the tree. Returns 0 where the
 # process ran what was checked and found nothing, 13 where it found something, 4 where
 # all stops.
 looked() {
@@ -194,19 +196,18 @@ if kind == "torch":
     print(f"{name}: layers that differ from the same layer of the model alone: {json.dumps(trace.get('layers'))[:6000]}")
     told = {(each.get("thread"), each.get("round")) for each in trace.get("layers") or [] if each.get("layers_that_differ") and isinstance(each.get("the_first_of_them"), dict)}
 else:
-    tree, scratch_held = asked[0], asked[1] == "1"
+    tree = asked[0]
     WHOSE, who = ("first",), "job"
     ran = (same and identity.get("library_tree") == tree and identity.get("library_modules_outside_this_tree") == [] and identity.get("native_libraries") == {lib: libsha}
-           and report.get("one_job") is True and report.get("scratch_held") is scratch_held and report.get("traced") is True
-           and report.get("lag") == (None if by == "none" else "all"))
+           and report.get("one_job") is True and report.get("scratch_held") is True and report.get("traced") is True
+           and report.get("lag") == "all")
     print(f"{name}: ran what was checked: {ran}; library {identity.get('library_tree')}; scratch held {report.get('scratch_held')}; lag {report.get('lag')}; "
           f"one job {report.get('one_job')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
     jobs, errors = trace.get("jobs"), overlap.get("errors_the_jobs_ended_by")
     to = jobs[0].get("weights_copied_to") if isinstance(jobs, list) and len(jobs) == 1 and isinstance(jobs[0], dict) else None
-    done = (overlap.get("forwards_each_job_gave") == [ROUNDS] and to == {"private memory" if scratch_held else "a stream's scratch": ROUNDS * LAYERS}
+    done = (overlap.get("forwards_each_job_gave") == [ROUNDS] and to == {"private memory": ROUNDS * LAYERS}
             and jobs[0].get("layers_left") == ROUNDS * LAYERS and isinstance(trace.get("wrong"), list) and isinstance(trace.get("memory_written_again"), dict))
-    lagged = (held is None) if by == "none" else (isinstance(held, dict) and held.get("way") == "all" and held.get("by") == by
-                                                  and held.get("layers") == [ROUNDS * LAYERS, 0] and isinstance(held.get("ms"), dict))
+    lagged = isinstance(held, dict) and held.get("way") == "all" and held.get("by") == by and held.get("layers") == [ROUNDS * LAYERS, 0] and isinstance(held.get("ms"), dict)
     print(f"{name}: forwards the job gave {overlap.get('forwards_each_job_gave')}; weights copied to {json.dumps(to)}; scratch claims {json.dumps(jobs[0].get('scratch_claims')) if to is not None else None}; "
           f"every pair of copies to one place within the job: {json.dumps((trace.get('memory_written_again') or {}).get('within_a_job'))}")
     for each in trace.get("wrong") or []:
@@ -274,23 +275,18 @@ step() {
     [ "$told" != 0 ] && FOUND="$FOUND $mine"
     return 0
 }
-library() { step "$1" library 1 "$4" "$2" "$3" -- --library "$2" --streaming --one-job --trace $( [ "$3" = 1 ] && echo --scratch-held ) $( [ "$4" = sleep ] && echo --lag all --lag-by sleep --lag-ms "$SLEEP" ); }
+library() { step "$1" library 1 sleep "$2" -- --library "$2" --streaming --one-job --scratch-held --trace --lag all --lag-by sleep --lag-ms "$SLEEP"; }
 case $SETS in *B*)
-    library b-1-base-held-lag "$BASE_TREE" 1 sleep
-    library b-2-wait-held-lag "$WAIT_TREE" 1 sleep
-    library b-3-base-scratch "$BASE_TREE" 0 none
-    library b-4-base-held "$BASE_TREE" 1 none
-    library b-5-wait-held "$WAIT_TREE" 1 none ;;
+    library b-1-base-held-lag "$BASE_TREE"
+    library b-2-wait-held-lag "$WAIT_TREE" ;;
 esac
 case $SETS in *A*)
     step a-1-torch-drop torch 1 sleep 1 1 0 0 -- --torch-only --one-thread --own-memory --drop --lag-by sleep --lag-ms "$SLEEP"
     step a-2-torch-drop-wait torch 1 sleep 1 1 1 0 -- --torch-only --one-thread --own-memory --drop --wait --lag-by sleep --lag-ms "$SLEEP" ;;
 esac
 case $SETS in *C*)
-    for (( number = 1; number <= 5; number++ )); do
-        step "c-$number-torch-read-back" torch 2 products 0 0 0 1 -- --torch-only --read-back
-        [ "$told" != 0 ] && break
-    done ;;
+    step c-1-torch-read-back torch 2 products 0 0 0 1 -- --torch-only --read-back
+    step c-2-torch-read-back-wait torch 2 products 0 0 1 1 -- --torch-only --read-back --wait ;;
 esac
 echo "PRIVATE-ORDER sets $SETS, $RAN processes, none stalled, something found in [${FOUND# }], $(( $(date +%s) - START )) s"
 [ -n "$FOUND" ] && exit 0

@@ -1151,11 +1151,15 @@ class TorchOnly:
                 self.recorded(stream)
                 current.wait_stream(stream)
                 trace.note("sync", lambda: {"stream": key(stream), **trace.reads()})
-                before = into[0].clone() if self.read_back and hold is None else None
+                # A reading is one copy of a row within the stream that computes, where the
+                # layer's own read is: it waits for nothing and makes no stream wait, and a
+                # mark behind each says when the device made it.
+                before, sampled = (into[0].clone(), [trace.mark(None)]) if self.read_back and hold is None else (None, [])
                 entered = torch.nn.functional.linear(entered, into)
                 if before is not None:
                     after = into[0].clone()
-                    trace.note("rows", lambda: {"before": before, "after": after, "weight": weight[0]})
+                    sampled.append(trace.mark(None))
+                    trace.note("rows", lambda: {"before": before, "after": after, "weight": weight[0], "sampled": sampled})
                 trace.computed()
                 stream.wait_stream(current)
                 with self.lock:
@@ -1218,7 +1222,8 @@ def examined(bench, models, threads, since, ended):
     layer of the model alone, and for the first of them how it differs and whose weight
     its values were computed with. `given_again`, `ahead` and `rounds_ms` are
     `again_and_ahead` of the copies. `rows_read_back`: how many layers had the first row
-    of their weight read back, and each reading that differs from the weight."""
+    of their weight read back, and each reading that differs from the weight, with the
+    device's time for it."""
     trace, clock = bench.trace, bench.trace.clock
     names, streams = ("first", "second"), {clock.key(stream): f"offload_{index}" for index, stream in enumerate(bench.streams)}
     whose = {thread.ident: index for index, thread in enumerate(threads)}
@@ -1267,8 +1272,8 @@ def examined(bench, models, threads, since, ended):
 
     rows = [record for record in trace.records if record["kind"] == "rows" and inside(record["thread"], record["when"])]
     told["rows_read_back"] = {"layers": len(rows), "differ_from_the_weight": [
-        {"by": [names[whose[record["thread"]]], record["forward"]["number"], record["layer"]], "when": when, **found}
-        for record in rows for when in ("before", "after") for found in [off(record[when], record["weight"])] if found is not None][:16]}
+        {"by": [names[whose[record["thread"]]], record["forward"]["number"], record["layer"]], "when": when, "sampled_ms": round(clock.at(mark), 4), **found}
+        for record in rows for when, mark in zip(("before", "after"), record["sampled"]) for found in [off(record[when], record["weight"])] if found is not None][:16]}
     told["layers"] = []
     alone = trace.forwards[:len(threads)]
     for index, mine in enumerate(forwards):
