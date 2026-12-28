@@ -440,6 +440,8 @@ tests tests-unit/comfy_test/offloader_writeback_cuda.py
 tests tests-unit/comfy_test/offloader_writeback_test.py
 tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
+tests tests-unit/comfy_test/pin_stack_real_path_cuda.py
+tests tests-unit/comfy_test/pin_stack_real_path_cuda.sh
 tests tests-unit/comfy_test/qwen21_cache_admission_test.py
 tests tests-unit/comfy_test/qwen35_decode_test.py
 tests tests-unit/comfy_test/qwen35_image_continuation_test.py
