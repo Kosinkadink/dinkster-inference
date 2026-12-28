@@ -111,7 +111,7 @@ def test_cancelled_scope_releases_pins_and_copied_context_cannot_revive_it(monke
 def graph_backend(monkeypatch):
     captured, recorders = [], []
     device = torch.device("cuda")
-    stream = SimpleNamespace(device=device, cuda_stream=17, wait_stream=lambda other: None)
+    stream = SimpleNamespace(device=device, cuda_stream=17, wait_stream=lambda other: None, synchronize=lambda: None)
     residency = ["resident"]
 
     def recorder(*unused):
@@ -331,6 +331,94 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
         assert all(graph.resets == 1 for graph in backend.captured)
     finally:
         pool.shutdown()
+
+
+@pytest.mark.parametrize("route", ["keyed", "unkeyed", "grouped"])
+def test_selected_adapter_without_vbar_slot_never_enters_replay(graph_backend, monkeypatch, route):
+    backend = graph_backend
+    model = torch.nn.Sequential(ops.manual_cast.Linear(3, 2))
+    model.load_state_dict({
+        "0.weight": torch.tensor([[0.25, 0.5, -0.25], [-0.5, 0.25, 1.0]]),
+        "0.bias": torch.tensor([0.25, -0.5]),
+    })
+    vbar = SimpleNamespace(get_residency=lambda: [1], base_addr=0)
+    model._v_block = (vbar, 0, 1024)
+    model._comfy_diffusion_layout = id(vbar)
+    x = torch.tensor([[2.0, -1.0, 3.0]])
+    out = torch.empty(1, 2)
+    addresses = (x.data_ptr(), model[0].weight.data_ptr(), model[0].bias.data_ptr())
+    manager = hook_bypass.HookAdapters()
+    adapter = LoRAAdapter(set(), (
+        torch.tensor([[1.0], [-2.0]]), torch.tensor([[2.0, -1.0, 0.5]]),
+        1.0, None, None, None,
+    ))
+    calls = []
+
+    @contextlib.contextmanager
+    def capture(graph, **kwargs):
+        yield
+        saved = out.clone()
+        replay = graph.replay
+
+        def replay_saved():
+            replay()
+            out.copy_(saved)
+
+        graph.replay = replay_saved
+
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    monkeypatch.setattr(prefetch, "diffusion_graphs_enabled", lambda: True)
+    monkeypatch.setattr(management, "NUM_STREAMS", 2)
+    monkeypatch.setattr(management, "device_supports_non_blocking", lambda device: True)
+
+    def core():
+        calls.append(True)
+        out.copy_(model(x))
+
+    def run(expected):
+        with prefetch.malloc_graph_scope(backend.device):
+            if route == "grouped":
+                options = {"prefetch_dynamic_vbars": True, "diffusion_graph_group_size": 1}
+                size = prefetch.diffusion_graph_group_size([model], backend.device, options)
+                # Stable dispatch remains installed after deselection. The grouped
+                # caller deliberately declines capture in either selection state.
+                assert size == 0
+                prefetch.run_prefetch_blocks([model], backend.device, x.dtype, options,
+                                            lambda *args: core(), size, graph_inputs=(x,))
+            else:
+                queue = [None, model, None]
+                prefetch.prefetch_queue_pop(queue, backend.device, model, core=core, enable_graph=True,
+                                           graph_key=addresses if route == "keyed" else None)
+                prefetch.prefetch_queue_pop(queue, backend.device, None)
+        torch.testing.assert_close(out, torch.tensor([expected]), rtol=0, atol=0)
+
+    with torch.no_grad():
+        with reservations.job(), prefetch.graph_execution():
+            manager.apply(model, {"0.weight": [(0.5, adapter, 1.0, None, None)]})
+            for _ in range(3):
+                run([2.75, -5.25])
+            manager.remove()
+            assert model[0]._forward_hooks and not hasattr(model[0], "_v")
+            run([-0.5, 1.25])
+            before = len(calls)
+            run([-0.5, 1.25])
+            run([-0.5, 1.25])
+            assert len(calls) == before + (0 if route == "keyed" else 2)
+            assert len(backend.captured) == (1 if route == "keyed" else 0)
+            replays = backend.captured[0].replays if backend.captured else 0
+            manager.apply(model, {"0.weight": [(-1.0, adapter, 1.0, None, None)]})
+            run([-7.0, 14.25])
+            if route == "keyed":
+                assert backend.captured[0].replays == replays
+            manager.remove()
+            run([-0.5, 1.25])
+            assert len(backend.captured) == (1 if route == "keyed" else 0)
+        # An unselected job can still capture through the retained dispatcher.
+        with reservations.job(), prefetch.graph_execution():
+            run([-0.5, 1.25])
+            run([-0.5, 1.25])
+        assert len(backend.captured) == (2 if route == "keyed" else 0)
+    assert addresses == (x.data_ptr(), model[0].weight.data_ptr(), model[0].bias.data_ptr())
 
 
 def test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue(graph_backend, monkeypatch):

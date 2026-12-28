@@ -629,7 +629,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     comfy_modules = [s for root in prefetch_modules if root is not None for s in root.modules() if hasattr(s, "_v")]
     runtime_weights = (any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
                        or any(getattr(s, "_dynamic_hook_adapters", None) is not None
-                              and s._dynamic_hook_adapters.selected(s) is not None for s in comfy_modules))
+                              and s._dynamic_hook_adapters.selected(s) is not None
+                              for root in prefetch_modules if root is not None for s in root.modules()))
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     signatures = None
     graph_hit = False
