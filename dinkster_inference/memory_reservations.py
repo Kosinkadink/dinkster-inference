@@ -113,6 +113,7 @@ a job reserved.
 import contextlib
 import contextvars
 import functools
+import inspect
 import logging
 import sys
 import threading
@@ -308,16 +309,48 @@ class DeviceExhausted(AdmissionRefused, torch.OutOfMemoryError):
 
 
 def serialized(function):
-    """Runs `function` for one thread at a time, together with every other function so
-    marked: they read a device's free memory and act on it."""
+    """Runs ordinary calls and load/free generator phases under LOCK, waits without it.
+
+    Nested load/free phases use yield from on the undecorated generator. An
+    external caller already holding LOCK skips optional waits rather than
+    releasing a lock it owns or synchronizing under it.
+    """
     @functools.wraps(function)
     def call(*args, **kwargs):
         global _CHANGING
+        if not inspect.isgeneratorfunction(function):
+            with LOCK:
+                _CHANGING += 1
+                try:
+                    return function(*args, **kwargs)
+                finally:
+                    _CHANGING -= 1
+        locked = LOCK._is_owned()
+        # The call is under way from its first phase to its last, also while it waits
+        # without the lock: no work of a patcher that has gone is started in between.
         with LOCK:
             _CHANGING += 1
+        try:
+            phases = function(*args, **kwargs)
+            error = None
             try:
-                return function(*args, **kwargs)
+                while True:
+                    with LOCK:
+                        try:
+                            wait = phases.throw(error) if error is not None else next(phases)
+                        except StopIteration as done:
+                            return done.value
+                    error = None
+                    if not locked:
+                        try:
+                            wait()
+                        except BaseException as failure:
+                            error = failure
             finally:
+                with LOCK:
+                    phases.close()
+        finally:
+            with LOCK:
                 _CHANGING -= 1
     return call
 
@@ -962,7 +995,7 @@ def _room(device, me, mine, unloadable=False):
             gives_way += max(0, _placed(patcher) - mine.get(module, 0))
         elif unloadable and module not in mine:
             gives_way += patcher.loaded_size()
-    return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
+    return dinkster_inference.model_management.get_free_memory_for_load(device) + gives_way - _reserved(device, me, mine)
 
 
 def _claimed(device, me):
@@ -1384,6 +1417,7 @@ def _ensure_not_alone(patcher):
     """Refuses to load, plan for, run, unload or change `patcher`'s model while a job other
     than the calling context's has it to itself, or another thread is taking pinned memory
     from it (`taking_pins`)."""
+    _ensure_not_trimming(placed_device(patcher))
     me = _CURRENT.get()
     if any(patcher.model in active.alone for active in _JOBS if active is not me):
         raise AdmissionRefused(
@@ -1458,7 +1492,8 @@ def taking_pins(patcher):
     # The caller may be inside a load or a page-out: it does no finalizer's work here.
     if LOCK.acquire(blocking=False, look=False):
         try:
-            taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
+            taken = (not _trimming(placed_device(patcher)) and key not in _TAKING_PINS
+                     and not _pins_in_use(_CURRENT.get(), patcher))
             if taken:
                 _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
                 # Read after the claim is put down (`_claim_work`).
@@ -1704,12 +1739,86 @@ def used_elsewhere(device):
     uses a device."""
     me = _CURRENT.get()
     with LOCK:
-        return _one_job_per_device(device) and _used_by_another(me, device)
+        return _trimming(device) or (_one_job_per_device(device) and _used_by_another(me, device))
+
+
+_TRIMMING = set()
+_CAPTURING = {}
+
+
+def _trimming(device):
+    return any(_may_be(device, target) for target in _TRIMMING)
+
+
+def _ensure_not_trimming(device):
+    if _trimming(device):
+        raise AdmissionRefused(
+            f"{device} is reclaiming cached memory; it may be used when that finishes",
+            DEVICE_IN_USE, device, 0, 0, True)
+
+
+def idle_for_pool_trim(device):
+    """Whether a pressure trim may reclaim this device's cached working memory.
+
+    Called under LOCK before taking a target exclusion. Existing pool work,
+    including this job's, must finish first. Foreign reservations and pin
+    reclamation remain protected. Without containment jobless work is untracked.
+    """
+    me = _CURRENT.get()
+    with LOCK:
+        return (ONE_JOB_PER_AIMDO_DEVICE
+                and not _trimming(device)
+                and not any(_may_be(device, closed) for closed in _QUARANTINED)
+                and not _used_by_another(me, device)
+                and not any(_may_be(device, handed) for handed in _HANDED)
+                and not any(_may_be(device, captured) for captured in _CAPTURING)
+                and not any(_may_be(device, there) for _, there, _ in _TAKING_PINS.values()))
+
+
+@contextlib.contextmanager
+def cuda_graph_capture(device):
+    """Fence a CUDA capture against native pressure waits, apart from AIMDO graphs.
+
+    Enter before capture_begin and leave after capture_end, including on errors.
+    No lock is held while the capture runs. Raw caller captures must use this
+    scope too: a current-stream query cannot see another thread's capture.
+    """
+    device = _resolved(device)
+    with LOCK:
+        _ensure_not_trimming(device)
+        _CAPTURING[device] = _CAPTURING.get(device, 0) + 1
+    try:
+        yield
+    finally:
+        with LOCK:
+            _CAPTURING[device] -= 1
+            if not _CAPTURING[device]:
+                del _CAPTURING[device]
+
+
+@contextlib.contextmanager
+def pool_trim(device):
+    """Exclude target admission, handoff and pin changes while a trim waits unlocked.
+
+    Enter and leave under the serialized phase lock. The exclusion survives
+    the yielded wait, and is removed on failure or cancellation as on success.
+    """
+    admitted = idle_for_pool_trim(device)
+    if admitted:
+        _TRIMMING.add(device)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            _TRIMMING.remove(device)
 
 
 def _use(me, devices):
     """Takes `devices` for the job `me`, or for none where `me` is None, once no other job uses
     any of them."""
+    devices = list(devices)
+    for device in devices:
+        _ensure_not_trimming(device)
     devices = [device for device in devices if _one_job_per_device(device)]
     for device in devices:
         _ensure_proven(device, 0)
