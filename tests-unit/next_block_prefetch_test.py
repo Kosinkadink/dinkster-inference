@@ -223,6 +223,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
 def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, failure):
     device = torch.device("cuda:0")
     transfers, released = [], []
+    copied = []
     completed = set()
     computed = set()
     modules = [torch.nn.Linear(3, 1, bias=False), torch.nn.Linear(7, 1, bias=False)]
@@ -264,6 +265,7 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
             job = reservations.current()
             assert job.streams[device, stream.cuda_stream] is stream
         for module in unit:
+            copied.append(module)
             transfer = torch.empty(17)
             transfers.append(weakref.ref(transfer))
             module._prefetch = {"signature": "pinned", "xfer_dest": transfer}
@@ -313,6 +315,18 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert all(transfer() is None for transfer in transfers)
         assert "pending" in released
         assert modules[0]._v in released and modules[1]._v in released
+        assert isinstance(queue, prefetch._PrefetchQueue)
+        assert queue == [None, modules[1], None]
+        with prefetch.graph_execution():
+            assert not prefetch.PREFETCH_QUEUES
+            prefetch.prefetch_queue_pop(queue, device, modules[1], core=lambda: computed.add(modules[1]))
+            assert prefetch.PREFETCH_QUEUES[0] is queue
+            prefetch.prefetch_queue_pop(queue, device, None)
+        assert queue == [None] and queue.staged is None
+        # Invocation exit discarded the lookahead; resuming demands a fresh copy.
+        assert copied == [modules[0], modules[1], modules[1]]
+        assert not prefetch.PREFETCH_QUEUES and not mm.PENDING_VBAR_CASTS
+        assert all(transfer() is None for transfer in transfers)
     assert not job.active() and not job.streams and not job._graph_resources
     with reservations.job() as next_job, prefetch.graph_execution():
         assert next_job is not job
