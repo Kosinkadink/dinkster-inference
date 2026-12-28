@@ -1480,3 +1480,93 @@ def test_the_device_scripts_lag_by_sleep_takes_what_it_was_asked_to(monkeypatch,
     monkeypatch.setattr(torch.cuda, "_sleep", lambda cycles: setattr(clock, "now", clock.now + 0.5))
     with pytest.raises(AssertionError, match="was to take 9.0 ms took 0.500 ms"):
         script.Lag(clock, "all", "sleep", 9.0)
+
+
+def test_the_device_scripts_torch_only_way_tells_whose_weight_a_wrong_layer_computed_with(monkeypatch):
+    script = device_script()
+
+    class Ordered(Ticks):
+        """Ticks for threads that mark at once: no two marks are one."""
+
+        lock = threading.Lock()
+
+        def mark(self, stream):
+            with self.lock:
+                return super().mark(stream)
+
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    clock, compute = Ordered(), Stream(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32)
+    first, second = bench.model(1), bench.model(2)
+
+    # The third time the first model's third layer computes, which is its second round
+    # beside the other thread, all but three rows of its weight are another weight's.
+    linear, times = torch.nn.functional.linear, []
+
+    def torn(entered, weight):
+        if torch.equal(weight, first[2][0]):
+            times.append(None)
+            if len(times) == 3:
+                weight = torch.cat([weight[:3], second[1][0][3:]])
+        return linear(entered, weight)
+
+    monkeypatch.setattr(torch.nn.functional, "linear", torn)
+    report = {}
+    with pytest.raises(AssertionError, match=r"forwards \[1\] of the first thread's model differ from the model alone"):
+        script.apart(bench, 3, report)
+
+    assert json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
+    (wrong,), none = report["overlap"]["forwards_that_differ_from_the_model_alone"]
+    assert none == [] and wrong["round"] == 1 and wrong["values"] == wrong["of"] == 8 and wrong["largest"] > 0
+    (told,) = report["trace"]["layers"]
+    first_wrong = told.pop("the_first_of_them")
+    assert told == {"thread": "first", "round": 1, "layers_that_differ": [2, 3]}
+    assert (first_wrong["values"], first_wrong["of"], first_wrong["first"], first_wrong["last"]) == (5, 8, 3, 7) and first_wrong["largest"] > 0
+    assert first_wrong["to"] in ("a_stream's_scratch", "private_memory") and first_wrong["stream"] in ("offload_0", "offload_1")
+    assert first_wrong["values_as_by_the_weight"] == {"its own": 3, "the second thread's model, layer 1": 5}
+    assert first_wrong["runs"] == 2 and first_wrong["the_first_runs"] == [[0, 2, "its own"], [3, 7, "the second thread's model, layer 1"]]
+    # Every layer of both threads has its line, and nothing was read or written out of order.
+    assert report["trace"]["not_whole"] == 0 and len(report["trace"]["copies"]) == 2 * 3 * 4
+    assert all(len(line.split()) == len(report["trace"]["copies_are"].split()) for line in report["trace"]["copies"])
+    assert report["trace"]["order"] == {"layers_that_read_before_their_copy_was_done": 0, "copies_begun_before_the_layer_before_them_there_was_done": 0, "the_first_of_them": []}
+
+
+@pytest.mark.parametrize("early", ["offload", "compute"])
+def test_the_device_scripts_torch_only_way_tells_a_device_that_did_not_keep_the_order(monkeypatch, early):
+    script = device_script()
+
+    class Skewed(Ticks):
+        """A device that got to the marks of its offload streams, or of the stream that
+        computes, a thousand marks sooner than they were made: as when a wait was not kept."""
+
+        lock = threading.Lock()
+
+        def __init__(self):
+            super().__init__()
+            self.sooner = set()
+
+        def mark(self, stream):
+            with self.lock:
+                made = super().mark(stream)
+                if (stream is None) == (early == "compute"):
+                    self.sooner.add(int(made))
+                return made
+
+        def at(self, mark):
+            return float(mark) - (1000 if int(mark) in self.sooner else 0)
+
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    clock, compute = Skewed(), Stream(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32)
+    order = script.apart(bench, 3, {})["trace"]["order"]
+
+    if early == "offload":
+        # A copy into a stream's scratch began before the layer that had the scratch before was done.
+        assert order["copies_begun_before_the_layer_before_them_there_was_done"] > 0 and order["layers_that_read_before_their_copy_was_done"] == 0
+        assert {"by", "copy_begun_ms", "before", "its_layer_done_ms"} == set(order["the_first_of_them"][0])
+    else:
+        # Every layer read before its own copy was done.
+        assert order["layers_that_read_before_their_copy_was_done"] == 2 * 3 * 4
+        assert order["the_first_of_them"][0].keys() >= {"by", "copy_done_ms", "read_from_ms"}

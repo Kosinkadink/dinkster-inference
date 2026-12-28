@@ -1060,6 +1060,102 @@ class TorchOnly:
         return entered.float().cpu()
 
 
+def differences(output, right):
+    """How an output differs from the right one: how many values, the first and the last
+    of them, and the largest difference."""
+    wrong = (output != right).flatten().nonzero().flatten()
+    return {"values": wrong.numel(), "of": output.numel(), "first": int(wrong[0]), "last": int(wrong[-1]),
+            "largest": float((output.float() - right.float()).abs().max())}
+
+
+def computed_with(bench, models, entered, output, whose, layer):
+    """Whose weight each value of a layer's output was computed with. A layer's value is
+    the product of what entered it and one row of its weight, so each value is looked for
+    in what every weight of both models gives for what entered: the layer's own weight
+    first, then the others in order. Returns how many values each gave, how many none did,
+    and the runs of values in order, each with the first and last value and the weight."""
+    names = ("first", "second")
+    weights = [(whose, layer)] + [(model, index) for model in range(len(models)) for index in range(len(models[model])) if (model, index) != (whose, layer)]
+    found = torch.full((output.numel(),), -1, dtype=torch.long)
+    for number, (model, index) in enumerate(weights):
+        right = torch.nn.functional.linear(entered, models[model][index][0].to(bench.device))
+        found[((right == output).flatten().cpu()) & (found < 0)] = number
+    bench.settle()
+
+    def name(number):
+        return "none" if number < 0 else "its own" if number == 0 else f"the {names[weights[number][0]]} thread's model, layer {weights[number][1]}"
+
+    runs, counts = [], {}
+    for index, number in enumerate(found.tolist()):
+        counts[name(number)] = counts.get(name(number), 0) + 1
+        if runs and runs[-1][2] == name(number):
+            runs[-1][1] = index
+        else:
+            runs.append([index, index, name(number)])
+    return {"values_as_by_the_weight": counts, "runs": len(runs), "the_first_runs": runs[:16]}
+
+
+def examined(bench, models, threads, since, ended):
+    """What the trace has of the overlap, read once the device has been waited for.
+
+    `copies`: every layer of both threads in a line, with where its weight went and the
+    device's time for the copy's beginning and end, the lag, the layer's read and its
+    compute done. `order`: how many layers read before their own copy was done, and how
+    many copies began in memory before the layer that had it before was done, with the
+    first of each. Neither can be where every wait between the streams was kept.
+    `layers`: for each thread and round, the layers whose output differs from the same
+    layer of the model alone, and for the first of them how it differs and whose weight
+    its values were computed with."""
+    trace, clock = bench.trace, bench.trace.clock
+    names, streams = ("first", "second"), {clock.key(stream): f"offload_{index}" for index, stream in enumerate(bench.streams)}
+    whose = {thread.ident: index for index, thread in enumerate(threads)}
+    inside = lambda thread, when: thread in whose and since <= when <= ended
+    layers = {}
+    for record in trace.records:
+        if inside(record["thread"], record["when"]) and record["layer"] is not None:
+            layer = layers.setdefault((whose[record["thread"]], record["forward"]["number"], record["layer"]), {"to": "a_stream's_scratch"})
+            if record["kind"] == "private":
+                layer["to"] = "private_memory"
+            elif record["kind"] == "copy":
+                layer.update(stream=streams.get(record["stream"], "unknown"), at=record["at"], begun=clock.at(record["begun"]), copied=clock.at(record["done"]))
+            elif record["kind"] == "sync" and record.get("lag") is not None:
+                layer.update(lagged=clock.at(record["lag"]), read=clock.at(record["first"]))
+    forwards = [[forward for forward in trace.forwards if forward["thread"] == thread.ident and since <= forward["when"] <= ended] for thread in threads]
+    for index, mine in enumerate(forwards):
+        for forward in mine:
+            for layer, left in forward["layers"].items():
+                layers.setdefault((index, forward["number"], layer), {})["done"] = clock.at(left["read"])
+    told = {"copies_are": "thread round layer to stream address bytes copy_begun_ms copy_done_ms lag_ms read_begun_ms layer_done_ms", "copies": [], "not_whole": 0}
+    whole = []
+    for (thread, number, layer), each in sorted(layers.items(), key=lambda item: item[1].get("begun", float("inf"))):
+        if not all(part in each for part in ("at", "begun", "copied", "lagged", "read", "done")):
+            told["not_whole"] += 1
+            continue
+        whole.append({"by": f"the {names[thread]} thread, round {number}, layer {layer}", **each})
+        told["copies"].append(f"{names[thread]} {number} {layer} {each['to']} {each['stream']} {hex(each['at'][1])} {each['at'][2]} "
+                              f"{each['begun']:.4f} {each['copied']:.4f} {each['read'] - each['lagged']:.4f} {each['read']:.4f} {each['done']:.4f}")
+    early = [each for each in whole if each["lagged"] < each["copied"]]
+    over = [(before, each) for index, each in enumerate(whole) for before in whole[:index] if meet(before["at"], each["at"]) and each["begun"] < before["done"]]
+    told["order"] = {
+        "layers_that_read_before_their_copy_was_done": len(early), "copies_begun_before_the_layer_before_them_there_was_done": len(over),
+        "the_first_of_them": [{"by": each["by"], "copy_done_ms": each["copied"], "read_from_ms": each["lagged"]} for each in early[:4]]
+                             + [{"by": each["by"], "copy_begun_ms": each["begun"], "before": before["by"], "its_layer_done_ms": before["done"]} for before, each in over[:4]]}
+    told["layers"] = []
+    alone = trace.forwards[:len(threads)]
+    for index, mine in enumerate(forwards):
+        for forward in mine:
+            wrong = [layer for layer in sorted(forward["layers"]) if not torch.equal(forward["layers"][layer]["output"], alone[index]["layers"][layer]["output"])]
+            if wrong:
+                first = wrong[0]
+                output, entered = forward["layers"][first]["output"], forward["layers"][first - 1]["output"] if first else bench.input.to(bench.device)
+                told["layers"].append({
+                    "thread": names[index], "round": forward["number"], "layers_that_differ": wrong,
+                    "the_first_of_them": {**differences(output, alone[index]["layers"][first]["output"]),
+                                          **{part: value for part, value in layers.get((index, forward["number"], first), {}).items() if part in ("to", "stream")},
+                                          **computed_with(bench, models, entered, output, index, first)}})
+    return told
+
+
 def apart(bench, rounds, report):
     """Runs each of two models of `bench` alone, then both at once on a thread each,
     `rounds` forwards each, and puts what it measured in `report` before anything about it
@@ -1111,7 +1207,7 @@ def apart(bench, rounds, report):
             for records in mine]
     each = sorted(layer["first"] - layer["lagged"] for layers in held for layer in layers)
     begun = [clock.at(record["begun"]) for records in mine for record in records if record["kind"] == "copy" and record.get("begun") is not None]
-    differing = [[{"round": index, "values": int((output != alone[whose]).sum()), "of": output.numel()}
+    differing = [[{"round": index, **differences(output, alone[whose])}
                   for index, output in enumerate(outputs) if not torch.equal(output, alone[whose])] for whose, (outputs, _) in enumerate(gave)]
     errors = [error for _, error in gave if error is not None]
     report["overlap"] = {
@@ -1125,6 +1221,10 @@ def apart(bench, rounds, report):
                 "repeats": trace.lag.repeats, "layers": [len(layers) for layers in held],
                 "ms": {"least": each[0], "median": each[len(each) // 2], "most": each[-1]} if each else None,
                 "copies_begun_while_another_layer_was_held_back": sum(any(layer["lagged"] <= at < layer["first"] for layers in held for layer in layers) for at in begun)}}
+    try:
+        report["trace"].update(examined(bench, models, threads, since, ended))
+    except Exception as error:
+        trace.failed(error)
     if errors:
         raise errors[0]
     for rounds_that_differ, whose in zip(differing, ("first", "second")):
