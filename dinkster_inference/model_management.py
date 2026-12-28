@@ -43,22 +43,11 @@ if TYPE_CHECKING:
     from dinkster_inference.model_patcher import ModelPatcher
 
 
-class VRAMState(Enum):
-    DISABLED = 0    #No vram present: no need to move models to vram
-    NO_VRAM = 1     #Very low vram: enable all the options to save vram
-    LOW_VRAM = 2
-    NORMAL_VRAM = 3
-    HIGH_VRAM = 4
-    SHARED = 5      #No dedicated vram: memory shared between CPU and GPU but models still need to be moved between both.
-
 class CPUState(Enum):
     GPU = 0
     CPU = 1
     MPS = 2
 
-# Determine VRAM State
-vram_state = VRAMState.NORMAL_VRAM
-set_vram_to = VRAMState.NORMAL_VRAM
 cpu_state = CPUState.GPU
 
 total_vram = 0
@@ -569,34 +558,10 @@ try:
 except:
     logging.warning("Warning, could not set allow_fp16_bf16_reduction_math_sdp")
 
-if args.lowvram:
-    set_vram_to = VRAMState.LOW_VRAM
-elif args.novram:
-    set_vram_to = VRAMState.NO_VRAM
-elif args.highvram or args.gpu_only:
-    vram_state = VRAMState.HIGH_VRAM
-
 FORCE_FP32 = False
 if args.force_fp32:
     logging.info("Forcing FP32, if this improves things please report it.")
     FORCE_FP32 = True
-
-if set_vram_to in (VRAMState.LOW_VRAM, VRAMState.NO_VRAM):
-    vram_state = set_vram_to
-
-
-if cpu_state != CPUState.GPU:
-    vram_state = VRAMState.DISABLED
-
-if cpu_state == CPUState.MPS:
-    vram_state = VRAMState.SHARED
-
-logging.info(f"Set vram state to: {vram_state.name}")
-
-DISABLE_SMART_MEMORY = args.disable_smart_memory
-
-if DISABLE_SMART_MEMORY:
-    logging.info("Disabling smart memory management")
 
 def get_torch_device_name(device):
     if hasattr(device, 'type'):
@@ -744,8 +709,6 @@ def should_free_pins_for_ram_pressure(shortfall):
         return True
 
 def ensure_pin_budget(size, evict_active=False, loaded=False):
-    if args.high_ram:
-        return True
     shortfall = size + max(dinkster_inference.memory_management.RAM_CACHE_HEADROOM / 2, 2048 * 1024 ** 2) - dinkster_inference.system_memory.virtual_memory_available()
     if shortfall <= 0:
         return True
@@ -911,14 +874,11 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
     can_unload_sorted = sorted(can_unload)
     for x in can_unload_sorted:
         i = x[-1]
-        memory_to_free = 1e32
-        if not DISABLE_SMART_MEMORY or device is None:
-            memory_to_free = 0 if device is None else memory_required - get_free_memory(device)
-            if current_loaded_models[i].model.is_dynamic() and for_dynamic:
-                #don't actually unload dynamic models for the sake of other dynamic models
-                #as that works on-demand.
-                memory_required -= current_loaded_models[i].model.loaded_size()
-                memory_to_free = 0
+        memory_to_free = 0 if device is None else memory_required - get_free_memory(device)
+        if current_loaded_models[i].model.is_dynamic() and for_dynamic:
+            # Dynamic weights give way on demand.
+            memory_required -= current_loaded_models[i].model.loaded_size()
+            memory_to_free = 0
         if memory_to_free > 0 and current_loaded_models[i].model_unload(memory_to_free):
             logging.debug(f"Unloading {current_loaded_models[i].model.model.__class__.__name__}")
             unloaded_model.append(i)
@@ -933,15 +893,13 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
     if len(unloaded_model) > 0:
         soft_empty_cache()
     elif device is not None:
-        if vram_state != VRAMState.HIGH_VRAM:
-            mem_free_total, mem_free_torch = get_free_memory(device, torch_free_too=True)
-            if mem_free_torch > mem_free_total * 0.25:
-                soft_empty_cache()
+        mem_free_total, mem_free_torch = get_free_memory(device, torch_free_too=True)
+        if mem_free_torch > mem_free_total * 0.25:
+            soft_empty_cache()
     return unloaded_models
 
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
     cleanup_models_gc()
-    global vram_state
 
     inference_memory = minimum_inference_memory()
     extra_mem = max(inference_memory, memory_required + extra_reserved_memory())
@@ -1016,25 +974,16 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
     for loaded_model in models_to_load:
         model = loaded_model.model
         torch_dev = model.load_device
-        if is_device_cpu(torch_dev):
-            vram_set_state = VRAMState.DISABLED
-        else:
-            vram_set_state = vram_state
-        lowvram_model_memory = 0
-        if (vram_set_state == VRAMState.LOW_VRAM or vram_set_state == VRAMState.NORMAL_VRAM) and not force_full_load:
+        weight_budget = 0
+        if not force_full_load and not is_device_cpu(torch_dev) and not is_device_mps(torch_dev):
             loaded_memory = loaded_model.model_loaded_memory()
             current_free_mem = get_free_memory(torch_dev) + loaded_memory
 
-            lowvram_model_memory = max(0, (current_free_mem - minimum_memory_required), min(current_free_mem * MIN_WEIGHT_MEMORY_RATIO, current_free_mem - minimum_inference_memory()))
-            lowvram_model_memory = lowvram_model_memory - loaded_memory
+            weight_budget = max(0, current_free_mem - minimum_memory_required, min(current_free_mem * MIN_WEIGHT_MEMORY_RATIO, current_free_mem - minimum_inference_memory())) - loaded_memory
+            if weight_budget == 0:
+                weight_budget = 0.1  # model_load treats zero as an unlimited budget.
 
-            if lowvram_model_memory == 0:
-                lowvram_model_memory = 0.1
-
-        if vram_set_state == VRAMState.NO_VRAM:
-            lowvram_model_memory = 0.1
-
-        loaded_model.model_load(lowvram_model_memory, force_patch_weights=force_patch_weights)
+        loaded_model.model_load(weight_budget, force_patch_weights=force_patch_weights)
         vram_used = 0 if is_device_cpu(torch_dev) else loaded_model.model_loaded_memory()
         ram_used = model.loaded_ram_size() if model.is_dynamic() else loaded_model.model_memory() - vram_used
         detail("Model loaded: patcher=%s model=%s ram_mb=%.1f vram_mb=%.1f", model.__class__.__name__, model.model.__class__.__name__, ram_used / (1024 ** 2), vram_used / (1024 ** 2))
@@ -1115,10 +1064,7 @@ def dtype_size(dtype):
     return dtype_size
 
 def unet_offload_device():
-    if vram_state == VRAMState.HIGH_VRAM:
-        return get_torch_device()
-    else:
-        return torch.device("cpu")
+    return torch.device("cpu")
 
 def unet_inital_load_device(parameters, dtype):
     cpu_dev = torch.device("cpu")
@@ -1126,11 +1072,8 @@ def unet_inital_load_device(parameters, dtype):
         return cpu_dev
 
     torch_dev = get_torch_device()
-    if vram_state == VRAMState.HIGH_VRAM or vram_state == VRAMState.SHARED:
+    if is_device_mps(torch_dev):
         return torch_dev
-
-    if DISABLE_SMART_MEMORY or vram_state == VRAMState.NO_VRAM:
-        return cpu_dev
 
     model_size = dtype_size(dtype) * parameters
 
@@ -1222,23 +1165,12 @@ def unet_manual_cast(weight_dtype, inference_device, supported_dtypes=[torch.flo
     return torch.float32
 
 def text_encoder_offload_device():
-    if args.gpu_only:
-        return get_torch_device()
-    else:
-        return torch.device("cpu")
+    return torch.device("cpu")
 
 def text_encoder_device():
-    if args.gpu_only:
+    if dinkster_inference.memory_management.aimdo_enabled or (cpu_state == CPUState.GPU and should_use_fp16(prioritize_performance=False)):
         return get_torch_device()
-    if dinkster_inference.memory_management.aimdo_enabled:
-        return get_torch_device()
-    elif vram_state in (VRAMState.HIGH_VRAM, VRAMState.NORMAL_VRAM):
-        if should_use_fp16(prioritize_performance=False):
-            return get_torch_device()
-        else:
-            return torch.device("cpu")
-    else:
-        return torch.device("cpu")
+    return torch.device("cpu")
 
 def text_encoder_initial_device(load_device, offload_device, model_size=0):
     if dinkster_inference.memory_management.aimdo_enabled:
@@ -1276,10 +1208,7 @@ def text_encoder_dtype(device=None):
 
 
 def intermediate_device():
-    if args.gpu_only:
-        return get_torch_device()
-    else:
-        return torch.device("cpu")
+    return torch.device("cpu")
 
 def intermediate_dtype():
     if args.fp16_intermediates:
@@ -1293,10 +1222,7 @@ def vae_device():
     return get_torch_device()
 
 def vae_offload_device():
-    if args.gpu_only:
-        return get_torch_device()
-    else:
-        return torch.device("cpu")
+    return torch.device("cpu")
 
 def vae_dtype(device=None, allowed_dtypes=[]):
     if args.fp16_vae:
@@ -1713,8 +1639,6 @@ if not DISABLE_PINNED_MEMORY:
 PINNING_ALLOWED_TYPES = set(["Tensor", "Parameter", "QuantizedTensor"])
 
 def pinned_hostbuf_size(size):
-    if args.high_ram:
-        return max(0, int(size * 2))
     return max(0, int(min(size, MAX_PINNED_MEMORY) * 2))
 
 def discard_cuda_async_error():

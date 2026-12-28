@@ -280,7 +280,11 @@ def transform(upstream: Path, destination: Path) -> None:
     for node in ast.parse(options.read_text()).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names:
             reads |= option_reads(node)
-    options.write_text(strip_application_options(options.read_text(), reads, names))
+    # Upstream still reads memory presets. The fork chooses residency from available memory.
+    reads -= {"gpu_only", "highvram", "normalvram", "lowvram", "novram", "disable_smart_memory",
+              "enable_dynamic_vram", "disable_dynamic_vram", "high_ram"}
+    source = options.read_text().replace('vram_group.add_argument("--cpu"', 'parser.add_argument("--cpu"')
+    options.write_text(strip_application_options(source, reads, names))
 
 
 def merge_file(current: Path, baseline: Path | None, target: Path | None, relative: Path, *, reverse: bool) -> None:

@@ -56,7 +56,6 @@ def run_worker(args):
         package = "dinkster_inference"
     cli = importlib.import_module(package + ".cli_args")
     cli.args.deterministic = True
-    cli.args.disable_dynamic_vram = True
     cli.args.use_pytorch_cross_attention = True
     modules = {name: importlib.import_module(package + "." + name) for name in
                ("sd", "sample", "hooks", "controlnet", "context_windows", "utils", "model_management", "nested_tensor")}

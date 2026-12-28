@@ -371,11 +371,10 @@ def test_seedvr2_encode_off_cuda_runs_frame_chunks_in_place():
     torch.testing.assert_close(chunked, whole)
 
 
-def _plan(free_gib, tail_gib=1, compiler=True, room_on_host=True, dtype=torch.float16, vram_state="NORMAL_VRAM", latents=80):
+def _plan(free_gib, tail_gib=1, compiler=True, room_on_host=True, dtype=torch.float16, latents=80):
     mm = vae_mod.dinkster_inference.model_management
     gib = 1024 ** 3
     with patch.object(vae_mod.dinkster_inference.model_prefetch, "malloc_graph_enabled", lambda dev: compiler), \
-            patch.object(mm, "vram_state", mm.VRAMState[vram_state]), \
             patch.object(mm, "is_device_cuda", lambda dev: True), \
             patch.object(mm, "extra_reserved_memory", lambda: 0), \
             patch.object(vae_mod, "SEEDVR2_SLICE_MEM_HEADROOM", 1.0), \
@@ -392,7 +391,6 @@ def _plan(free_gib, tail_gib=1, compiler=True, room_on_host=True, dtype=torch.fl
     (dict(free_gib=30.0, dtype=torch.bfloat16), vae_mod.SEEDVR2_MAX_SLICE_LATENTS, False, True),   # only fp16 tails stay on the device
     (dict(free_gib=5.0, compiler=False), vae_mod.SEEDVR2_MAX_SLICE_LATENTS, False, True),          # tails in host memory
     (dict(free_gib=3.0, tail_gib=3, room_on_host=False), 0, False, False),   # tails have no home: the floor
-    (dict(free_gib=30.0, vram_state="LOW_VRAM"), 0, False, True),
 ])
 def test_seedvr2_plan(plan, slices, compiled, offload):
     planned, cache = _plan(**plan)

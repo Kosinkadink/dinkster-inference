@@ -288,7 +288,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             if pin is not None:
                 cast_maybe_lowvram_patch([pin], dest, offload_stream)
                 return
-            if signature is None or not fast_disk or args.high_ram:
+            if signature is None or not fast_disk:
                 dinkster_inference.pinned_memory.pin_memory(m, subset=subset, size=size)
                 pin = dinkster_inference.pinned_memory.get_pin(m, subset=subset)
             cast_maybe_lowvram_patch(source, pin, offload_stream, xfer_dest2=dest)
