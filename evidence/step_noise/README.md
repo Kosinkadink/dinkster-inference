@@ -78,6 +78,26 @@ Not implemented; it changes caller interfaces:
 Nested latents on the CPU take the offset stream as well, since their noise is not one
 tensor (read in the code, not run).
 
+## Without churn
+
+`no_churn_outputs.py` runs the four samplers at `s_churn=0`, with and without a seed,
+on main 65e50087, the base 5de3ffc5 and the fix 070c6dad (`no_churn_cpu_*.txt`). All
+eight outputs are the same on the three checkouts. `euler`, `heun` and `dpm_2` draw
+nothing without churn. `heunpp2` draws once per step whether or not it uses the draw,
+as upstream does: on main and on the base that advances the global stream even at
+`s_churn=0`, and with the fix the draw is private and the global stream is untouched.
+The fix replaces that draw one for one, so `heunpp2` draws as often per step as on
+main.
+
+## Image noise node
+
+The ported Image Add Noise node (`ImageAddNoise` in the image pack) seeded the global
+stream with `torch.manual_seed(seed)` and drew from it. dinkster-nodes
+`image-noise-seed-2374` gives it a CPU generator of its own. The values are the same:
+a private generator and the seeded global stream agree for seeds 0, 123, 739, 2^32,
+2^63 - 1, 2^63 and 2^64 - 1 at two shapes, and the new test's value assertion passes on
+main's source while its global stream assertion fails there.
+
 ## Method
 
 `step_noise_outputs.py` samples 8 steps on a small model (denoised = input / 2,
