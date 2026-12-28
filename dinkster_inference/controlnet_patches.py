@@ -47,6 +47,7 @@ class QwenDiffSynthControl(ControlBase):
         if not isinstance(model_patch.model, QwenImageBlockWiseControlNet):
             raise ValueError("Qwen DiffSynth control requires a Qwen blockwise control checkpoint")
         self.model_patch = model_patch
+        self.load_device = model_patch.load_device
         self.source_mask = source_mask
         self.supports_spatial_context_mapping = True
 
@@ -69,6 +70,7 @@ class QwenDiffSynthControl(ControlBase):
     def deepclone_multigpu(self, load_device, autoregister=False):
         copied = self.copy()
         copied.model_patch = self.model_patch.deepclone_multigpu(new_load_device=load_device)
+        copied.load_device = copied.model_patch.load_device
         if autoregister:
             self.multigpu_clones[load_device] = copied
         return copied
@@ -195,6 +197,7 @@ class ZImageControl(ControlBase):
         if not isinstance(model_patch.model, ZImage_Control):
             raise ValueError("Z-Image control requires a Z-Image control checkpoint")
         self.model_patch = model_patch
+        self.load_device = model_patch.load_device
         self.inpaint_image = inpaint_image
         self.source_mask = source_mask
 
