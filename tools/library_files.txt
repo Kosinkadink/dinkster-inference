@@ -466,6 +466,7 @@ tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
+tests tests-unit/qwen_generation_padding_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
