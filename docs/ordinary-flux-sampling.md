@@ -1,6 +1,6 @@
 # Ordinary Flux sampling preflight
 
-`tools/compare_h3_sampling.py --family flux` uses the existing H3 supervisor for three sequential rows: normal, packed and clean stock. The library remains frozen at 1d36d9751a9e39899d7ed22c96a846055c9ad5f2. This document authorizes no hardware execution.
+`tools/compare_h3_sampling.py --family flux` uses the existing H3 supervisor for three sequential rows: normal, packed and clean stock. Both H3 and Flux require `--product` with the intended full product commit; the supervisor rejects a checkout whose product source differs and records that revision alongside stock. The harness commit remains separately pinned by `--approved-head`. This document authorizes no hardware execution.
 
 ## Keep the model assets on X570
 
@@ -12,7 +12,7 @@ The fixed encoder digests are CLIP-L 660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c
 
 ## Prepare conditioning once, under the same CPU supervisor
 
-Use a new owned checkout and separate output directories, never the frozen H3 checkout. Set APPROVED_HEAD to the externally supplied full adapter commit, ROOT to that clean checkout, ASSETS to a new owned conditioning directory and PY to the retained X570 interpreter. Source the lane environment first. The retained stock source is `/home/kosin/comfy-vibe-station/lanes/work-2374-two-gpu-20261228/admission-6e453b47/reference`, clean at 798b234e81e0ef4de497c88937c9bacc536d6986. The retained rolling native overlay is `/home/kosin/comfy-vibe-station/lanes/work-2374-two-gpu-20261228/post2-target`.
+Use a new owned checkout and separate output directories, never the frozen H3 checkout. Set APPROVED_HEAD to the externally supplied full adapter commit, PRODUCT to the reviewed full product commit, ROOT to that clean checkout, ASSETS to a new owned conditioning directory and PY to the retained X570 interpreter. Source the lane environment first. The retained stock source is `/home/kosin/comfy-vibe-station/lanes/work-2374-two-gpu-20261228/admission-6e453b47/reference`, clean at 798b234e81e0ef4de497c88937c9bacc536d6986. The retained rolling native overlay is `/home/kosin/comfy-vibe-station/lanes/work-2374-two-gpu-20261228/post2-target`.
 
 ```bash copy Copy CPU Conditioning
 export CUDA_VISIBLE_DEVICES='' DINKSTER_ACCELERATOR=cpu
@@ -21,6 +21,7 @@ export PYTHONPATH="$ROOT:/home/kosin/comfy-vibe-station/lanes/work-2374-two-gpu-
   --prepare-flux-conditioning \
   --encoders /home/kosin/ComfyUI-Shared/models/text_encoders \
   --approved-head "${APPROVED_HEAD:?Exact reviewed adapter commit required}" \
+  --product "${PRODUCT:?Exact reviewed product commit required}" \
   --assets "$ASSETS" --stock "$STOCK" \
   --checkpoint /home/kosin/ComfyUI-Shared/models/diffusion_models/flux1-dev-fp8-new.safetensors \
   --output-dir "$ROOT/.amp/in/artifacts/flux-conditioning"
@@ -33,6 +34,7 @@ Preparation runs one CPU child through the existing lock, deadline, bounded writ
 ```bash copy Copy CPU Preflight
 "$PY" -B "$ROOT/tools/compare_h3_sampling.py" --family flux \
   --approved-head "${APPROVED_HEAD:?Exact reviewed adapter commit required}" \
+  --product "${PRODUCT:?Exact reviewed product commit required}" \
   --assets "$ASSETS" --stock "$STOCK" \
   --checkpoint /home/kosin/ComfyUI-Shared/models/diffusion_models/flux1-dev-fp8-new.safetensors \
   --output-dir "$ROOT/.amp/in/artifacts/flux-preflight"
