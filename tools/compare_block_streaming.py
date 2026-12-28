@@ -72,7 +72,7 @@ def worker(options):
     import numpy as np
     import torch
 
-    from dinkster_inference.cli_args import args
+    from dinkster_inference.cli_args import args, PerformanceFeature
 
     if os.environ.get("DINKSTER_ACCELERATOR") == "cpu" or not torch.cuda.is_available():
         raise RuntimeError("This trained-forward worker requires an exclusively claimed CUDA device")
@@ -82,6 +82,7 @@ def worker(options):
     args.disable_xformers = True
     args.disable_comfy_compiler = True
     args.disable_cuda_graphs = True
+    args.fast.discard(PerformanceFeature.DiffusionGraphs)
     args.async_offload = 2
     args.deterministic = True
     total = torch.cuda.get_device_properties(0).total_memory
@@ -180,6 +181,8 @@ def worker(options):
                     result = call()
                     torch.cuda.synchronize()
                 elapsed = time.perf_counter() - started
+                if prefetch.GRAPH_CAPTURE_STREAMS or any(hasattr(s, "_comfy_graph") for s in model.modules()):
+                    raise RuntimeError("Unexpected graph capture in ordinary-layout streaming comparison")
                 if iteration >= options.warmup:
                     values = list(result) if isinstance(result, (list, tuple)) else [result]
                     for index, value in enumerate(values):
@@ -205,6 +208,9 @@ def worker(options):
         "device": torch.cuda.get_device_name(), "dtype": str(dtype), "attention": "pytorch",
         "both_card_power_limits_watts": watts,
         "checkpoint": str(checkpoint), "budget_bytes": int(options.budget_gib * 1024 ** 3),
+        "layout": {"name": "ordinary", "diffusion_graphs": False, "diffusion_graph_group_size": None,
+                   "unit_v_block_present": [getattr(unit, "_v_block", None) is not None for unit in units],
+                   "capture_observed": False},
         "config": {k: getattr(options, k) for k in ("seed", "height", "width", "h3_frames", "audio_tokens", "text_tokens", "warmup", "repeats")},
         "timings": timings, "trace": trace_summary(trace),
         "cleanup": {"queues": len(prefetch.PREFETCH_QUEUES), "markers": sum(hasattr(s, "_prefetch") for s in model.modules()),
