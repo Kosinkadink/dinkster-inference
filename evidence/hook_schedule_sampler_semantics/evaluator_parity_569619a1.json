@@ -1,0 +1,7 @@
+{
+ "cases": 80,
+ "model_calls": 584,
+ "selection_mismatches": [],
+ "changed_mismatches": [],
+ "changed_mismatches_with_a_strength_change": 0
+}

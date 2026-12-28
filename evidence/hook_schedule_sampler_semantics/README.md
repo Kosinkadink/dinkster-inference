@@ -78,3 +78,30 @@ pending at the split.
   away from keyframe 0 whatever the strengths, because it compares against a strength
   it has not recorded yet. The weights are the same either way; ComfyUI rebuilds them
   once more.
+
+## The shared evaluator at 569619a1 selects what HookKeyframeGroup selects
+
+`strength_schedule_sampler_parity.py` gives the same sampler sigma sequences to two things
+on dinkster-inference 569619a13ffd88157d123ad2fd81119be9bcff03
+(`feature/2374-shared-strength-schedule`): the unmodified `HookKeyframeGroup`, called as the
+patcher calls it, and `evaluate_schedule` with the hooks policy, called as its docstring asks
+(schedule compiled in the call sigma's dtype, host sigma, the job's largest sigma, state kept
+by the caller).
+
+Ten sequences (euler, euler with churn, heun, dpm_2, dpmpp_2m, dpmpp_2s_ancestral, euler
+and heun resumed mid-schedule, rising sigmas, and a sequence that goes back and forth) times
+eight schedules (guarantees of 0 to 5, two starts in one step, a start exactly at the job's
+largest sigma, a start exactly on a step sigma and one a hair above it in float64, equal
+strengths) make 80 cases and 584 model calls.
+
+| run | selected keyframe or strength differs | only `changed` differs |
+| --- | --- | --- |
+| `evaluator_parity_569619a1.json` | 0 | 0 |
+| `evaluator_parity_569619a1_mutated.json`, guarantees before the job start not dropped | 106 | 28 |
+
+The second run shows the comparison can fail. On this commit the evaluator also reports
+`changed` exactly as ComfyUI does, including the first transition between equal strengths;
+the difference noted above belongs to the evaluator at a21dd15a89b271ae62b287bb288148e7948523d3.
+
+Not covered: sample sigmas and call sigmas of different dtypes, and anything through a
+patcher, guider or GPU.
