@@ -4339,6 +4339,8 @@ def test_a_staging_reader_whose_cast_the_device_does_not_give_back_stays(world, 
     """The device fails to give back the cast a staging reader read for, so nothing says
     it is done with the cast. The reader stays, and the work of the only patcher of the
     model, which has gone, keeps waiting for it, whoever looks."""
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(mm.dinkster_inference.graph_memory, "_QUARANTINED", [])
     pinned = Pinned(monkeypatch)
     staging = StagingReaders(monkeypatch, pinned)
     top = pinned.model[3]

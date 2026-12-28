@@ -525,13 +525,21 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert all(transfer() is None for transfer in transfers)
 
 
-@pytest.mark.parametrize("boundary", [None, "finalizer", "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
+@pytest.mark.parametrize("boundary", [None, "finalizer", "finalizer_cancel", "unpin_failure", "unpin_released", "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
                                      "scratch", "scratch_busy", "scratch_capacity", "scratch_stale", "scratch_cancel", "scratch_copy", "scratch_replaced"])
 def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins(monkeypatch, boundary):
     device = torch.device("cuda:0")
     faults, pins, copies, released = [], [], [], []
     retained = []
     finalized = []
+    unpins = []
+    computing, completed = set(), set()
+    failed_unpin = boundary in ("unpin_failure", "unpin_released")
+    finalizer = boundary in ("finalizer", "finalizer_cancel") or failed_unpin
+    if failed_unpin:
+        monkeypatch.setattr(reservations, "_QUARANTINED", {})
+        monkeypatch.setattr(reservations, "_LEFT", [])
+        monkeypatch.setattr(ops.dinkster_inference.graph_memory, "_QUARANTINED", [])
 
     class VBar:
         base_addr = 0
@@ -550,7 +558,8 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             pass
 
         def synchronize(self):
-            pass
+            if self is compute:
+                completed.update(computing)
 
         def as_context(self, stream):
             return nullcontext()
@@ -565,7 +574,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         module._v_signature = bytearray(b"old")
         module._pin_state = {"fast_disk": False}
         module._combined_linear = None
-    if boundary == "finalizer":
+    if finalizer:
         pin_state = {"fast_disk": False}
         candidate.dynamic_pins = {device: pin_state}
         for module in candidate:
@@ -622,12 +631,19 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
 
     def unpin(allocation):
         assert allocation in pins
-        if boundary == "finalizer":
+        unpins.append(allocation)
+        if finalizer and allocation is candidate[0]._v:
+            assert candidate in completed, "native release preceded consumer completion"
+        if finalizer:
             # Another observer may look while this native cleanup is underway.
             reservations.settle()
             assert not finalized, "finalizer cleanup raced a native unpin"
+        if boundary == "unpin_failure" and allocation is candidate[0]._v:
+            raise RuntimeError("native unpin failed")
         pins.remove(allocation)
         released.append(allocation)
+        if boundary == "unpin_released" and allocation is candidate[0]._v:
+            raise RuntimeError("native unpin result unavailable")
 
     real_gather = mm.cast_to_gathered
 
@@ -700,7 +716,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             assert queue.staged is None
         else:
             assert copies == modules
-            if boundary == "finalizer":
+            if finalizer:
                 patcher = SimpleNamespace(model=candidate, load_device=device)
                 reservations.leaving(patcher, lambda: finalized.append(tuple(pins)))
                 assert not finalized, "the finalizer ran while a future block was staged"
@@ -730,14 +746,14 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             elif boundary == "signature_contents":
                 candidate[0]._v_signature[0] = 42
 
-    expected_error = asyncio.CancelledError if boundary in ("cancel", "scratch_cancel", "watermark_cancel") else RuntimeError if boundary in ("scratch_copy", "watermark_copy") else None
+    expected_error = asyncio.CancelledError if boundary in ("cancel", "scratch_cancel", "watermark_cancel", "finalizer_cancel") else RuntimeError if boundary in ("scratch_copy", "watermark_copy") or failed_unpin else None
     with pytest.raises(expected_error) if expected_error else nullcontext():
         with prefetch.graph_execution():
             if boundary == "scratch_busy":
                 mm.claim_scratch(staging, device, other_reader)
             queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
             prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
-            if boundary in (None, "finalizer", "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
+            if boundary in (None, "finalizer", "finalizer_cancel", "unpin_failure", "unpin_released", "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
                 # The current pin retires before demand casting after a discard.
 
                 def gather_candidate(sources, dest, **kwargs):
@@ -747,8 +763,11 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 monkeypatch.setattr(mm, "cast_to_gathered", gather_candidate)
 
                 def run_candidate():
-                    if boundary == "finalizer":
+                    if finalizer:
                         assert not finalized, "the finalizer ran before the staged consumer"
+                    computing.add(candidate)
+                    if boundary == "finalizer_cancel":
+                        raise asyncio.CancelledError()
                     for module in candidate:
                         value = prefetch.dinkster_inference.memory_management.interpret_gathered_like([module.weight], mm.PREFETCHED_CASTS[module]["xfer_dest"])[0]
                         assert torch.equal(value, module.weight)
@@ -771,10 +790,27 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 prefetch.prefetch_queue_pop(queue, device, candidate, core=run_candidate)
                 expected = modules + list(candidate) if boundary in ("placement", "signature_contents", "scratch_replaced") else modules
                 assert copies == expected
+    if failed_unpin:
+        reservations.settle()
+        assert not finalized, "failed native unpin must not release the model's owner"
+        assert pin_state["staging_readers"] > 0
+        states = ops.dinkster_inference.graph_memory._QUARANTINED
+        assert states and candidate[0] in states[0][0].prefetches
+        assert states[0][0].prefetches[candidate[0]]["staging_pin_state"] is pin_state
+        attempted = list(unpins)
+        monkeypatch.setattr(ops.dinkster_inference.graph_memory._THREAD, "graphs", states[0][0])
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="unproven completion"):
+                mm.cleanup_cast_module(candidate[0])
+        assert unpins == attempted, "an ambiguous native unpin must never be retried"
+        with pytest.raises(RuntimeError, match="restart the process"):
+            prefetch.ensure_device_available(device)
+        return
     assert not pins
-    if boundary == "finalizer":
+    if finalizer:
         assert finalized == [()], "finalizer cleanup must follow every native unpin"
         assert not pin_state["staging_readers"]
+        assert unpins == original_allocations, "successful native release must run once per allocation"
     assert all(module not in mm.PREFETCHED_CASTS for module in modules)
     assert not mm.SCRATCH_HOLDS
     assert all(module._pins["weights"].get("staging_readers", 0) == 0 for module in packed)

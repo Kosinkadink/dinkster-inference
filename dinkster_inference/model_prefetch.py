@@ -485,8 +485,9 @@ def cleanup_prefetched_modules(module, comfy_modules):
     state = _graph_state()
     if state.resources.completion_error is not None:
         raise RuntimeError("prefetch owner has unproven completion") from state.resources.completion_error
-    # Always drop a completed prefetch record, even if unpinning fails: a stale record makes cast_bias_weight
-    # skip the fresh cast and read the old transfer state. Clean up every module, then raise the first error.
+    # Released records must not survive as reusable casts. Ambiguous staged
+    # release instead quarantines the owner and its records, blocking reuse.
+    # Clean up every module, then raise the first error.
     first_error = None
     for s in comfy_modules:
         try:
