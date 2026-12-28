@@ -9,7 +9,10 @@ returns one whose forward runs each block on the device that keeps it:
   has. It reports the ranges and bytes it uses and refuses what it cannot honor. A cut
   by room is made when sampling is prepared, from what each device has free then and
   the working memory the model asks for the latent at hand, and a later sampling keeps
-  it unless another cut leaves the devices less short of room;
+  it unless another cut leaves the devices less short of room. Free is what
+  `memory_reservations.unreserved` gives, so memory other jobs reserved is not planned
+  into, and inside a memory job the placement states its share of every device at once:
+  working memory, and the bytes of its range a device can keep;
 - on every device's patcher the blocks another device keeps are replaced by `PlacedBlock`
   through object patches, so a device loads, stages and keeps only its own range. The
   model's own block loop runs unchanged on the first device. A `PlacedBlock` passes the
@@ -32,6 +35,7 @@ from typing import NamedTuple
 
 import torch
 
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
 import dinkster_inference.patcher_extension
@@ -339,22 +343,37 @@ class BlockPlacement:
         self.patch(clone)
 
     def prepare_sampling(self, executor, model, noise_shape, conds, *args, **kwargs):
-        if self.sizes is not None:
-            import dinkster_inference.sampler_helpers
+        if self.sizes is not None or dinkster_inference.memory_reservations.current() is not None:
+            self.share(model, noise_shape, conds)
+        return executor(model, noise_shape, conds, *args, **kwargs)
 
-            # What each device has free, counting what this model already keeps there, less the
-            # working memory of a forward of one condition, which any device needs for the
-            # blocks it runs. The sampler batches conditions only into memory left over.
-            _, working = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
-            working += dinkster_inference.model_management.minimum_inference_memory()
-            patchers = [model] + model.get_additional_models_with_key("multigpu")
-            room = [max(0, int(dinkster_inference.model_management.get_free_memory(patcher.load_device)
-                               + patcher.loaded_size() - working)) for patcher in patchers]
-            room[0] = max(0, room[0] - (model.model_size() - sum(self.sizes)))
+    @dinkster_inference.memory_reservations.serialized
+    def share(self, model, noise_shape, conds):
+        """Before a load: makes the cut where it is by room, and states to the calling
+        context's memory job, where there is one, what each device is to hold."""
+        import dinkster_inference.sampler_helpers
+
+        job = dinkster_inference.memory_reservations.current()
+        # The working memory of a forward of one condition, which any device needs for the
+        # blocks it runs. The sampler batches conditions only into memory left over.
+        _, working = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
+        working += dinkster_inference.model_management.minimum_inference_memory()
+        patchers = [model] + model.get_additional_models_with_key("multigpu")
+        devices = [patcher.load_device for patcher in patchers]
+        # Weights outside the blocks stay with the first device.
+        outside = [max(0, model.model_size() - sum(span.bytes for span in self.spans))] + [0] * (len(devices) - 1)
+        # What a device can hold for this model: what other jobs have not reserved, with
+        # the part of the model the job keeps there already, which is not counted as room.
+        have = []
+        for patcher in patchers:
+            kept = job.weights.get(patcher.load_device, {}).get(patcher.model, 0) if job is not None else 0
+            have.append(int(dinkster_inference.memory_reservations.unreserved(patcher.load_device, unloadable=True)
+                            + min(kept, patcher.loaded_size())))
+        room = [max(0, free - int(working) - beside) for free, beside in zip(have, outside)]
+        by_device = dict(zip(devices, room))
+        if self.sizes is not None:
             self.room = room
-            devices = [patcher.load_device for patcher in patchers]
             spans = plan_spans(self.sizes, devices, room=room)
-            by_device = dict(zip(devices, room))
 
             def short(spans):
                 return sum(max(0, span.bytes - by_device.get(span.device, 0)) for span in spans)
@@ -368,7 +387,16 @@ class BlockPlacement:
                 self.spans = spans
                 for patcher in patchers:
                     self.patch(patcher)
-        return executor(model, noise_shape, conds, *args, **kwargs)
+        if job is not None:
+            ranges = {span.device: span.bytes for span in self.spans}
+            # A device keeps of its range what it has room for and stages the rest, and its
+            # share never asks for more than is there: whether the load's working memory
+            # fits beside other jobs is for the load to refuse.
+            job.place(
+                working={device: min(int(working), free) for at, (device, free) in enumerate(zip(devices, have))
+                         if at == 0 or device in ranges},
+                weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - int(working)))
+                         for patcher, device, free, beside in zip(patchers, devices, have, outside)})
 
     def calc_cond_batch(self, executor, model, conds, x_in, timestep, model_options):
         clones = model_options.get("multigpu_clones")

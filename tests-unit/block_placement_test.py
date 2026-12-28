@@ -1,4 +1,4 @@
-from types import SimpleNamespace
+import contextvars
 
 import pytest
 import torch
@@ -8,6 +8,8 @@ from dinkster_inference.cli_args import args
 if not torch.cuda.is_available():
     args.cpu = True
 
+import dinkster_inference.model_management as mm
+from dinkster_inference import memory_reservations
 from dinkster_inference.block_placement import (
     BlockPlacement, PlacementRefused, Span, _Family, plan_spans,
 )
@@ -79,12 +81,17 @@ class Model(torch.nn.Module):
         return rows
 
 
+class Wrapped:
+    def __init__(self, model):
+        self.diffusion_model = model
+
+
 class Patcher:
     """What a placement uses of a model patcher: its device and its object patches."""
 
     def __init__(self, device, model):
         self.load_device = device
-        self.model = SimpleNamespace(diffusion_model=model)
+        self.model = Wrapped(model)
         self.object_patches = {}
 
     def add_object_patch(self, key, value):
@@ -130,3 +137,41 @@ def test_a_placed_forward_needs_the_copies_and_refuses_controls():
     with pytest.raises(PlacementRefused, match="controls"):
         placement.calc_cond_batch(None, None, [[{"control": object()}]], None, None,
                                   {"multigpu_clones": {A: None, B: None}, "multigpu_thread_pool": object()})
+
+
+def test_a_cut_by_room_plans_beside_another_jobs_reservation_and_states_its_share(monkeypatch):
+    gib = 2 ** 30
+    monkeypatch.setattr(mm, "get_free_memory", lambda device, torch_free_too=False: 10 * gib)
+    monkeypatch.setattr(mm, "get_total_memory", lambda device=None, torch_total_too=False: 10 * gib)
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 0)
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "unload_model_and_clones", lambda model, all_devices: None)
+
+    def copy(device, others=()):
+        # What a sampling's preparation reads of a patcher: 2 GiB to run a forward, and of
+        # 7 GiB of weights nothing loaded.
+        patcher = Patcher(device, None)
+        patcher.model.memory_required = lambda shape, cond_shapes: 2 * gib
+        patcher.model_size = lambda: 7 * gib
+        patcher.loaded_size = lambda: 0
+        patcher.get_additional_models_with_key = lambda key: list(others)
+        return patcher
+
+    def sampling():
+        # Six blocks of 1 GiB, and 1 GiB of weights outside them that stays on the first device.
+        sizes = [gib] * 6
+        placement = BlockPlacement(_Family(("first", "second"), None), [2, 4], plan_spans(sizes, [A, B], room=(6 * gib, 0)), sizes)
+        model = copy(A, [copy(B)])
+        with memory_reservations.job() as job:
+            placement.prepare_sampling(lambda *args: None, model, [1, 4, 8, 8], {})
+            return (ranges(placement.spans), dict(job.working),
+                    {device: sum(kept.values()) for device, kept in job.weights.items()})
+
+    # Alone, the first device keeps the model and the second reserves nothing.
+    assert contextvars.Context().run(sampling) == ([(A, 0, 6)], {A: 2 * gib, B: 0}, {A: 7 * gib, B: 0})
+    # Beside a job that reserved 6 of the first device's 10 GiB, 4 are left there: 2 to run
+    # a forward, 1 for the weights outside the blocks, and one block.
+    with memory_reservations.job() as other:
+        other.place(working={A: 6 * gib})
+        assert contextvars.Context().run(sampling) == (
+            [(A, 0, 1), (B, 1, 6)], {A: 2 * gib, B: 2 * gib}, {A: 2 * gib, B: 5 * gib})
