@@ -7,6 +7,7 @@ documentation AGENTS.md
 LICENSE LICENSE
 packaging README.md
 tooling UPSTREAM_SYNC_GUARDED_PATHS
+documentation docs/clip-execution.md
 library comfy/__init__.py
 library dinkster_inference/anonymous_file.py
 library dinkster_inference/audio.py
@@ -26,6 +27,7 @@ library dinkster_inference/cldm/dit_embedder.py
 library dinkster_inference/cldm/mmdit.py
 library dinkster_inference/cli_args.py
 library dinkster_inference/clip_config_bigg.json
+library dinkster_inference/clip_execution.py
 library dinkster_inference/clip_model.py
 library dinkster_inference/clip_vision.py
 library dinkster_inference/clip_vision_config_g.json
@@ -461,6 +463,7 @@ tests tests-unit/comfy_test/vae_fallback_test.py
 tests tests-unit/comfy_test/vbar_cast_failure_test.py
 tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/dependencies_test.py
+tests tests-unit/clip_execution_test.py
 tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
