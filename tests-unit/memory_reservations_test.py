@@ -3442,3 +3442,137 @@ def test_the_patcher_that_loaded_a_model_takes_its_injections_off_once_the_run_o
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
     assert torch.equal(model.alone(model.base.clone()), model.plain)
+
+
+def dropped_on_a_thread(patchers):
+    """A thread that drops the only reference to the patchers in `patchers` when it is
+    started, so that their finalizers run on it."""
+    def drop():
+        patchers.clear()
+        gc.collect()
+
+    return threading.Thread(target=drop)
+
+
+def test_no_run_of_a_model_starts_while_a_patcher_that_has_gone_does_its_work_on_it(world):
+    """The patcher that loaded a model goes while no job runs the model, and its finalizer
+    is held up in the first callback it calls, before it takes the injections off."""
+    model = Injected()
+    at_work, go_on = threading.Event(), threading.Event()
+
+    def held_up(patcher):
+        if dropping.is_alive() and not at_work.is_set():
+            at_work.set()
+            assert go_on.wait(10)
+
+    model.shared.add_callback_with_key(patcher_extension.CallbacksMP.ON_UNLOAD_RAM, "probe", held_up)
+    a, b = Job(), Job()
+    joining = model.shared.clone()
+    loading = [model.shared.clone()]
+    dropping = dropped_on_a_thread(loading)
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    dropping.start()
+    assert at_work.wait(10)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    # A run that started now would have the injections taken off in the middle of it.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="has gone") as refused:
+        b.run(sample, joining)
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    assert model.seen() == before
+    go_on.set()
+    dropping.join(10)
+    assert not dropping.is_alive()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    a.end()
+    assert torch.equal(b.run(sample, joining), model.with_injection)
+    b.end()
+    del joining
+    gc.collect()
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert model.seen()[2:] == ("as loaded", 0)
+
+
+@pytest.mark.parametrize("the_run_ends", ["before the patcher is put down", "after the finalizer has seen it"])
+def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_a_later_load(world, monkeypatch, the_run_ends):
+    """The patcher that loaded a model goes on one thread while the run of a job that
+    joined ends on another. Nothing is loaded and no run ends afterwards."""
+    model = Injected()
+    waiting, ended = threading.Event(), threading.Event()
+
+    def until_the_run_has_ended():
+        if threading.current_thread() is dropping and not waiting.is_set():
+            waiting.set()
+            assert ended.wait(10)
+
+    class Left(list):
+        def append(self, left):
+            until_the_run_has_ended()
+            super().append(left)
+
+    run_by_a_job = memory_reservations._run_by_a_job
+
+    def seen_running(module):
+        running = run_by_a_job(module)
+        if running:
+            until_the_run_has_ended()
+        return running
+
+    if the_run_ends == "before the patcher is put down":
+        monkeypatch.setattr(memory_reservations, "_LEFT", Left())
+    else:
+        monkeypatch.setattr(memory_reservations, "_run_by_a_job", seen_running)
+    a, b = Job(), Job()
+    joining = model.shared.clone()
+    loading = [model.shared.clone()]
+    dropping = dropped_on_a_thread(loading)
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    sampling, results = model.between_two_steps(b, joining)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    dropping.start()
+    assert waiting.wait(10)
+    assert model.seen() == before
+    assert torch.equal(model.ended(sampling, results), model.with_injection)
+    assert model.seen() == before
+    ended.set()
+    dropping.join(10)
+    assert not dropping.is_alive()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    refused_in_use(b.run, sample, joining)
+    a.end()
+    assert torch.equal(b.run(sample, joining), model.with_injection)
+    b.end()
+    del joining
+    gc.collect()
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert model.seen()[2:] == ("as loaded", 0)
+
+
+def test_a_patcher_that_goes_while_a_run_is_not_shown_done_does_its_work_when_the_job_ends(world, monkeypatch):
+    """What a run queued on its device is not shown to have run when its last block is
+    left: the job runs the model until it ends. Nothing is loaded and no run ends after
+    that."""
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "thread"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: None)
+    model = Injected()
+    a = Job()
+    loading = model.shared.clone()
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    del loading
+    gc.collect()
+    assert model.seen() == before
+    a.end()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
