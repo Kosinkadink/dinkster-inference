@@ -131,3 +131,20 @@ python hooks_batched_cpu.py <output folder>
 The script refuses to run when a CUDA device is visible. It writes `results.json`
 (per-step differences, call counts, mutation results) and `summary.txt`, and exits
 with 1 when any case or control fails. torch 2.16.0+cu132, Windows, zero CUDA devices.
+
+## A transition between equal strengths rebuilds nothing
+
+Case `shared-group-equal-strength-transition` schedules one LoRA with keyframes of
+strength 1.0, 1.0 and -0.6 (starts at 0, 30 and 70 percent). The script counts how often
+`HookKeyframeGroup.prepare_current_keyframe` reports a change during the sampling, which is
+what makes the patcher drop and rebuild a hook group's weights. `shared-group`, with
+strengths 1.0, 0.35 and -0.6, is the comparison: two changes.
+
+| library | evaluator `changed` rule | result against reference | changes reported |
+| --- | --- | --- | --- |
+| 1d9a5a9b2d87aa99357bdd4e55242c933d54290a (`equal_strength_1d9a5a9b`) | a21dd15a89b271ae62b287bb288148e7948523d3: only when the strength changes | 2.1e-06 float32, 3.6e-15 float64 | 1 |
+| d972afb0 (`equal_strength_d972afb0`) | ComfyUI's, which 569619a13ffd88157d123ad2fd81119be9bcff03 mirrors | the same | 2 |
+
+Both give the same latents. The second one rebuilds the weights once more at the transition
+that changes nothing, and the script reports that case as failed there on the count alone.
+The other six cases are unchanged by this addition and pass on both.

@@ -1,0 +1,29 @@
+torch.float32 tolerance 0.0001
+  shared-group: PASS calls 8 batch [2] groups 1 structure True diff 2.146e-06 lora effect 3.558e+00 restored True | frozen-schedule: detected 1.460e+00 | leak-between-groups: not detected 2.146e-06
+  shared-group-equal-strength-transition: PASS calls 8 batch [2] groups 1 structure True diff 2.146e-06 lora effect 3.558e+00 restored True | frozen-schedule: detected 7.903e-01 | leak-between-groups: not detected 2.146e-06
+  shared-group-two-loras: PASS calls 8 batch [2] groups 1 structure True diff 2.146e-06 lora effect 4.291e+00 restored True | frozen-schedule: detected 2.660e+00 | leak-between-groups: not detected 2.146e-06
+  cloned-group-same-schedule: PASS calls 16 batch [1] groups 2 structure True diff 1.431e-06 lora effect 3.558e+00 restored True | frozen-schedule: detected 1.460e+00 | leak-between-groups: not detected 1.431e-06
+  separate-hooks-two-schedules: PASS calls 16 batch [1] groups 2 structure True diff 1.907e-06 lora effect 6.278e+00 restored True | frozen-schedule: detected 3.333e+00 | leak-between-groups: detected 3.370e+00
+  cloned-hook-two-schedules: PASS calls 16 batch [1] groups 2 structure True diff 1.907e-06 lora effect 6.278e+00 restored True | frozen-schedule: detected 3.333e+00 | leak-between-groups: detected 3.370e+00
+  positive-only: PASS calls 16 batch [1] groups 2 structure True diff 1.907e-06 lora effect 6.278e+00 restored True | frozen-schedule: detected 2.654e+00 | leak-between-groups: not detected 1.907e-06
+  shared-group: keyframe changes reported 2 expected 2
+  shared-group-equal-strength-transition: keyframe changes reported 1 expected 1
+  positive-only reference against batched call: 3.370e+00 rejected True
+  batched call against separate calls, same schedule: 9.537e-07
+  second schedule on the negative moves the final latent by: 7.381e-01
+  mutations detected exactly where expected: True
+torch.float64 tolerance 1e-11
+  shared-group: PASS calls 8 batch [2] groups 1 structure True diff 3.553e-15 lora effect 3.558e+00 restored True | frozen-schedule: detected 1.460e+00 | leak-between-groups: not detected 3.553e-15
+  shared-group-equal-strength-transition: PASS calls 8 batch [2] groups 1 structure True diff 3.553e-15 lora effect 3.558e+00 restored True | frozen-schedule: detected 7.903e-01 | leak-between-groups: not detected 3.553e-15
+  shared-group-two-loras: PASS calls 8 batch [2] groups 1 structure True diff 3.553e-15 lora effect 4.291e+00 restored True | frozen-schedule: detected 2.660e+00 | leak-between-groups: not detected 3.553e-15
+  cloned-group-same-schedule: PASS calls 16 batch [1] groups 2 structure True diff 2.665e-15 lora effect 3.558e+00 restored True | frozen-schedule: detected 1.460e+00 | leak-between-groups: not detected 2.665e-15
+  separate-hooks-two-schedules: PASS calls 16 batch [1] groups 2 structure True diff 3.109e-15 lora effect 6.278e+00 restored True | frozen-schedule: detected 3.333e+00 | leak-between-groups: detected 3.370e+00
+  cloned-hook-two-schedules: PASS calls 16 batch [1] groups 2 structure True diff 3.109e-15 lora effect 6.278e+00 restored True | frozen-schedule: detected 3.333e+00 | leak-between-groups: detected 3.370e+00
+  positive-only: PASS calls 16 batch [1] groups 2 structure True diff 3.109e-15 lora effect 6.278e+00 restored True | frozen-schedule: detected 2.654e+00 | leak-between-groups: not detected 3.109e-15
+  shared-group: keyframe changes reported 2 expected 2
+  shared-group-equal-strength-transition: keyframe changes reported 1 expected 1
+  positive-only reference against batched call: 3.370e+00 rejected True
+  batched call against separate calls, same schedule: 2.665e-15
+  second schedule on the negative moves the final latent by: 7.381e-01
+  mutations detected exactly where expected: True
+RESULT PASS

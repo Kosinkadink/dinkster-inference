@@ -1,0 +1,668 @@
+{
+ "torch": "2.16.0+cu132",
+ "cuda_devices": 0,
+ "steps": 8,
+ "cfg": 2.0,
+ "schedules": {
+  "S1": [
+   [
+    0.0,
+    1.0
+   ],
+   [
+    0.3,
+    0.35
+   ],
+   [
+    0.7,
+    -0.6
+   ]
+  ],
+  "S2": [
+   [
+    0.0,
+    0.0
+   ],
+   [
+    0.45,
+    0.9
+   ],
+   [
+    0.8,
+    0.25
+   ]
+  ],
+  "S3": [
+   [
+    0.0,
+    1.0
+   ],
+   [
+    0.3,
+    1.0
+   ],
+   [
+    0.7,
+    -0.6
+   ]
+  ]
+ },
+ "strength_model": 0.8,
+ "dtypes": {
+  "torch.float32": {
+   "tolerance": 0.0001,
+   "cases": {
+    "shared-group": {
+     "batched_expected": true,
+     "hook_groups": 1,
+     "model_calls": 8,
+     "batch_sizes": [
+      2
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 2.1457672119140625e-06,
+     "difference_per_step_then_final": [
+      2.1457672119140625e-06,
+      1.430511474609375e-06,
+      1.1920928955078125e-06,
+      9.5367431640625e-07,
+      1.430511474609375e-06,
+      1.1920928955078125e-06,
+      1.1920928955078125e-06,
+      9.5367431640625e-07,
+      9.5367431640625e-07
+     ],
+     "reference_scale": 7.908029556274414,
+     "lora_effect": 3.557971239089966,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 1.4604806900024414,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 2.1457672119140625e-06,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true,
+     "keyframe_changes_expected": 2
+    },
+    "shared-group-equal-strength-transition": {
+     "batched_expected": true,
+     "hook_groups": 1,
+     "model_calls": 8,
+     "batch_sizes": [
+      2
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 2.1457672119140625e-06,
+     "difference_per_step_then_final": [
+      2.1457672119140625e-06,
+      1.430511474609375e-06,
+      1.1920928955078125e-06,
+      9.5367431640625e-07,
+      1.2516975402832031e-06,
+      1.1920928955078125e-06,
+      9.5367431640625e-07,
+      1.430511474609375e-06,
+      1.430511474609375e-06
+     ],
+     "reference_scale": 7.908029556274414,
+     "lora_effect": 3.557971239089966,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 0.7902550101280212,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 2.1457672119140625e-06,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": false,
+     "keyframe_changes_expected": 1
+    },
+    "shared-group-two-loras": {
+     "batched_expected": true,
+     "hook_groups": 1,
+     "model_calls": 8,
+     "batch_sizes": [
+      2
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 2.1457672119140625e-06,
+     "difference_per_step_then_final": [
+      2.1457672119140625e-06,
+      1.430511474609375e-06,
+      1.1920928955078125e-06,
+      9.5367431640625e-07,
+      1.430511474609375e-06,
+      1.430511474609375e-06,
+      9.5367431640625e-07,
+      1.1920928955078125e-06,
+      1.1920928955078125e-06
+     ],
+     "reference_scale": 7.908029556274414,
+     "lora_effect": 4.291073322296143,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.5,
+      0.25,
+      0.125
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 2.6600935459136963,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 2.1457672119140625e-06,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true
+    },
+    "cloned-group-same-schedule": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 1.430511474609375e-06,
+     "difference_per_step_then_final": [
+      1.430511474609375e-06,
+      1.430511474609375e-06,
+      1.1920928955078125e-06,
+      9.5367431640625e-07,
+      1.430511474609375e-06,
+      9.5367431640625e-07,
+      9.5367431640625e-07,
+      9.5367431640625e-07,
+      9.5367431640625e-07
+     ],
+     "reference_scale": 7.908029556274414,
+     "lora_effect": 3.557971239089966,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 1.4604804515838623,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 1.430511474609375e-06,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true
+    },
+    "separate-hooks-two-schedules": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 1.9073486328125e-06,
+     "difference_per_step_then_final": [
+      1.9073486328125e-06,
+      1.9073486328125e-06,
+      1.9073486328125e-06,
+      1.4901161193847656e-06,
+      1.6689300537109375e-06,
+      1.9073486328125e-06,
+      1.5497207641601562e-06,
+      1.9073486328125e-06,
+      1.9073486328125e-06
+     ],
+     "reference_scale": 10.658873558044434,
+     "lora_effect": 6.277976989746094,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.5,
+      0.25,
+      0.125
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 3.3328046798706055,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.3697280883789062,
+       "calls_as_expected": false,
+       "detected": true
+      }
+     },
+     "pass": true
+    },
+    "cloned-hook-two-schedules": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 1.9073486328125e-06,
+     "difference_per_step_then_final": [
+      1.9073486328125e-06,
+      1.9073486328125e-06,
+      1.9073486328125e-06,
+      1.4901161193847656e-06,
+      1.6689300537109375e-06,
+      1.9073486328125e-06,
+      1.5497207641601562e-06,
+      1.9073486328125e-06,
+      1.9073486328125e-06
+     ],
+     "reference_scale": 10.658873558044434,
+     "lora_effect": 6.277976989746094,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.5,
+      0.25,
+      0.125
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 3.3328046798706055,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.3697280883789062,
+       "calls_as_expected": false,
+       "detected": true
+      }
+     },
+     "pass": true
+    },
+    "positive-only": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 1.9073486328125e-06,
+     "difference_per_step_then_final": [
+      1.9073486328125e-06,
+      1.9073486328125e-06,
+      1.9073486328125e-06,
+      1.4901161193847656e-06,
+      1.7285346984863281e-06,
+      1.6093254089355469e-06,
+      1.5497207641601562e-06,
+      1.430511474609375e-06,
+      1.430511474609375e-06
+     ],
+     "reference_scale": 10.658873558044434,
+     "lora_effect": 6.277976989746094,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 2.6542043685913086,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 1.9073486328125e-06,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true
+    }
+   },
+   "controls": {
+    "negative_schedule_effect_on_final": 0.7381011247634888,
+    "positive_only_reference_against_batched": 3.369727611541748,
+    "positive_only_reference_rejected": true,
+    "batched_against_separate_calls": 9.5367431640625e-07,
+    "mutations_detected_where_expected": true
+   }
+  },
+  "torch.float64": {
+   "tolerance": 1e-11,
+   "cases": {
+    "shared-group": {
+     "batched_expected": true,
+     "hook_groups": 1,
+     "model_calls": 8,
+     "batch_sizes": [
+      2
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 3.552713678800501e-15,
+     "difference_per_step_then_final": [
+      2.6645352591003757e-15,
+      3.552713678800501e-15,
+      2.220446049250313e-15,
+      1.7763568394002505e-15,
+      1.5543122344752192e-15,
+      1.3322676295501878e-15,
+      1.3322676295501878e-15,
+      1.7763568394002505e-15,
+      1.7763568394002505e-15
+     ],
+     "reference_scale": 7.908029140157844,
+     "lora_effect": 3.557972315129914,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 1.4604809724006214,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.552713678800501e-15,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true,
+     "keyframe_changes_expected": 2
+    },
+    "shared-group-equal-strength-transition": {
+     "batched_expected": true,
+     "hook_groups": 1,
+     "model_calls": 8,
+     "batch_sizes": [
+      2
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 3.552713678800501e-15,
+     "difference_per_step_then_final": [
+      2.6645352591003757e-15,
+      3.552713678800501e-15,
+      2.220446049250313e-15,
+      2.220446049250313e-15,
+      1.7763568394002505e-15,
+      1.7763568394002505e-15,
+      1.3322676295501878e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15
+     ],
+     "reference_scale": 7.908029140157844,
+     "lora_effect": 3.557972315129914,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 0.7902553202221573,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.552713678800501e-15,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": false,
+     "keyframe_changes_expected": 1
+    },
+    "shared-group-two-loras": {
+     "batched_expected": true,
+     "hook_groups": 1,
+     "model_calls": 8,
+     "batch_sizes": [
+      2
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 3.552713678800501e-15,
+     "difference_per_step_then_final": [
+      2.6645352591003757e-15,
+      3.552713678800501e-15,
+      2.220446049250313e-15,
+      1.7763568394002505e-15,
+      1.9984014443252818e-15,
+      2.220446049250313e-15,
+      1.3322676295501878e-15,
+      1.7763568394002505e-15,
+      1.7763568394002505e-15
+     ],
+     "reference_scale": 7.908029140157844,
+     "lora_effect": 4.291073516508756,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.5,
+      0.25,
+      0.125
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 2.6600935037953493,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.552713678800501e-15,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true
+    },
+    "cloned-group-same-schedule": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 2.6645352591003757e-15,
+     "difference_per_step_then_final": [
+      2.6645352591003757e-15,
+      2.1094237467877974e-15,
+      1.7763568394002505e-15,
+      1.7763568394002505e-15,
+      2.220446049250313e-15,
+      1.3322676295501878e-15,
+      1.3322676295501878e-15,
+      1.7763568394002505e-15,
+      1.7763568394002505e-15
+     ],
+     "reference_scale": 7.908029140157844,
+     "lora_effect": 3.557972315129914,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 1.4604809724006211,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 2.6645352591003757e-15,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true
+    },
+    "separate-hooks-two-schedules": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 3.1086244689504383e-15,
+     "difference_per_step_then_final": [
+      1.7763568394002505e-15,
+      3.1086244689504383e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      3.1086244689504383e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15
+     ],
+     "reference_scale": 10.658872977780433,
+     "lora_effect": 6.277976705670554,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.5,
+      0.25,
+      0.125
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 3.3328040770552416,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.3697273839708757,
+       "calls_as_expected": false,
+       "detected": true
+      }
+     },
+     "pass": true
+    },
+    "cloned-hook-two-schedules": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 3.1086244689504383e-15,
+     "difference_per_step_then_final": [
+      1.7763568394002505e-15,
+      3.1086244689504383e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      3.1086244689504383e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15
+     ],
+     "reference_scale": 10.658872977780433,
+     "lora_effect": 6.277976705670554,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.5,
+      0.25,
+      0.125
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 3.3328040770552416,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.3697273839708757,
+       "calls_as_expected": false,
+       "detected": true
+      }
+     },
+     "pass": true
+    },
+    "positive-only": {
+     "batched_expected": false,
+     "hook_groups": 2,
+     "model_calls": 16,
+     "batch_sizes": [
+      1
+     ],
+     "calls_as_expected": true,
+     "max_abs_difference": 3.1086244689504383e-15,
+     "difference_per_step_then_final": [
+      1.7763568394002505e-15,
+      3.1086244689504383e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15,
+      3.1086244689504383e-15,
+      3.1086244689504383e-15,
+      2.6645352591003757e-15,
+      2.6645352591003757e-15
+     ],
+     "reference_scale": 10.658872977780433,
+     "lora_effect": 6.277976705670554,
+     "restored": true,
+     "keyframe_changes_reported_at_sigma": [
+      0.625,
+      0.25
+     ],
+     "mutations": {
+      "frozen-schedule": {
+       "max_abs_difference": 2.654203854988054,
+       "calls_as_expected": false,
+       "detected": true
+      },
+      "leak-between-groups": {
+       "max_abs_difference": 3.1086244689504383e-15,
+       "calls_as_expected": true,
+       "detected": false
+      }
+     },
+     "pass": true
+    }
+   },
+   "controls": {
+    "negative_schedule_effect_on_final": 0.7381011443571475,
+    "positive_only_reference_against_batched": 3.3697273839708757,
+    "positive_only_reference_rejected": true,
+    "batched_against_separate_calls": 2.6645352591003757e-15,
+    "mutations_detected_where_expected": true
+   }
+  }
+ },
+ "pass": false
+}

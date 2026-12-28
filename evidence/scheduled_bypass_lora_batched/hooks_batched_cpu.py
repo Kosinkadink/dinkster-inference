@@ -44,8 +44,12 @@ STRENGTH_MODEL = 0.8
 SCHEDULES = {
     "S1": [(0.0, 1.0), (0.3, 0.35), (0.7, -0.6)],
     "S2": [(0.0, 0.0), (0.45, 0.9), (0.8, 0.25)],
+    # The second keyframe starts with the strength the first one had: a transition that changes nothing.
+    "S3": [(0.0, 1.0), (0.3, 1.0), (0.7, -0.6)],
 }
-GUARANTEE_STEPS = {"S1": 1, "S2": 0}
+GUARANTEE_STEPS = {"S1": 1, "S2": 0, "S3": 1}
+# Keyframe transitions that change the strength, which are the ones that must rebuild hook weights.
+STRENGTH_CHANGES = {"shared-group": 2, "shared-group-equal-strength-transition": 1}
 
 
 def strength_at(schedule, step):
@@ -158,6 +162,11 @@ def case_shared(data):
     return (group, group), {"positive": [("A", "S1")], "negative": [("A", "S1")]}
 
 
+def case_equal_strength_transition(data):
+    group = group_of(weight_hook(data, "A", "S3"))
+    return (group, group), {"positive": [("A", "S3")], "negative": [("A", "S3")]}
+
+
 def case_shared_two_loras(data):
     group = group_of(weight_hook(data, "A", "S1"), weight_hook(data, "B", "S2"))
     plan = [("A", "S1"), ("B", "S2")]
@@ -188,6 +197,7 @@ def case_positive_only(data):
 
 CASES = {
     "shared-group": (case_shared, True),
+    "shared-group-equal-strength-transition": (case_equal_strength_transition, True),
     "shared-group-two-loras": (case_shared_two_loras, True),
     "cloned-group-same-schedule": (case_cloned_group, False),
     "separate-hooks-two-schedules": (case_separate_hooks, False),
@@ -240,6 +250,17 @@ def candidate(data, dtype, groups, mutation=None):
         patches.append(mock.patch.object(dynamic, "prepare_hook_patches_current_keyframe", frozen_schedule))
     elif mutation == "leak-between-groups":
         patches.append(mock.patch.object(dynamic, "patch_hooks", leaking_patch_hooks(dynamic.patch_hooks)))
+    changes_reported = []
+    prepare = hooks.HookKeyframeGroup.prepare_current_keyframe
+
+    def counted_prepare(self, curr_t, transformer_options):
+        changed = prepare(self, curr_t, transformer_options)
+        if changed:
+            changes_reported.append(float(curr_t))
+        return changed
+
+    if mutation != "frozen-schedule":
+        patches.append(mock.patch.object(hooks.HookKeyframeGroup, "prepare_current_keyframe", counted_prepare))
     for patch in patches:
         patch.start()
     try:
@@ -286,7 +307,8 @@ def candidate(data, dtype, groups, mutation=None):
             and not model.dynamic_hook_adapters.applied
             and patcher.current_hooks is None
         )
-        return {"steps": steps, "final": x, "calls": model.calls, "restored": restored, "hook_groups": hook_groups}
+        return {"steps": steps, "final": x, "calls": model.calls, "restored": restored, "hook_groups": hook_groups,
+                "changes_reported": changes_reported}
     finally:
         for patch in reversed(patches):
             patch.stop()
@@ -363,9 +385,13 @@ def main(folder):
                 "reference_scale": max(float(step.abs().max()) for step in ref_steps),
                 "lora_effect": max(float((a - b).abs().max()) for a, b in zip(ref_steps + [ref_final], unhooked_steps + [unhooked_final])),
                 "restored": run["restored"],
+                "keyframe_changes_reported_at_sigma": run["changes_reported"],
                 "mutations": {},
             }
             row["pass"] = row["calls_as_expected"] and row["max_abs_difference"] <= tolerance and row["restored"]
+            if name in STRENGTH_CHANGES:
+                row["keyframe_changes_expected"] = STRENGTH_CHANGES[name]
+                row["pass"] = row["pass"] and len(run["changes_reported"]) == STRENGTH_CHANGES[name]
             for mutation in ("frozen-schedule", "leak-between-groups"):
                 groups_m, _ = build(data)
                 mutated = candidate(data, dtype, groups_m, mutation)
@@ -410,6 +436,8 @@ def main(folder):
                 f" lora effect {row['lora_effect']:.3e} restored {row['restored']}"
                 + "".join(f" | {m}: {'detected' if v['detected'] else 'not detected'} {v['max_abs_difference']:.3e}"
                           for m, v in row["mutations"].items()))
+        for name, expected in STRENGTH_CHANGES.items():
+            lines.append(f"  {name}: keyframe changes reported {len(rows[name]['keyframe_changes_reported_at_sigma'])} expected {expected}")
         lines.append(f"  positive-only reference against batched call: {positive_only_reference:.3e}"
                      f" rejected {controls['positive_only_reference_rejected']}")
         lines.append(f"  batched call against separate calls, same schedule: {batched_against_separate:.3e}")
