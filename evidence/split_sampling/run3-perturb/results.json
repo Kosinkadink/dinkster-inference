@@ -1,0 +1,371 @@
+{
+ "arguments": {
+  "out": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\gpu-run-split\\run3-perturb",
+  "placement": "aimdo",
+  "steps": 4,
+  "sampler": "euler",
+  "size": "full",
+  "no_refs": false,
+  "force_forward": false,
+  "runs": "full-a,perturb"
+ },
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-sampling\\dinkster_inference\\samplers.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "seed": 2374,
+ "prune_ratio": 0.7,
+ "shape": [
+  480,
+  832,
+  56
+ ],
+ "runs": {
+  "full-a": {
+   "label": "full-a",
+   "split": null,
+   "ksampler": false,
+   "repeat": false,
+   "seconds": 31.80425970000215,
+   "sha256": "c0ffc20eb0d3abcec34127c76514a1d754b677eee7f0c5eff93051b538f74af2",
+   "model_calls": 4,
+   "second_call_starts_at": [],
+   "call_sigmas": [
+    1.0,
+    0.9729729890823364,
+    0.9230769276618958,
+    0.800000011920929
+   ],
+   "call_sample_sigmas": [
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ]
+   ],
+   "repeat_vs_first": null,
+   "perturbation": null,
+   "commit_fraction": 0.2654075588557463
+  },
+  "perturb": {
+   "label": "perturb",
+   "split": null,
+   "ksampler": false,
+   "repeat": false,
+   "seconds": 92.04811360000167,
+   "sha256": "c0ffc20eb0d3abcec34127c76514a1d754b677eee7f0c5eff93051b538f74af2",
+   "model_calls": 4,
+   "second_call_starts_at": [],
+   "call_sigmas": [
+    1.0,
+    0.9729729890823364,
+    0.9230769276618958,
+    0.800000011920929
+   ],
+   "call_sample_sigmas": [
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ]
+   ],
+   "repeat_vs_first": null,
+   "perturbation": [
+    {
+     "input_every_ulp": [
+      {
+       "rel": 8.790266028734261e-08,
+       "max_abs": 4.76837158203125e-07,
+       "cos": 0.9999999999999962,
+       "identical": false
+      }
+     ],
+     "output_every_ulp": [
+      {
+       "rel": 0.07441203663608498,
+       "max_abs": 0.5546876192092896,
+       "cos": 0.9978263418720462,
+       "identical": false
+      }
+     ],
+     "input_one_ulp": [
+      {
+       "rel": 3.716262942556852e-11,
+       "max_abs": 2.9802322387695312e-08,
+       "cos": 1.0,
+       "identical": false
+      }
+     ],
+     "output_one_ulp": [
+      {
+       "rel": 7.836132512906367e-11,
+       "max_abs": 5.960464477539063e-08,
+       "cos": 1.0000000000000002,
+       "identical": false
+      }
+     ]
+    },
+    {
+     "input_every_ulp": [
+      {
+       "rel": 8.779102869112472e-08,
+       "max_abs": 4.76837158203125e-07,
+       "cos": 0.9999999999999963,
+       "identical": false
+      }
+     ],
+     "output_every_ulp": [
+      {
+       "rel": 0.04263549102967106,
+       "max_abs": 1.282728135585785,
+       "cos": 0.9991241881883547,
+       "identical": false
+      }
+     ],
+     "input_one_ulp": [
+      {
+       "rel": 3.817966264163193e-11,
+       "max_abs": 2.9802322387695312e-08,
+       "cos": 1.0,
+       "identical": false
+      }
+     ],
+     "output_one_ulp": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "input_every_ulp": [
+      {
+       "rel": 8.769910581523477e-08,
+       "max_abs": 4.76837158203125e-07,
+       "cos": 0.9999999999999962,
+       "identical": false
+      }
+     ],
+     "output_every_ulp": [
+      {
+       "rel": 0.020882314731141514,
+       "max_abs": 0.4326925277709961,
+       "cos": 0.9997819698642345,
+       "identical": false
+      }
+     ],
+     "input_one_ulp": [
+      {
+       "rel": 2.0056310174643146e-11,
+       "max_abs": 1.4901161193847656e-08,
+       "cos": 1.0,
+       "identical": false
+      }
+     ],
+     "output_one_ulp": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 0.9999999999999999,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "input_every_ulp": [
+      {
+       "rel": 8.753951805969388e-08,
+       "max_abs": 2.384185791015625e-07,
+       "cos": 0.9999999999999962,
+       "identical": false
+      }
+     ],
+     "output_every_ulp": [
+      {
+       "rel": 0.018342707942244824,
+       "max_abs": 0.4218750596046448,
+       "cos": 0.999831760512131,
+       "identical": false
+      }
+     ],
+     "input_one_ulp": [
+      {
+       "rel": 2.8167050425957827e-12,
+       "max_abs": 1.862645149230957e-09,
+       "cos": 1.0,
+       "identical": false
+      }
+     ],
+     "output_one_ulp": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ]
+    }
+   ],
+   "commit_fraction": 0.25914966308416537
+  }
+ },
+ "comparisons": {
+  "perturb_vs_full-a": {
+   "calls": [
+    {
+     "call": 0,
+     "sigma": 1.0,
+     "reference_sigma": 1.0,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0000000000000002,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "call": 1,
+     "sigma": 0.9729729890823364,
+     "reference_sigma": 0.9729729890823364,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0000000000000004,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "call": 2,
+     "sigma": 0.9230769276618958,
+     "reference_sigma": 0.9230769276618958,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 0.9999999999999999,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "call": 3,
+     "sigma": 0.800000011920929,
+     "reference_sigma": 0.800000011920929,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ]
+    }
+   ],
+   "latent": [
+    {
+     "rel": 0.0,
+     "max_abs": 0.0,
+     "cos": 1.0,
+     "identical": true
+    },
+    {
+     "rel": 0.0,
+     "max_abs": 0.0,
+     "cos": 1.0000000000000002,
+     "identical": true
+    }
+   ]
+  }
+ },
+ "patcher": "ModelPatcherDynamic",
+ "sigmas": [
+  1.0,
+  0.9729729890823364,
+  0.9230769276618958,
+  0.800000011920929,
+  0.0
+ ]
+}

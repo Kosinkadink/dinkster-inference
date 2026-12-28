@@ -1,0 +1,239 @@
+{
+ "arguments": {
+  "out": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\gpu-run-split\\run5-multistep",
+  "placement": "aimdo",
+  "steps": 4,
+  "sampler": "res_multistep",
+  "size": "full",
+  "no_refs": false,
+  "force_forward": false,
+  "runs": "full-a,xsplit2"
+ },
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-sampling\\dinkster_inference\\samplers.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "seed": 2374,
+ "prune_ratio": 0.7,
+ "shape": [
+  480,
+  832,
+  56
+ ],
+ "runs": {
+  "full-a": {
+   "label": "full-a",
+   "split": null,
+   "ksampler": false,
+   "repeat": false,
+   "seconds": 31.876385799987474,
+   "sha256": "f22d67c46ffbec40895d18aa73232f30e7a334de2ce9510ae89d0ebdd097913b",
+   "model_calls": 4,
+   "second_call_starts_at": [],
+   "call_sigmas": [
+    1.0,
+    0.9729729890823364,
+    0.9230769276618958,
+    0.800000011920929
+   ],
+   "call_sample_sigmas": [
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ]
+   ],
+   "repeat_vs_first": null,
+   "perturbation": null,
+   "handoff": null,
+   "commit_fraction": 0.2776242663172856
+  },
+  "xsplit2": {
+   "label": "xsplit2",
+   "split": 2,
+   "ksampler": false,
+   "repeat": false,
+   "seconds": 30.739252600003965,
+   "sha256": "9ffcac029468aaec8ce6ce2576e77058f8d135576d2014af2084533461bfb8b6",
+   "model_calls": 4,
+   "second_call_starts_at": [],
+   "call_sigmas": [
+    1.0,
+    0.9729729890823364,
+    0.9230769276618958,
+    0.800000011920929
+   ],
+   "call_sample_sigmas": [
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958
+    ],
+    [
+     1.0,
+     0.9729729890823364,
+     0.9230769276618958
+    ],
+    [
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ],
+    [
+     0.9230769276618958,
+     0.800000011920929,
+     0.0
+    ]
+   ],
+   "repeat_vs_first": null,
+   "perturbation": null,
+   "handoff": {
+    "rebuilt_vs_state": [
+     {
+      "rel": 2.7911330837434823e-08,
+      "max_abs": 2.384185791015625e-07,
+      "cos": 0.9999999999999996,
+      "identical": false
+     }
+    ],
+    "elements": 642432,
+    "elements_changed": 84954
+   },
+   "commit_fraction": 0.29119592912995285
+  }
+ },
+ "comparisons": {
+  "xsplit2_vs_full-a": {
+   "calls": [
+    {
+     "call": 0,
+     "sigma": 1.0,
+     "reference_sigma": 1.0,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0000000000000002,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "call": 1,
+     "sigma": 0.9729729890823364,
+     "reference_sigma": 0.9729729890823364,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0000000000000004,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "call": 2,
+     "sigma": 0.9230769276618958,
+     "reference_sigma": 0.9230769276618958,
+     "input": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 0.9999999999999999,
+       "identical": true
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.0,
+       "max_abs": 0.0,
+       "cos": 1.0000000000000002,
+       "identical": true
+      }
+     ]
+    },
+    {
+     "call": 3,
+     "sigma": 0.800000011920929,
+     "reference_sigma": 0.800000011920929,
+     "input": [
+      {
+       "rel": 0.05817811366220386,
+       "max_abs": 0.7999129295349121,
+       "cos": 0.9983188993109926,
+       "identical": false
+      }
+     ],
+     "output": [
+      {
+       "rel": 0.10734893359782406,
+       "max_abs": 5.548087120056152,
+       "cos": 0.9942302343176636,
+       "identical": false
+      }
+     ]
+    }
+   ],
+   "latent": [
+    {
+     "rel": 0.08092584223360084,
+     "max_abs": 1.4056996256113052,
+     "cos": 0.996746638198287,
+     "identical": false
+    },
+    {
+     "rel": 0.36669046251225595,
+     "max_abs": 1.387021780014038,
+     "cos": 0.9342941205793567,
+     "identical": false
+    }
+   ]
+  }
+ },
+ "patcher": "ModelPatcherDynamic",
+ "sigmas": [
+  1.0,
+  0.9729729890823364,
+  0.9230769276618958,
+  0.800000011920929,
+  0.0
+ ]
+}

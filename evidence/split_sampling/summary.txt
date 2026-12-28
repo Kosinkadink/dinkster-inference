@@ -1,0 +1,52 @@
+== run1-main: placement=aimdo sampler=euler no_refs=False force_forward=False patcher=ModelPatcherDynamic
+  full-a: sha c0ffc20eb0d3 calls 4 seconds 31.7
+  full-b: sha c0ffc20eb0d3 calls 4 seconds 30.5
+  split1: sha 9111ec9472d8 calls 4 seconds 30.8
+  split2: sha b3fea4e12421 calls 4 seconds 31.0
+  ksplit2: sha b3fea4e12421 calls 4 seconds 31.1
+  repeat: sha c0ffc20eb0d3 calls 4 seconds 61.4
+  full-b_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 0 out 0] [0.800 in 0 out 0] latent(video,audio) 0/same/cos 1.00000 0/same/cos 1.00000
+  split1_vs_full-a: [1.000 in 0 out 0] [0.973 in 1.93e-08 out 2.02e-08] [0.923 in 2.12e-08 out 0.021] [0.800 in 0.0034 out 0.0199] latent(video,audio) 0.0192/diff/cos 0.99982 0.0377/diff/cos 0.99931
+  split2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0219] [0.800 in 0.00355 out 0.0203] latent(video,audio) 0.0199/diff/cos 0.99980 0.0309/diff/cos 0.99952
+  ksplit2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0219] [0.800 in 0.00355 out 0.0203] latent(video,audio) 0.0199/diff/cos 0.99980 0.0309/diff/cos 0.99952
+  repeat_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 0 out 0] [0.800 in 0 out 0] latent(video,audio) 0/same/cos 1.00000 0/same/cos 1.00000
+== run2-forward: placement=aimdo sampler=euler no_refs=False force_forward=True patcher=ModelPatcherDynamic
+  full-a: sha ed5d8cdf3bd5 calls 4 seconds 32.5
+  split2: sha 0700448fc801 calls 4 seconds 31.3
+  split2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0212] [0.800 in 0.00344 out 0.0194] latent(video,audio) 0.0193/diff/cos 0.99981 0.0232/diff/cos 0.99973
+== run2-legacy: placement=legacy sampler=euler no_refs=False force_forward=False patcher=ModelPatcher
+  full-a: sha c0ffc20eb0d3 calls 4 seconds 38.9
+  split2: sha b3fea4e12421 calls 4 seconds 30.9
+  split2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0219] [0.800 in 0.00355 out 0.0203] latent(video,audio) 0.0199/diff/cos 0.99980 0.0309/diff/cos 0.99952
+== run2-main: placement=aimdo sampler=euler no_refs=False force_forward=False patcher=ModelPatcherDynamic
+  full-a: sha c0ffc20eb0d3 calls 4 seconds 31.7
+  split1: sha 9111ec9472d8 calls 4 seconds 30.7
+  split2: sha b3fea4e12421 calls 4 seconds 30.8
+  osplit2: sha b3fea4e12421 calls 4 seconds 31.0
+  split1_vs_full-a: [1.000 in 0 out 0] [0.973 in 1.93e-08 out 2.02e-08] [0.923 in 2.12e-08 out 0.021] [0.800 in 0.0034 out 0.0199] latent(video,audio) 0.0192/diff/cos 0.99982 0.0377/diff/cos 0.99931
+  split2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0219] [0.800 in 0.00355 out 0.0203] latent(video,audio) 0.0199/diff/cos 0.99980 0.0309/diff/cos 0.99952
+  osplit2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0219] [0.800 in 0.00355 out 0.0203] latent(video,audio) 0.0199/diff/cos 0.99980 0.0309/diff/cos 0.99952
+== run2-norefs: placement=aimdo sampler=euler no_refs=True force_forward=False patcher=ModelPatcherDynamic
+  full-a: sha 29e07a6bcd4e calls 4 seconds 17.7
+  split2: sha bc18693fc60c calls 4 seconds 16.5
+  split2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.79e-08 out 0.0646] [0.800 in 0.0107 out 0.092] latent(video,audio) 0.0929/diff/cos 0.99568 0.0274/diff/cos 0.99963
+== run3-perturb: placement=aimdo sampler=euler no_refs=False force_forward=False patcher=ModelPatcherDynamic
+  full-a: sha c0ffc20eb0d3 calls 4 seconds 31.8
+  perturb: sha c0ffc20eb0d3 calls 4 seconds 92.0
+     sigma 1.00000: every +1ulp in 8.79e-08 out 0.0744 cos 0.997826 | one +1ulp in 3.72e-11 out 7.84e-11
+     sigma 0.97297: every +1ulp in 8.78e-08 out 0.0426 cos 0.999124 | one +1ulp in 3.82e-11 out 0
+     sigma 0.92308: every +1ulp in 8.77e-08 out 0.0209 cos 0.999782 | one +1ulp in 2.01e-11 out 0
+     sigma 0.80000: every +1ulp in 8.75e-08 out 0.0183 cos 0.999832 | one +1ulp in 2.82e-12 out 0
+  perturb_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 0 out 0] [0.800 in 0 out 0] latent(video,audio) 0/same/cos 1.00000 0/same/cos 1.00000
+== run4-exact: placement=aimdo sampler=euler no_refs=False force_forward=False patcher=ModelPatcherDynamic
+  full-a: sha c0ffc20eb0d3 calls 4 seconds 31.6
+  xsplit1: sha c0ffc20eb0d3 calls 4 seconds 30.6 handoff changed 57026/642432 rel 1.93e-08 max_abs 2.38e-07
+  xsplit2: sha c0ffc20eb0d3 calls 4 seconds 30.8 handoff changed 85182/642432 rel 2.8e-08 max_abs 2.38e-07
+  split2: sha b3fea4e12421 calls 4 seconds 31.0
+  xsplit1_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 0 out 0] [0.800 in 0 out 0] latent(video,audio) 0/same/cos 1.00000 0/same/cos 1.00000
+  xsplit2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 0 out 0] [0.800 in 0 out 0] latent(video,audio) 0/same/cos 1.00000 0/same/cos 1.00000
+  split2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 2.8e-08 out 0.0219] [0.800 in 0.00355 out 0.0203] latent(video,audio) 0.0199/diff/cos 0.99980 0.0309/diff/cos 0.99952
+== run5-multistep: placement=aimdo sampler=res_multistep no_refs=False force_forward=False patcher=ModelPatcherDynamic
+  full-a: sha f22d67c46ffb calls 4 seconds 31.9
+  xsplit2: sha 9ffcac029468 calls 4 seconds 30.7 handoff changed 84954/642432 rel 2.79e-08 max_abs 2.38e-07
+  xsplit2_vs_full-a: [1.000 in 0 out 0] [0.973 in 0 out 0] [0.923 in 0 out 0] [0.800 in 0.0582 out 0.107] latent(video,audio) 0.0809/diff/cos 0.99675 0.367/diff/cos 0.93429
