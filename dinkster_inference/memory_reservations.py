@@ -1256,7 +1256,7 @@ def _claim_work():
     a job, and the work cannot give up a pin that is read. A reader is busy with the model
     as well and puts itself down before it reads the claim (`staging_reader`). The one
     that takes the last reader of a model off looks, once what belongs to the reader is
-    given back."""
+    given back and the cleanup it is part of is over (`settle_after_cleanup`)."""
     taken = []
     for entry in list(_LEFT):
         model, claim = entry.model, entry.claim
@@ -1446,7 +1446,14 @@ def staging_reader(pins):
     pins of the model and stops at one that is read, so it waits while a reader is live
     (`_busy`). The reader puts itself down before it reads the claim on that work
     (`_claim_work`); where the claim is taken it takes itself off again and does not
-    read, and the caller casts without the pin."""
+    read, and the caller casts without the pin.
+
+    The readers are those staging puts down: one for a pin that
+    `pinned_memory.registered_packed_source` keeps for a planned copy, and one for every
+    other member of a staged unit, whose cast reads whichever pin of the model it is
+    given. A cast that staging did not make, prefetched or on demand, asks
+    `pinned_memory.get_pin` for its pin, records nothing and is no reader here: inside a
+    job the run of the model keeps the work away from it, and outside one nothing does."""
     pins["staging_readers"] = pins.get("staging_readers", 0) + 1
     if any(left.claim.locked() and any(there is pins for there in list(getattr(left.model, "dynamic_pins", {}).values()))
            for left in list(_LEFT)):
@@ -1459,11 +1466,51 @@ def staging_reader_gone(pins):
     """Takes a reader that `staging_reader` admitted off again, and returns whether it was
     the last of these pins. Called with the lock, once the copy the reader read for is
     proven over; a reader whose wait failed stays, and the work of a patcher that has
-    gone keeps waiting for it. Whoever takes the last one off calls `settle` when what
-    belongs to the reader is given back and it has no lock: nobody else says that the
-    model is no longer busy."""
+    gone keeps waiting for it. Whoever takes the last one off calls `settle_after_cleanup`
+    when what belongs to the reader is given back and it has no lock: nobody else says
+    that the model is no longer busy."""
     pins["staging_readers"] -= 1
     return not pins["staging_readers"]
+
+
+# Per thread, the `cleaning_up` blocks it is inside and whether a look for work is owed
+# when it leaves the outermost.
+_CLEANING_HERE = threading.local()
+
+
+def settle_after_cleanup():
+    """`settle`, for whoever took the last staging reader of a model off. Inside a
+    `cleaning_up` block the look waits for the end of the outermost: the work calls
+    callbacks and gives up pins, and the block is still giving back what other modules
+    of the model hold."""
+    if getattr(_CLEANING_HERE, "blocks", 0):
+        _CLEANING_HERE.owed = True
+    else:
+        settle()
+
+
+@contextlib.contextmanager
+def cleaning_up():
+    """A block that gives back what the casts of several modules hold, one after the
+    other. A look for work that `settle_after_cleanup` was asked for inside is made once,
+    when the outermost block of the thread is left, whatever the block did. An error of
+    the block is the one raised."""
+    _CLEANING_HERE.blocks = getattr(_CLEANING_HERE, "blocks", 0) + 1
+    error = None
+    try:
+        yield
+    except BaseException as raised:
+        error = raised
+        raise
+    finally:
+        _CLEANING_HERE.blocks -= 1
+        if not _CLEANING_HERE.blocks and _CLEANING_HERE.__dict__.pop("owed", False):
+            try:
+                settle()
+            except BaseException:
+                if error is None:
+                    raise
+                logging.exception("The work of the finalizer of a patcher was ended beside another error")
 
 
 def _pins_in_use(me, patcher):
