@@ -486,6 +486,7 @@ tests tests-unit/gguf_test.py
 tests tests-unit/hook_bypass_test.py
 tests tests-unit/hook_schedule_test.py
 tests tests-unit/graph_lifetime_test.py
+tests tests-unit/generic_graph_reclaim_cuda.py
 tests tests-unit/comfy_test/grouped_diffusion_test.py
 tests tests-unit/comfy_test/scoped_reset_test.py
 tests tests-unit/library_files_test.py
@@ -519,3 +520,4 @@ tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py
+tooling tools/run_generic_graph_reclaim.py
