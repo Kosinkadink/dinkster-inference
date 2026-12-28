@@ -134,9 +134,10 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
         result = evaluate(device, job)
         return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
 
+    batch = deque()
+    results = deque()
     try:
         while True:
-            batch = deque()
             for device in devices:
                 job = next(jobs, exhausted)
                 if job is exhausted:
@@ -151,7 +152,6 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
                 pool.submit(device, evaluate_ready, device, job, ready)
                 pending.append(device)
                 del job
-            results = deque()
             while pending:
                 device = pending.popleft()
                 completed, error = pool.get_result(device)
@@ -167,8 +167,13 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
             while results:
                 yield results.popleft()
     finally:
-        while pending:
-            pool.get_result(pending.popleft())
+        try:
+            while pending:
+                pool.get_result(pending.popleft())
+        finally:
+            batch.clear()
+            results.clear()
+            job = completed = result = None
 
 
 def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep,

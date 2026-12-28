@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import threading
+import gc
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -40,6 +42,7 @@ def test_spatial_caller_prepares_qwen_chain_before_worker_forward(models, monkey
     enforce_caller = False
     failure = None
     preparing_window = None
+    undispatched_effects = []
     upscale = utils.common_upscale
 
     def resize(*args, **kwargs):
@@ -128,7 +131,11 @@ def test_spatial_caller_prepares_qwen_chain_before_worker_forward(models, monkey
         previous = preparing_window
         preparing_window = (h, w)
         try:
-            return prepare(control, latent, timestep, conditioning, chunks, transformer_options)
+            prepared = prepare(control, latent, timestep, conditioning, chunks, transformer_options)
+            if failure == 'vae':
+                undispatched_effects.extend(weakref.ref(inputs['effect']) for inputs in prepared.values()
+                                           if inputs is not None and inputs.get('effect') is not None)
+            return prepared
         finally:
             preparing_window = previous
 
@@ -169,10 +176,13 @@ def test_spatial_caller_prepares_qwen_chain_before_worker_forward(models, monkey
         if not wrapped:
             for failure, message in (('vae', 'shared VAE failed'), ('worker', 'model forward failed')):
                 forward_threads.clear()
-                with pytest.raises(ValueError, match=message):
+                with pytest.raises(ValueError, match=message) as retained_error:
                     calc_cond_batch(model, conditions, x, sigma, worker_options)
                 if failure == 'vae':
                     assert forward_threads == []
+                    gc.collect()
+                    assert undispatched_effects and all(reference() is None for reference in undispatched_effects)
+                    assert retained_error.traceback
                 failure = None
                 retried = calc_cond_batch(model, conditions, x, sigma, worker_options)
                 for output, expected in zip(retried, reference):
