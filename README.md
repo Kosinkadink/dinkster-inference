@@ -115,7 +115,11 @@ not supply a separate memory budget. The scope owns loading, generation,
 token callbacks and cleanup, including callback failure.
 
 This explicit path requires an unpatched, non-dynamic dense text Qwen3 CLIP.
-It rejects ModelState continuation and returns only generated token IDs.
+It accepts an empty ModelState, marks successful one-shot generation with
+`qwen_weight_split_one_shot` metadata, and rejects nonempty continuation state.
+It returns only generated token IDs. A visible warning reports that the call
+produces no managed continuation state; the helper returns no ModelState for
+that marker rather than presenting tuple KV as managed continuation.
 It does not enable replay, streaming or reclaim, or fall back to one device
 when admission fails. Omitting `weight_split` preserves ordinary loading and
 state handling. The node helper accepts the same request and returns no

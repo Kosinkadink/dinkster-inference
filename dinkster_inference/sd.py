@@ -503,8 +503,10 @@ class CLIP:
 
             if not isinstance(weight_split, dict) or set(weight_split) != {"devices", "counts"}:
                 raise PlacementRefused("weight_split requires only explicit devices and layer counts")
-            if state is not None:
+            if state is not None and (state.metadata or state.tensors is None or state.tensors or state.patcher is not None):
                 raise PlacementRefused("weight-split generation does not support ModelState continuation")
+            if any(not isinstance(weight_split[key], (list, tuple)) or not weight_split[key] for key in ("devices", "counts")):
+                raise PlacementRefused("weight_split requires explicit device and layer-count sequences")
             patcher = self.patcher
             if (patcher.is_dynamic() or patcher.patches
                     or any(key != "manual_cast_dtype" or value != torch.float32 for key, value in patcher.object_patches.items())
@@ -518,7 +520,7 @@ class CLIP:
             encoder = getattr(outer, outer.clip)
             if not isinstance(encoder, sd1_clip.SDClipModel):
                 raise PlacementRefused("weight-split generation requires a dense text Qwen encoder")
-            batches = next(iter(tokens.values())) if isinstance(tokens, dict) else tokens
+            batches = next(iter(tokens.values()), []) if isinstance(tokens, dict) else tokens
             if (not batches or any(not batch for batch in batches)
                     or any(not isinstance(token[0], numbers.Integral) for batch in batches for token in batch)):
                 raise PlacementRefused("weight-split generation requires nonempty text token batches")
@@ -535,14 +537,18 @@ class CLIP:
                     model, weight_split["devices"], capacity,
                     counts=weight_split["counts"], batch=len(batches), replay=False,
                 ) as (placed, placement):
+                    logging.warning("Qwen weight-split generation is one-shot; no managed continuation state is produced.")
                     with model_management.cuda_device_context(placement.embedding_device):
-                        return encoder.generate(
+                        output = encoder.generate(
                             tokens, do_sample=do_sample, max_length=max_length,
                             temperature=temperature, top_k=top_k, top_p=top_p,
                             min_p=min_p, repetition_penalty=repetition_penalty,
                             seed=seed, presence_penalty=presence_penalty, mtp=mtp,
                             generation_model=placed, execution_device=placement.embedding_device,
                         )
+            if state is not None:
+                state.metadata["qwen_weight_split_one_shot"] = True
+            return output
         self.cond_stage_model.reset_clip_options()
         self.cond_stage_model.set_clip_options({"mtp": mtp})
 
