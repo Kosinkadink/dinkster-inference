@@ -9,8 +9,10 @@ import contextlib
 import ctypes
 import contextvars
 import gc
+import importlib.util
 import itertools
 import math
+from pathlib import Path
 import threading
 import time
 import types
@@ -2409,3 +2411,68 @@ def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_
         pool.shutdown()
     assert seen.pop("taken") == (2 * GIB, None)
     assert seen in ({"refused": (memory_reservations.MODEL_IN_USE, True)}, {"work on OTHER ran beside the claim": (False, None)})
+
+
+class Rehearsal:
+    """The bench of the device script for two jobs on one device, with stand-in models: a
+    forward takes a moment, pins host memory and gives what only its model gives."""
+
+    device, working = DEVICE, GIB
+
+    def __init__(self, world):
+        self.world, self.wrong = world, None
+
+    def model(self, seed):
+        patcher = Patcher(self.world, GIB, dynamic=True)
+        patcher.seed, patcher.forwards = seed, 0
+        return patcher
+
+    def forward(self, patcher, fails=False):
+        time.sleep(0.005)
+        if fails:
+            raise RuntimeError("the forward failed")
+        patcher.forwards += 1
+        patcher.pinned = GIB // 4
+        return torch.full((4,), float(patcher.seed if (patcher.seed, patcher.forwards) != self.wrong else 0))
+
+    def evict(self, patcher):
+        pass
+
+    def pins(self, patcher):
+        return (patcher.pinned,)
+
+    def short_of_pinned_memory(self, patchers):
+        pass
+
+    def settle(self):
+        mm.free_memory(1e30, DEVICE)
+
+
+def test_the_device_script_for_two_jobs_on_one_device_tells_what_it_is_to_tell(world, monkeypatch):
+    path = Path(__file__).with_name("memory_reservations_concurrent_cuda.py")
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(mm, "MAX_PINNED_MEMORY", GIB)
+    assert memory_reservations.ONE_JOB_PER_AIMDO_DEVICE, "the script turns the rule off where it is run, not where it is read"
+
+    # With the library as it is, every check passes and nothing is left in doubt.
+    report = script.qualify(Rehearsal(world), rounds=6)
+    assert report["doubts"] == [] and all(report["overlap"]["rounds_begun_inside_a_round_of_the_other_job"])
+    assert report["load_under_a_claim"]["temporary"] and report["same_model"]["temporary"]
+    assert report["held_and_idle_mib"]["second"][0] == report["held_and_idle_mib"]["second"][1] > report["held_and_idle_mib"]["idle"][1] == 0
+
+    # A forward that gives another output beside the other job is told.
+    bench = Rehearsal(world)
+    bench.wrong = (12, 4)
+    with pytest.raises(AssertionError, match="of the second job's model differ"):
+        script.qualify(bench, rounds=6)
+
+    # A library that takes pinned memory from whatever is loaded is told.
+    @contextlib.contextmanager
+    def from_anybody(patcher):
+        yield True
+
+    monkeypatch.setattr(memory_reservations, "taking_pins", from_anybody)
+    with pytest.raises(AssertionError, match="another thread took pinned memory from the model the (first|second) job holds and runs"):
+        script.qualify(Rehearsal(world), rounds=6)
