@@ -38,7 +38,6 @@ def test_cache_budget_admits_all_conditions_together(monkeypatch, vram_margin, r
 
     # Two blocks: positive (9 tokens) rounds to 2 KiB; negative (23) to 3 KiB.
     cache_bytes = 2 * (2048 + 3072)
-    monkeypatch.setattr(args, "high_ram", False)
     monkeypatch.setattr(memory_management, "RAM_CACHE_HEADROOM", 6 * 1024 ** 3)
     monkeypatch.setattr(system_memory, "virtual_memory_available", lambda: 3 * 1024 ** 3 + cache_bytes + ram_margin)
     monkeypatch.setattr(model_management, "free_pins", lambda size, **kwargs: min(size, reclaimable))

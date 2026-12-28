@@ -1091,8 +1091,7 @@ class VAE:
                 self.process_output = lambda audio: audio
                 self.process_input = lambda audio: audio
                 self.working_dtypes = [torch.bfloat16, torch.float16, torch.float32]
-                #This VAE has Parameters and Buffers the non-dynamic caster cannot handle
-                #Force cast it for --disable-dynamic-vram users until there is a true core fix.
+                # Without AIMDO the caster cannot handle this VAE's parameters and buffers.
                 if not dinkster_inference.memory_management.aimdo_enabled:
                     self.disable_offload = True
             elif "decoder.transformer_blocks.0.scale1" in sd or "decoder.blocks.0.scale1" in sd or "encoder.down.5.block.0.nin_shortcut.weight" in sd or ("blocks.0.scale1" in sd and "x_embedder.weight" in sd):  # MiniMax H3 video VAE (stock or Sol decoder), or just its decoder / encoder

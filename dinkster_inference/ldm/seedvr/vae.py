@@ -468,7 +468,7 @@ def _plan_pass(device, free_memory, frame_pixels, latents, working_bytes, slice_
     its floor."""
     mm = dinkster_inference.model_management
     slice_latents, compiled = 0, False
-    if mm.vram_state not in (mm.VRAMState.LOW_VRAM, mm.VRAMState.NO_VRAM) and mm.is_device_cuda(device):
+    if mm.is_device_cuda(device):
         spare = (free_memory - mm.extra_reserved_memory()) * SEEDVR2_SLICE_MEM_HEADROOM - working_bytes
         if latents <= SEEDVR2_MAX_SLICE_LATENTS and spare >= latents * slice_bytes:
             return latents, CausalMemoryCache()

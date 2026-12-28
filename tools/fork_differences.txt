@@ -1,8 +1,14 @@
 # Upstream files this fork changes. Every entry is merged by hand whenever upstream changes
 # the same lines, so keep the list short. CI rejects a changed upstream file that is not here.
 
+# Loading, eviction and SeedVR slicing use available memory without startup presets.
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 dinkster_inference/model_management.py
+dinkster_inference/ldm/seedvr/vae.py
+tests-unit/comfy_test/test_seedvr2_internals.py
+# Pinned weights always respect the host memory budget.
+dinkster_inference/ops.py
+tests-unit/comfy_test/qwen21_cache_admission_test.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
