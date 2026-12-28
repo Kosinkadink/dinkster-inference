@@ -3613,6 +3613,7 @@ class Injected:
 
     def __init__(self):
         self.base, self.done, self.brought = sampled_model(), [], Brought()
+        self.before = lambda what: None
         self.original = self.weight().detach().clone()
         self.shared = self.base.clone()
         self.shared.set_injections("flip", [patcher_extension.PatcherInjection(inject=self.flip("inject"), eject=self.flip("eject"))])
@@ -3627,6 +3628,7 @@ class Injected:
 
     def flip(self, what):
         def flipped(patcher):
+            self.before(what)
             self.done.append(what)
             self.weight().data.neg_()
         return flipped
@@ -3786,7 +3788,7 @@ def test_no_run_of_a_model_starts_while_a_patcher_that_has_gone_does_its_work_on
     assert model.seen()[2:] == ("as loaded", 0)
 
 
-@pytest.mark.parametrize("the_run_ends", ["before the patcher is put down", "after the finalizer has seen it"])
+@pytest.mark.parametrize("the_run_ends", ["before the patcher is put down", "after the finalizer has claimed its work and seen it"])
 def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_a_later_load(world, monkeypatch, the_run_ends):
     """The patcher that loaded a model goes on one thread while the run of a job that
     joined ends on another. Nothing is loaded and no run ends afterwards."""
@@ -3803,11 +3805,16 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
             until_the_run_has_ended()
             super().append(left)
 
-    run_by_a_job = memory_reservations._run_by_a_job
+    run_by_a_job, looks = memory_reservations._run_by_a_job, []
 
     def seen_running(module):
         running = run_by_a_job(module)
-        if running:
+        if running and threading.current_thread() is dropping:
+            looks.append(module)
+            if len(looks) == 1:
+                # As if the run had started right after this look: the finalizer goes on
+                # to claim its work, and sees the run then.
+                return False
             until_the_run_has_ended()
         return running
 
@@ -3842,3 +3849,308 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+@pytest.mark.parametrize("the_run", ["has queued work that has not run", "is that of a job that waits to end"])
+def test_a_patcher_that_goes_does_no_work_on_a_model_whose_run_is_not_shown_to_have_run(world, monkeypatch, the_run):
+    """The block of the run is left, and the patcher that loaded the model goes while the
+    device may still read the model for that run. A job whose wait fails keeps the patcher
+    itself, with its models."""
+    class Queued(Mark):
+        ran = False
+
+        def query(self):
+            return self.ran
+
+    queued, measured, waiting, go_on = [], [], threading.Event(), threading.Event()
+    job_ends = the_run == "is that of a job that waits to end"
+
+    def marked(streams):
+        queued.extend(Queued(key) for key in streams if measured)
+        return queued[len(queued) - len(streams):] if measured else []
+
+    def work_done(marks):
+        if marks and job_ends and not waiting.is_set():
+            waiting.set()
+            assert go_on.wait(10)
+        for mark in marks:
+            mark.ran = True
+
+    def another_run_ends():
+        with memory_reservations.executing([other]):
+            pass
+
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "default"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    monkeypatch.setattr(memory_reservations, "work_done", work_done)
+    model, other = Injected(), sampled_model()
+    measured.append(True)
+    a, loading = Job(), [model.shared.clone()]
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    ending = threading.Thread(target=a.end)
+    if job_ends:
+        # What the run marked has run. The job's own wait, for everything it queued, is not over.
+        for mark in queued:
+            mark.ran = True
+        ending.start()
+        assert waiting.wait(10)
+    try:
+        joining = model.shared.clone()
+        loading.clear()
+        gc.collect()
+        # The run has the model as its patcher left it, also once a run of another model is over.
+        another_run_ends()
+        assert model.seen() == before
+        # Nobody has the claim on that work, so the model is not kept from anyone for it:
+        # the job that ran it may unload or change it.
+        assert not memory_reservations.finalizing(model.base.model)
+        if not job_ends:
+            a.run(memory_reservations.ensure_unheld, [joining])
+        if job_ends:
+            # The end of the job does the work itself, when its wait is over.
+            go_on.set()
+            ending.join(10)
+            assert not ending.is_alive() and not memory_reservations._JOBS
+        else:
+            # What the run queued has run, which nobody says: the next block of a run that is
+            # left finds it.
+            for mark in queued:
+                mark.ran = True
+            # A thread that takes pins may be inside a load or a page-out, where no callback
+            # may run: it leaves the work where it is.
+            with memory_reservations.taking_pins(other):
+                pass
+            assert model.seen() == before
+            another_run_ends()
+        after = model.seen()
+        done = after[0][len(before[0]):]
+        assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+        # Once: nobody who looks later does it again.
+        another_run_ends()
+        assert model.seen() == after
+    finally:
+        go_on.set()
+        if not job_ends:
+            a.end()
+
+
+def test_a_patcher_that_goes_while_a_run_is_not_shown_done_does_its_work_when_the_job_ends(world, monkeypatch):
+    """What a run queued on its device is not shown to have run when its last block is
+    left: the job runs the model until it ends. Nothing is loaded and no run ends after
+    that."""
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "thread"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: None)
+    model = Injected()
+    a = Job()
+    loading = model.shared.clone()
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    del loading
+    gc.collect()
+    assert model.seen() == before
+    a.end()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
+
+
+@pytest.mark.parametrize("released", ["as it should be", "with an error"])
+def test_the_end_of_a_job_goes_on_when_the_work_of_a_patcher_that_has_gone_does_not_return(world, monkeypatch, released):
+    """A callback of a detach stops the thread, in the work a patcher that has gone left for
+    the end of the job. What the end of a job does after it is still done, and an error
+    from before it is the one raised."""
+    class Stopped(BaseException):
+        pass
+
+    def stop(*arguments):
+        raise Stopped()
+
+    def fail():
+        raise RuntimeError("release failed")
+
+    model = Injected()
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "thread"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: None)
+    a = Job()
+    loading = model.shared.clone()
+    loading.add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "stops", stop)
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    if released == "with an error":
+        a.run(lambda: memory_reservations.current().on_release(fail))
+    del loading
+    gc.collect()
+    # The end of a job reclaims what a reset left of its models' pins, and then of their backing.
+    after = []
+    monkeypatch.setattr(mm, "reclaim_reset_pins", lambda models=None: after.append("pins"))
+    monkeypatch.setattr(mm, "reclaim_reset_backing", lambda: after.append("backing"))
+    with pytest.raises(RuntimeError if released == "with an error" else Stopped):
+        a.end()
+    assert after[-2:] == ["pins", "backing"] and not memory_reservations._JOBS and not memory_reservations._LEFT
+
+
+PLACES = ["while a weight is unpinned", "while an injection is taken off"]
+PINNED = ["diffusion_model.input_blocks.0.0.weight", "diffusion_model.input_blocks.0.0.bias"]
+
+
+class Cleanup:
+    """The work of the finalizer of the patcher that loaded the model of an `Injected`,
+    held up once at one of `PLACES`. The model is loaded and injected, no job holds it,
+    and two of its weights are pinned."""
+
+    def __init__(self, monkeypatch, place=None):
+        self.place, self.thread, self.then = place, None, None
+        self.reached, self.go_on, self.unpinned = threading.Event(), threading.Event(), []
+        self.model = model = Injected()
+        model.before = lambda what: self.at(PLACES[1]) if what == "eject" else None
+        monkeypatch.setattr(mm, "unpin_memory", self.unpin)
+        self.joining = model.shared.clone()
+        self.loading = [model.shared.clone()]
+        assert torch.equal(contextvars.Context().run(sample, self.loading[0]), model.with_injection)
+        gc.collect()
+        assert model.seen()[2:] == ("flipped", 1) and len(mm.current_loaded_models) == 1
+        self.loading[0].pinned.update(PINNED)
+        assert self.joining.pinned is self.loading[0].pinned
+        self.loaded = model.seen()
+
+    def unpin(self, weight):
+        self.unpinned.append(weight)
+        self.at(PLACES[0])
+        return True
+
+    def at(self, place):
+        if place != self.place or self.then is None or self.reached.is_set():
+            return
+        if self.thread is not None and threading.current_thread() is not self.thread:
+            return
+        self.reached.set()
+        self.then()
+
+    def on_a_thread(self):
+        """Drops the patcher on a thread, and returns when its work is held up there."""
+        self.thread, self.then = dropped_on_a_thread(self.loading), lambda: self.go_on.wait(10)
+        self.thread.start()
+        assert self.reached.wait(10)
+
+    def finish(self):
+        self.go_on.set()
+        self.thread.join(10)
+        assert not self.thread.is_alive()
+
+    def here(self, then):
+        """Drops the patcher on this thread, and calls `then` where its work is held up."""
+        self.then = then
+        self.loading.clear()
+        gc.collect()
+        assert self.reached.is_set()
+
+    def since_the_load(self):
+        """How the model is, and what has been done to it since it was loaded."""
+        seen = self.model.seen()
+        return seen[2:], seen[0][len(self.loaded[0]):]
+
+
+@pytest.mark.parametrize("asked_by", ["a job that has not run the model", "a job whose run of the model is over"])
+def test_a_model_is_not_loaded_unloaded_or_changed_while_a_patcher_that_has_gone_does_its_work_on_it(world, monkeypatch, asked_by):
+    """The finalizer of the patcher that loaded a model is held up while it takes an
+    injection off. A load or an unload beside it would take the same injection off, and
+    the model would be left with it taken off twice. A job keeps the record of a run that
+    is over, with the model: that is no run for the work to wait for, and the job is
+    refused like any other."""
+    cleanup = Cleanup(monkeypatch, PLACES[1])
+    model, joining = cleanup.model, cleanup.joining
+    monkeypatch.setattr(mm, "get_torch_device", lambda: torch.device("cpu"))
+    b = Job()
+    if asked_by == "a job whose run of the model is over":
+        assert torch.equal(b.run(sample, cleanup.loading[0]), model.with_injection)
+        assert b.run(lambda: model.base.model in memory_reservations.current().running)
+        cleanup.loaded = model.seen()
+        assert cleanup.loaded[2:] == ("flipped", 1)
+    cleanup.on_a_thread()
+    before = model.seen()
+
+    def alone():
+        with memory_reservations.exclusive([joining]):
+            pass
+
+    for asked in ([mm.load_models_gpu, [joining]], [mm.unload_model_and_clones, joining], [alone]):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="has gone") as refused:
+            b.run(*asked)
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    # A call that frees memory leaves the model where it is.
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert model.seen() == before and len(mm.current_loaded_models) == 1
+    cleanup.finish()
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    if asked_by == "a job whose run of the model is over":
+        # It holds what the patcher left, which nothing makes the injections on again.
+        b.end()
+        assert torch.equal(contextvars.Context().run(sample, joining), model.with_injection)
+    else:
+        assert torch.equal(b.run(sample, joining), model.with_injection)
+        b.end()
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
+
+
+@pytest.mark.parametrize("goes", ["on another thread", "on the same thread"])
+def test_patchers_of_one_model_that_go_together_do_their_work_one_after_another(world, monkeypatch, goes):
+    """A clone goes while the finalizer of the patcher that loaded the model gives up a
+    pin. Both would give up the same pins, and the one that finds a pin gone would fail
+    before it has taken its injections off."""
+    cleanup = Cleanup(monkeypatch, PLACES[0])
+    clone, meanwhile = [cleanup.model.shared.clone()], []
+
+    def gone():
+        clone.clear()
+        gc.collect()
+        meanwhile.append((cleanup.since_the_load(), len(cleanup.unpinned)))
+
+    if goes == "on another thread":
+        cleanup.on_a_thread()
+        gone()
+        cleanup.finish()
+    else:
+        cleanup.here(gone)
+    # The work of the clone waited for the work that was under way.
+    assert meanwhile == [((("flipped", 1), []), 1)]
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 2)
+    assert len(cleanup.unpinned) == len(PINNED) and not cleanup.joining.pinned
+
+
+@pytest.mark.parametrize("meanwhile", ["a job has the model to itself", "a load or an unload is under way", "its thread has the lock"])
+def test_a_patcher_that_goes_while_its_model_is_busy_does_its_work_afterwards(world, monkeypatch, meanwhile):
+    cleanup = Cleanup(monkeypatch)
+    seen = []
+
+    def goes():
+        if meanwhile == "its thread has the lock":
+            cleanup.loading.clear()
+            gc.collect()
+        else:
+            dropping = dropped_on_a_thread(cleanup.loading)
+            dropping.start()
+            dropping.join(10)
+            assert not dropping.is_alive()
+        seen.append(cleanup.since_the_load())
+
+    if meanwhile == "a job has the model to itself":
+        with memory_reservations.exclusive([cleanup.joining]):
+            goes()
+    elif meanwhile == "a load or an unload is under way":
+        memory_reservations.serialized(goes)()
+    else:
+        with memory_reservations.LOCK:
+            goes()
+    assert seen == [(("flipped", 1), [])]
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
