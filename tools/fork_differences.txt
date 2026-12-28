@@ -13,8 +13,10 @@ dinkster_inference/utils.py
 # Checkpoint callers can report missing components without filtering global logs.
 dinkster_inference/sd.py
 # Configuration-only hooks do not enumerate or allocate weight-patching state.
+# The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
 dinkster_inference/model_patcher.py
-# Known configuration hooks keep dynamic models; weight and custom hooks retain delegates.
+# Configuration and supported forward-adapter hooks keep capable dynamic patchers.
+# Unsupported hooks keep the entire conditioning on the static delegate.
 dinkster_inference/sampler_helpers.py
 dinkster_inference/samplers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.

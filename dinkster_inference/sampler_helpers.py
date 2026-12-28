@@ -8,6 +8,7 @@ import dinkster_inference.conds
 import dinkster_inference.model_patcher
 import dinkster_inference.utils
 import dinkster_inference.hooks
+import dinkster_inference.hook_bypass
 import dinkster_inference.patcher_extension
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -68,7 +69,7 @@ def convert_cond(cond):
         out.append(temp)
     return out
 
-def cond_requires_static_patcher(cond):
+def cond_requires_static_patcher(cond, patcher: ModelPatcher):
     for c in cond:
         temp = c[1]
         groups = []
@@ -82,8 +83,13 @@ def cond_requires_static_patcher(cond):
             for hook in group.hooks:
                 # These built-in hooks register options or models without rewriting weights.
                 # Custom classes may do more, so leave their delegate behavior unchanged.
-                if type(hook) not in (dinkster_inference.hooks.TransformerOptionsHook, dinkster_inference.hooks.AdditionalModelsHook):
-                    return True
+                if type(hook) in (dinkster_inference.hooks.TransformerOptionsHook, dinkster_inference.hooks.AdditionalModelsHook):
+                    continue
+                if (type(hook) is dinkster_inference.hooks.WeightHook
+                        and isinstance(patcher, dinkster_inference.model_patcher.ModelPatcherDynamic)
+                        and dinkster_inference.hook_bypass.hook_runs_as_adapter(patcher, hook)):
+                    continue
+                return True
     return False
 
 def get_additional_models(conds, dtype):

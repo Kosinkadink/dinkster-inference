@@ -32,6 +32,7 @@ import tqdm
 
 import dinkster_inference.float
 import dinkster_inference.gguf
+import dinkster_inference.hook_bypass
 import dinkster_inference.hooks
 import dinkster_inference.lora
 import dinkster_inference.model_management
@@ -1860,6 +1861,8 @@ class ModelPatcherDynamic(ModelPatcher):
             self.model.dynamic_vbars = {}
         if not hasattr(self.model, "dynamic_pins"):
             self.model.dynamic_pins = {}
+        if not hasattr(self.model, "dynamic_hook_adapters"):
+            self.model.dynamic_hook_adapters = dinkster_inference.hook_bypass.HookAdapters()
         self.register_load_device(self.load_device)
         self.non_dynamic_delegate_model = None
         assert load_device is not None
@@ -2348,8 +2351,23 @@ class ModelPatcherDynamic(ModelPatcher):
 
         raise RuntimeError("Hooks not implemented in ModelPatcherDynamic. Please remove --fast arguments form ComfyUI startup")
 
+    def patch_hooks(self, hooks: dinkster_inference.hooks.HookGroup):
+        #Weights are never rewritten here: the hooks run as forward adapters, so switching
+        #hooks between model calls leaves the VBAR and its resident weights alone.
+        with self.use_ejected():
+            self.unpatch_hooks()
+            if hooks is not None:
+                self.model.dynamic_hook_adapters.apply(self.model, self.get_combined_hook_patches(hooks))
+            self.current_hooks = hooks
+
     def unpatch_hooks(self, whitelist_keys_set: set[str]=None) -> None:
-        pass
+        with self.use_ejected():
+            self.model.dynamic_hook_adapters.remove()
+            self.current_hooks = None
+
+    def clean_hooks(self):
+        super().clean_hooks()
+        self.model.dynamic_hook_adapters.release()
 
     def get_non_dynamic_delegate(self):
         model_patcher = self.clone(disable_dynamic=True, model_override=self.non_dynamic_delegate_model)
