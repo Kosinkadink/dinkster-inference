@@ -1434,7 +1434,6 @@ stream_counters = {}
 STREAM_CAST_BUFFERS = {}
 LARGEST_CASTED_WEIGHT = (None, 0)
 STREAM_AIMDO_CAST_BUFFERS = {}
-LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
 PENDING_VBAR_CASTS = LocalResources("casts")
 PREFETCHED_CASTS = LocalResources("prefetches")
 CROSS_STEP_STATE = LocalResources("cross_step")
@@ -1773,7 +1772,6 @@ def cleanup_vbar_casts():
 
 def reset_cast_buffers():
     global LARGEST_CASTED_WEIGHT
-    global LARGEST_AIMDO_CASTED_WEIGHT
 
     state = graph_state()
     if state.resources.completion_error is not None:
@@ -1782,7 +1780,6 @@ def reset_cast_buffers():
         streams = set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS)
         if not SCRATCH_HOLDS:
             LARGEST_CASTED_WEIGHT = (None, 0)
-            LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
     for stream in streams:
         reader = object()
         with SCRATCH_LOCK:

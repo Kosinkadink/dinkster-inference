@@ -174,7 +174,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
     if return_faulted:
         fully_faulted = all(not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias"))
 
-    def ensure_offload_stream(module, required_size, check_largest):
+    def ensure_offload_stream(module, required_size, check_capacity):
         nonlocal offload_stream
         nonlocal cast_buffer
         nonlocal hold
@@ -182,31 +182,32 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
         if offload_stream is None:
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-        if fixed_stream or offload_stream is None or not check_largest or len(comfy_modules) != 1:
+        if fixed_stream or offload_stream is None or not check_capacity or len(comfy_modules) != 1 or required_size == 0 or not scratch:
             return
 
-        if required_size > 0 and scratch:
+        # Check at most one alternate through the ordinary selector, which queues
+        # its existing consumer wait. Never scan other devices or occupied slots.
+        for attempt in range(2):
             if hold is None and not claim_refused:
                 hold = dinkster_inference.model_management.claim_scratch(offload_stream, device, module)
                 claim_refused = hold is None
             if hold is None:
                 return
-            # The call-local buffer starts empty even when this stream already
-            # has enough mapped capacity. Inspect it only under its reader hold.
             cast_buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(offload_stream)
-        try:
-            current_size = 0 if cast_buffer is None else cast_buffer.size()
-        except BaseException:
-            dinkster_inference.model_management.release_scratch(hold, module)
-            hold = None
-            raise
-        if current_size < required_size and module is dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT[0]:
+            try:
+                current_size = 0 if cast_buffer is None else cast_buffer.size()
+            except BaseException:
+                dinkster_inference.model_management.release_scratch(hold, module)
+                hold = None
+                raise
+            if current_size >= required_size or attempt or dinkster_inference.model_management.NUM_STREAMS < 2:
+                return
             dinkster_inference.model_management.release_scratch(hold, module)
             hold = None
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
             cast_buffer = None
-        if required_size > dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT[1]:
-            dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT = (module, required_size)
+            if offload_stream is None:
+                return
 
     def get_cast_buffer(buffer_size):
         nonlocal offload_stream

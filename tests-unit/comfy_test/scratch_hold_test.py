@@ -17,6 +17,7 @@ import contextlib
 import gc
 import threading
 from types import SimpleNamespace
+import weakref
 
 import pytest
 import torch
@@ -98,7 +99,7 @@ def streams(monkeypatch, request):
     """A device with `request.param` offload streams, and nothing cast on it yet."""
     for name, value in (("NUM_STREAMS", request.param), ("STREAMS", {}), ("stream_counters", {}),
                         ("STREAM_CAST_BUFFERS", {}), ("STREAM_AIMDO_CAST_BUFFERS", {}),
-                        ("LARGEST_CASTED_WEIGHT", (None, 0)), ("LARGEST_AIMDO_CASTED_WEIGHT", (None, 0)),
+                        ("LARGEST_CASTED_WEIGHT", (None, 0)),
                         ("new_stream", Stream)):
         monkeypatch.setattr(mm, name, value)
     monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
@@ -167,7 +168,8 @@ def scratch_places(layer, count=6):
 @pytest.mark.parametrize("streams", [2], indirect=True)
 @pytest.mark.parametrize("large_index", [0, 1])
 @pytest.mark.parametrize("busy", [False, True])
-def test_largest_cast_reuses_available_capacity_without_growing_a_second_slot(streams, monkeypatch, large_index, busy):
+@pytest.mark.parametrize("distinct", [False, True])
+def test_cast_reuses_available_capacity_without_growing_a_second_slot(streams, monkeypatch, large_index, busy, distinct):
     mm.get_offload_stream(DEVICE)
     slots = mm.STREAMS[DEVICE]
     large, small = slots[large_index], slots[1 - large_index]
@@ -179,9 +181,13 @@ def test_largest_cast_reuses_available_capacity_without_growing_a_second_slot(st
     buffers[large].bytes.fill_(23)
     mm.STREAM_AIMDO_CAST_BUFFERS.update(buffers)
     mm.STREAM_AIMDO_CAST_BUFFERS[foreign] = foreign_buffer
-    layer = Missed(7)
-    monkeypatch.setattr(mm, "LARGEST_AIMDO_CASTED_WEIGHT", (layer, 2048))
     monkeypatch.setattr(mm, "current_stream", lambda device: None)
+    warm = Missed(7)
+    mm.stream_counters[DEVICE] = large_index - 1
+    used(warm)
+    warm_ref = weakref.ref(warm)
+    layer = Missed(7) if distinct else warm
+    del warm
     # Both possible first selections must converge on the already-large slot.
     retained = object()
     held = mm.claim_scratch(large, DEVICE, retained) if busy else None
@@ -203,17 +209,46 @@ def test_largest_cast_reuses_available_capacity_without_growing_a_second_slot(st
             assert len(mm.SCRATCH_HOLDS) == int(busy)
     finally:
         mm.release_scratch(held, retained)
+    if distinct:
+        gc.collect()
+        assert warm_ref() is None
 
 
 @pytest.mark.parametrize("streams", [2], indirect=True)
-@pytest.mark.parametrize("boundary", ["capacity_error", "native_destination", "empty"])
+def test_no_fitting_slot_grows_once_then_reuses_for_a_distinct_module(streams, monkeypatch):
+    mm.get_offload_stream(DEVICE)
+    slots = mm.STREAMS[DEVICE]
+    growth = []
+
+    class GrowingScratch(Scratch):
+        def __init__(self, slot):
+            self.bytes = torch.zeros(1024, dtype=torch.uint8)
+            self.slot = slot
+
+        def get(self, size, offset):
+            if offset + size > self.size():
+                growth.append(self.slot)
+                self.bytes = torch.zeros(offset + size, dtype=torch.uint8)
+            return super().get(size, offset)
+
+    mm.STREAM_AIMDO_CAST_BUFFERS.update({slot: GrowingScratch(slot) for slot in slots})
+    monkeypatch.setattr(mm, "current_stream", lambda device: None)
+    for value in (5, 11):
+        mm.stream_counters[DEVICE] = -1
+        used(Missed(value))
+        assert len(growth) == 1
+    assert sorted(buffer.size() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values()) == [1024, 2048]
+    assert not mm.SCRATCH_HOLDS
+
+
+@pytest.mark.parametrize("streams", [2], indirect=True)
+@pytest.mark.parametrize("boundary", ["capacity_error", "alternate_capacity_error", "native_destination", "empty"])
 def test_capacity_admission_without_submission_leaves_no_scratch_reader(streams, monkeypatch, boundary):
     mm.get_offload_stream(DEVICE)
     stream = mm.STREAMS[DEVICE][0]
     mm.stream_counters[DEVICE] = -1
     layer = Missed(9)
     monkeypatch.setattr(mm, "current_stream", lambda device: None)
-    monkeypatch.setattr(mm, "LARGEST_AIMDO_CASTED_WEIGHT", (layer, 2048))
     claimed = []
     claim = mm.claim_scratch
 
@@ -223,15 +258,19 @@ def test_capacity_admission_without_submission_leaves_no_scratch_reader(streams,
         return hold
 
     monkeypatch.setattr(mm, "claim_scratch", observe_claim)
-    if boundary == "capacity_error":
+    if boundary in ("capacity_error", "alternate_capacity_error"):
         def fail_size():
-            assert claimed and claimed[0].current() and not claimed[0].submitted
+            assert claimed and claimed[-1].current() and not claimed[-1].submitted
             raise RuntimeError("capacity unavailable")
 
+        if boundary == "alternate_capacity_error":
+            mm.STREAM_AIMDO_CAST_BUFFERS[stream] = SimpleNamespace(size=lambda: 1024)
+            stream = mm.STREAMS[DEVICE][1]
         mm.STREAM_AIMDO_CAST_BUFFERS[stream] = SimpleNamespace(size=fail_size)
         with pytest.raises(RuntimeError, match="capacity unavailable"):
             cast(layer)
-        assert len(claimed) == 1 and not claimed[0].current()
+        assert len(claimed) == (2 if boundary == "alternate_capacity_error" else 1)
+        assert all(not hold.current() for hold in claimed)
     else:
         if boundary == "native_destination":
             monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_fault", lambda v: "signature")
@@ -304,10 +343,10 @@ def test_a_cast_that_fails_in_another_job_leaves_a_held_cast_and_the_scratch_as_
     assert intact(mine, weight, bias)
     mine_at = place(weight)
     ops.uncast_bias_weight(mine, weight, bias, state)
-    # The failed cast kept no scratch: every stream's is in use again, the held one's too.
+    # The failed cast kept no scratch, and the released slot is reusable.
     assert not mm.SCRATCH_HOLDS
     places = scratch_places(layer)
-    assert mine_at in places and len(places) == streams
+    assert mine_at in places and len(places) == (1 if layer is Missed else streams)
 
 
 @LAYERS
@@ -324,7 +363,7 @@ def test_scratch_is_used_again_once_its_cast_is_given_back(streams, layer):
     del weight, bias
     # With nothing held, every later cast is into scratch of a stream, as the first was.
     places = scratch_places(layer)
-    assert scratch in places and len(places) == streams
+    assert scratch in places and len(places) == (1 if layer is Missed else streams)
     mm.reset_cast_buffers()
     assert len(mm.STREAM_CAST_BUFFERS) + len(mm.STREAM_AIMDO_CAST_BUFFERS) == 0
 
@@ -467,7 +506,7 @@ def test_scratch_nobody_gives_back_stays_its_casts_until_the_invocation_is_clean
     mm.cleanup_vbar_casts()
     assert not mm.SCRATCH_HOLDS
     places = scratch_places(layer)
-    assert scratch in places and len(places) == streams
+    assert scratch in places and len(places) == (1 if layer is Missed else streams)
 
 
 @LAYERS
@@ -508,7 +547,7 @@ def test_scratch_whose_wait_fails_is_used_again_only_when_its_work_is_shown_comp
     if proven:
         assert not failing_wait and not mm.SCRATCH_HOLDS
         places = scratch_places(layer)
-        assert scratch in places and len(places) == streams
+        assert scratch in places and len(places) == (1 if layer is Missed else streams)
         return
     hold = mm.SCRATCH_HOLDS[id(stream)]
     assert failing_wait == [(graph_memory.graph_state(), error)] and hold.error is error
