@@ -88,11 +88,15 @@ class MultiGPUThreadPool:
 
         Where one job at a time uses a device, the work is refused, with nothing queued,
         while another job uses `device` or the thread of another pool has unfinished work
-        there (`memory_reservations.hand_over`)."""
+        there (`memory_reservations.hand_over`).
+
+        The work says in its context which device it is for, so the job's other threads
+        take no pinned memory from the job's models there while it runs."""
         fn = dinkster_inference.model_management.capture_worker_call(fn)
         done = dinkster_inference.memory_reservations.hand_over(device, self)
         try:
             context = contextvars.copy_context()
+            context.run(dinkster_inference.memory_reservations.work_on, device)
             job = dinkster_inference.memory_reservations.current()
             joined = job.attach() if job is not None else contextlib.nullcontext()
             context.run(joined.__enter__)

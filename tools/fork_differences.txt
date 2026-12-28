@@ -14,6 +14,7 @@ dinkster_inference/model_state.py
 # Work queued for a device worker belongs to the submitting memory job until it is done.
 # A device worker that waits for work keeps no result of the work before.
 # While AIMDO places a device's memory, work is not handed to a device's thread while another job or another pool's thread is on the device.
+# Work handed to a device's thread says which device it is for, so the job's other threads take no pinned memory from its models there.
 dinkster_inference/multigpu.py
 # Preparing a job's noise must not reseed other jobs' random streams.
 dinkster_inference/sample.py

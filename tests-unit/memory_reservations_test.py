@@ -1568,7 +1568,7 @@ def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch)
         del result
         assert gone(made[0]), "the worker keeps a tensor its consumer dropped"
         # Work that returned and could not leave its job hands over the failure, not the result.
-        monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(attach=NeverLeaves))
+        monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(attach=NeverLeaves, at_work={}))
         pool.submit(cpu, make)
         result, error = pool.get_result(cpu)
         assert result is None and str(error) == "release failed"
@@ -2132,3 +2132,46 @@ def test_a_thread_short_of_pinned_memory_waits_for_no_lock(world):
     release.set()
     loading.join(10)
     assert taken == [GIB]
+
+
+def test_a_pool_thread_takes_no_pinned_memory_from_the_model_its_jobs_other_thread_is_on(world, monkeypatch):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    here, there, idle = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True)
+    a, go_on, at_work = Job(), threading.Event(), threading.Event()
+
+    def pinned():
+        here.pinned = there.pinned = idle.pinned = GIB
+
+    def works():
+        at_work.set()
+        return go_on.wait(10)
+
+    try:
+        a.run(mm.load_models_gpu, [here, there])
+        mm.load_models_gpu([idle])
+        # The thread for one device is in the middle of its work on the job's model there.
+        a.run(pool.submit, OTHER, works)
+        assert at_work.wait(10)
+        # The thread for the other device takes pins from the job's model on its own device and
+        # from a model nobody uses, wherever that is, and leaves its sibling's model alone.
+        pinned()
+        a.run(pool.submit, DEVICE, take_pins)
+        assert pool.get_result(DEVICE) == (2 * GIB, None) and (here.pinned, there.pinned, idle.pinned) == (0, GIB, 0)
+        # So does the thread that handed the work out, which waits for it.
+        pinned()
+        assert a.run(take_pins) == 2 * GIB and there.pinned == GIB
+        # The thread that is on the model takes from it, as a model does from itself.
+        pinned()
+        there.while_pins_are_taken = None
+        go_on.set()
+        assert pool.get_result(OTHER) == (True, None)
+        a.run(pool.submit, OTHER, take_pins)
+        assert pool.get_result(OTHER) == (3 * GIB, None)
+        # Its work done, the model is the job's other threads' to take from again.
+        pinned()
+        assert a.run(take_pins) == 3 * GIB
+        a.end()
+    finally:
+        go_on.set()
+        pool.shutdown()

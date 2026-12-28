@@ -180,6 +180,8 @@ class MemoryJob:
         self.running = weakref.WeakKeyDictionary()
         # Devices the job uses, where one job at a time uses a device.
         self.devices = set()
+        # Per device, the pieces of work the job handed to a pool's thread that are not done.
+        self.at_work = {}
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -859,12 +861,18 @@ _TAKING_PINS = {}
 def _pins_in_use(me, patcher):
     """Whether somebody other than the calling thread may be using the pinned memory of
     `patcher`'s model: a job other than `me` that holds the model, runs it or has it to
-    itself, or a run of `me` that the calling context is not part of."""
+    itself, a run of `me` that the calling context is not part of, or a pool's thread that
+    has work of `me` on the model's device, where the caller is not that thread."""
     model = patcher.model
     if any(model in active.models or model in active.running or model in active.alone for active in _JOBS if active is not me):
         return True
-    run = me.running.get(model) if me is not None else None
-    return run is not None and run not in _RUNS.get()
+    if me is None:
+        return False
+    run = me.running.get(model)
+    if run is not None and run not in _RUNS.get():
+        return True
+    return ((model in me.models or run is not None) and me.at_work.get(patcher.load_device, 0) > 0
+            and _AT_WORK.get() != patcher.load_device)
 
 
 @contextlib.contextmanager
@@ -880,6 +888,10 @@ def taking_pins(patcher):
     job other than the caller's holds, runs or has to itself, on one that another run of
     the caller's job runs, or on one another thread has the claim on. A model nobody uses
     is anyone's to take pins from, and a job takes them from its own.
+
+    A job that runs a model on several devices has a pool's thread on each. While one of
+    them has work on a device, the job's models there are that thread's: it takes pins
+    from them itself, and the job's other threads leave them alone.
 
     While the claim stands, a job that would load the model, plan for it, run it, unload it
     or change it is refused with `MODEL_IN_USE`, temporary: it would start on the stack the
@@ -1081,6 +1093,13 @@ def use_devices(devices):
 
 # Per device, the pool whose thread has unfinished work there and how many pieces of it.
 _HANDED = {}
+# The device a pool's thread works on, in the context of the work it was handed.
+_AT_WORK = contextvars.ContextVar("dinkster_inference_device_at_work", default=None)
+
+
+def work_on(device):
+    """Says that the calling context is work a pool handed to its thread for `device`."""
+    _AT_WORK.set(device)
 
 
 def hand_over(device, pool):
@@ -1092,28 +1111,35 @@ def hand_over(device, pool):
     within one job. Work a pool hands to its one thread for the device runs in turn.
 
     A device is the same one under every name it may have (`_may_be`): work handed over for
-    a device named without its index is on every device of that kind."""
-    if not _one_job_per_device(device):
-        return lambda: None
+    a device named without its index is on every device of that kind.
+
+    Under every rule, the calling job counts the work as unfinished on `device` until the
+    thread is done with it (`taking_pins`)."""
+    me, busy = current(), None
     with LOCK:
-        me = current()
-        named = me is not None and device in me.devices
-        _use(me, [device])
-        if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
-            if me is not None and not named:
-                me.devices.discard(device)  # refused, the job uses no more than it did
-            raise AdmissionRefused(
-                f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
-                "device at the same time while AIMDO places its memory; it may be used when that work is done",
-                DEVICE_IN_USE, device, 0, 0, True)
-        busy = _HANDED.setdefault(device, [pool, 0])
-        busy[1] += 1
+        if _one_job_per_device(device):
+            named = me is not None and device in me.devices
+            _use(me, [device])
+            if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
+                if me is not None and not named:
+                    me.devices.discard(device)  # refused, the job uses no more than it did
+                raise AdmissionRefused(
+                    f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
+                    "device at the same time while AIMDO places its memory; it may be used when that work is done",
+                    DEVICE_IN_USE, device, 0, 0, True)
+            busy = _HANDED.setdefault(device, [pool, 0])
+            busy[1] += 1
+        if me is not None:
+            me.at_work[device] = me.at_work.get(device, 0) + 1
 
     def done():
         with LOCK:
-            busy[1] -= 1
-            if busy[1] == 0 and _HANDED.get(device) is busy:
-                del _HANDED[device]
+            if busy is not None:
+                busy[1] -= 1
+                if busy[1] == 0 and _HANDED.get(device) is busy:
+                    del _HANDED[device]
+            if me is not None:
+                me.at_work[device] -= 1
     return done
 
 
