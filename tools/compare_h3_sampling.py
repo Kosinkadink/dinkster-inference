@@ -263,6 +263,9 @@ def inputs(modules, assets, family="h3"):
         sigmas = modules["samplers"].calculate_sigmas(sampling, "simple", 20).cpu()
         manifest = {"prompt": FLUX_PROMPT, "conditioning_sha256": saved["sha256"],
                     "encoders": FLUX_ENCODERS, "guidance": 3.5,
+                    "latent": {"shape": list(latent.shape), "dtype": str(latent.dtype)},
+                    "seed": 1064, "sampler": "euler", "scheduler": "simple", "steps": 20, "denoise": 1.0,
+                    "compute": "bfloat16", "attention": "CK INT8",
                     "noise": [{"shape": list(noise.shape), "dtype": str(noise.dtype),
                                "sha256": hashlib.sha256(noise.numpy().tobytes()).hexdigest()}],
                     "sigmas": sigmas.tolist(), "sampling_settings": config.sampling_settings,
@@ -333,6 +336,27 @@ def observe(modules, model, side, state):
         raise RuntimeError("The frozen checkpoint has an unexpected block count")
     indices = {id(unit): index for index, unit in enumerate(units)}
     with ExitStack() as stack:
+        if state["family"] == "flux":
+            from torch.utils._python_dispatch import TorchDispatchMode
+            from torch.utils._pytree import tree_flatten
+
+            class MatmulDispatch(TorchDispatchMode):
+                def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                    if "mm" not in str(func):
+                        return func(*args, **(kwargs or {}))
+                    values = tree_flatten((args, kwargs or {}))[0]
+                    operands = [f"{value.dtype}/{getattr(getattr(value, '_qdata', None), 'dtype', None)}@{value.device}"
+                                for value in values if isinstance(value, torch.Tensor)]
+                    key = str(func) + " " + ",".join(operands)
+                    try:
+                        result = func(*args, **(kwargs or {}))
+                    except BaseException:
+                        state["matmul_failures"][key] += 1
+                        raise
+                    state["matmul_dispatch"][key] += 1
+                    return result
+
+            stack.enter_context(MatmulDispatch())
         kitchen = importlib.import_module("comfy_kitchen")
         for name in ("int8_attention", "prequantize_int8_attention", "int8_attention_from_prequantized"):
             original = getattr(kitchen, name)
@@ -474,6 +498,12 @@ def child(options):
                          "cpu_import_attention": "pytorch" if cpu else None},
               "budget_policy": "AIMDO simple headroom and model-management reserve; not a hard Torch allocation cap",
               "source": {name: str(module.__file__) for name, module in modules.items()}}
+    if options.family == "flux":
+        cli = importlib.import_module(modules["model_base"].__package__ + ".cli_args")
+        record["config"]["fast"] = sorted(feature.value for feature in cli.args.fast)
+        record["config"]["async_offload"] = cli.args.async_offload
+        record["config"]["deterministic"] = cli.args.deterministic
+        record["config"]["force_non_blocking"] = cli.args.force_non_blocking
     output = options.output_dir / (options.child + ("-preflight.json" if cpu else ".json"))
     if cpu:
         # Exercise the exact budget arithmetic without device initialization.
@@ -524,12 +554,26 @@ def child(options):
     actual_sigmas = modules["samplers"].calculate_sigmas(model.get_model_object("model_sampling"), "simple", 20).cpu()
     if not torch.equal(sigmas, actual_sigmas):
         raise RuntimeError("Loaded checkpoint sigmas differ from CPU preflight")
+    if options.family == "flux":
+        if model.get_model_object("model_sampling").shift != manifest["sampling_shift"]:
+            raise RuntimeError("Loaded Flux sampling shift differs from CPU preflight")
+        inventory = Counter()
+        for module in model.model.diffusion_model.modules():
+            weight = getattr(module, "weight", None)
+            if weight is not None:
+                inventory[(type(module).__module__ + "." + type(module).__qualname__, str(weight.dtype),
+                           str(getattr(getattr(weight, "_qdata", None), "dtype", None)),
+                           str(getattr(module, "quant_format", None)))] += 1
+        record["loaded_weight_dispatch_inventory"] = [{"module": key[0], "weight_dtype": key[1],
+                                                       "storage_dtype": key[2], "quant_format": key[3], "count": value}
+                                                      for key, value in sorted(inventory.items())]
     guider = modules["samplers"].CFGGuider(model)
     guider.inner_set_conds({"positive": conds})
     guider.set_cfg(1.0)
     sampler = modules["samplers"].sampler_object(record["config"]["sampler"])
     state = {"profiling": False, "owners": {}, "admission": Counter(), "planned_packed": 0,
-             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20, "family": options.family}
+             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20, "family": options.family,
+             "matmul_dispatch": Counter(), "matmul_failures": Counter()}
     trace = options.output_dir / (options.child + "-trace.json")
     record["passes"] = []
     with observe(modules, model.model.diffusion_model, options.child, state), torch.inference_mode():
@@ -561,6 +605,8 @@ def child(options):
                 state["forward_limit"] = (iteration + 1) * 20
                 state["admission"].clear()
                 state["attention"].clear()
+                state["matmul_dispatch"].clear()
+                state["matmul_failures"].clear()
                 state["planned_packed"] = 0
                 state["peak"] = 0
                 torch.cuda.synchronize()
@@ -604,6 +650,8 @@ def child(options):
                                          "forwards": forward_count[0] - start_count,
                                          "admission": dict(state["admission"]), "planned_packed": state["planned_packed"],
                                          "ck_calls": dict(state["attention"]),
+                                         "completed_matmul_dispatch": dict(state["matmul_dispatch"]),
+                                         "failed_matmul_dispatch": dict(state["matmul_failures"]),
                                          "torch_peak_bytes": torch.cuda.max_memory_allocated(),
                                          "aimdo_block_and_step_sampled_peak_bytes": max(state["peak"], *peaks)})
                 state["owners"].clear()
@@ -744,10 +792,17 @@ def parent(options, source, stops, output_lock_fd):
         records[side] = json.loads((options.output_dir / f"{side}{suffix}.json").read_text())
         if records[side]["inputs"] != records["normal"]["inputs"]:
             raise RuntimeError("Initial noise, sigmas or saved inputs differ")
+        if options.family == "flux" and records[side].get("config") != records["normal"].get("config"):
+            raise RuntimeError("Flux attention or sampler configuration differs between rows")
         if side == "packed" and records[side]["identity"] != records["normal"]["identity"]:
             raise RuntimeError("Normal and packed binary identities differ")
         if options.run and side == "packed" and records[side]["mapped_native_start"] != records["normal"]["mapped_native_start"]:
             raise RuntimeError("Normal and packed mapped AIMDO/Kitchen identities differ")
+        if options.run and options.family == "flux":
+            passes = records[side]["passes"]
+            if len(passes) != 2 or any(not row["completed_matmul_dispatch"] or row["failed_matmul_dispatch"]
+                                       or not row["ck_calls"] for row in passes):
+                raise RuntimeError("Flux requires two complete matmul and attention dispatch receipts")
         if options.run and side != "normal":
             import numpy as np
             differences = {}
@@ -762,6 +817,10 @@ def parent(options, source, stops, output_lock_fd):
                     differences[f"{iteration}-{name}"] = {"exact": exact, "max_error": float(np.max(np.abs(error))),
                                                            "rms_error": float(np.sqrt(np.mean(error ** 2)))}
             records[side]["normal_output_comparison"] = differences
+            if options.family == "flux":
+                for left, right in zip(records["normal"]["passes"], records[side]["passes"]):
+                    if set(left["ck_calls"]) != set(right["ck_calls"]):
+                        raise RuntimeError("Flux rows executed different attention entry points")
         if options.run:
             from compare_block_streaming import trace_summary
             records[side]["trace"] = trace_summary(options.output_dir / f"{side}-trace.json")
