@@ -175,6 +175,26 @@ def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool
     assert failure.value.__traceback__ is not None
     assert payloads and all(payload() is None for payload in payloads)
 
+    prepared.clear()
+    payloads.clear()
+
+    def payload(device, value):
+        tensor = torch.empty(1)
+        payloads.append(weakref.ref(tensor))
+        return tensor
+
+    def reject_submission(device, *arguments):
+        # The dispatcher must release its own popped payload, independently of
+        # references that a submit implementation may keep in its traceback.
+        del arguments
+        raise RuntimeError("submission refused")
+
+    monkeypatch.setattr(pool, "submit", reject_submission)
+    with pytest.raises(RuntimeError, match="submission refused") as failure:
+        list(ordered_device_jobs(pool, pool.devices, range(5), lambda device, value: value, prepare=payload))
+    assert failure.value.__traceback__ is not None
+    assert payloads and all(payload() is None for payload in payloads)
+
 
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
 def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape, pool):
