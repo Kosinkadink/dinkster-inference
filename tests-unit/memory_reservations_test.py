@@ -12,6 +12,10 @@ import gc
 import itertools
 import json
 import math
+import os
+import signal
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -4057,6 +4061,11 @@ def test_a_clone_that_goes_beside_another_patcher_leaves_the_pins_of_their_model
 
 import pin_claims_beside_finalizer_cuda as pin_probe  # noqa: E402
 
+# What a run of the device probe is started on, as its arguments and as each process reads them.
+STARTED_ON = ["--head", "0123456789abcdef0123456789abcdef01234567", "--gpu-uuid", "GPU-aaaa", "--gpu-count", "2", "--power-cap-watts", "350",
+              "--aimdo-version", "0.6.2.post2", "--aimdo-native-sha256", "ab" * 32]
+EXPECT = pin_probe.parse(STARTED_ON)[1]
+
 
 def reported(case, **changed):
     """What a case of the device probe reports when the two were made to meet and neither
@@ -4065,7 +4074,8 @@ def reported(case, **changed):
     whole, less = ({"weights": {"pinned": pinned, "stacked": pinned, "pinned_off_the_stack": 0}} for pinned in (6, 5))
     seen = {"case": case, "finished": True, "pins_after_the_forward": whole, "top_pin_bytes": 8, "pins_before": whole, "pins_meanwhile": whole,
             "threads_unfinished": [], "failures_logged": [], "pin_claims_left": 0, "finalizer_work_left": 0, "evicted_bytes": 0,
-            "buffer_bytes_at_the_end": 0, "registered_bytes_at_the_end": 0, "pins_at_the_end": {}, "loaded_models_name": [pin_probe.GONE]}
+            "buffer_bytes_at_the_end": 0, "registered_bytes_at_the_end": 0, "pins_at_the_end": {}, "loaded_models_name": [pin_probe.GONE],
+            "waits_that_ran_out": [], "held_pin_dirty": False, "gate": {"ok": True, "problems": [], "expect": EXPECT}}
     if case == "last-finalizer-first":
         seen.update(finalizer_reached_a_pin=True, taker_claims=[False])
     elif case == "last-taker-first":
@@ -4097,7 +4107,11 @@ def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof(
                   ({"pins_at_the_end": orphan}, "off the stack"), ({"pins_meanwhile": orphan}, "off the stack"), ({"pins_at_the_end": ...}, "not reported"),
                   # An eviction that never asked for the pins of the model, or does not say what it was told.
                   ({"taker_claims": [], "evicted_bytes": 0}, "never asked for the pins"), ({"taker_claims": ...}, "what the taker was told"),
-                  ({"taker_claims": [False, True]}, "what the taker was told"), ({"evicted_bytes": ...}, "the eviction did not return")]
+                  ({"taker_claims": [False, True]}, "what the taker was told"), ({"evicted_bytes": ...}, "the eviction did not return"),
+                  # A wait that ran out leaves a schedule nobody meant.
+                  ({"waits_that_ran_out": ["the release of the thread held at a pin"]}, "a wait ran out"), ({"waits_that_ran_out": ...}, "a wait ran out")]
+    # A thread that was held at a pin says that the pin it had in hand was clean.
+    held = [({"held_pin_dirty": True}, "not known to be clean"), ({"held_pin_dirty": ...}, "not known to be clean")]
     only = {"last-finalizer-first": [({"finalizer_reached_a_pin": False}, "missing interleaving: the finalizer was not held"),
                                      ({"loaded_models_name": ["nothing"]}, "missing interleaving: the taking thread finds"),
                                      ({"evicted_bytes": 8}, "at once"), ({"pins_meanwhile": less}, "at once"),
@@ -4128,9 +4142,18 @@ def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof(
                                   ({"taker_claims": [False], "evicted_bytes": 0, "pins_at_the_end": whole}, "at a pin without the pins"),
                                   ({"pins_at_the_end": {}}, "not whole"), ({"pins_meanwhile": orphan}, "not whole")]}
     for case in pin_probe.JUDGED:
-        for changed, reason in everywhere + only[case]:
+        for changed, reason in everywhere + only[case] + (held if case != "clone-finalizer-first" else []):
             verdict, against = pin_probe.judge(reported(case, **changed))
             assert verdict == "FAIL" and any(reason in found for found in against), (case, changed, against)
+        # With what the run was started on, the gate of the process is part of the case.
+        assert pin_probe.judge(reported(case), EXPECT) == ("PASS", [])
+        for gate in (..., {}, {"ok": True, "problems": []}, {"ok": False, "problems": ["the checkout is not clean"], "expect": EXPECT},
+                     {"ok": True, "problems": [], "expect": dict(EXPECT, head="f" * 40)}, {"ok": True, "problems": ["x"], "expect": EXPECT}):
+            verdict, against = pin_probe.judge(reported(case, gate=gate), EXPECT)
+            assert verdict == "FAIL" and any("the gate did not pass" in found for found in against), (case, gate, against)
+    # No pin is in hand where nothing was held at one: the clone's finalizer is held at its detach.
+    assert pin_probe.judge(reported("clone-finalizer-first", held_pin_dirty=..., taker_reached_a_pin=...)) == ("PASS", [])
+    assert pin_probe.judge(reported("last-taker-first", held_pin_dirty=..., **refused)) == ("PASS", [])
     assert pin_probe.judge({"case": "another"})[0] == pin_probe.judge({})[0] == "FAIL"
     # What the process of a case wrote and how it ended, which is all that is known of it.
     line = pin_probe.RESULT + json.dumps(reported("last-finalizer-first"))
@@ -4142,23 +4165,178 @@ def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof(
 
 def test_the_device_probe_of_pin_claims_ends_with_the_verdict_of_its_cases(monkeypatch, capsys):
     """The process of a case ends with status 0 whatever it saw. The one that starts the
-    cases ends with 0 only when every judged case passes."""
-    reports = {}
+    cases ends with 0 only when every judged case passes, and hands each what it was
+    started on."""
+    reports, handed = {}, []
 
-    def started(command, **options):
-        case = command[-1]
+    def started(arguments, limit):
+        case = arguments[arguments.index("--case") + 1]
+        handed.append(pin_probe.parse(arguments[2:]))
         if reports.get(case) == "never ends":
-            raise pin_probe.subprocess.TimeoutExpired(command, options["timeout"])
-        return types.SimpleNamespace(stdout=pin_probe.RESULT + json.dumps(reported(case, **reports.get(case, {}))) + "\n", stderr="", returncode=0)
+            return "", "", -15, [f"the process did not end in {limit} s"]
+        return pin_probe.RESULT + json.dumps(reported(case, **reports.get(case, {}))) + "\n", "", 0, []
 
-    monkeypatch.setattr(pin_probe.subprocess, "run", started)
+    monkeypatch.setattr(pin_probe, "supervise", started)
     for reports, status in (({}, 0), ({"last-reset": {"failures_logged": ["x"], "finished": False}}, 0),
                             ({"clone-taker-first": {"pin_claims_left": 1}}, 1), ({"last-taker-first": "never ends"}, 1),
-                            ({"last-finalizer-first": {"evicted_bytes": 8}}, 1)):
-        assert pin_probe.main([]) == status, reports
+                            ({"last-finalizer-first": {"evicted_bytes": 8}}, 1), ({"clone-finalizer-first": {"gate": {"ok": False, "problems": ["x"]}}}, 1)):
+        handed.clear()
+        assert pin_probe.main(STARTED_ON) == status, reports
         said = capsys.readouterr().out
         assert ("VERDICT: FAIL" in said) == bool(status) and ("VERDICT: PASS" in said) != bool(status)
         assert all(f" {case}\n" in said for case in pin_probe.JUDGED + pin_probe.OBSERVED)
+        assert handed == [(case, EXPECT) for case in pin_probe.JUDGED + pin_probe.OBSERVED]
+    # Nothing is started on less than all of it.
+    with pytest.raises(SystemExit):
+        pin_probe.main(STARTED_ON[2:])
+    capsys.readouterr()
+
+
+def test_the_gate_of_the_device_probe_of_pin_claims_passes_only_what_it_was_asked_for():
+    head = EXPECT["head"]
+    confined = {"core_limit": [0, 0], "not_dumpable": True, "dies_with_parent": True}
+    environ = {"CUDA_VISIBLE_DEVICES": "GPU-aaaa", "PATH": "/usr/bin"}
+    native = {"module": "/overlay/dinkster_aimdo", "version": "0.6.2.post2", "natives": {"/overlay/dinkster_aimdo/aimdo.so": "ab" * 32}}
+
+    def gate(environ=environ, confined=confined, library=lambda: native, **answers):
+        said = {"nvidia-smi": (0, "0, GPU-aaaa, 350.00\n1, GPU-bbbb, 300.00\n"), "rev-parse": (0, head + "\n"), "status": (0, "")}
+        said.update(answers)
+        return pin_probe.gate(EXPECT, environ, lambda arguments: next(answer for name, answer in said.items() if name in arguments), library, confined)
+
+    passed = gate()
+    assert passed["ok"] and passed["problems"] == [] and passed["expect"] == EXPECT and json.loads(json.dumps(passed)) == passed
+
+    def missing():
+        raise ImportError("No module named 'dinkster_aimdo'")
+
+    refused = [({"nvidia-smi": (9, "")}, "could not be read"), ({"nvidia-smi": (0, "0, GPU-aaaa, 350.00\n")}, "1 cards are listed"),
+               ({"nvidia-smi": (0, "0, GPU-aaaa, 350.00\n1, GPU-bbbb, 450.00\n")}, "power limit in force on card 1"),
+               ({"nvidia-smi": (0, "0, GPU-aaaa, [N/A]\n1, GPU-bbbb, 350.00\n")}, "power limit in force on card 0"),
+               ({"nvidia-smi": (0, "0, GPU-aaaa, 0.00\n1, GPU-bbbb, 350.00\n")}, "power limit in force on card 0"),
+               ({"nvidia-smi": (0, "0, GPU-aaaa, nan\n1, GPU-bbbb, 350.00\n")}, "power limit in force on card 0"),
+               ({"nvidia-smi": (0, "0, GPU-cccc, 350.00\n1, GPU-bbbb, 350.00\n")}, "is not listed"),
+               ({"environ": {}}, "CUDA_VISIBLE_DEVICES is None"), ({"environ": {"CUDA_VISIBLE_DEVICES": "0"}}, "CUDA_VISIBLE_DEVICES is '0'"),
+               ({"environ": {"CUDA_VISIBLE_DEVICES": "GPU-aaaa,GPU-bbbb"}}, "not the one card"),
+               ({"rev-parse": (0, "f" * 40 + "\n")}, "the checkout is at"), ({"rev-parse": (128, "")}, "the checkout is at"),
+               ({"status": (0, " M dinkster_inference/memory_reservations.py\n")}, "not clean"), ({"status": (0, "?? notes.txt\n")}, "not clean"),
+               ({"library": lambda: dict(native, version="0.5.5.post2")}, "dinkster-aimdo is '0.5.5.post2'"),
+               ({"library": lambda: dict(native, natives={"/overlay/dinkster_aimdo/aimdo.so": "cd" * 32})}, "has the digest"),
+               ({"library": missing}, "dinkster-aimdo is None"),
+               ({"environ": dict(environ, PYTORCH_ALLOC_CONF="backend:native")}, "another allocator"),
+               ({"environ": dict(environ, PYTORCH_CUDA_ALLOC_CONF="max_split_size_mb:64")}, "another allocator"),
+               ({"confined": dict(confined, core_limit=[0, -1])}, "can leave a core file"), ({"confined": dict(confined, not_dumpable=False)}, "can leave a core file"),
+               ({"confined": dict(confined, dies_with_parent=False)}, "would outlive")]
+    for changed, problem in refused:
+        found = gate(**changed)
+        assert not found["ok"] and any(problem in said for said in found["problems"]), (changed, found["problems"])
+    # An allocator that is asked for in so many words is the one the process sets anyway.
+    assert gate(environ=dict(environ, PYTORCH_ALLOC_CONF=pin_probe.ALLOCATOR))["ok"]
+    # A commit that is not named in full is no commit to be at.
+    short = dict(EXPECT, head=head[:12])
+    assert not pin_probe.gate(short, environ, lambda arguments: (0, head[:12] + "\n" if "rev-parse" in arguments else "0, GPU-aaaa, 350\n1, GPU-bbbb, 350\n" if "nvidia-smi" in arguments else ""), lambda: native, confined)["ok"]
+    # Once a device is started, what it says of itself. One that does not say which card it is, is not the card named.
+    loaded = {"allocator": "cudaMallocAsync", "natives_loaded": {"/overlay/dinkster_aimdo/aimdo.so": "ab" * 32}, "device_uuid": "GPU-aaaa"}
+    assert pin_probe.started(EXPECT, loaded) == []
+    for changed, problem in (({"device_uuid": None}, "device 0 is None"), ({"device_uuid": "GPU-bbbb"}, "device 0 is 'GPU-bbbb'"),
+                             ({"allocator": "native"}, "the allocator is 'native'"), ({"natives_loaded": {}}, "no loaded native file"),
+                             ({"natives_loaded": {"/overlay/dinkster_aimdo/aimdo.so": "cd" * 32}}, "no loaded native file")):
+        found = pin_probe.started(EXPECT, dict(loaded, **changed))
+        assert len(found) == 1 and problem in found[0], (changed, found)
+    assert len(pin_probe.started(EXPECT, {})) == 3
+
+
+def alive(pid):
+    """Whether the process is there and has not ended: one that has ended and waits to be
+    reaped is not alive."""
+    try:
+        os.kill(pid, 0)
+        with open(f"/proc/{pid}/stat") as stat:
+            return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (ProcessLookupError, FileNotFoundError):
+        return False
+
+
+def gone(pid):
+    deadline = time.monotonic() + 10
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return not alive(pid)
+
+
+WITH_A_CHILD = "import subprocess, sys, time; child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); print(child.pid, flush=True); "
+
+
+def test_the_device_probe_of_pin_claims_ends_the_whole_group_of_a_process_it_started():
+    python = sys.executable
+    # A process that ends by itself: what it wrote and how it ended.
+    assert pin_probe.supervise([python, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(7)"], limit=30) == ("out\n", "err\n", 7, [])
+    # One that does not end, with a child of its own: both are gone when this returns.
+    started = time.monotonic()
+    output, _, status, problems = pin_probe.supervise([python, "-c", WITH_A_CHILD + "time.sleep(120)"], limit=2)
+    assert problems == ["the process did not end in 2 s"] and status == -signal.SIGTERM and time.monotonic() - started < 30
+    assert gone(int(output))
+    # One that ends and leaves a child behind: the child is ended as well.
+    output, _, status, problems = pin_probe.supervise([python, "-c", WITH_A_CHILD], limit=30)
+    assert (status, problems) == (0, []) and gone(int(output))
+    # One that ignores being asked to end is ended all the same.
+    stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('deaf', flush=True); time.sleep(120)"
+    output, _, status, problems = pin_probe.supervise([python, "-c", stubborn], limit=2, grace=1)
+    assert output == "deaf\n" and status == -signal.SIGKILL and problems == ["the process did not end in 2 s"]
+    # One that writes without end is ended, and no more of it is kept than the bound.
+    flood = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
+    output, _, status, problems = pin_probe.supervise([python, "-c", flood], limit=30, log_cap=200000)
+    assert len(output) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
+    # The bound is on both of its streams together: neither is over it alone here.
+    both = "import sys, time; sys.stdout.write('x' * 150000); sys.stdout.flush(); sys.stderr.write('y' * 150000); sys.stderr.flush(); time.sleep(120)"
+    output, errors, status, problems = pin_probe.supervise([python, "-c", both], limit=30, log_cap=200000)
+    assert len(output) + len(errors) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
+
+
+def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path, monkeypatch):
+    """The process that starts the cases is told to end while a case runs: the process of
+    the case is gone before it ends itself, so whoever waits for it has waited for both.
+    Once told, it starts nothing more."""
+    driver = ("import faulthandler, signal, sys; sys.path.insert(0, sys.argv[1]); import pin_claims_beside_finalizer_cuda as probe\n"
+              "faulthandler.register(signal.SIGUSR1)\n"
+              "probe.stop_on_signals()\n"
+              "try:\n"
+              "    probe.supervise([sys.executable, '-c', sys.argv[2]], limit=120)\n"
+              "except probe.Stopped as stopped:\n"
+              "    print('stopped', stopped.args[0], flush=True); sys.exit(2)\n")
+    says = tmp_path / "pid"
+    case = f"import os, time; open({str(says)!r}, 'w').write(str(os.getpid()) + chr(10)); time.sleep(120)"
+    running = subprocess.Popen([sys.executable, "-c", driver, os.path.dirname(os.path.abspath(pin_probe.__file__)), case],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    started = None
+    try:
+        deadline = time.monotonic() + 30
+        while not (says.exists() and says.read_text().endswith("\n")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        started = int(says.read_text())
+        assert alive(started)
+        running.send_signal(signal.SIGTERM)
+        try:
+            output, _ = running.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            # Where each of its threads is, and which signals it holds back.
+            with open(f"/proc/{running.pid}/status") as status:
+                signals = [line.strip() for line in status if line.startswith(("Sig", "Shd"))]
+            running.send_signal(signal.SIGUSR1)
+            time.sleep(1)
+            running.kill()
+            pytest.fail("\n".join(["it did not end", *signals, *running.communicate()]))
+        assert running.returncode == 2 and output == f"stopped {int(signal.SIGTERM)}\n"
+        assert not alive(started), "the process of the case outlived the one that started it"
+    finally:
+        if running.poll() is None:
+            running.kill()
+            running.wait()
+        if started is not None and alive(started):
+            os.kill(started, signal.SIGKILL)
+    monkeypatch.setattr(pin_probe, "TOLD", [signal.SIGHUP])
+    with pytest.raises(pin_probe.Stopped):
+        pin_probe.supervise([sys.executable, "-c", f"open({str(tmp_path / 'later')!r}, 'w')"], limit=30)
+    assert not (tmp_path / "later").exists()
 
 
 @pytest.mark.parametrize("case", pin_probe.JUDGED + pin_probe.OBSERVED)
@@ -4511,3 +4689,54 @@ def test_a_patcher_that_goes_while_its_model_is_busy_does_its_work_afterwards(wo
     assert seen == [(("flipped", 1), [])]
     state, done = cleanup.since_the_load()
     assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+
+
+@pytest.mark.parametrize("case", ["last-finalizer-first", "last-taker-first", "clone-taker-first"])
+def test_the_device_probe_of_pin_claims_does_nothing_beside_a_thread_held_with_a_dirty_pin(world, monkeypatch, case):
+    """A dirty pin is read from its host buffer when the thread that has it in hand goes
+    on. Beside such a thread the other party is not started: the case ends, and the held
+    thread goes on alone."""
+    pinned = Pinned(monkeypatch)
+    pinned.model[3]._pins["weights"]["dirty"] = True  # the pin on top of the stack
+    flushed = []
+    monkeypatch.setattr(model_patcher.dinkster_inference.pinned_memory, "flush_pin", lambda module, module_pin: flushed.append(module_pin.get("dirty", False)))
+    seen = pin_probe.run(case, types.SimpleNamespace(model=pinned.model, device=DEVICE, only=pinned.patchers, wait=10))
+    verdict, against = pin_probe.judge(json.loads(json.dumps(seen)))
+    print(case, verdict, against)
+    assert seen["held_pin_dirty"] is True and "dirty" in seen["probe_failed"] and not seen["finished"]
+    assert verdict == "FAIL" and any("the probe failed" in reason for reason in against)
+    assert seen["threads_unfinished"] == [] and seen["waits_that_ran_out"] == [] and flushed[0] is True
+    if case == "last-finalizer-first":
+        # No eviction was started beside the finalizer, which gave up every pin by itself.
+        assert "taker_claims" not in seen and "evicted_bytes" not in seen and pinned.pins() == (0, 0, 0)
+    else:
+        # The taker took its one pin with nothing beside it: no work was looked for, no clone let go.
+        assert seen["taker_claims"] == [True] and seen["evicted_bytes"] == PIN and "pins_meanwhile" not in seen and pinned.pins() == (3, 3, 0)
+    memory_reservations.settle()
+
+
+@pytest.mark.parametrize("case", ["last-finalizer-first", "last-taker-first"])
+def test_the_device_probe_of_pin_claims_rejects_a_case_in_which_a_wait_ran_out(world, monkeypatch, case):
+    """An eviction that takes longer than a wait of the case lasts. The finalizer that is
+    held is let go by the clock and the two are no longer where the case put them; a taker
+    that neither reaches a pin nor ends has nothing done beside it."""
+    pinned = Pinned(monkeypatch)
+    go_on = threading.Event()
+    monkeypatch.setattr(mm, "free_model_pins", lambda *arguments, **named: 0 if go_on.wait(4) else 0)
+    try:
+        seen = pin_probe.run(case, types.SimpleNamespace(model=pinned.model, device=DEVICE, only=pinned.patchers, wait=1))
+    finally:
+        go_on.set()
+    verdict, against = pin_probe.judge(json.loads(json.dumps(seen)))
+    print(case, verdict, against, seen["waits_that_ran_out"])
+    assert verdict == "FAIL" and any("a wait ran out" in reason for reason in against)
+    if case == "last-finalizer-first":
+        assert seen["waits_that_ran_out"] == ["the release of the thread held at a pin"] and seen["finished"] and seen["threads_unfinished"] == []
+    else:
+        assert seen["waits_that_ran_out"] == ["the taker reaching a pin or ending"] and "in time" in seen["probe_failed"]
+        assert seen["threads_unfinished"] == ["the taker"] and "pins_meanwhile" not in seen and pinned.pins() == (4, 4, 0)
+    # The taker that was left behind ends, and whoever looks next does the work that waited.
+    deadline = time.monotonic() + 10
+    while any(thread.is_alive() for thread in threading.enumerate() if thread is not threading.current_thread() and not thread.daemon) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    memory_reservations.settle()
