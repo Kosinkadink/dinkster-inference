@@ -19,6 +19,7 @@ dinkster_inference/sd.py
 dinkster_inference/weight_adapter/bypass.py
 # Forward wrappers unwind in reverse across injection groups and items.
 # Failed injection callbacks roll back completed injections and preserve the exception.
+# Clones inherit injection definitions without claiming their source's activation.
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
