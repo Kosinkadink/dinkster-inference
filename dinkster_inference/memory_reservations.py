@@ -40,7 +40,9 @@ was admitted for is checked as if it had allocated nothing yet.
 
 A job that spreads a model over devices states its share of each with `MemoryJob.place`,
 for all of them or none: the working memory it allocates on each device and, for a
-patcher that brings a part of its model to its device, the bytes of that part.
+patcher that brings a part of its model to its device, the bytes of that part. Of a copy
+that runs nothing on its device it says so, and a load then takes no working memory there
+for it: a load has one figure of working memory for every device it loads to.
 
 A caller that unloads models to copy them has them to itself with `exclusive`, from
 before it unloads the first until its copies are made: a job that loaded one in between
@@ -115,6 +117,8 @@ class MemoryJob:
         self.alone = weakref.WeakSet()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
+        # Per device, the models whose copy there the job said runs nothing.
+        self.idle = {}
         self.users = 0
         # Set when the last block has left: the job keeps what it reserved while the
         # work it queued runs, and nothing joins it any more.
@@ -136,7 +140,7 @@ class MemoryJob:
             for stream in streams:
                 self.streams[stream.device, stream.cuda_stream] = stream
 
-    def place(self, working=None, weights=None):
+    def place(self, working=None, weights=None, idle=()):
         """Reserves on several devices at once, or on none of them.
 
         `working` maps a device to the working memory the job allocates there. `weights`
@@ -146,6 +150,14 @@ class MemoryJob:
         for the model. Two jobs that keep bytes of one model on a device share them. What
         a job states for a patcher replaces what it stated before, so a job that plans
         again can keep less of a model on one device and more on another.
+
+        `idle` lists patchers whose copy of the model runs nothing on its load device, as
+        the copy of a model does on a device that keeps none of its blocks. A load of
+        models the job runs nothing of on a device reserves, frees and asks for no
+        working memory there; the models are held all the same. It is a statement of its
+        own: a share of working memory of nothing, or weights of nothing, does not make
+        it, because a share is also little where little is left. It lasts until the job
+        states weights for the patcher without listing it here.
 
         Raises `AdmissionRefused`, with nothing reserved, when a device has no room for
         its share beside what other jobs hold, after everything a load may unload is
@@ -188,6 +200,9 @@ class MemoryJob:
                 kept = self.weights.setdefault(device, weakref.WeakKeyDictionary())
                 for module, amount in placed.get(device, {}).items():
                     kept[module] = amount
+                    self.idle.setdefault(device, weakref.WeakSet()).discard(module)
+            for patcher in idle:
+                self.idle.setdefault(patcher.load_device, weakref.WeakSet()).add(patcher.model)
 
     def attach(self):
         """Joins the job for the length of a `with` block: it is the job of the calling
@@ -256,6 +271,7 @@ def _left(left, marks):
             left.working.clear()
             left.models.clear()
             left.weights.clear()
+            left.idle.clear()
             left.streams.clear()
             left.queued.clear()
 
@@ -564,13 +580,30 @@ def ensure_room(device, minimum):
             raise _refusal(WORKING_MEMORY, device, minimum, room, me, "this load needs {} MiB of working memory")
 
 
+def idle_devices(loaded_models):
+    """The devices on which the calling context's job runs none of `loaded_models`: of
+    each that is there it said so, with `MemoryJob.place`. A load needs no working memory
+    on them. One model there that the job said nothing of, and the device is not one."""
+    with LOCK:
+        me = current()
+        if me is None:
+            return set()
+        there = {}
+        for loaded in loaded_models:
+            if loaded.model is not None:
+                there.setdefault(loaded.device, []).append(loaded.model.model)
+        return {device for device, models in there.items()
+                if all(model in me.idle.get(device, ()) for model in models)}
+
+
 def reserve_loaded(devices, working, loaded_models):
     """Reserves for the calling context's job what a load took: `working` bytes on each
-    of `devices`, and the models."""
+    of `devices` where it runs one of the models, and the models."""
     with LOCK:
         me = current()
         if me is None:
             return
         models = [loaded.model.model for loaded in loaded_models if loaded.model is not None]
+        idle = idle_devices(loaded_models)
         for device in devices:
-            _reserve(me, device, working if device.type != "cpu" else 0, models)
+            _reserve(me, device, working if device.type != "cpu" and device not in idle else 0, models)
