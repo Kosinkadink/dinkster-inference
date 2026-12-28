@@ -223,29 +223,40 @@ def _stage_next(queue, device):
     for s in modules:
         vbar, address, size = s._v
         end = address - vbar.base_addr + size
-        if end <= vbar.get_watermark() * (32 << 20):
+        mapped = end <= vbar.get_watermark() * (32 << 20)
+        if mapped:
             if vbar not in residency:
                 residency[vbar] = vbar.get_residency()
             first = (address - vbar.base_addr) // (32 << 20)
             last = (end + (32 << 20) - 1) // (32 << 20)
             if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
                 return "nonresident_vbar_page"
-        size = dinkster_inference.memory_management.vram_aligned_size([s.weight, s.bias])
-        for subset in ("weights", "weights-fast", "weights-loaded"):
-            pin = dinkster_inference.pinned_memory.get_pin(s, subset=subset)
-            if pin is not None:
-                size = max(size, dinkster_inference.memory_management.vram_aligned_size(pin))
-        required += size
+        weights = [s.weight, s.bias]
+        geometry = dinkster_inference.memory_management.tensors_to_geometries(weights)
+        needs_cast = any(data is not None and data.dtype != target.dtype for data, target in zip(weights, geometry))
+        # Match cast_modules_with_vbar: resident native destinations need no
+        # fallback slot unless source dtype conversion needs temporary storage.
+        if mapped and not needs_cast:
+            continue
+        fast_disk = s._pin_state["fast_disk"]
+        pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-fast" if fast_disk else "weights", register=False)
+        if pin is None and not fast_disk:
+            pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded", register=False)
+        required += dinkster_inference.memory_management.vram_aligned_size([pin] if pin is not None else weights)
 
-    stream = dinkster_inference.model_management.get_offload_stream(device)
-    if stream is None or stream == queue[0][0]:
+    # Refused speculation must not rotate demand's stream counter or register
+    # unused host pins. Reuse another already-warmed slot without allocating it.
+    buffers = [(buffer.size(), stream) for stream, buffer in dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.items()
+               if stream != queue[0][0] and stream.device == device]
+    if not buffers:
         return "no_other_stream"
-    buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(stream)
-    if buffer is None or buffer.size() < required:
-        return "cast_buffer_capacity:{}<{}".format(0 if buffer is None else buffer.size(), required)
+    capacity, stream = max(buffers, key=lambda item: item[0])
+    if capacity < required:
+        return "cast_buffer_capacity:{}<{}".format(capacity, required)
     # Publish partial ownership before transfer so cancellation/error cleanup can
     # release all successful faults, even if a later member's copy fails.
     queue.staged = (stream, (roots[0], modules), False)
+    stream.wait_stream(dinkster_inference.model_management.current_stream(device))
     stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True)
     queue.staged = (stream, (roots[0], modules), fully_faulted)
     return "staged"
