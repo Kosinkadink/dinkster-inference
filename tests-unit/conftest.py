@@ -19,4 +19,5 @@ def graph_resource_containers(monkeypatch):
     if management is not None:
         monkeypatch.setattr(management, "PENDING_VBAR_CASTS", graph_memory.LocalResources("casts"))
         # A hold a test leaves behind is not another test's.
-        monkeypatch.setattr(management, "SCRATCH_HOLDS", {})
+        for name in ("SCRATCH_HOLDS", "SCRATCH_COMPLETIONS", "RESET_READERS", "RESET_PINS"):
+            monkeypatch.setattr(management, name, {})

@@ -51,7 +51,7 @@ def graph_execution():
             if resources is None:
                 resources = _GraphResources()
                 job._graph_resources[worker] = resources
-                job.on_release(lambda: _release_graph_resources(resources))
+                job.on_release(lambda: _release_graph_resources(resources, job))
     state = _GraphState(resources)
     state.job = job
     if state.resources.completion_error is not None:
@@ -78,10 +78,11 @@ def graph_execution():
         state.closed = True
         _EXECUTION.reset(token)
 
-def _release_graph_resources(resources):
+def _release_graph_resources(resources, job):
     # MemoryJob calls this after its final stream events complete, before removing
     # reservations, and outside its lock. The final caller need not be the worker.
     state = _GraphState(resources)
+    state.job = job
     token = _EXECUTION.set(state)
     try:
         cleanup_prefetch_queues(streams_done=True)
@@ -635,6 +636,11 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                     first_error = e
     try:
         dinkster_inference.model_management.cleanup_vbar_casts()
+    except BaseException as e:
+        if first_error is None:
+            first_error = e
+    try:
+        dinkster_inference.model_management.finish_cast_reset()
     except BaseException as e:
         if first_error is None:
             first_error = e

@@ -69,6 +69,7 @@ class GraphResources:
         self.malloc_graph_breaks = 0
         self.malloc_graph_rogues = 0
         self.malloc_graph_used = False
+        self.reset_trim_devices = set()
         self.completion_error = None
 
 
@@ -88,6 +89,7 @@ class GraphState:
         self.block_pins = {}
         self.dirty_mmaps = set()
         self.cross_step = weakref.WeakSet()
+        self.cast_events = {}
         self.devices = set()
         self.closed = False
 

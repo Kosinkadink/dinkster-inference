@@ -368,6 +368,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                         elif signature is not None:
                             subset = "patches-loaded"
                     handle_pin(lowvram_source, pin, lowvram_source, lowvram_dest, subset=subset, size=lowvram_size)
+        dinkster_inference.model_management.record_cast_completion(device, offload_stream)
     except BaseException as error:
         devices = (device, getattr(offload_stream, "device", device))
         if not dinkster_inference.model_management.completion_fallback(devices, error=error, modules=[*comfy_modules, hold]):

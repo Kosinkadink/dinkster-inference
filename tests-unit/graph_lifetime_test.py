@@ -473,7 +473,7 @@ def test_unproven_worker_storage_survives_exit_without_recovery(monkeypatch, cap
     blocked[0] = False
     for _ in range(2):
         with pytest.raises(RuntimeError, match="unproven completion"):
-            prefetch._release_graph_resources(alive["state"]().resources)
+            prefetch._release_graph_resources(alive["state"]().resources, alive["state"]().job)
         with pytest.raises(RuntimeError, match="unproven completion"):
             prefetch.make_prefetch_queue([], device, {"prefetch_dynamic_vbars": True})
     gc.collect()

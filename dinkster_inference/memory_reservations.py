@@ -400,6 +400,7 @@ def _left(left, marks, unmarked=None):
                     first_error = error
     finally:
         with LOCK:
+            completed_models = list(left.models)
             _JOBS[:] = [active for active in _JOBS if active is not left]
             left.working.clear()
             left.models.clear()
@@ -410,6 +411,15 @@ def _left(left, marks, unmarked=None):
             left.streams.clear()
             left.queued.clear()
             left._release.clear()
+    # A reset may have left this job's live pins alone. Its completion is now
+    # proven and its ownership is gone, so retry deferred reclaim outside LOCK.
+    for reclaim in (lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
+                    dinkster_inference.model_management.reclaim_reset_backing):
+        try:
+            reclaim()
+        except BaseException as error:
+            if first_error is None:
+                first_error = error
     # The error that kept this block from marking is on its way out of the block already.
     if first_error is not None and first_error is not unmarked:
         raise first_error

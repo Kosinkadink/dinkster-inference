@@ -26,9 +26,10 @@ import torch
 import sys
 import platform
 import weakref
+import warnings
 import gc
 import os
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 import dinkster_inference.memory_management
 import dinkster_inference.memory_reservations
 import dinkster_inference.system_memory
@@ -642,6 +643,12 @@ EPHEMERAL_MODELS = []
 
 DIRTY_MMAPS = LocalResources("dirty_mmaps")
 
+# Registries in GraphState name the caller's uses, not exclusive ownership of the
+# underlying mapping or module. Keep each reader until its copies have completed.
+RESET_LOCK = threading.RLock()
+RESET_READERS = weakref.WeakKeyDictionary()
+RESET_PINS = {}
+
 PIN_PRESSURE_HYSTERESIS = 256 * 1024 * 1024
 
 #Freeing registerables on pressure does imply a GPU sync, so go big on
@@ -661,7 +668,9 @@ def module_size(module):
 def mark_mmap_dirty(storage):
     mmap_refs = getattr(storage, "_comfy_tensor_mmap_refs", None)
     if mmap_refs is not None:
-        DIRTY_MMAPS.add(mmap_refs[0])
+        with RESET_LOCK:
+            DIRTY_MMAPS.add(mmap_refs[0])
+            RESET_READERS.setdefault(mmap_refs[0], ("mmap", set()))[1].add(graph_state())
 
 PIN_SUBSETS = [ "weights", "patches" ]
 LOADED_PIN_SUBSETS = [ "weights-loaded", "patches-loaded" ]
@@ -1455,6 +1464,7 @@ DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3
 # stays for good.
 SCRATCH_LOCK = threading.Lock()
 SCRATCH_HOLDS = {}
+SCRATCH_COMPLETIONS = {}
 
 
 class ScratchHold:
@@ -1465,6 +1475,7 @@ class ScratchHold:
 
     def __init__(self, stream, device, owner):
         self.stream = stream
+        self.producer = stream
         self.device = device
         self.owner = owner
         self.readers = {}
@@ -1534,6 +1545,9 @@ def release_scratch(hold, reader, ordered=False):
             current = current_stream(hold.device)
             if current is not None:
                 hold.stream.wait_stream(current)
+            completion = record_cast_completion(hold.device, hold.stream)
+            with SCRATCH_LOCK:
+                SCRATCH_COMPLETIONS[hold.stream] = (hold.device, completion)
     except BaseException as error:
         devices = {hold.device, getattr(hold.stream, "device", hold.device)}
         if not completion_fallback(devices, error=error, modules=[hold]):
@@ -1572,12 +1586,35 @@ def scratch_hold(offload_stream, reader):
 
 # NOTE: devs/agents: this is temporary and will be removed in a future dinkster_inference. Not supported for custom node use.
 def _register_cross_step(module):
-    CROSS_STEP_STATE.add(module)
+    with RESET_LOCK:
+        CROSS_STEP_STATE.add(module)
+        RESET_READERS.setdefault(module, ("module", set()))[1].add(graph_state())
+
+def _claim_default_scratch(device):
+    device = torch.device(device)
+    owner = graph_state()
+    with cuda_device_context(device):
+        producer = current_stream(device)
+    with SCRATCH_LOCK:
+        hold = SCRATCH_HOLDS.get(id(None))
+        if hold is not None:
+            return hold if (hold.owner is owner and hold.device == device and hold.producer == producer
+                            and not hold.retiring and hold.error is None) else None
+        if None in STREAM_CAST_BUFFERS or None in STREAM_AIMDO_CAST_BUFFERS:
+            # An entry with no producer record is not this invocation's to adopt.
+            return None
+        hold = SCRATCH_HOLDS[id(None)] = ScratchHold(None, device, owner)
+        hold.producer = producer
+        hold.readers[id(owner)] = owner
+        hold.submitted = True
+        return hold
 
 def get_cast_buffer(offload_stream, device, size, ref):
     global LARGEST_CASTED_WEIGHT
 
     ensure_device_available(device)
+    if offload_stream is None and _claim_default_scratch(device) is None:
+        return torch.empty((size,), dtype=torch.int8, device=device)
     if offload_stream is not None:
         wf_context = offload_stream
         if hasattr(wf_context, "as_context"):
@@ -1609,6 +1646,8 @@ def get_cast_buffer(offload_stream, device, size, ref):
 
 def get_aimdo_cast_buffer(offload_stream, device):
     ensure_device_available(device)
+    if offload_stream is None and _claim_default_scratch(device) is None:
+        return comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
     cast_buffer = STREAM_AIMDO_CAST_BUFFERS.get(offload_stream, None)
     if cast_buffer is None:
         cast_buffer = comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
@@ -1758,7 +1797,7 @@ def cleanup_vbar_casts():
     # Scratch of this invocation that no reader gave back, as when a forward failed with
     # a cast in its hands: its readers are over with the invocation.
     with SCRATCH_LOCK:
-        left = [(hold, reader) for hold in SCRATCH_HOLDS.values() if hold.owner is state for reader in list(hold.readers.values())]
+        left = [(hold, reader) for hold in SCRATCH_HOLDS.values() if hold.owner is state and hold.stream is not None for reader in list(hold.readers.values())]
     for hold, reader in left:
         try:
             release_scratch(hold, reader)
@@ -1771,6 +1810,185 @@ def cleanup_vbar_casts():
     if first_error is not None:
         raise first_error
 
+def record_cast_completion(device, stream):
+    """End this caller's submitted copies, without waiting for a later stream user."""
+    state = graph_state()
+    device = torch.device(device)
+    state.devices.add(device)
+    if stream is None:
+        with cuda_device_context(device):
+            stream = current_stream(device)
+    if stream is None:
+        if device.type != "cpu":
+            # Backends without stream events keep their existing completion fence.
+            state.cast_events[device, None] = None
+        return None
+    try:
+        job = state.job or dinkster_inference.memory_reservations.current()
+        if job is not None and device.type == "cuda" and torch.cuda.is_initialized():
+            with cuda_device_context(device):
+                compute = current_stream(device)
+            job.queues_on(stream, *([compute] if compute is not None else []))
+        record = getattr(stream, "record_event", None)
+        completion = record() if record is not None else stream
+    except BaseException as error:
+        completion_fallback([device], error=error)
+        raise
+    state.cast_events[device, id(stream)] = completion
+    return completion
+
+def _wait_reset_work(devices=()):
+    state = graph_state()
+    devices = set(devices) | state.devices
+    try:
+        for device in devices:
+            ensure_device_available(device)
+            if device.type == "cpu":
+                continue
+            with cuda_device_context(device):
+                stream = current_stream(device)
+                if stream is not None:
+                    stream.synchronize()
+                else:
+                    synchronize()
+        for (device, _), completion in list(state.cast_events.items()):
+            if device.type != "cpu" and completion is not None:
+                completion.synchronize()
+    except BaseException as error:
+        completion_fallback(devices, error=error)
+        raise
+    state.cast_events.clear()
+
+def finish_cast_reset():
+    """Reclaim deferred backing at invocation/job completion, outside admission locks.
+
+    The last completed reader bounces a shared mapping. A skipped model stays a
+    candidate until its executing owner leaves and can take its pins itself.
+    """
+    state = graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
+    with SCRATCH_LOCK:
+        default = SCRATCH_HOLDS.get(id(None))
+        if default is not None and default.owner is state and default.error is None:
+            default.retiring = True
+        else:
+            default = None
+    if default is not None:
+        try:
+            record_cast_completion(default.device, default.producer)
+            _wait_reset_work([default.device])
+        except BaseException as error:
+            with SCRATCH_LOCK:
+                default.retiring = False
+            if state.resources.completion_error is not None:
+                keep_scratch(default, error)
+            raise
+        with SCRATCH_LOCK:
+            STREAM_CAST_BUFFERS.pop(None, None)
+            STREAM_AIMDO_CAST_BUFFERS.pop(None, None)
+            SCRATCH_COMPLETIONS.pop(None, None)
+        _free_scratch(default)
+    with SCRATCH_LOCK:
+        reading = any(hold.owner is state for hold in SCRATCH_HOLDS.values())
+    if not reading and (state.dirty_mmaps or state.cross_step):
+        _wait_reset_work()
+        with RESET_LOCK:
+            for kind, objects in (("mmap", state.dirty_mmaps), ("module", state.cross_step)):
+                for obj in list(objects):
+                    readers = RESET_READERS.get(obj, (kind, set()))[1]
+                    readers.discard(state)
+                    objects.discard(obj)
+    reclaim_reset_backing()
+    reclaim_reset_pins()
+    _trim_reset_cache([default.device] if default is not None else [])
+
+def reclaim_reset_backing():
+    # Direct CPU model reads need not cast their weights. Until every loaded
+    # model is ours to take pins from, a reader can still use the same mapping
+    # without appearing in the cast registry. A skipped mapping is retried by
+    # invocation cleanup and after final job completion, not abandoned.
+    with RESET_LOCK:
+        if not any(not readers for _, readers in RESET_READERS.values()):
+            return
+    with ExitStack() as claims:
+        claimed = set()
+        for loaded in list(current_loaded_models):
+            model = loaded.model
+            if model is None or id(model.model) in claimed:
+                continue
+            if not claims.enter_context(dinkster_inference.memory_reservations.taking_pins(model)):
+                return
+            claimed.add(id(model.model))
+        with RESET_LOCK:
+            for obj, (kind, readers) in list(RESET_READERS.items()):
+                if readers:
+                    continue
+                # Registration shares this lock. No GPU wait runs under it.
+                if kind == "mmap":
+                    if obj.bounce() is False:
+                        continue
+                elif hasattr(obj, "_comfy_cross_step_state"):
+                    del obj._comfy_cross_step_state
+                del RESET_READERS[obj]
+
+def _trim_reset_cache(devices):
+    # Trimming the process allocator can wait for unrelated events. Defer it to
+    # final job completion, when no submitter can join and the exclusive AIMDO
+    # device claim still stands. Shared Torch jobs reuse freed allocator pages.
+    state = graph_state()
+    state.resources.reset_trim_devices.update(device for device in devices if device is not None and device.type == "cuda")
+    authority = dinkster_inference.memory_reservations
+    me = state.job
+    with authority.LOCK:
+        if me is None or not me.ending or me.users or not any(me is active for active in authority._JOBS):
+            return
+        exclusive = [device for device in state.resources.reset_trim_devices
+                     if device in me.devices and authority._one_job_per_device(device)]
+    with SCRATCH_LOCK:
+        exclusive = [device for device in exclusive
+                     if not any(hold.device is None or authority._may_be(device, hold.device) for hold in SCRATCH_HOLDS.values())]
+    for device in exclusive:
+        ensure_device_available(device)
+        try:
+            with cuda_device_context(device):
+                torch.cuda.empty_cache()
+        except BaseException as error:
+            completion_fallback([device], error=error)
+            raise
+        state.resources.reset_trim_devices.discard(device)
+
+def reclaim_reset_pins(completed_models=None):
+    """Retry skipped pins, using invocation fences or a released job's proof."""
+    with RESET_LOCK:
+        pending = list(RESET_PINS.items())
+    for key, model in pending:
+        if completed_models is not None and not any(model.model is module for module in completed_models):
+            continue
+        with dinkster_inference.memory_reservations.taking_pins(model) as taken:
+            if not taken:
+                continue
+            with RESET_LOCK:
+                if RESET_PINS.get(key) is not model:
+                    continue
+            ensure_device_available(model.load_device)
+            if completed_models is None:
+                _wait_reset_work([model.load_device])
+            pin_state = model.model.dynamic_pins[model.load_device]
+            if pin_state["active"]:
+                for subset in ("weights", "weights-loaded", "weights-fast"):
+                    *_, buckets = pin_state[subset]
+                    for size, bucket in list(buckets.items()):
+                        bucket[:] = [entry for entry in bucket if entry[-1] is not None]
+                        if not bucket:
+                            del buckets[size]
+            model.partially_unload_ram(1e30, subsets=["patches", "patches-loaded", "patches-fast"])
+            for subset in ("patches", "patches-loaded", "patches-fast"):
+                pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
+            with RESET_LOCK:
+                if RESET_PINS.get(key) is model:
+                    del RESET_PINS[key]
+
 def reset_cast_buffers():
     global LARGEST_CASTED_WEIGHT
     global LARGEST_AIMDO_CASTED_WEIGHT
@@ -1780,27 +1998,36 @@ def reset_cast_buffers():
         raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
     with SCRATCH_LOCK:
         streams = set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS)
+        unsupported = None in streams and id(None) not in SCRATCH_HOLDS and None not in SCRATCH_COMPLETIONS
         if not SCRATCH_HOLDS:
             LARGEST_CASTED_WEIGHT = (None, 0)
             LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
+    if unsupported:
+        warnings.warn("Untracked None-stream cast buffer is unsupported; retaining its bounded slot until teardown", RuntimeWarning, stacklevel=2)
+    freed_devices = set()
     for stream in streams:
         reader = object()
         with SCRATCH_LOCK:
             if id(stream) in SCRATCH_HOLDS:
                 continue
+            completion = SCRATCH_COMPLETIONS.get(stream)
+            if stream is None and completion is None:
+                # No producer stream can be inferred from a legacy None key.
+                continue
             # Claim before waiting: a new caster must not take this buffer between
             # the idle check and its removal. The same hold protects a None stream.
-            hold = ScratchHold(stream, getattr(stream, "device", None), state)
+            hold = ScratchHold(stream, completion[0] if completion is not None else getattr(stream, "device", None), state)
             hold.readers[id(reader)] = reader
             SCRATCH_HOLDS[id(stream)] = hold
             buffers = [cache[stream] for cache in (STREAM_CAST_BUFFERS, STREAM_AIMDO_CAST_BUFFERS) if stream in cache]
         try:
             ensure_device_available(hold.device)
             try:
-                if stream is not None:
+                if completion is not None:
+                    if completion[1] is not None:
+                        completion[1].synchronize()
+                elif stream is not None:
                     stream.synchronize()
-                else:
-                    synchronize()
             except BaseException as error:
                 if not completion_fallback([hold.device], error=error, modules=[hold, *buffers]):
                     keep_scratch(hold, error)
@@ -1808,42 +2035,18 @@ def reset_cast_buffers():
             with SCRATCH_LOCK:
                 STREAM_CAST_BUFFERS.pop(stream, None)
                 STREAM_AIMDO_CAST_BUFFERS.pop(stream, None)
+                SCRATCH_COMPLETIONS.pop(stream, None)
         finally:
             release_scratch(hold, reader, ordered=True)
-    synchronize()
-
-    with SCRATCH_LOCK:
-        reading = any(hold.owner is state for hold in SCRATCH_HOLDS.values())
-    if not reading:
-        for mmap_obj in DIRTY_MMAPS:
-            mmap_obj.bounce()
-        DIRTY_MMAPS.clear()
-
-        for module in CROSS_STEP_STATE:
-            del module._comfy_cross_step_state
-        CROSS_STEP_STATE.clear()
-
-    for loaded_model in current_loaded_models:
-        model = loaded_model.model
-        if model is not None and model.is_dynamic():
-            with dinkster_inference.memory_reservations.taking_pins(model) as taken:
-                if not taken:
-                    continue
-                pin_state = model.model.dynamic_pins[model.load_device]
-
-                if pin_state["active"]:
-                    for subset in ("weights", "weights-loaded", "weights-fast"):
-                        *_, buckets = pin_state[subset]
-                        for size, bucket in list(buckets.items()):
-                            bucket[:] = [ entry for entry in bucket if entry[-1] is not None ]
-                            if not bucket:
-                                del buckets[size]
-
-                model.partially_unload_ram(1e30, subsets=[ "patches", "patches-loaded", "patches-fast" ])
-                for subset in ("patches", "patches-loaded", "patches-fast"):
-                    pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
-
-    soft_empty_cache()
+        freed_devices.add(hold.device)
+        buffers.clear()
+    with RESET_LOCK:
+        for loaded_model in current_loaded_models:
+            model = loaded_model.model
+            if model is not None and model.is_dynamic():
+                RESET_PINS[id(model.model)] = model
+    finish_cast_reset()
+    _trim_reset_cache(freed_devices)
 
 def new_stream(device):
     if is_device_cuda(device):
@@ -1912,6 +2115,8 @@ def sync_all_offload_streams():
             stream.synchronize()
 
 def sync_stream(device, stream):
+    if stream is not None:
+        record_cast_completion(device, stream)
     if stream is None or current_stream(device) is None:
         return
     current_stream(device).wait_stream(stream)
