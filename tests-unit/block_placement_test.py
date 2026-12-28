@@ -225,6 +225,26 @@ def placed_by_room():
     return placement, copy(A, [copy(B)])
 
 
+def test_a_clone_made_before_the_cut_changed_takes_the_cut_in_use(world):
+    placement, model = placed_by_room()
+    # A clone, as a node makes one of the model it is handed: its own object patches, the same copies.
+    clone = Patcher(A, None)
+    vars(clone).update({**vars(model), "object_patches": dict(model.object_patches)})
+    prepare = (lambda *args: None, [1, 4, 8, 8], {})
+    placement.prepare_sampling(prepare[0], model, *prepare[1:])
+    assert ranges(placement.spans) == [(A, 0, 6)] and model.object_patches == clone.object_patches == {}
+    # With 4 GiB free on the first device, a sampling of the model moves five blocks away.
+    world.free[A] = 4 * GIB
+    placement.prepare_sampling(prepare[0], model, *prepare[1:])
+    assert ranges(placement.spans) == [(A, 0, 1), (B, 1, 6)] and world.unloads == [model]
+    assert sorted(model.object_patches) == [f"diffusion_model.{name}.{index}" for name, index in (
+        ("first", 1), ("second", 0), ("second", 1), ("second", 2), ("second", 3))]
+    # A sampling of the clone keeps that cut, and runs it: the same stand-ins, nothing unloaded again.
+    placement.prepare_sampling(prepare[0], clone, *prepare[1:])
+    assert ranges(placement.spans) == [(A, 0, 1), (B, 1, 6)] and world.unloads == [model]
+    assert clone.object_patches == model.object_patches
+
+
 def prepared(placement, model, job):
     """A sampling prepared inside `job`: the cut, and what the job reserved."""
     placement.prepare_sampling(lambda *args: None, model, [1, 4, 8, 8], {})

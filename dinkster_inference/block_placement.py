@@ -334,6 +334,9 @@ class BlockPlacement:
         # The blocks' weight bytes when the cut is made by room, at each sampling.
         self.sizes = sizes
         self.room = None
+        # One stand-in for each block, whichever patcher and device it stands in on: clones
+        # that run the same cut then carry the same object patches.
+        self.standins = {}
         # Per span, the weight bytes its device did not keep in the last forward, and the
         # VBAR watermarks they were read at.
         self.streamed = None
@@ -391,7 +394,7 @@ class BlockPlacement:
                 if self.keeper(name, index) == patcher.load_device:
                     patcher.object_patches.pop(key, None)
                 else:
-                    patcher.add_object_patch(key, PlacedBlock(name, index))
+                    patcher.add_object_patch(key, self.standins.setdefault(key, PlacedBlock(name, index)))
 
     def match(self, model, clone):
         # A copy is cloned from the first device's patcher and takes its stand-ins with it.
@@ -462,6 +465,9 @@ class BlockPlacement:
             dinkster_inference.model_management.unload_model_and_clones(model, all_devices=True)
             self.spans = spans
             self.streamed = self.streamed_outside_at_most = None
+        if self.sizes is not None:
+            # Also where the cut stays: a clone made before the cut last changed still has
+            # the stand-ins of the cut it was made under.
             for patcher in patchers:
                 self.patch(patcher)
 
