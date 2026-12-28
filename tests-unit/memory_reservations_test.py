@@ -3978,44 +3978,65 @@ def reported(case, **changed):
             "threads_unfinished": [], "failures_logged": [], "pin_claims_left": 0, "finalizer_work_left": 0, "evicted_bytes": 0,
             "buffer_bytes_at_the_end": 0, "registered_bytes_at_the_end": 0, "pins_at_the_end": {}, "loaded_models_name": [pin_probe.GONE]}
     if case == "last-finalizer-first":
-        seen.update(finalizer_reached_a_pin=True)
+        seen.update(finalizer_reached_a_pin=True, taker_claims=[False])
     elif case == "last-taker-first":
-        seen.update(work_waited_for_the_run=True, taker_reached_a_pin=True, evicted_bytes=8)
+        seen.update(work_waited_for_the_run=True, taker_reached_a_pin=True, taker_claims=[True], evicted_bytes=8)
     else:
-        seen.update(clone_detached=True, loaded_models_name_at_the_end=[pin_probe.STAYS], evicted_bytes=8, pins_at_the_end=less,
+        seen.update(clone_detached=True, loaded_models_name_at_the_end=[pin_probe.STAYS], taker_claims=[True], evicted_bytes=8, pins_at_the_end=less,
                     buffer_bytes_at_the_end=40, finalizer_reached_the_detach=True, taker_reached_a_pin=True)
     seen.update(changed)
     return {name: value for name, value in seen.items() if value is not ...}
 
 
 def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof():
-    less, fewer, orphan = ({"weights": {"pinned": pinned, "stacked": stacked, "pinned_off_the_stack": pinned - stacked}}
-                           for pinned, stacked in ((5, 5), (4, 4), (3, 2)))
+    whole, less, fewer, orphan = ({"weights": {"pinned": pinned, "stacked": stacked, "pinned_off_the_stack": pinned - stacked}}
+                                  for pinned, stacked in ((6, 6), (5, 5), (4, 4), (3, 2)))
     for case in pin_probe.JUDGED:
         assert pin_probe.judge(reported(case)) == ("PASS", [])
-    # A taker that was refused the pins of a model whose patcher's work waits was at none.
-    assert pin_probe.judge(reported("last-taker-first", taker_reached_a_pin=False, evicted_bytes=0)) == ("PASS", [])
+    # A taker that asked for the pins of a model whose patcher's work waits, and was refused
+    # them, was at none: the work then gives up every pin.
+    refused = {"taker_reached_a_pin": False, "taker_claims": [False], "evicted_bytes": 0, "pins_meanwhile": {}}
+    assert pin_probe.judge(reported("last-taker-first", **refused)) == ("PASS", [])
+    # The work of a clone's finalizer may keep a taker out as well, and then no pin goes.
+    assert pin_probe.judge(reported("clone-finalizer-first", taker_claims=[False], evicted_bytes=0, pins_at_the_end=whole)) == ("PASS", [])
     assert pin_probe.judge(reported("last-reset", finished=False, failures_logged=["x"])) == ("OBSERVED", [])
     everywhere = [({"finished": False}, "did not reach its end"), ({"probe_failed": "RuntimeError()"}, "the probe failed"),
                   ({"pins_after_the_forward": {}}, "precondition: the forward"), ({"threads_unfinished": ["the taker"]}, "threads did not finish"),
                   ({"threads_unfinished": ...}, "threads did not finish"), ({"failures_logged": [{"error": "KeyError('pin')"}]}, "a finalizer failed"),
                   ({"eviction_failed": "IndexError()"}, "eviction failed"), ({"pin_claims_left": 1}, "claims on pins are left"),
                   ({"pin_claims_left": ...}, "claims on pins are left"), ({"finalizer_work_left": 1}, "never done"),
-                  ({"pins_at_the_end": orphan}, "off the stack"), ({"pins_meanwhile": orphan}, "off the stack"), ({"pins_at_the_end": ...}, "not reported")]
+                  ({"pins_at_the_end": orphan}, "off the stack"), ({"pins_meanwhile": orphan}, "off the stack"), ({"pins_at_the_end": ...}, "not reported"),
+                  # An eviction that never asked for the pins of the model, or does not say what it was told.
+                  ({"taker_claims": [], "evicted_bytes": 0}, "never asked for the pins"), ({"taker_claims": ...}, "what the taker was told"),
+                  ({"taker_claims": [False, True]}, "what the taker was told"), ({"evicted_bytes": ...}, "the eviction did not return")]
     only = {"last-finalizer-first": [({"finalizer_reached_a_pin": False}, "missing interleaving: the finalizer was not held"),
                                      ({"loaded_models_name": ["nothing"]}, "missing interleaving: the taking thread finds"),
-                                     ({"evicted_bytes": ...}, "missing interleaving: the eviction did not return"),
                                      ({"evicted_bytes": 8}, "at once"), ({"pins_meanwhile": less}, "at once"),
+                                     # Given the pins under the finalizer, whether or not it took any.
+                                     ({"taker_claims": [True]}, "was given them while the finalizer was at a pin"),
                                      ({"pins_at_the_end": less}, "left after its last patcher"), ({"registered_bytes_at_the_end": 8}, "left after its last patcher")],
             "last-taker-first": [({"work_waited_for_the_run": False}, "precondition: the work"), ({"pins_meanwhile": {}}, "at once"),
                                  ({"loaded_models_name": [pin_probe.STAYS]}, "missing interleaving: the taking thread finds"),
-                                 ({"taker_reached_a_pin": False}, "was at no pin and was not refused"),
+                                 # Held at a pin: given the pins, and its eviction ends with the one pin.
+                                 ({"taker_claims": [False]}, "at a pin without the pins"), ({"evicted_bytes": 0}, "did not complete"),
+                                 ({"top_pin_bytes": 0, "evicted_bytes": 0}, "did not complete"),
+                                 # At no pin: refused, nothing taken, and the pins of the start when the work is looked for.
+                                 ({"taker_reached_a_pin": ...}, "whether the taker reached a pin was not reported"),
+                                 (dict(refused, taker_reached_a_pin=...), "whether the taker reached a pin was not reported"),
+                                 (dict(refused, taker_reached_a_pin=None), "whether the taker reached a pin was not reported"),
+                                 (dict(refused, taker_claims=[True]), "was given the pins of the model and was at none"),
+                                 (dict(refused, taker_claims=[]), "never asked for the pins"),
+                                 (dict(refused, evicted_bytes=8), "a taker that was at no pin took pins"),
+                                 (dict(refused, pins_before=less), "not those of the start"),
+                                 (dict(refused, pins_at_the_end=less), "left after its last patcher"),
                                  ({"pins_at_the_end": less}, "left after its last patcher"), ({"buffer_bytes_at_the_end": 8}, "left after its last patcher")],
             "clone-finalizer-first": [({"finalizer_reached_the_detach": False}, "missing interleaving: the finalizer of the clone"),
-                                      ({"evicted_bytes": ...}, "missing interleaving: the eviction did not return"),
                                       ({"clone_detached": False}, "never did its work"), ({"pins_at_the_end": fewer}, "not whole"),
+                                      ({"taker_claims": [False]}, "not whole"), ({"evicted_bytes": 0}, "not whole"), ({"pins_at_the_end": whole}, "not whole"),
                                       ({"loaded_models_name_at_the_end": [pin_probe.GONE]}, "no longer names")],
             "clone-taker-first": [({"taker_reached_a_pin": False}, "missing interleaving: the taker was not held"),
+                                  ({"taker_reached_a_pin": ...}, "missing interleaving: the taker was not held"),
+                                  ({"taker_claims": [False], "evicted_bytes": 0, "pins_at_the_end": whole}, "at a pin without the pins"),
                                   ({"pins_at_the_end": {}}, "not whole"), ({"pins_meanwhile": orphan}, "not whole")]}
     for case in pin_probe.JUDGED:
         for changed, reason in everywhere + only[case]:
@@ -4069,3 +4090,30 @@ def test_the_device_probe_of_pin_claims_makes_its_cases_meet(world, monkeypatch,
         assert verdict == "OBSERVED" and seen["finalizer_reached_a_pin"]
     else:
         assert verdict in ("PASS", "FAIL")
+
+
+@pytest.mark.parametrize("case", ["last-finalizer-first", "last-taker-first"])
+@pytest.mark.parametrize("taker", ["finds no model", "is given the pins and takes none"])
+def test_the_device_probe_of_pin_claims_is_not_passed_by_a_taker_that_was_never_at_the_pins(world, monkeypatch, case, taker):
+    """An eviction that frees nothing leaves the last patcher's pins to its finalizer, and
+    everything ends clean. That is no proof that the two are kept apart: the eviction asked
+    for no pins, or was given them and took none."""
+    pinned = Pinned(monkeypatch)
+    if taker == "finds no model":
+        monkeypatch.setattr(mm, "models_for_pin_eviction", lambda active, current_prompt=None: iter(()))
+    else:
+        unload = model_patcher.ModelPatcherDynamic.partially_unload_ram
+        # An eviction asks for the bytes of one pin; a finalizer asks for all there are.
+        monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_unload_ram",
+                            lambda patcher, size, *arguments, **named: 0 if size < 1e29 else unload(patcher, size, *arguments, **named))
+    seen = pin_probe.run(case, types.SimpleNamespace(model=pinned.model, device=DEVICE, only=pinned.patchers, wait=10))
+    verdict, against = pin_probe.judge(json.loads(json.dumps(seen)))
+    print(case, taker, seen["taker_claims"], verdict, against)
+    assert seen["finished"] and seen["evicted_bytes"] == 0 and seen["pins_at_the_end"] == {} and seen["failures_logged"] == []
+    if taker == "finds no model":
+        assert seen["taker_claims"] == [] and verdict == "FAIL" and any("never asked for the pins" in reason for reason in against)
+    elif seen["taker_claims"] == [True]:
+        assert verdict == "FAIL" and any("was given" in reason for reason in against)
+    else:
+        # Where the taker is refused the pins, what it would have done with them is nothing to the case.
+        assert seen["taker_claims"] == [False] and (verdict, against) == ("PASS", [])

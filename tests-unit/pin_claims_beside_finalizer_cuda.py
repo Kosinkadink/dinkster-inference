@@ -33,7 +33,14 @@ A case passes when the two were made to meet, neither was at the pins of the mod
 the other was, nothing failed, no thread, claim or work is left, no layer is pinned with
 its pin off the stack, and at the end the last patcher's pins are all given up, or the
 clone's model has its pins whole. `judge` says what a case is rejected for.
+
+An eviction that frees nothing says little: it found no model, or was refused the model's
+pins, or was given them and took none. So each case records what `taking_pins` told the
+taking thread for this model, and the verdict reads that: the two are kept apart by a
+taker that was refused, or by one that held the pins at a pin while the finalizer's work
+waited, and by nothing else.
 """
+import contextlib
 import gc
 import json
 import logging
@@ -57,7 +64,7 @@ def run(case, env):
     from dinkster_inference import memory_reservations, model_management as mm, patcher_extension, pinned_memory
 
     model, device, only, wait = env.model, env.device, env.only, env.wait
-    seen, failures, threads = {"case": case, "finished": False}, [], {}
+    seen, failures, threads, claims = {"case": case, "finished": False}, [], {}, []
 
     class Keep(logging.Handler):
         def emit(self, record):
@@ -92,11 +99,23 @@ def run(case, env):
 
         return [kind(loaded.model) for loaded in mm.current_loaded_models]
 
+    @contextlib.contextmanager
+    def told(patcher):
+        """`taking_pins` as it is, with what it tells each thread about this model put down."""
+        with taking_pins(patcher) as taken:
+            if patcher.model is model:
+                claims.append((threading.current_thread(), bool(taken)))
+            yield taken
+
     def evict():
+        asked = len(claims)
         try:
             seen["evicted_bytes"] = mm.free_model_pins(seen["top_pin_bytes"], SUBSETS, None, None)
         except Exception as error:
             seen["eviction_failed"] = repr(error)
+        # One entry for each time the eviction asked for the pins of the model: none where
+        # it found no model, False where it was refused, True where it was given them.
+        seen["taker_claims"] = [taken for asker, taken in claims[asked:] if asker is threading.current_thread()]
 
     def reset():
         """What a reset does for pins, and the end of a job after it."""
@@ -104,12 +123,13 @@ def run(case, env):
         with mm.RESET_LOCK:
             mm.RESET_PINS.update({id(patcher.model): patcher for patcher in found if patcher is not None and patcher.is_dynamic()})
         del found
-        put_down = len(mm.RESET_PINS)
+        put_down, asked = len(mm.RESET_PINS), len(claims)
         try:
             mm.reclaim_reset_pins([model])
         except Exception as error:
             seen["reset_failed"] = repr(error)
         seen["reset_took_the_pins"] = put_down > 0 and not mm.RESET_PINS
+        seen["taker_claims"] = [taken for asker, taken in claims[asked:] if asker is threading.current_thread()]
 
     def thread(name, target):
         threads[name] = threading.Thread(target=target)
@@ -136,8 +156,10 @@ def run(case, env):
         return reached, resume
 
     keep, flush, run_by_a_job = Keep(level=logging.WARNING), pinned_memory.flush_pin, memory_reservations._run_by_a_job
+    taking_pins = memory_reservations.taking_pins
     logging.getLogger().addHandler(keep)
     try:
+        memory_reservations.taking_pins = told
         seen["pins_after_the_forward"], seen["top_pin_bytes"] = pins(), top_pin()
         if case in ("last-finalizer-first", "last-reset"):
             dropping = dropped(only)
@@ -218,7 +240,7 @@ def run(case, env):
     except Exception as error:
         seen["probe_failed"] = repr(error)
     finally:
-        pinned_memory.flush_pin, memory_reservations._run_by_a_job = flush, run_by_a_job
+        pinned_memory.flush_pin, memory_reservations._run_by_a_job, memory_reservations.taking_pins = flush, run_by_a_job, taking_pins
         logging.getLogger().removeHandler(keep)
     return seen
 
@@ -258,31 +280,47 @@ def judge(seen):
     need(isinstance(seen.get("pins_meanwhile"), dict) and isinstance(seen.get("pins_at_the_end"), dict), "the pins were not reported")
     need(orphans(seen.get("pins_meanwhile")) == 0 and orphans(seen.get("pins_at_the_end")) == 0, "a layer is pinned with its pin off the stack")
     untouched = seen.get("pins_meanwhile", missing) == seen.get("pins_before")
+    # What the taking thread was told when it asked for the pins of the model. Nothing else
+    # tells a taker that was refused from one that found no model or took nothing.
+    claims, top = seen.get("taker_claims", "not reported"), seen.get("top_pin_bytes")
+    refused, given = claims == [False], claims == [True]
+    took_one = given and isinstance(top, int) and top > 0 and seen.get("evicted_bytes") == top
+    took_none = seen.get("evicted_bytes") == 0
+    need(refused or given, "missing interleaving: the taker never asked for the pins of the model" if claims == []
+         else f"missing interleaving: what the taker was told about the pins of the model is {claims!r}")
+    need("evicted_bytes" in seen or "eviction_failed" in seen, "missing interleaving: the eviction did not return")
     if case in ("last-finalizer-first", "last-taker-first"):
         need(seen.get("loaded_models_name") == [GONE], f"missing interleaving: the taking thread finds the model through {seen.get('loaded_models_name', 'nothing reported')}")
         if case == "last-finalizer-first":
             need(seen.get("finalizer_reached_a_pin") is True, "missing interleaving: the finalizer was not held at a pin")
-            need("evicted_bytes" in seen, "missing interleaving: the eviction did not return")
-            need(seen.get("evicted_bytes") == 0 and untouched, "both were at the pins of the model at once: pins were taken while the finalizer was at one")
+            need(not given, "both were at the pins of the model at once: the taker was given them while the finalizer was at a pin")
+            need(took_none and untouched, "both were at the pins of the model at once: pins were taken while the finalizer was at one")
         else:
             need(seen.get("work_waited_for_the_run") is True, "precondition: the work of the finalizer did not wait for the run")
-            if seen.get("taker_reached_a_pin") is True:
+            reached = seen.get("taker_reached_a_pin", missing)
+            if reached is True:
+                need(given, "missing interleaving: the taker was at a pin without the pins of the model")
                 need(untouched, "both were at the pins of the model at once: the finalizer gave up pins while the taker was at one")
+                need(took_one, f"the eviction of the taker that was held did not complete: it took {seen.get('evicted_bytes', 'nothing reported')} of {top} bytes")
+            elif reached is False:
+                need(not given, "missing interleaving: the taker was given the pins of the model and was at none")
+                need(took_none, "missing interleaving: a taker that was at no pin took pins")
+                need(seen.get("pins_before") == start, "the pins were not those of the start when the work of the finalizer was looked for")
             else:
-                need(seen.get("evicted_bytes") == 0, "missing interleaving: the taker was at no pin and was not refused")
+                need(False, "missing interleaving: whether the taker reached a pin was not reported")
         need(seen.get("pins_at_the_end") == {} and seen.get("buffer_bytes_at_the_end") == 0 and seen.get("registered_bytes_at_the_end") == 0,
              "pins of the model are left after its last patcher")
     elif case in ("clone-finalizer-first", "clone-taker-first"):
         if case == "clone-finalizer-first":
             need(seen.get("finalizer_reached_the_detach") is True, "missing interleaving: the finalizer of the clone was not held at its detach")
-            need("evicted_bytes" in seen, "missing interleaving: the eviction did not return")
         else:
-            need(seen.get("taker_reached_a_pin") is True, "missing interleaving: the taker was not held at a pin")
+            need(seen.get("taker_reached_a_pin", missing) is True, "missing interleaving: the taker was not held at a pin")
+            need(given, "missing interleaving: the taker was at a pin without the pins of the model")
         need(seen.get("clone_detached") is True, "the finalizer of the clone never did its work")
         need(seen.get("loaded_models_name_at_the_end") == [STAYS], "the loaded model no longer names the patcher that stays")
         end = seen.get("pins_at_the_end")
-        need(whole(seen.get("pins_meanwhile")) and whole(end) and count(end) in (count(start), count(start) - 1),
-             "the pins of the clone's model are not whole, less at most the one that was evicted")
+        need(whole(seen.get("pins_meanwhile")) and whole(end) and ((took_one and count(end) == count(start) - 1) or (refused and took_none and count(end) == count(start))),
+             "the pins of the clone's model are not whole, less the one pin of a taker that was given them")
     return ("FAIL" if against else "PASS"), against
 
 
