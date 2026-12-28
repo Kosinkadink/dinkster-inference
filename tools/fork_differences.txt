@@ -5,6 +5,7 @@
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 # A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
+# Pinned memory is taken from no model that another job, another run or another thread is using.
 dinkster_inference/model_management.py
 # One job at a time selects a model state for an owner, and none selects one into a model that another job runs.
 dinkster_inference/model_state.py
