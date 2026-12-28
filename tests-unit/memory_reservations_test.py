@@ -4145,6 +4145,15 @@ def test_the_gate_of_the_device_probe_of_pin_claims_passes_only_what_it_was_aske
     # A commit that is not named in full is no commit to be at.
     short = dict(EXPECT, head=head[:12])
     assert not pin_probe.gate(short, environ, lambda arguments: (0, head[:12] + "\n" if "rev-parse" in arguments else "0, GPU-aaaa, 350\n1, GPU-bbbb, 350\n" if "nvidia-smi" in arguments else ""), lambda: native, confined)["ok"]
+    # Once a device is started, what it says of itself. One that does not say which card it is, is not the card named.
+    loaded = {"allocator": "cudaMallocAsync", "natives_loaded": {"/overlay/dinkster_aimdo/aimdo.so": "ab" * 32}, "device_uuid": "GPU-aaaa"}
+    assert pin_probe.started(EXPECT, loaded) == []
+    for changed, problem in (({"device_uuid": None}, "device 0 is None"), ({"device_uuid": "GPU-bbbb"}, "device 0 is 'GPU-bbbb'"),
+                             ({"allocator": "native"}, "the allocator is 'native'"), ({"natives_loaded": {}}, "no loaded native file"),
+                             ({"natives_loaded": {"/overlay/dinkster_aimdo/aimdo.so": "cd" * 32}}, "no loaded native file")):
+        found = pin_probe.started(EXPECT, dict(loaded, **changed))
+        assert len(found) == 1 and problem in found[0], (changed, found)
+    assert len(pin_probe.started(EXPECT, {})) == 3
 
 
 def alive(pid):
@@ -4188,6 +4197,10 @@ def test_the_device_probe_of_pin_claims_ends_the_whole_group_of_a_process_it_sta
     flood = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
     output, _, status, problems = pin_probe.supervise([python, "-c", flood], limit=30, log_cap=200000)
     assert len(output) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
+    # The bound is on both of its streams together: neither is over it alone here.
+    both = "import sys, time; sys.stdout.write('x' * 150000); sys.stdout.flush(); sys.stderr.write('y' * 150000); sys.stderr.flush(); time.sleep(120)"
+    output, errors, status, problems = pin_probe.supervise([python, "-c", both], limit=30, log_cap=200000)
+    assert len(output) + len(errors) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
 
 
 def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path, monkeypatch):
