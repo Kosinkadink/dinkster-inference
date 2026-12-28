@@ -16,6 +16,22 @@ import dinkster_inference.ops
 from dinkster_inference.quant_ops import QuantizedTensor
 
 PREFETCH_QUEUES = []
+# For comparison runs only: a staging queue also stages the block after the one about to
+# run, into the scratch of the device's other offload stream, so the copies of block N+1
+# are queued before the compute of block N and not after it. Needs two offload streams.
+STAGE_AHEAD = False
+
+
+class _StagedAhead:
+    """A queue entry whose weights are staged and whose block has not come up yet. The
+    compute stream waits for the staging when the block comes up."""
+
+    def __init__(self, root, comfy_modules):
+        self.root = root
+        self.comfy_modules = comfy_modules
+        self.offload_stream = None
+        self.fully_faulted = False
+
 GRAPH_WARMED_MODULES = weakref.WeakSet()
 GRAPH_CAPTURE_STREAMS = {}
 MALLOC_GRAPHS = {}
@@ -140,7 +156,7 @@ def cleanup_malloc_graph():
         MALLOC_GRAPH_ROGUES += graph.rogue_count
         del graph
 
-def pin_modules(comfy_modules, device, dtype=None):
+def pin_modules(comfy_modules, device, dtype=None, sync=True):
     registerable_size = 0
     for s in comfy_modules:
         registerable_size += dinkster_inference.memory_management.vram_aligned_size([s.weight, s.bias])
@@ -152,6 +168,9 @@ def pin_modules(comfy_modules, device, dtype=None):
     offload_stream, fully_faulted = dinkster_inference.ops.cast_modules_with_vbar(comfy_modules, None, device, None, True, return_faulted=True)
     if not (comfy_modules and comfy_modules[0]._pin_state["fast_disk"]):
         dinkster_inference.model_management.ensure_pin_registerable(registerable_size)
+    if not sync:
+        # Staged ahead: the caller makes the compute stream wait when the block comes up.
+        return offload_stream, fully_faulted
     dinkster_inference.model_management.sync_stream(device, offload_stream)
     if fully_faulted and dtype is not None:
         for comfy_module in comfy_modules:
@@ -251,15 +270,16 @@ def cleanup_prefetch_queues():
         # Only the head can have been pinned, as (offload_stream, (module, comfy_modules)). Later
         # entries, and a head that was not reached yet, still hold the raw module or module group.
         head = queue[0] if queue else None
-        if not isinstance(head, tuple) or len(head) != 2 or not isinstance(head[1], tuple):
-            continue
-        prefetched_module, comfy_modules = head[1]
-        try:
-            cleanup_prefetched_modules(prefetched_module, comfy_modules)
-        except Exception as e:
-            # Keep unpinning the other queues; report the first failure once they are done.
-            if first_error is None:
-                first_error = e
+        pinned = [(None, entry.comfy_modules) for entry in queue if isinstance(entry, _StagedAhead)]
+        if isinstance(head, tuple) and len(head) == 2 and isinstance(head[1], tuple):
+            pinned.insert(0, head[1])
+        for prefetched_module, comfy_modules in pinned:
+            try:
+                cleanup_prefetched_modules(prefetched_module, comfy_modules)
+            except Exception as e:
+                # Keep unpinning the other queues; report the first failure once they are done.
+                if first_error is None:
+                    first_error = e
     try:
         dinkster_inference.model_management.cleanup_vbar_casts()
     except Exception as e:
@@ -302,6 +322,9 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             GRAPH_CAPTURE_STREAMS[device] = capture_stream
 
     prefetch = queue[1]
+    staged = prefetch if isinstance(prefetch, _StagedAhead) else None
+    if staged is not None:
+        prefetch = staged.root
     prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     signatures = None
@@ -328,22 +351,35 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             cleanup_prefetched_modules(prefetched_module, comfy_modules)
 
     if graph_hit:
-        queue[0] = (None, (module, []))
+        queue[0] = (None, (module, staged.comfy_modules if staged is not None else []))
         graph["graph"].replay()
         return
 
+    def modules_of(roots):
+        return [s for root in roots for s in root.modules() if hasattr(s, "_v")]
+
     fully_faulted = False
-    if prefetch is not None:
-        comfy_modules = []
-        for root in prefetch_modules:
-            for s in root.modules():
-                if hasattr(s, "_v"):
-                    comfy_modules.append(s)
+    if staged is not None:
+        queue[0] = (staged.offload_stream, (module, staged.comfy_modules))
+        dinkster_inference.model_management.sync_stream(device, staged.offload_stream)
+        fully_faulted = staged.fully_faulted
+    elif prefetch is not None:
+        comfy_modules = modules_of(prefetch_modules)
 
         # Keep partially pinned groups reachable if pinning raises.
         queue[0] = (None, (module, comfy_modules))
         offload_stream, fully_faulted = pin_modules(comfy_modules, device, dtype)
         queue[0] = (offload_stream, (module, comfy_modules))
+
+    ahead = queue[1] if len(queue) > 1 else None
+    if (STAGE_AHEAD and ahead is not None and not isinstance(ahead, _StagedAhead) and dtype is None and not enable_graph
+            and dinkster_inference.model_management.NUM_STREAMS >= 2):
+        ahead_modules = modules_of(ahead if isinstance(ahead, (list, tuple)) else (ahead,))
+        # A lone module may move to the other stream for its size, where this block's weights are.
+        if len(ahead_modules) > 1:
+            # Reachable from the queue if pinning raises.
+            queue[1] = entry = _StagedAhead(ahead, ahead_modules)
+            entry.offload_stream, entry.fully_faulted = pin_modules(ahead_modules, device, dtype, sync=False)
 
     if core is not None:
         if enable_graph and fully_faulted and module in GRAPH_WARMED_MODULES:
