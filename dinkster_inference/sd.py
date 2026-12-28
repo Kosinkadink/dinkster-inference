@@ -5,7 +5,6 @@ import logging
 
 from dinkster_inference import model_management
 from dinkster_inference.utils import ProgressBar
-from dinkster_inference.patcher_extension import PatcherInjection
 from .ldm.models.autoencoder import AutoencoderKL, AutoencodingEngine
 from .ldm.cascade.stage_a import StageA
 from .ldm.cascade.stage_c_coder import StageC_coder
@@ -156,17 +155,9 @@ def load_lora_for_models(model, clip, lora, strength_model, strength_clip, lora_
 
 def _append_bypass_injections(patcher, injections):
     injections = [*(patcher.get_injections("bypass_lora") or []), *injections]
-
-    def inject(model_patcher):
-        for injection in injections:
-            injection.inject(model_patcher)
-
-    def eject(model_patcher):
-        # Each wrapper saves its predecessor, so unwind the stack in reverse.
-        for injection in reversed(injections):
-            injection.eject(model_patcher)
-
-    patcher.set_injections("bypass_lora", [PatcherInjection(inject, eject)])
+    patcher.set_injections("bypass_lora", injections)
+    # The clone inherited the source's flag, but has not activated this stack.
+    patcher.is_injected = False
 
 
 def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip):

@@ -49,10 +49,26 @@ def test_bypass_loader_stacks_and_restores_clones():
     try:
         for layer, model_expected, clip_expected in ((0, 15.0, 25.0), (1, 12.0, 16.0)):
             stacked = sd.load_bypass_lora_for_models(model_a, clip_a, lora(layer, 4.0, 2.0), -0.25, 1.5)
+            # Releasing an unused clone must not remove the active source's wrappers.
+            stacked[0].detach(unpatch_all=False)
+            assert model_a.model.diffusion_model(torch.ones(1, 1)).item() == 18.0
+            stacked[1].patcher.detach(unpatch_all=False)
+            assert clip_a.cond_stage_model.encoder(torch.ones(1, 1)).item() == 10.0
             cases.append((*stacked, model_expected, clip_expected))
     finally:
         clip_a.patcher.unpatch_model()
         model_a.unpatch_model()
+    for model_case, clip_case, model_expected, clip_expected in cases[1:]:
+        for current, prefix, expected, base in (
+            (model_case, "diffusion_model", model_expected, 6.0),
+            (clip_case.patcher, "encoder", clip_expected, 20.0),
+        ):
+            current.inject_model()
+            try:
+                assert getattr(current.model, prefix)(torch.ones(1, 1)).item() == expected
+            finally:
+                current.eject_model()
+            assert getattr(current.model, prefix)(torch.ones(1, 1)).item() == base
     third = sd.load_bypass_lora_for_models(cases[1][0], cases[1][1], a, 0.25, -0.25)
     cases.append((*third, 21.0, 20.0))
     mixed = lora(1, 4.0, 2.0)
@@ -62,6 +78,13 @@ def test_bypass_loader_stacks_and_restores_clones():
     cases.append((*mixed_stack, 11.0, 40.0))
     zero = sd.load_bypass_lora_for_models(model_a, clip_a, a, 0.0, 0.0)
     cases.extend([(*zero, 18.0, 10.0), (model, clip, 6.0, 20.0), (model_a, clip_a, 18.0, 10.0)])
+
+    # An external group wraps the same layer with two items before the loader's group.
+    other, _ = sd.load_bypass_lora_for_models(model, None, lora(0, 4.0, 0.0), -0.25, 0.0)
+    grouped = model.clone()
+    grouped.set_injections("external", [*model_a.get_injections("bypass_lora"), *other.get_injections("bypass_lora")])
+    grouped, _ = sd.load_bypass_lora_for_models(grouped, None, lora(0, 2.0, 0.0), 1.0, 0.0)
+    cases.append((grouped, clip, 21.0, 20.0))
 
     for model_case, clip_case, model_expected, clip_expected in cases:
         for current, prefix, expected, base in (
