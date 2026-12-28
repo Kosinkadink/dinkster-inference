@@ -1,11 +1,13 @@
 // Adapted from the supplied #2374 compare.cpp; only placement and CPU threads
 // are configurable. The generation loop and sampler remain the matched control.
 #include "llama.h"
+#include <chrono>
 #include <cstdlib>
 
 static llama_context *ctx;
 static llama_sampler *chain;
 static llama_sampler_seq_config cfg;
+static double prefill_ms;
 
 extern "C" void load(const char *file, int layers, int threads) {
     llama_backend_init();
@@ -30,11 +32,16 @@ extern "C" void load(const char *file, int layers, int threads) {
 }
 
 extern "C" void run(int *ids, int *out, int n) {
+    const auto start = std::chrono::steady_clock::now();
     llama_memory_clear(llama_get_memory(ctx), false);
     llama_sampler_reset(chain);
     for (int i = 0; i < n; ++i) {
         if (llama_decode(ctx, llama_batch_get_one(i ? out + i - 1 : ids, i ? 1 : 512))) abort();
         out[i] = llama_sampler_sample(chain, ctx, -1);
+        if (i == 0) prefill_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
     }
     llama_synchronize(ctx);
 }
+
+extern "C" double last_prefill_ms() { return prefill_ms; }
