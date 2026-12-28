@@ -121,22 +121,6 @@ def test_a_cut_is_not_changed_under_a_job_that_shared_for_it_and_has_not_loaded(
     in_a_job(lambda: share(placement, model))
 
 
-@pytest.mark.parametrize("by_room", [False, True])
-def test_another_job_uses_the_cut_of_a_job_that_shared_for_it(monkeypatch, by_room):
-    # A cut the caller fixed on full devices, and a cut by room on devices with room for both
-    # jobs' working memory beside the model: neither changes, and nothing is refused.
-    placement, model = world(monkeypatch, 20 * GIB if by_room else 10 * GIB)
-    if not by_room:
-        placement.sizes = None
-    with holding(placement, model):
-        before = cut(placement, model)
-        working, weights = in_a_job(lambda: placement.share(model, [1, 4, 8, 8], {}))
-        assert cut(placement, model) == before
-        # With room, the second job states the whole range, whose bytes the two share. On a
-        # full device it states what is left, and stages the rest.
-        assert (working[A], weights[A]) == ((2, 7) if by_room else (1, 0))
-
-
 @pytest.mark.parametrize("serialized", [True, False])
 def test_no_job_claims_a_model_between_the_check_and_the_new_cut(monkeypatch, serialized):
     """A job changes the cut of a model nobody holds. After its check, the unload, and
