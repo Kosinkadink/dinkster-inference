@@ -13,6 +13,8 @@ from functools import partial
 import collections
 import math
 import logging
+import functools
+import dinkster_inference.memory_reservations
 import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
 import dinkster_inference.model_state
@@ -21,6 +23,7 @@ import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
 import dinkster_inference.utils
+from dinkster_inference import sampling_seed
 from dinkster_inference.internal_logging import detail
 import scipy.stats
 import numpy
@@ -447,7 +450,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             to_batch_temp.reverse()
             to_batch = to_batch_temp[:1]
 
-            free_memory = dinkster_inference.model_management.get_free_memory(current_device)
+            free_memory = dinkster_inference.memory_reservations.spendable(current_device, dinkster_inference.model_management.get_free_memory(current_device))
             for i in range(1, len(to_batch_temp) + 1):
                 batch_amount = to_batch_temp[:len(to_batch_temp)//i]
                 input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
@@ -474,16 +477,19 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
         cond_or_uncond: Any
         error: Exception = None
 
-    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result]):
+    def _batch_inputs(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple]):
+        """The latents and the conds of each batch of `batch_tuple`, concatenated and on `device`."""
+        return [(torch.cat([x[0].input_x for x in to_batch]).to(device), cond_cat([x[0].conditioning for x in to_batch], device=device))
+                for _, to_batch in batch_tuple]
+
+    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result], inputs: list):
         try:
             dinkster_inference.model_management.set_torch_device(device)
             model_current: BaseModel = model_options["multigpu_clones"][device].model
             # run every hooked_to_run separately
             with torch.no_grad():
                 for hooks, to_batch in batch_tuple:
-                    input_x = []
                     mult = []
-                    c = []
                     cond_or_uncond = []
                     uuids = []
                     area = []
@@ -492,9 +498,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                     for x in to_batch:
                         o = x
                         p = o[0]
-                        input_x.append(p.input_x)
                         mult.append(p.mult)
-                        c.append(p.conditioning)
                         area.append(p.area)
                         cond_or_uncond.append(o[1])
                         uuids.append(p.uuid)
@@ -502,8 +506,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         patches = p.patches
 
                     batch_chunks = len(cond_or_uncond)
-                    input_x = torch.cat(input_x).to(device)
-                    c = cond_cat(c, device=device)
+                    input_x, c = inputs.pop(0)
                     timestep_ = torch.cat([timestep.to(device)] * batch_chunks)
 
                     transformer_options = model_current.current_patcher.apply_hooks(hooks=hooks)
@@ -531,10 +534,14 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 
+                    # A thread for another device does not copy to `output_device`: that allocates
+                    # there while the thread of that device runs its model. The caller copies,
+                    # once every thread has returned.
+                    result_device = output_device if model_options.get("multigpu_thread_pool") is None else device
                     if 'model_function_wrapper' in model_options:
-                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(output_device).chunk(batch_chunks)
+                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(result_device).chunk(batch_chunks)
                     else:
-                        output = model_current.apply_model(input_x, timestep_, **c).to(output_device).chunk(batch_chunks)
+                        output = model_current.apply_model(input_x, timestep_, **c).to(result_device).chunk(batch_chunks)
                     # TODO: non-NVIDIA support -- the `.to(output_device)` copies
                     # above are async on CUDA, so the main thread's aggregation
                     # could race with in-flight transfers. CUDA-only QA has not
@@ -547,30 +554,43 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             raise
 
 
-    def _handle_batch_pooled(device, batch_tuple):
+    def _handle_batch_pooled(device, batch_tuple, inputs):
         worker_results = []
-        _handle_batch(device, batch_tuple, worker_results)
+        _handle_batch(device, batch_tuple, worker_results, inputs)
         return worker_results
 
     results: list[thread_result] = []
     thread_pool: dinkster_inference.multigpu.MultiGPUThreadPool = model_options.get("multigpu_thread_pool")
 
+    # A pool's thread allocates on its own device only. Concatenating a batch allocates on the
+    # device its pieces are on, and copying a view from there can as well: beside the thread that
+    # runs a model on that device, that is a second thread allocating there. So the caller makes
+    # the inputs of every device before the first thread starts.
+    pool_inputs = {}
+    if thread_pool is not None:
+        pool_inputs = {device: _batch_inputs(device, batch_tuple) for device, batch_tuple in device_batched_hooked_to_run.items()}
+
     # Submit all GPU work to pool threads
     pool_devices = []
     for device, batch_tuple in device_batched_hooked_to_run.items():
         if thread_pool is not None:
-            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple)
+            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
             pool_devices.append(device)
         else:
             # Fallback: no pool, run everything on main thread
-            _handle_batch(device, batch_tuple, results)
+            _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
 
-    # Collect results from pool workers
+    # Collect results from pool workers. Every device is waited for before an error is
+    # raised: the caller unloads and cleans up next, and no worker may still be running.
+    failed = None
     for device in pool_devices:
         worker_results, error = thread_pool.get_result(device)
         if error is not None:
-            raise error
+            failed = failed or error
+            continue
         results.extend(worker_results)
+    if failed is not None:
+        raise failed
 
     for output, mult, area, batch_chunks, cond_or_uncond, error in results:
         if error is not None:
@@ -579,7 +599,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             cond_index = cond_or_uncond[o]
             a = area[o]
             if a is None:
-                out_conds[cond_index] += output[o] * mult[o]
+                out_conds[cond_index] += output[o].to(output_device) * mult[o]
                 out_counts[cond_index] += mult[o]
             else:
                 out_c = out_conds[cond_index]
@@ -588,7 +608,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                 for i in range(dims):
                     out_c = out_c.narrow(i + 2, a[i + dims], a[i])
                     out_cts = out_cts.narrow(i + 2, a[i + dims], a[i])
-                out_c += output[o] * mult[o]
+                out_c += output[o].to(output_device) * mult[o]
                 out_cts += mult[o]
 
     for i in range(len(out_conds)):
@@ -996,7 +1016,7 @@ class KSAMPLER(Sampler):
         model_k = KSamplerX0Inpaint(model_wrap, sigmas)
         model_k.latent_image = latent_image
         if self.inpaint_options.get("random", False): #TODO: Should this be the default?
-            generator = torch.manual_seed(extra_args.get("seed", 41) + 1)
+            generator = sampling_seed.generator(extra_args.get("seed", 41), offset=1)
             model_k.noise = torch.randn(noise.shape, generator=generator, device="cpu").to(noise.dtype).to(noise.device)
         else:
             model_k.noise = noise
@@ -1196,6 +1216,19 @@ def cast_transformer_options(transformer_options: dict[str], device=None, dtype=
                             for cast in casts:
                                 wc_list[i] = wc_list[i].to(cast)
 
+def _runs_its_model(sample):
+    """`CFGGuider.sample` registers hooks on its model's patcher, loads the model, and runs it
+    with state kept on the model: the patcher of the run and the markers of staged layers.
+    For all of that the model is its job's to run, or the sampling is refused before it
+    has changed anything: a second job that sampled the model meanwhile, through this
+    patcher or a clone, would end both runs or change what they return."""
+    @functools.wraps(sample)
+    def sampled(self, *args, **kwargs):
+        with dinkster_inference.memory_reservations.executing([self.model_patcher]):
+            return sample(self, *args, **kwargs)
+    return sampled
+
+
 class CFGGuider:
     def __init__(self, model_patcher: ModelPatcher):
         self.model_patcher = model_patcher
@@ -1291,10 +1324,12 @@ class CFGGuider:
         del self.loaded_models
         return output
 
+    @_runs_its_model
     def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
         if sigmas.shape[-1] == 0:
             return latent_image
 
+        seed = sampling_seed.resolve_seed(seed)
         if latent_image.is_nested:
             sampler_shapes = [tuple(x.shape) for x in latent_image.unbind()]
             latent_image, latent_shapes = dinkster_inference.utils.pack_latents(latent_image.unbind())

@@ -14,6 +14,7 @@ import dinkster_inference.model_patcher
 import dinkster_inference.model_sampling
 
 import dinkster_inference.memory_management
+from dinkster_inference import sampling_seed
 from dinkster_inference.utils import model_trange as trange
 
 def append_zero(x):
@@ -76,14 +77,7 @@ def get_ancestral_step(sigma_from, sigma_to, eta=1.):
 
 
 def default_noise_sampler(x, seed=None):
-    if seed is not None:
-        if x.device == torch.device("cpu"):
-            seed += 1
-
-        generator = torch.Generator(device=x.device)
-        generator.manual_seed(seed)
-    else:
-        generator = None
+    generator = sampling_seed.generator(seed, x.device, offset=1 if x.device.type == "cpu" else 0)
 
     return lambda sigma, sigma_next: torch.randn(x.size(), dtype=x.dtype, layout=x.layout, device=x.device, generator=generator)
 
@@ -98,9 +92,8 @@ class BatchedBrownianTree:
         if w0 is None:
             w0 = torch.zeros_like(x)
         self.batched = False
-        if seed is None:
-            seed = (torch.randint(0, 2 ** 63 - 1, ()).item(),)
-        elif isinstance(seed, (tuple, list)):
+        seed = sampling_seed.resolve_seed(seed)
+        if isinstance(seed, (tuple, list)):
             if len(seed) != x.shape[0]:
                 raise ValueError("Passing a list or tuple of seeds to BatchedBrownianTree requires a length matching the batch size.")
             self.batched = True
@@ -1988,7 +1981,7 @@ def sample_ar_video(model, x, sigmas, extra_args=None, callback=None, disable=No
             'does not support this interface \u2014 choose a different sampler.'
         )
 
-    seed = extra_args.get("seed", 0)
+    seed = sampling_seed.resolve_seed(extra_args.get("seed", 0))
 
     bs, c, lat_t, lat_h, lat_w = x.shape
     frame_seq_len = -(-lat_h // 2) * -(-lat_w // 2) # ceiling division
@@ -2048,8 +2041,8 @@ def sample_ar_video(model, x, sigmas, extra_args=None, callback=None, disable=No
                     noisy_input = denoised
                 else:
                     sigma_next = sigmas[i + 1]
-                    torch.manual_seed(seed + block_idx * 1000 + i)
-                    fresh_noise = torch.randn_like(denoised)
+                    generator = sampling_seed.generator(seed, denoised.device, offset=block_idx * 1000 + i)
+                    fresh_noise = torch.empty_like(denoised).normal_(generator=generator)
                     noisy_input = (1.0 - sigma_next) * denoised + sigma_next * fresh_noise
 
                     for cache in kv_caches:
