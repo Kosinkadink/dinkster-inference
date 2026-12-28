@@ -77,6 +77,16 @@ patchers, retain weight-patching support. Configuration-only custom hooks retain
 their delegate path when the run has no scheduled weight hooks. This carrier is
 a library contract; it does not wire a node or change CLIP's `forced_hooks`.
 
+Plain linear LoRAs may target output rows with a `(weight_key, (0, start, length))`
+target, including the Qwen Image fused gate/projection aliases. Ordinary bypass
+loading and scheduled hooks share `weight_adapter.bypass.parse_bypass_target`.
+Scheduled hooks add the adapter on the output's last axis without changing the
+base output or other rows. Full and sliced rows stay in their `HookGroup` order,
+including constant-strength rows. Non-output offsets, transforms, invalid slice
+bounds and mismatched adapter dimensions fail before selecting a delegate.
+Combined linear operations and sliced non-plain adapters remain unsupported by
+the scheduled path; ordinary CPU weight patching remains available.
+
 `control.set_frame_strengths(values)` supplies one multiplier per original
 latent frame. `control.set_effect_mask(mask)` supplies an independent B1HW or
 B1THW tensor in original latent coordinates; singleton axes broadcast. These

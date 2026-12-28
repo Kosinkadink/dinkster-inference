@@ -18,29 +18,40 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.ops
 import dinkster_inference.utils
-from dinkster_inference.weight_adapter.bypass import get_module_type_info
+from dinkster_inference.weight_adapter.bypass import get_module_type_info, parse_bypass_target
 from dinkster_inference.weight_adapter.lora import LoRAAdapter
 
 
 def patch_reason(model, key, patch):
     """Why one hook patch cannot run as a forward adapter, or None when it can."""
     _, adapter, strength_model, offset, function = patch
+    try:
+        key, output_slice = parse_bypass_target(key, offset, function)
+    except ValueError as error:
+        return str(error)
     if type(adapter) is not LoRAAdapter:
         kind = adapter[0] if isinstance(adapter, tuple) and adapter else type(adapter).__name__
         return f"{kind} is not a plain LoRA"
     up, down, _, mid, dora_scale, reshape = adapter.weights
     if mid is not None or dora_scale is not None or reshape is not None:
         return "the LoRA has a mid, DoRA or resizing part"
-    if strength_model != 1.0 or offset is not None or function is not None:
-        return "it scales, slices or transforms the base weight"
+    if strength_model != 1.0:
+        return "it scales the base weight"
     if not key.endswith(".weight"):
         return "it does not target a weight"
     module = dinkster_inference.utils.get_attr(model, key[:-len(".weight")])
-    if not isinstance(module, dinkster_inference.ops.CastWeightBiasOp) or get_module_type_info(module)["is_conv"]:
+    if (not isinstance(module, dinkster_inference.ops.CastWeightBiasOp) or get_module_type_info(module)["is_conv"]
+            or not hasattr(module, "out_features") or not hasattr(module, "in_features")):
         return "the layer is not a linear operation"
     if module._combined_linear is not None:
         return "the layer runs as part of a combined linear"
-    if up.ndim != 2 or down.ndim != 2 or (up.shape[0], down.shape[1]) != (getattr(module, "out_features", None), getattr(module, "in_features", None)):
+    output_width = module.out_features
+    if output_slice is not None:
+        _, start, output_width = output_slice
+        if start + output_width > module.out_features:
+            return "the output slice exceeds the layer's width"
+    if (up.ndim != 2 or down.ndim != 2 or up.shape[1] == 0 or up.shape[1] != down.shape[0]
+            or (up.shape[0], down.shape[1]) != (output_width, getattr(module, "in_features", None))):
         return "the LoRA does not match the layer's shape"
     return None
 
@@ -64,9 +75,12 @@ def hook_adapter_reason(patcher, hook):
         weights = dinkster_inference.lora.load_lora(weights, dinkster_inference.lora.model_lora_keys_unet(patcher.model, {}), log_missing=False)
     model_keys = set(patcher.model.state_dict().keys())
     for k, patch in weights.items():
-        key, offset, function = (k, None, None) if isinstance(k, str) else (k[0], k[1], k[2] if len(k) > 2 else None)
+        try:
+            key, _ = parse_bypass_target(k)
+        except ValueError as error:
+            return str(error)
         if key in model_keys:
-            reason = patch_reason(patcher.model, key, (1.0, patch, 1.0, offset, function))
+            reason = patch_reason(patcher.model, k, (1.0, patch, 1.0, None, None))
             if reason is not None:
                 return f"{key}: {reason}"
     return None
@@ -84,7 +98,7 @@ class _ModuleAdapters:
 
     def __call__(self, x, out):
         dtype = self.dtype or x.dtype
-        for source, selected in self.adapters:
+        for source, selected, output_slice in self.adapters:
             # Copied contexts can run the same selection at once. Only this call
             # may fill and clear the adapter's temporary converted weights.
             adapter = copy.copy(selected)
@@ -103,7 +117,15 @@ class _ModuleAdapters:
                 matrices.append(entry[2])
             adapter.weights = (*matrices, source.weights[2], None, None, None)
             try:
-                out = out + adapter.h(x, out)
+                if output_slice is None:
+                    out = out + adapter.h(x, out)
+                else:
+                    _, start, length = output_slice
+                    patched = out.narrow(-1, start, length)
+                    patched = patched + adapter.h(x, patched)
+                    # Never change a base output another hook or caller may retain.
+                    out = out.clone()
+                    out.narrow(-1, start, length).copy_(patched)
             finally:
                 adapter.weights = None
         return out
@@ -179,7 +201,8 @@ class HookAdapters:
                 if patch[0] != 0.0:
                     adapter = copy.copy(patch[1])
                     adapter.multiplier = patch[0]
-                    adapters.append((patch[1], adapter))
+                    _, output_slice = parse_bypass_target(key, patch[3], patch[4])
+                    adapters.append((patch[1], adapter, output_slice))
             if adapters:
                 module = dinkster_inference.utils.get_attr(model, key[:-len(".weight")])
                 selection[module] = _ModuleAdapters(module, adapters, self.device_weights)
