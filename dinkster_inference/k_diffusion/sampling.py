@@ -85,37 +85,29 @@ def default_noise_sampler(x, seed=None):
 def step_noise_sampler(model, seed=None):
     """Noise for samplers that draw during the steps without a noise sampler, from one stream per sampling call.
 
-    A seeded serial run keeps the values it had when these draws came from torch's global streams,
-    which preparing the initial noise used to seed: a non-CPU stream started at the seed, and the CPU
-    stream had produced the initial noise first. When the initial noise is not that first CPU draw,
-    its position in the stream is unknown and the CPU stream gets a seed offset of its own.
+    A seeded run keeps the values it had when these draws came from torch's global streams, which
+    preparing the initial noise used to seed. A non-CPU stream starts at the seed. On CPU the
+    draws continue the stream that produced the initial noise: the caller that prepared the noise
+    passes its generator to sampling as noise_generator, and the sampler's model carries it.
 
-    That is CPU sampling with noise taken by batch index, or with a latent of several tensors. Every
-    draw of such a call then differs from the value the global stream gave. The initial noise is not
-    drawn here and is the same in every case, and so are the steps before the first draw.
-
-    The first CPU draw is made in float32 and kept in the latent's dtype before sampling makes it
-    float32 again, so it is recognized in each precision a latent can have kept it in.
+    Without that generator the place the initial noise left its stream at is not known, and the
+    CPU stream gets a seed offset of its own. Every draw of such a call then differs from the
+    value the global stream gave; the initial noise and the steps before the first draw do not.
     """
     generator = None
 
     def sample(x):
         nonlocal generator
         if generator is None:
-            resolved = sampling_seed.resolve_seed(seed)
-            generator = sampling_seed.generator(resolved, x.device)
             if x.device.type == "cpu":
-                noise = getattr(model, "noise", None)
-                recognized = False
-                if noise is not None:
-                    first = torch.randn(noise.size(), dtype=torch.float32, layout=noise.layout, generator=generator)
-                    recognized = any(torch.equal(noise, first.to(kept).to(noise.dtype)) for kept in (torch.float32, torch.float16, torch.bfloat16))
-                if not recognized:
-                    generator = sampling_seed.generator(resolved, offset=2)
+                generator = getattr(model, "noise_generator", None)
+                if generator is None:
+                    generator = sampling_seed.generator(seed, offset=2)
+            else:
+                generator = sampling_seed.generator(seed, x.device)
         return torch.randn(x.size(), dtype=x.dtype, layout=x.layout, device=x.device, generator=generator)
 
     return sample
-
 
 class BatchedBrownianTree:
     """A wrapper around torchsde.BrownianTree that enables batches of entropy."""
