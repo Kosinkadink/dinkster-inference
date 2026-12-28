@@ -52,9 +52,12 @@ What is checked:
 Prints what it measured as JSON, then DISTINCT_MODELS_ONE_DEVICE_AS_RUN_PASS or
 DISTINCT_MODELS_ONE_DEVICE_STREAMING_PASS, or the same with INCONCLUSIVE and the reasons
 where nothing was wrong and something was not shown: no overlap was measured, or a
-forward pinned nothing; as run, a forward left none of its weights on the device or
-streamed a layer; streaming, no job found a stream's scratch held by the other or no
-scratch grew while both ran. A wrong output, a pin taken from a held model, or a refusal
+forward pinned nothing; weights stayed on the device when they had left; as run, a job's
+forwards brought no weight back to its model's own place, or streamed one; streaming, a
+job streamed nothing, a weight was given its place, no layer found a stream's scratch
+held, or no scratch grew while both ran. Which of the two a weight did is counted for
+each job where it happens: at the model's VBAR, which gives a weight its place or none,
+and at the stream's scratch. A wrong output, a pin taken from a held model, or a refusal
 that did not come is an error. A pass of one way says nothing about the other.
 
 Where containment stays on, whatever this prints:
@@ -192,17 +195,27 @@ class Device:
     def __init__(self, index, streaming=False):
         self.device, self.cpu, self.streaming = torch.device("cuda", index), torch.device("cpu"), streaming
         self.input = torch.randn(1, WIDTH, generator=torch.Generator().manual_seed(7)).to(torch.float16)
-        # Every time a layer asked for the scratch of an offload stream: when, and whether
-        # the scratch was held, so that the layer got memory of its own.
-        self.asked, claim = [], mm.claim_scratch
+        import dinkster_aimdo.model_vbar
+
+        # Every time a layer asked its model's VBAR for its place, and whether it was given
+        # one: it is given none above the watermark, and is then streamed. And every time a
+        # layer asked for the scratch of an offload stream, and whether the scratch was held,
+        # so that the layer got memory of its own. Each with the thread and the time.
+        self.faults, self.asked = [], []
+        fault, claim = dinkster_aimdo.model_vbar.vbar_fault, mm.claim_scratch
+
+        def faulted(allocation):
+            signature = fault(allocation)
+            self.faults.append((threading.get_ident(), time.perf_counter(), signature is not None))
+            return signature
 
         def claimed(offload_stream, device, reader):
             hold = claim(offload_stream, device, reader)
             if offload_stream is not None:
-                self.asked.append((time.perf_counter(), hold is None))
+                self.asked.append((threading.get_ident(), time.perf_counter(), hold is None))
             return hold
 
-        mm.claim_scratch = claimed
+        dinkster_aimdo.model_vbar.vbar_fault, mm.claim_scratch = faulted, claimed
 
     def model(self, seed):
         memory_management.aimdo_enabled = False
@@ -242,11 +255,13 @@ class Device:
         """The bytes of scratch the offload streams have."""
         return sum(buffer.size() for buffer in list(mm.STREAM_AIMDO_CAST_BUFFERS.values()))
 
-    def claims(self, since, until):
-        """How many layers asked for a stream's scratch between two times, and how many of
-        them found it held."""
-        during = [held for when, held in list(self.asked) if since <= when <= until]
-        return len(during), sum(during)
+    def counted(self, thread, since, until):
+        """What the layers `thread` ran between two times did: how many were given their
+        place in the model's VBAR, how many were given none, how many asked for a stream's
+        scratch, and how many of those found it held."""
+        faults = [placed for ident, when, placed in list(self.faults) if ident == thread and since <= when <= until]
+        asked = [held for ident, when, held in list(self.asked) if ident == thread and since <= when <= until]
+        return sum(faults), len(faults) - sum(faults), len(asked), sum(asked)
 
     def pins(self, patcher):
         """The bytes of host memory the model has pins in, and each of its pin stacks: the
@@ -276,10 +291,13 @@ def demand():
 
 def depart(bench, patcher):
     """The model's weights leave the device. Unless the bench streams, the caller then loads
-    the model again, as at the start of a run, so the forward may bring them back to it."""
+    the model again, as at the start of a run, so the forward may bring them back to it.
+    Returns the bytes of them that were still on the device when they had left."""
     bench.evict(patcher)
+    stayed = bench.resident(patcher)
     if not bench.streaming:
         mm.load_models_gpu([patcher], memory_required=bench.working)
+    return stayed
 
 
 def again(bench, patcher):
@@ -291,16 +309,17 @@ def again(bench, patcher):
 def run(bench, patcher, rounds, spans, start=None, fails_at=None):
     """A job's run of its model: `rounds` forwards, each after the weights left the device,
     and every third followed by a demand for pinned memory. Returns every output. `spans`
-    gets when each round began and ended, and what the forward left on the device."""
+    gets when each round began and ended, what stayed on the device when the weights had
+    left, and what the forward left there."""
     outputs = []
     with memory_reservations.executing([patcher]):
         if start is not None:
             start.wait(LIMIT)
         for index in range(rounds):
             began = time.perf_counter()
-            depart(bench, patcher)
+            stayed = depart(bench, patcher)
             outputs.append(bench.forward(patcher, fails=index == fails_at))
-            spans.append((began, time.perf_counter(), bench.resident(patcher)))
+            spans.append((began, time.perf_counter(), stayed, bench.resident(patcher)))
             if index % 3 == 2:
                 demand()
     return outputs
@@ -308,7 +327,7 @@ def run(bench, patcher, rounds, spans, start=None, fails_at=None):
 
 def overlapping(mine, theirs):
     """How many of the rounds `mine` began while one of `theirs` was in flight."""
-    return sum(any(began <= start < ended for began, ended, _ in theirs) for start, *_ in mine)
+    return sum(any(began <= start < ended for began, ended, *_ in theirs) for start, *_ in mine)
 
 
 def described(refusal, seconds):
@@ -395,22 +414,38 @@ def checks(bench, rounds, jobs, proceed, leave):
         "pin_bytes_taken_from_the_model_nobody_holds": sum(call[3] for call in during if call[0] is idle)}
     if not all(inside):
         doubts.append("no round of one job began while a round of the other was in flight")
-    asked, found_held = bench.claims(held_since, ended)
-    left = [resident for mine in spans for *_, resident in mine]
+    # What each job's forwards did, counted: a weight given its place in the model's VBAR
+    # after the place was empty was brought back to it, and one given none was streamed.
+    counts = [bench.counted(thread.thread.ident, held_since, ended) for thread in (a, b)]
+    stayed = [max(each[2] for each in mine) for mine in spans]
+    left = [min(each[3] for each in mine) for mine in spans]
+    grown = bench.scratch() - scratch
     report["overlap"].update({
-        "weights_a_forward_left_on_the_device_mib": [min(left) / MIB, max(left) / MIB],
-        "layers_that_asked_for_a_streams_scratch": asked, "of_them_found_it_held_by_another": found_held,
-        "scratch_grown_mib": (bench.scratch() - scratch) / MIB})
+        "weights_given_their_place_in_the_vbar": [count[0] for count in counts],
+        "weights_given_none_and_streamed": [count[1] for count in counts],
+        "layers_that_asked_for_a_streams_scratch": [count[2] for count in counts],
+        "of_them_found_it_held": [count[3] for count in counts],
+        "most_that_stayed_when_the_weights_had_left_mib": [most / MIB for most in stayed],
+        "least_a_forward_left_on_the_device_mib": [least / MIB for least in left],
+        "scratch_grown_mib": grown / MIB})
+    for whose, (placed, streamed, asked, _), most, least in zip(("first", "second"), counts, stayed, left):
+        if most:
+            doubts.append(f"weights of the {whose} job's model stayed on the device when they had left, so its forwards did not have to bring them all")
+        if bench.streaming:
+            if not streamed:
+                doubts.append(f"no weight of the {whose} job was streamed")
+            if placed:
+                doubts.append(f"{placed} weight(s) of the {whose} job were given their place in its VBAR, so not every layer was streamed")
+        else:
+            if not placed or not least:
+                doubts.append(f"the {whose} job's forwards brought no weight back to its model's own place")
+            if streamed or asked:
+                doubts.append(f"{max(streamed, asked)} weight(s) of the {whose} job were streamed, so not every one came back to its model's own place")
     if bench.streaming:
-        if not found_held:
+        if not sum(count[3] for count in counts):
             doubts.append("no layer found a stream's scratch held, so the hold was not shown to keep two jobs' weights apart")
-        if bench.scratch() <= scratch:
+        if grown <= 0:
             doubts.append("no stream's scratch grew while both jobs ran")
-    else:
-        if not all(left):
-            doubts.append("a forward left none of its model's weights on the device, so it streamed them and brought none back")
-        if asked:
-            doubts.append(f"{asked} layer(s) asked for a stream's scratch, so not every weight came back to its model's own place")
 
     # Held and idle: one job takes all it can get while the other holds its model and runs nothing.
     a.do(again, bench, first)

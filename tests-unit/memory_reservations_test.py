@@ -3767,15 +3767,15 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
 class Rehearsal:
     """The bench of the device script for two jobs on one device, with stand-in models: a
     forward takes a moment, pins host memory and gives what only its model gives. A model
-    that was loaded since its weights left has them in its own place after a forward. One
-    that was not streams them: it asks for a stream's scratch, which grows, and finds it
-    held where `held` says so."""
+    that was loaded since its weights left is given its place for them, and has them there
+    after a forward. One that was not is given none and streams them: it asks for a stream's
+    scratch, which grows, and finds it held where `held` says so."""
 
     device, working = DEVICE, GIB
 
     def __init__(self, world, streaming=False, held=True):
         self.world, self.wrong, self.streaming, self.held = world, None, streaming, held
-        self.asked, self.grown = [], 0
+        self.faults, self.asked, self.grown = [], [], 0
 
     def model(self, seed):
         patcher = Patcher(self.world, GIB, dynamic=True)
@@ -3789,13 +3789,14 @@ class Rehearsal:
         patcher.forwards += 1
         patcher.pinned = GIB // 4
         patcher.in_place = GIB if patcher.loads > getattr(patcher, "left_at", -1) else 0
+        self.faults.append((threading.get_ident(), time.perf_counter(), bool(patcher.in_place)))
         if not patcher.in_place:
-            self.asked.append((time.perf_counter(), self.held))
+            self.asked.append((threading.get_ident(), time.perf_counter(), self.held))
             self.grown += GIB // 8
         return torch.full((4,), float(patcher.seed if (patcher.seed, patcher.forwards) != self.wrong else 0))
 
     def evict(self, patcher):
-        patcher.left_at = patcher.loads
+        patcher.left_at, patcher.in_place = patcher.loads, 0
 
     def resident(self, patcher):
         return patcher.in_place
@@ -3803,9 +3804,10 @@ class Rehearsal:
     def scratch(self):
         return self.grown
 
-    def claims(self, since, until):
-        during = [held for when, held in self.asked if since <= when <= until]
-        return len(during), sum(during)
+    def counted(self, thread, since, until):
+        faults = [placed for ident, when, placed in self.faults if ident == thread and since <= when <= until]
+        asked = [held for ident, when, held in self.asked if ident == thread and since <= when <= until]
+        return sum(faults), len(faults) - sum(faults), len(asked), sum(asked)
 
     def pins(self, patcher):
         return (patcher.pinned,)
@@ -3826,18 +3828,18 @@ def test_the_device_script_for_two_jobs_on_one_device_tells_what_it_is_to_tell(w
     assert memory_reservations.ONE_JOB_PER_AIMDO_DEVICE, "the script turns the rule off where it is run, not where it is read"
 
     # With the library as it is, every check passes and nothing is left in doubt. Each job
-    # loads its model again before a forward, so the weights are in its own place after it.
-    report = script.qualify(Rehearsal(world), rounds=6)
-    assert report["doubts"] == [] and all(report["overlap"]["rounds_begun_inside_a_round_of_the_other_job"])
-    assert report["overlap"]["weights_a_forward_left_on_the_device_mib"][0] > 0 == report["overlap"]["layers_that_asked_for_a_streams_scratch"]
+    # loads its model again before a forward, so every forward of both is given its place.
+    overlap = (report := script.qualify(Rehearsal(world), rounds=6))["overlap"]
+    assert report["doubts"] == [] and all(overlap["rounds_begun_inside_a_round_of_the_other_job"])
+    assert overlap["weights_given_their_place_in_the_vbar"] == [6, 6] and overlap["weights_given_none_and_streamed"] == [0, 0]
     assert report["load_under_a_claim"]["temporary"] and report["same_model"]["temporary"]
     assert report["held_and_idle_mib"]["second"][0] == report["held_and_idle_mib"]["second"][1] > report["held_and_idle_mib"]["idle"][1] == 0
 
     # Streaming, no job loads again and every forward asks for a stream's scratch. Where
     # none found it held, the hold was not shown to do anything, and that is said.
-    report = script.qualify(Rehearsal(world, streaming=True), rounds=6)
-    assert report["doubts"] == [] and report["overlap"]["weights_a_forward_left_on_the_device_mib"] == [0, 0]
-    assert report["overlap"]["of_them_found_it_held_by_another"] == 12 and report["overlap"]["scratch_grown_mib"] > 0
+    overlap = (report := script.qualify(Rehearsal(world, streaming=True), rounds=6))["overlap"]
+    assert report["doubts"] == [] and overlap["weights_given_their_place_in_the_vbar"] == [0, 0]
+    assert overlap["weights_given_none_and_streamed"] == overlap["of_them_found_it_held"] == [6, 6] and overlap["scratch_grown_mib"] > 0
     report = script.qualify(Rehearsal(world, streaming=True, held=False), rounds=6)
     assert report["doubts"] == ["no layer found a stream's scratch held, so the hold was not shown to keep two jobs' weights apart"]
 
