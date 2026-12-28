@@ -13,6 +13,8 @@ from functools import partial
 import collections
 import math
 import logging
+import functools
+import dinkster_inference.memory_reservations
 import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
 import dinkster_inference.model_state
@@ -532,10 +534,14 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 
+                    # A thread for another device does not copy to `output_device`: that allocates
+                    # there while the thread of that device runs its model. The caller copies,
+                    # once every thread has returned.
+                    result_device = output_device if model_options.get("multigpu_thread_pool") is None else device
                     if 'model_function_wrapper' in model_options:
-                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(output_device).chunk(batch_chunks)
+                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(result_device).chunk(batch_chunks)
                     else:
-                        output = model_current.apply_model(input_x, timestep_, **c).to(output_device).chunk(batch_chunks)
+                        output = model_current.apply_model(input_x, timestep_, **c).to(result_device).chunk(batch_chunks)
                     # TODO: non-NVIDIA support -- the `.to(output_device)` copies
                     # above are async on CUDA, so the main thread's aggregation
                     # could race with in-flight transfers. CUDA-only QA has not
@@ -585,7 +591,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             cond_index = cond_or_uncond[o]
             a = area[o]
             if a is None:
-                out_conds[cond_index] += output[o] * mult[o]
+                out_conds[cond_index] += output[o].to(output_device) * mult[o]
                 out_counts[cond_index] += mult[o]
             else:
                 out_c = out_conds[cond_index]
@@ -594,7 +600,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                 for i in range(dims):
                     out_c = out_c.narrow(i + 2, a[i + dims], a[i])
                     out_cts = out_cts.narrow(i + 2, a[i + dims], a[i])
-                out_c += output[o] * mult[o]
+                out_c += output[o].to(output_device) * mult[o]
                 out_cts += mult[o]
 
     for i in range(len(out_conds)):
@@ -1202,6 +1208,19 @@ def cast_transformer_options(transformer_options: dict[str], device=None, dtype=
                             for cast in casts:
                                 wc_list[i] = wc_list[i].to(cast)
 
+def _runs_its_model(sample):
+    """`CFGGuider.sample` registers hooks on its model's patcher, loads the model, and runs it
+    with state kept on the model: the patcher of the run and the markers of staged layers.
+    For all of that the model is its job's to run, or the sampling is refused before it
+    has changed anything: a second job that sampled the model meanwhile, through this
+    patcher or a clone, would end both runs or change what they return."""
+    @functools.wraps(sample)
+    def sampled(self, *args, **kwargs):
+        with dinkster_inference.memory_reservations.executing([self.model_patcher]):
+            return sample(self, *args, **kwargs)
+    return sampled
+
+
 class CFGGuider:
     def __init__(self, model_patcher: ModelPatcher):
         self.model_patcher = model_patcher
@@ -1297,6 +1316,7 @@ class CFGGuider:
         del self.loaded_models
         return output
 
+    @_runs_its_model
     def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
         if sigmas.shape[-1] == 0:
             return latent_image

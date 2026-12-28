@@ -49,6 +49,7 @@ class MultiGPUThreadPool:
                 if item is None:
                     return
                 item[0].run(item[1].__exit__, None, None, None)
+                item[2]()
                 result_q.put((None, e))
             return
         try:
@@ -56,34 +57,49 @@ class MultiGPUThreadPool:
                 item = work_q.get()
                 if item is None:
                     break
-                context, joined, fn, args, kwargs = item
+                context, joined, done, fn, args, kwargs = item
                 try:
                     try:
                         result = context.run(fn, *args, **kwargs)
                     finally:
                         # Left on this thread: what it queued on its stream is the job's.
-                        context.run(joined.__exit__, None, None, None)
+                        try:
+                            context.run(joined.__exit__, None, None, None)
+                        finally:
+                            done()
                     result_q.put((result, None))
                 except dinkster_inference.model_management.InterruptProcessingException as e:
                     result_q.put((None, e))
                 except Exception as e:
                     result_q.put((None, e))
                 finally:
-                    # Do not retain the last job while the worker waits for more work.
-                    del item, context, joined, fn, args, kwargs
+                    # Do not retain the last job or what it returned while the worker waits
+                    # for more work: the result is its consumer's once it is handed over,
+                    # and nobody's where the work could not leave its job.
+                    del item, context, joined, done, fn, args, kwargs
+                    result = None
         finally:
             dinkster_inference.model_prefetch.cleanup_malloc_graph()
 
     def submit(self, device: torch.device, fn, *args, **kwargs):
         """Queues `fn` for the worker of `device`, in the caller's context. The work joins
         the caller's memory job here and leaves it when it is done, so the job keeps what
-        it reserved until then, also where the caller leaves it without the result."""
+        it reserved until then, also where the caller leaves it without the result.
+
+        Where one job at a time uses a device, the work is refused, with nothing queued,
+        while another job uses `device` or the thread of another pool has unfinished work
+        there (`memory_reservations.hand_over`)."""
         fn = dinkster_inference.model_management.capture_worker_call(fn)
-        context = contextvars.copy_context()
-        job = dinkster_inference.memory_reservations.current()
-        joined = job.attach() if job is not None else contextlib.nullcontext()
-        context.run(joined.__enter__)
-        self._work_queues[device].put((context, joined, fn, args, kwargs))
+        done = dinkster_inference.memory_reservations.hand_over(device, self)
+        try:
+            context = contextvars.copy_context()
+            job = dinkster_inference.memory_reservations.current()
+            joined = job.attach() if job is not None else contextlib.nullcontext()
+            context.run(joined.__enter__)
+        except BaseException:
+            done()
+            raise
+        self._work_queues[device].put((context, joined, done, fn, args, kwargs))
 
     def get_result(self, device: torch.device):
         return self._result_queues[device].get()
