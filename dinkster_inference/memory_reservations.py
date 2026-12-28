@@ -1039,6 +1039,7 @@ def _claim_work():
                 taken.append((claim, model))
                 break
             claim.release()
+            break
     return taken
 
 
