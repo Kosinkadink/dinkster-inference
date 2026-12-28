@@ -452,7 +452,8 @@ def main():
         assert second.loaded_size() == second.model_size()
         settle(b)
 
-    # 3. A model a job holds is not unloaded for another job's load, or by a free of everything.
+    # 3. A model a job holds is not unloaded for another job's load, by a free of everything,
+    # or for a caller that unloads it and its clones to change it.
     for in_job in (False, True):
         first, second = patcher_of(0.5 * free), patcher_of(0.5 * free)
         a, b = Thread(in_job), Thread(in_job)
@@ -461,6 +462,11 @@ def main():
         kept = first.loaded_size() / first.model_size()
         if in_job:
             mm.free_memory(1e30, device)
+            try:
+                mm.unload_model_and_clones(first.clone(), all_devices=True)
+                raise AssertionError("a model was unloaded under the job that runs it")
+            except memory_reservations.AdmissionRefused as refusal:
+                assert refusal.reason == memory_reservations.MODEL_IN_USE, refusal
             assert first.loaded_size() == first.model_size() and first.detached == 0
             assert next(first.model.parameters()).device == device
             assert 0 < second.loaded_size() < second.model_size()

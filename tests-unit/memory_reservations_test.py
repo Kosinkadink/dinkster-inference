@@ -54,6 +54,7 @@ class Patcher:
         self.load_device = device
         self.offload_device = torch.device("cpu")
         self.parent = None
+        self.clone_base_uuid = self.model
         self.detached = 0
         self.loads = 0
 
@@ -73,6 +74,9 @@ class Patcher:
         return self.load_device if self.loaded_size() > 0 else self.offload_device
 
     def model_patches_models(self):
+        return []
+
+    def get_nested_additional_models(self):
         return []
 
     def model_patches_to(self, _):
@@ -314,7 +318,8 @@ def test_weights_a_running_job_has_on_the_device_are_not_what_a_load_frees(world
     b.end()
 
 
-def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world):
+def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world, monkeypatch):
+    monkeypatch.setattr(mm, "get_all_torch_devices", lambda: [DEVICE, OTHER])
     first, second = Patcher(world, 6 * GIB), Patcher(world, 6 * GIB)
     a, b = Job(), Job()
     a.run(mm.load_models_gpu, [first], memory_required=1 * GIB)
@@ -324,10 +329,22 @@ def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world):
     assert first.loaded_size() == 6 * GIB and first.detached == 0
     assert 0 < second.loaded_size() < 6 * GIB and second.detached == 0
 
+    # A caller that unloads a model and its clones goes on to change the model or to copy it.
+    # It is told that the model is in use, where a free of everything passes the model over.
+    clone = Patcher(world, 6 * GIB, module=first.model)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job") as refused:
+        b.run(mm.unload_model_and_clones, clone, all_devices=True)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert first.loaded_size() == 6 * GIB and first.detached == 0
+
+    # A model the caller holds alone is its own to unload, beside the other job's.
+    b.run(mm.unload_model_and_clones, second, all_devices=True)
+    assert second.loaded_size() == 0 and first.loaded_size() == 6 * GIB
+
     a.end()
+    b.run(mm.unload_model_and_clones, clone, all_devices=True)
+    assert first.loaded_size() == 0
     b.end()
-    mm.free_memory(1e30, DEVICE)
-    assert first.loaded_size() == 0 and second.loaded_size() == 0
 
 
 def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is_refused(world):
