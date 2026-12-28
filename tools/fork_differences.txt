@@ -16,6 +16,7 @@ dinkster_inference/sample.py
 # Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
 # Batches on several devices are sized without the memory other jobs reserved there.
 # A step on several devices waits for every device before it raises the error of one.
+# A sampling is refused, before it changes anything, while another job samples the same model.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py

@@ -57,8 +57,13 @@ Code that opens no job reserves nothing and is protected from nothing but that, 
 leaves alone what jobs reserved. With no job open, loads and frees are sized as without
 this module.
 
-This module decides what may be loaded and unloaded. It does not make it safe for two
-jobs to run one model at once, and it does not choose which weights comfy-aimdo evicts
+A caller that runs a model says so with `executing`, from before it prepares the run
+until it has cleaned up, and sampling does. A run keeps state on the model, so a second
+job that would run the same model meanwhile is refused, loaded or not, while a job that
+only loads it still joins the loaded weights.
+
+This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
+two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
 for an allocation that goes beyond what a job reserved.
 """
 
@@ -120,6 +125,8 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Models the job has to itself, inside an `exclusive` block.
         self.alone = weakref.WeakSet()
+        # Models the job runs, inside `executing` blocks, and how many of its blocks run each.
+        self.running = weakref.WeakKeyDictionary()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -275,6 +282,7 @@ def _left(left, marks):
             _JOBS[:] = [active for active in _JOBS if active is not left]
             left.working.clear()
             left.models.clear()
+            left.running.clear()
             left.weights.clear()
             left.idle.clear()
             left.streams.clear()
@@ -499,10 +507,16 @@ def weights_to_load(loaded_model):
 
 def held(model):
     """Whether a job other than the calling context's holds `model`, the module a
-    patcher wraps."""
+    patcher wraps: has it loaded, has planned for it, or runs it."""
     me = _CURRENT.get()
     with LOCK:
-        return any(model in active.models for active in _JOBS if active is not me)
+        return any(model in active.models or model in active.running for active in _JOBS if active is not me)
+
+
+def _run_elsewhere(model):
+    """Whether a job other than the calling context's runs `model`."""
+    me = _CURRENT.get()
+    return any(model in active.running for active in _JOBS if active is not me)
 
 
 def join_held(models_to_load):
@@ -522,8 +536,17 @@ def join_held(models_to_load):
                 using = next((loaded for loaded in dinkster_inference.model_management.current_loaded_models
                               if loaded.model is not None and loaded.model.model is patcher.model), None)
             if using is None:
+                if _run_elsewhere(patcher.model):
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another job that has not loaded it yet, and is "
+                        "that job's to load; it may load when that job has loaded it or its run ends",
+                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
                 load.append(loaded_model)
-            elif using.model is patcher or (using.model.clone_has_same_weights(patcher)
+            # `clone_has_same_weights` looks up each kind of callback and wrapper of the loaded
+            # patcher in the clone, so a clone without one of them is told apart before it.
+            elif using.model is patcher or (using.model.callbacks.keys() == patcher.callbacks.keys()
+                                            and using.model.wrappers.keys() == patcher.wrappers.keys()
+                                            and using.model.clone_has_same_weights(patcher)
                                             and using.model.object_patches == patcher.object_patches):
                 joined.append(using)
             else:
@@ -589,6 +612,48 @@ def exclusive(patchers, places=()):
         finally:
             with LOCK:
                 me.alone.difference_update(taken)
+
+
+@contextlib.contextmanager
+def executing(patchers):
+    """Says that the calling context's job runs the models of `patchers` for the length of a
+    `with` block: from before it prepares them, through their forwards, until it has
+    cleaned up. A run keeps state on the model itself, so two jobs do not run one model at
+    once: until the block is left, a job that would run one of them, through the same
+    patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
+    or not. So is a job that would unload or change one, or load one the running job has
+    not loaded yet.
+
+    Loaded weights are still shared. A job that only loads a model another job runs, as
+    the same patcher or a clone that leaves the model as it is, joins the loaded model
+    as before, and may run it once the other run is over.
+
+    Raises `AdmissionRefused`, with none of the models taken, where another job runs one
+    of them or has it to itself: the caller asks before it changes anything for the run.
+    Blocks of one job do not refuse each other. A caller with no job is refused the same
+    way and says nothing: no job is told of its run. Nothing waits for the block, and the
+    lock is not held inside it."""
+    with LOCK:
+        me = current()
+        for patcher in patchers:
+            _ensure_not_alone(patcher)
+            if _run_elsewhere(patcher.model):
+                raise AdmissionRefused(
+                    f"{patcher.model.__class__.__name__} is run by another job, and two jobs do not run one "
+                    "model at once; it may run when that job's run is over",
+                    MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+        run = [patcher.model for patcher in patchers] if me is not None else []
+        for model in run:
+            me.running[model] = me.running.get(model, 0) + 1
+    try:
+        yield
+    finally:
+        with LOCK:
+            for model in run:
+                if me.running.get(model, 0) > 1:
+                    me.running[model] -= 1
+                else:
+                    me.running.pop(model, None)
 
 
 def ensure_room(device, minimum):
