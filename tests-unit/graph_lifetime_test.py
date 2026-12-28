@@ -227,6 +227,77 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
     assert not hasattr(module, "_v_blocks_faulted")
 
 
+def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch):
+    backend = graph_backend
+    modules = [torch.nn.Linear(1, 1, bias=False) for _ in range(3)]
+    for index, (module, scale) in enumerate(zip(modules, (2, 3, 5))):
+        module.weight.requires_grad_(False)
+        module.weight.fill_(scale)
+        module._v = object()
+        module._v_signature = object()
+        module._v_block = index
+    page_identity = backend.residency[0]
+    resolved = tuple(module._v_signature for module in modules)
+    x = torch.tensor([2.0, -5.0])
+    out = torch.empty_like(x)
+    factor = [2]
+    calls = []
+
+    @contextlib.contextmanager
+    def capture(graph, **kwargs):
+        yield
+        saved = out.clone()
+        replay = graph.replay
+        def replay_saved():
+            replay()
+            out.copy_(saved)
+        graph.replay = replay_saved
+
+    # Snapshot replay models a CUDA graph's baked effective weights. The backend
+    # reports resident storage even with hooks; Python eligibility must reject it.
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    pool = MultiGPUThreadPool([backend.device])
+
+    def core():
+        calls.append(True)
+        value = x
+        for module in modules:
+            weight = module.weight[0, 0]
+            for patch in getattr(module, "weight_function", ()):
+                weight = patch(weight)
+            value = value * weight
+        out.copy_(value)
+
+    def forward():
+        with prefetch.malloc_graph_scope(backend.device):
+            queue = [None, modules, None]
+            prefetch.prefetch_queue_pop(queue, backend.device, modules[0], core=core, enable_graph=True)
+            prefetch.prefetch_queue_pop(queue, backend.device, None)
+        return out.clone()
+
+    def submit(expected):
+        pool.submit(backend.device, forward)
+        result, error = pool.get_result(backend.device)
+        assert error is None and torch.equal(result, torch.tensor(expected))
+
+    try:
+        with reservations.job():
+            submit([60.0, -150.0])  # warm
+            submit([60.0, -150.0])  # capture in execution-owned storage
+            submit([60.0, -150.0])  # reuse across worker submissions
+            assert len(calls) == 2
+            modules[1].weight_function = [lambda weight: weight * factor[0]]
+            submit([120.0, -300.0])
+            factor[0] = 4  # Same callable, weight tensor, resolved signatures and pages.
+            submit([240.0, -600.0])
+            assert backend.residency[0] is page_identity
+            assert tuple(module._v_signature for module in modules) == resolved
+            assert len(backend.captured) == 1
+            assert backend.captured[0].resets == 1
+    finally:
+        pool.shutdown()
+
+
 def test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue(graph_backend, monkeypatch):
     backend = graph_backend
     modules = [torch.nn.Linear(1, 1), torch.nn.Linear(1, 1)]

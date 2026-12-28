@@ -476,6 +476,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
 
     prefetch = queue[1]
     prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
+    comfy_modules = [s for root in prefetch_modules if root is not None for s in root.modules() if hasattr(s, "_v")]
+    runtime_weights = any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     signatures = None
     graph_hit = False
@@ -488,6 +490,13 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         _drop_graph(module)
         graph = None
     if graph is not None and "weights" in graph and graph["weights"] != _graph_weights(prefetch_modules):
+        _drop_graph(module)
+        graph = None
+    # Page identity and callable identity do not establish effective weights.
+    # Dirty resolved weights and runtime hooks must take the normal cast path.
+    weight_signatures = tuple(s._v_signature for s in comfy_modules)
+    if graph is not None and (runtime_weights or any(signature is None for signature in weight_signatures)
+                              or weight_signatures != graph.get("weight_signatures", ())):
         _drop_graph(module)
         graph = None
     if graph is not None:
@@ -509,9 +518,9 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         offload_stream, prefetch_state = consumed
         if offload_stream is not None:
             offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
-        prefetched_module, comfy_modules = prefetch_state
-        if comfy_modules is not None:
-            cleanup_prefetched_modules(prefetched_module, comfy_modules)
+        prefetched_module, consumed_modules = prefetch_state
+        if consumed_modules is not None:
+            cleanup_prefetched_modules(prefetched_module, consumed_modules)
 
     if graph_hit:
         queue[0] = (None, (module, []))
@@ -520,19 +529,13 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
 
     fully_faulted = False
     if prefetch is not None:
-        comfy_modules = []
-        for root in prefetch_modules:
-            for s in root.modules():
-                if hasattr(s, "_v"):
-                    comfy_modules.append(s)
-
         # Keep partially pinned groups reachable if pinning raises.
         queue[0] = (None, (module, comfy_modules))
         offload_stream, fully_faulted = pin_modules(comfy_modules, device, dtype)
         queue[0] = (offload_stream, (module, comfy_modules))
 
     if core is not None:
-        if enable_graph and fully_faulted and module in GRAPH_WARMED_MODULES:
+        if enable_graph and fully_faulted and not runtime_weights and module in GRAPH_WARMED_MODULES:
             if signatures is None:
                 signatures = fault_graph_blocks(module, blocks)
             if signatures is not None:
@@ -563,6 +566,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 dinkster_inference.model_management.current_stream(device).wait_stream(capture_stream)
                 graph.replay()
                 entry["weights"] = _graph_weights(prefetch_modules)
+                entry["weight_signatures"] = tuple(s._v_signature for s in comfy_modules)
                 entry["ready"] = True
                 module._comfy_graph = entry
                 return
