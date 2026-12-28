@@ -8,6 +8,7 @@ or quality claim is made. Each side runs in a fresh process with the same budget
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 import hashlib
 import json
@@ -85,6 +86,9 @@ def worker(options):
     args.fast.discard(PerformanceFeature.DiffusionGraphs)
     args.async_offload = 2
     args.deterministic = True
+    # Deterministic mode otherwise disables the queue's non-blocking guard.
+    # This harness transfers weights H2D, not the preview D2H path it guards.
+    args.force_non_blocking = True
     total = torch.cuda.get_device_properties(0).total_memory
     headroom = total - int(options.budget_gib * 1024 ** 3)
     if headroom < 0:
@@ -98,6 +102,8 @@ def worker(options):
     aimdo.set_simple_vram_headroom(headroom)
     from dinkster_inference import model_management as mm, model_patcher, model_prefetch as prefetch, sd
 
+    if not mm.device_supports_non_blocking(torch.device("cuda:0")) or mm.NUM_STREAMS != 2:
+        raise RuntimeError("Matched streaming comparison requires non-blocking transfers and two streams")
     # This standalone process has no server startup to select the VBAR patcher.
     # Both sides must load through the same dynamic path before staging differs.
     model_patcher.CoreModelPatcher = model_patcher.ModelPatcherDynamic
@@ -136,6 +142,7 @@ def worker(options):
         call = lambda: model(inputs, timestep, context, y=y, guidance=guidance, transformer_options={"prefetch_dynamic_vbars": True})
 
     staged = [0]
+    stage_admission = Counter()
     peaks = []
     handles = []
     ranges = []
@@ -143,7 +150,8 @@ def worker(options):
 
     def observe_stage(queue, device):
         before = getattr(queue, "staged", None)
-        stage_next(queue, device)
+        reason = stage_next(queue, device)
+        stage_admission[reason or "disabled_control"] += 1
         if before is None and getattr(queue, "staged", None) is not None:
             staged[0] += 1
 
@@ -213,6 +221,7 @@ def worker(options):
                    "capture_observed": False},
         "config": {k: getattr(options, k) for k in ("seed", "height", "width", "h3_frames", "audio_tokens", "text_tokens", "warmup", "repeats")},
         "timings": timings, "trace": trace_summary(trace),
+        "stage_admission": dict(stage_admission),
         "cleanup": {"queues": len(prefetch.PREFETCH_QUEUES), "markers": sum(hasattr(s, "_prefetch") for s in model.modules()),
                     "cast_buffers": len(mm.STREAM_AIMDO_CAST_BUFFERS)},
     }

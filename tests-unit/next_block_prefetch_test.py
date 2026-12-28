@@ -13,6 +13,23 @@ args.cpu = True
 from dinkster_inference import model_management as mm, model_prefetch as prefetch  # noqa: E402
 
 
+def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypatch):
+    monkeypatch.setattr(args, "deterministic", True)
+    monkeypatch.setattr(args, "force_non_blocking", False)
+    monkeypatch.setattr(mm, "NUM_STREAMS", 2)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm, "is_device_mps", lambda device: False)
+    monkeypatch.setattr(mm, "is_intel_xpu", lambda: False)
+    monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
+    options = {"prefetch_dynamic_vbars": True}
+    device = torch.device("cuda:0")
+    assert prefetch.make_prefetch_queue([], device, options) is None
+    monkeypatch.setattr(args, "force_non_blocking", True)
+    queue = prefetch.make_prefetch_queue([], device, options)
+    assert queue is not None
+    prefetch.PREFETCH_QUEUES.clear()
+
+
 @pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched", "graph_transition"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     pending = {}
