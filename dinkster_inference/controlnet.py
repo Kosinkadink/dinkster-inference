@@ -149,6 +149,22 @@ class ControlBase:
         self.effect_mask = mask
         return self
 
+    def prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options) -> dict[ControlBase, object]:
+        """Prepare one dispatched batch on its caller, retaining each chain input.
+
+        The returned mapping belongs to the batch until its workers have drained.
+        It must not be stored in shared model options or reused for another step.
+        """
+        prepared = {}
+        if self.previous_controlnet is not None:
+            prepared.update(self.previous_controlnet.prepare_inputs(x_noisy, t, cond, batched_number, transformer_options))
+        if self.control_is_active(t):
+            prepared[self] = self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        return prepared
+
+    def _prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
+        return {'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
+
     def control_effect(self, x, transformer_options, batched_number):
         """Map effect inputs before regional crops and CFG replication.
 
@@ -177,7 +193,7 @@ class ControlBase:
             mask = self.effect_mask
             if mask.ndim != x.ndim or any(actual not in (1, expected) for actual, expected in zip(mask.shape, shape)):
                 raise ValueError('Effect mask must describe the original latent coordinates')
-            effect = mask.to(dtype=x.dtype).expand(shape)
+            effect = mask.to(device=x.device, dtype=x.dtype).expand(shape)
         temporal = None
         if mapping is not None:
             for axis in mapping.axes:
@@ -216,7 +232,7 @@ class ControlBase:
             if chunk.shape[2:] != x.shape[2:]:
                 raise ValueError('Control effect window and area must match the evaluated latent')
             chunks.append(chunk)
-        return torch.cat(chunks).to(device=x.device)
+        return torch.cat(chunks)
 
     def set_keyframes(self, keyframes):
         """Set a schedule before pre_run; equal starts use the last keyframe."""
@@ -431,14 +447,7 @@ class ControlNet(ControlBase):
         self.concat_mask = concat_mask
         self.preprocess_image = preprocess_image
 
-    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
-        control_prev = None
-        if self.previous_controlnet is not None:
-            control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
-
-        if not self.control_is_active(t):
-            return control_prev
-
+    def _prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
         dtype = self.control_model.dtype
         if self.manual_cast_dtype is not None:
             dtype = self.manual_cast_dtype
@@ -478,6 +487,17 @@ class ControlNet(ControlBase):
         if x_noisy.shape[0] != self.cond_hint.shape[0]:
             self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
 
+        return {'hint': self.cond_hint, 'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
+
+    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        control_prev = None
+        if self.previous_controlnet is not None:
+            control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+        if not self.control_is_active(t):
+            return control_prev
+        prepared = transformer_options.get('control_inputs')
+        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        dtype = self.control_model.dtype if self.manual_cast_dtype is None else self.manual_cast_dtype
         context = cond.get('crossattn_controlnet', cond['c_crossattn'])
         extra = self.extra_args.copy()
         for c in self.extra_conds:
@@ -488,9 +508,9 @@ class ControlNet(ControlBase):
         timestep = self.model_sampling_current.timestep(t)
         x_noisy = self.model_sampling_current.calculate_input(t, x_noisy)
 
-        control = self.control_model(x=x_noisy.to(dtype), hint=self.cond_hint, timesteps=timestep.to(dtype), context=dinkster_inference.model_management.cast_to_device(context, x_noisy.device, dtype), **extra)
+        control = self.control_model(x=x_noisy.to(dtype), hint=inputs['hint'], timesteps=timestep.to(dtype), context=dinkster_inference.model_management.cast_to_device(context, x_noisy.device, dtype), **extra)
         return self.control_merge(control, control_prev, output_dtype=None, timestep=t,
-                                  effect=self.control_effect(x_noisy, transformer_options, batched_number))
+                                  effect=inputs['effect'])
 
     def copy(self):
         c = ControlNet(None, global_average_pooling=self.global_average_pooling, load_device=self.load_device, manual_cast_dtype=self.manual_cast_dtype)
@@ -1102,39 +1122,48 @@ class T2IAdapter(ControlBase):
         height = math.ceil(height / unshuffle_amount) * unshuffle_amount
         return width, height
 
-    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
-        control_prev = None
-        if self.previous_controlnet is not None:
-            control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
-
-        if not self.control_is_active(t):
-            return control_prev
-
-        if self.cond_hint is None or x_noisy.shape[2] * self.compression_ratio != self.cond_hint.shape[2] or x_noisy.shape[3] * self.compression_ratio != self.cond_hint.shape[3]:
+    def _prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
+        if self.cond_hint is None or self.cond_hint.dtype != x_noisy.dtype or x_noisy.shape[2] * self.compression_ratio != self.cond_hint.shape[2] or x_noisy.shape[3] * self.compression_ratio != self.cond_hint.shape[3]:
             if self.cond_hint is not None:
                 del self.cond_hint
             self.control_input = None
             self.cond_hint = None
             width, height = self.scale_image_to(x_noisy.shape[3] * self.compression_ratio, x_noisy.shape[2] * self.compression_ratio)
-            self.cond_hint = dinkster_inference.utils.common_upscale(self.cond_hint_original, width, height, self.upscale_algorithm, "center").float().to(self.device)
+            self.cond_hint = dinkster_inference.utils.common_upscale(self.cond_hint_original, width, height, self.upscale_algorithm, "center").to(device=self.device, dtype=torch.float32)
             if self.channels_in == 1 and self.cond_hint.shape[1] > 1:
                 self.cond_hint = torch.mean(self.cond_hint, 1, keepdim=True)
+            self.cond_hint = self.cond_hint.to(dtype=x_noisy.dtype)
         if x_noisy.shape[0] != self.cond_hint.shape[0]:
             self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
-        if self.control_input is None:
+            self.control_input = None
+        return {'hint': self.cond_hint, 'control': self.control_input,
+                'effect': self.control_effect(x_noisy, transformer_options, batched_number)}
+
+    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        control_prev = None
+        if self.previous_controlnet is not None:
+            control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+        if not self.control_is_active(t):
+            return control_prev
+        prepared = transformer_options.get('control_inputs')
+        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        cached = inputs['control']
+        if cached is None:
             try:
                 self.t2i_model.to(x_noisy.dtype)
                 self.t2i_model.to(self.device)
-                self.control_input = self.t2i_model(self.cond_hint.to(x_noisy.dtype))
+                cached = self.t2i_model(inputs['hint'])
             finally:
                 self.t2i_model.cpu()
+            if self.cond_hint is inputs['hint']:
+                self.control_input = cached
 
         control_input = {}
-        for k in self.control_input:
-            control_input[k] = list(map(lambda a: None if a is None else a.clone(), self.control_input[k]))
+        for k in cached:
+            control_input[k] = list(map(lambda a: None if a is None else a.clone(), cached[k]))
 
         return self.control_merge(control_input, control_prev, x_noisy.dtype, timestep=t,
-                                  effect=self.control_effect(x_noisy, transformer_options, batched_number))
+                                  effect=inputs['effect'])
 
     def copy(self):
         c = T2IAdapter(self.t2i_model, self.channels_in, self.compression_ratio, self.upscale_algorithm)

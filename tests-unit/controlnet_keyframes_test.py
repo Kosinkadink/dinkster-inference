@@ -64,7 +64,8 @@ def test_effects_follow_original_reordered_frames_windows_and_chunk_areas(tempor
         torch.testing.assert_close(result['output'][0], torch.full(evaluated, 11 + 2 * value), rtol=0, atol=0)
 
 
-def test_failed_hint_encode_restores_models_and_retry_never_uses_pixels_as_latents(monkeypatch):
+@pytest.mark.parametrize('prepared', [False, True])
+def test_failed_hint_encode_restores_models_and_retry_never_uses_pixels_as_latents(monkeypatch, prepared):
     from dinkster_inference import model_management
 
     resident = ['denoiser']
@@ -93,14 +94,101 @@ def test_failed_hint_encode_restores_models_and_retry_never_uses_pixels_as_laten
         timestep=lambda t: t, calculate_input=lambda t, x: x)), lambda p: 1 - p)
     arguments = (torch.zeros_like(hint), torch.tensor([0.5]), {'c_crossattn': torch.zeros(1, 1, 1)}, 1, {})
     with pytest.raises(RuntimeError, match='hint encode failed'):
-        control.get_control(*arguments)
+        (control.prepare_inputs if prepared else control.get_control)(*arguments)
     assert resident == ['denoiser']
     assert control.cond_hint is None
     for _ in range(2):
+        if prepared:
+            arguments[-1]['control_inputs'] = control.prepare_inputs(*arguments)
         result = control.get_control(*arguments)
         torch.testing.assert_close(result['output'][0], torch.tensor([[[[24.]]]]), rtol=0, atol=0)
     control.cleanup()
     assert control.cond_hint is None
+
+
+@pytest.mark.parametrize('adapter', [False, True])
+def test_prepared_chain_keeps_each_batch_geometry_without_worker_preprocessing(monkeypatch, adapter):
+    from threading import get_ident
+    from dinkster_inference import utils
+    from dinkster_inference.multigpu import MultiGPUThreadPool
+
+    caller = get_ident()
+    original_upscale = utils.common_upscale
+    original_effect = ControlBase.control_effect
+    forwards = []
+    encodes = []
+
+    def upscale(*args, **kwargs):
+        assert get_ident() == caller
+        return original_upscale(*args, **kwargs)
+
+    def effect(*args, **kwargs):
+        assert get_ident() == caller
+        return original_effect(*args, **kwargs)
+
+    class VAE:
+        def spacial_compression_encode(self):
+            return 1
+
+        def encode(self, pixels):
+            assert get_ident() == caller
+            encodes.append(tuple(pixels.shape))
+            return pixels.movedim(-1, 1) * 2
+
+    class Model(ResidualModel):
+        def forward(self, hint, **kwargs):
+            assert get_ident() != caller
+            forwards.append(tuple(hint.shape))
+            return {'output': [hint * 3 + 1]}
+
+    monkeypatch.setattr(utils, 'common_upscale', upscale)
+    monkeypatch.setattr(ControlBase, 'control_effect', effect)
+    controls = []
+    vae = VAE()
+    for strength in (0.25, 2.):
+        if adapter:
+            control = T2IAdapter(Model(), 1, 1, 'nearest-exact', device=torch.device('cpu'))
+        else:
+            control = ControlNet(compression_ratio=1)
+            control.control_model = Model()
+        control.set_cond_hint(torch.tensor([[[[1., 3.], [2., 4.]]]]).transpose(-1, -2), strength=strength)
+        if not adapter:
+            control.vae = vae
+        control.set_effect_mask(torch.full((1, 1, 1, 1), 0.5))
+        controls.append(control)
+    tail, head = controls
+    head.set_previous_controlnet(tail)
+    head.pre_run(SimpleNamespace(model_sampling=SimpleNamespace(
+        timestep=lambda t: t, calculate_input=lambda t, x: x)), lambda p: 1 - p)
+    t, cond = torch.tensor([0.5]), {'c_crossattn': torch.zeros(1, 1, 1)}
+    batches = []
+    for size in (2, 4):
+        x = torch.zeros(1, 1, size, size)
+        options = {'control_inputs': head.prepare_inputs(x, t, cond, 1, {})}
+        batches.append((x, options))
+    pool = MultiGPUThreadPool([torch.device('cpu')])
+    try:
+        for x, options in batches:
+            pool.submit(torch.device('cpu'), head.get_control, x, t, cond, 1, options)
+            result, error = pool.get_result(torch.device('cpu'))
+            assert error is None
+            repeat = x.shape[-1] // 2
+            expected_hint = torch.tensor([[[[1., 2.], [3., 4.]]]]).repeat_interleave(repeat, -1).repeat_interleave(repeat, -2)
+            expected = (expected_hint * (3 if adapter else 6) + 1) * 1.125
+            torch.testing.assert_close(result['output'][0], expected, rtol=0, atol=0)
+        # Repeated steps reuse the latest hint and adapter features.
+        latest = batches[-1][0]
+        options = {'control_inputs': head.prepare_inputs(latest, t, cond, 1, {})}
+        count = len(forwards)
+        pool.submit(torch.device('cpu'), head.get_control, latest, t, cond, 1, options)
+        result, error = pool.get_result(torch.device('cpu'))
+        assert error is None
+        torch.testing.assert_close(result['output'][0], expected, rtol=0, atol=0)
+        assert len(forwards) == count + (0 if adapter else 2)
+        assert len(encodes) == (0 if adapter else 4)
+    finally:
+        pool.shutdown()
+        head.cleanup()
 
 
 @pytest.mark.parametrize('adapter', [False, True])

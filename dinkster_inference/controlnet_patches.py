@@ -175,12 +175,7 @@ class QwenDiffSynthControl(ModelPatchControl):
         self.copy_to(copied)
         return copied
 
-    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
-        previous = None
-        if self.previous_controlnet is not None:
-            previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
-        if not self.control_is_active(t):
-            return previous
+    def _prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
         scheduled_strength, weights = self.control_keyframe_values(t)
         model = self.model_patch.model
         count = len(model.controlnet_blocks)
@@ -191,7 +186,7 @@ class QwenDiffSynthControl(ModelPatchControl):
         strengths = tuple((self.strength ** (count - i) if self.strength_type == StrengthType.LINEAR_UP else self.strength)
                           * scheduled_strength * (weights['input'][i] if 'input' in weights else 1.0) for i in range(count))
         if not any(strengths):
-            return previous
+            return None
         if self.vae is None or self.cond_hint_original is None:
             raise ValueError("Qwen DiffSynth control requires an image hint and VAE")
         if batched_number < 1 or x_noisy.shape[0] % batched_number:
@@ -263,8 +258,25 @@ class QwenDiffSynthControl(ModelPatchControl):
             if chunk.shape[-2:] != x_noisy.shape[-2:]:
                 raise ValueError("Qwen DiffSynth hint geometry requires matching window and regional metadata")
             chunks.append(chunk)
-        encoded = model.process_input_latent_image(torch.cat(chunks).to(device=x_noisy.device))
-        effect = self.control_token_effect(x_noisy, transformer_options, batched_number)
+        return {'hint': torch.cat(chunks).to(device=x_noisy.device), 'strengths': strengths,
+                'effect': self.control_token_effect(x_noisy, transformer_options, batched_number)}
+
+    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        previous = None
+        if self.previous_controlnet is not None:
+            previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+        if not self.control_is_active(t):
+            return previous
+        prepared = transformer_options.get('control_inputs')
+        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        if inputs is None:
+            return previous
+        model = self.model_patch.model
+        count = len(model.controlnet_blocks)
+        strengths, effect = inputs['strengths'], inputs['effect']
+        # The projection is learned and belongs to the destination worker.
+        # Its normalization writes in place, so preserve the prepared source.
+        encoded = model.process_input_latent_image(inputs['hint'].clone())
 
         def inject(kwargs):
             index = kwargs['block_index']
@@ -327,12 +339,7 @@ class ZImageControl(ModelPatchControl):
         self.copy_to(copied)
         return copied
 
-    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
-        previous = None
-        if self.previous_controlnet is not None:
-            previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
-        if not self.control_is_active(t):
-            return previous
+    def _prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
         scheduled, weights = self.control_keyframe_values(t)
         model = self.model_patch.model
         count = model.n_control_layers
@@ -344,7 +351,7 @@ class ZImageControl(ModelPatchControl):
                           * scheduled * (weights['input'][i] if 'input' in weights else 1.0) for i in range(count))
         refiner_strength = self.strength * scheduled
         if not any(strengths) and (not model.refiner_control or refiner_strength == 0):
-            return previous
+            return None
         if x_noisy.ndim != 4:
             raise ValueError("Z-Image control supports image latents only")
         if any(key in transformer_options for key in ('context_window_mapping', 'context_window', 'spatial_context_window')):
@@ -395,7 +402,23 @@ class ZImageControl(ModelPatchControl):
             model_management.load_models_gpu(loaded)
         rows = x_noisy.shape[0] // batched_number
         encoded = pad_to_patch_size(utils.repeat_to_batch_size(latent, rows).repeat(batched_number, 1, 1, 1).to(device=x_noisy.device))
-        effect = self.control_token_effect(x_noisy, transformer_options, batched_number)
+        return {'hint': encoded, 'strengths': strengths, 'refiner_strength': refiner_strength,
+                'effect': self.control_token_effect(x_noisy, transformer_options, batched_number)}
+
+    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        previous = None
+        if self.previous_controlnet is not None:
+            previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+        if not self.control_is_active(t):
+            return previous
+        prepared = transformer_options.get('control_inputs')
+        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        if inputs is None:
+            return previous
+        model = self.model_patch.model
+        count = model.n_control_layers
+        encoded, effect = inputs['hint'], inputs['effect']
+        strengths, refiner_strength = inputs['strengths'], inputs['refiner_strength']
         last, residual, hidden = -1, None, None
 
         def inject(kwargs):

@@ -85,7 +85,8 @@ def reference_patch(model, hint, strengths):
     return inject
 
 
-def test_qwen_fixed_strength_and_stacked_keyframes_match_reference_forward(models):
+@pytest.mark.parametrize('prepared', [False, True])
+def test_qwen_fixed_strength_and_stacked_keyframes_match_reference_forward(models, prepared):
     base, patcher = models
     hint = torch.arange(48, dtype=torch.float32).reshape(1, 3, 4, 4) / 47
     x = torch.linspace(-0.3, 0.7, 256).reshape(1, 16, 1, 4, 4)
@@ -97,6 +98,8 @@ def test_qwen_fixed_strength_and_stacked_keyframes_match_reference_forward(model
         return base(x, torch.tensor([0.4]), context, transformer_options=options, control=previous)
 
     options = {}
+    if prepared:
+        options['control_inputs'] = control.prepare_inputs(x, torch.tensor([0.4]), {}, 1, options)
     previous = control.get_control(x, torch.tensor([0.4]), {}, 1, options)
     actual = forward(options, previous)
     expected = forward({'patches': {'double_block': [reference_patch(patcher.model, hint, (0.75, 0.75))]}})
@@ -117,11 +120,15 @@ def test_qwen_fixed_strength_and_stacked_keyframes_match_reference_forward(model
                 reference_patch(patcher.model, second_hint, (0.25, 0.25))]),
     ):
         options = {}
+        if prepared:
+            options['control_inputs'] = second.prepare_inputs(x, torch.tensor([t]), {}, 1, options)
         second.get_control(x, torch.tensor([t]), {}, 1, options)
         torch.testing.assert_close(forward(options), forward({'patches': {'double_block': expected_patches}}), rtol=0, atol=0)
     for effect, patches in ((1., expected_patches), (0., expected_patches[:1])):
         second.set_effect_mask(torch.full((1, 1, 1, 4, 4), effect))
         options = {}
+        if prepared:
+            options['control_inputs'] = second.prepare_inputs(x, torch.tensor([0.75]), {}, 1, options)
         second.get_control(x, torch.tensor([0.75]), {}, 1, options)
         torch.testing.assert_close(forward(options), forward({'patches': {'double_block': patches}}), rtol=0, atol=0)
     assert second.get_models() == [patcher, patcher]
@@ -183,6 +190,7 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
                    'cond_or_uncond': [1, 0], 'patches': original_patches}
         if mapping is not None:
             options['context_window_mapping'] = (mapping,)
+        options['control_inputs'] = control.prepare_inputs(x, torch.tensor([0.5]), {}, 2, options)
         control.get_control(x, torch.tensor([0.5]), {}, 2, options)
         activations = torch.linspace(-1, 1, 64).reshape(4, 2, 8)
         actual = options['patches']['double_block'][0]({'img': activations.clone(), 'block_index': 0})['img']
@@ -191,6 +199,7 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
         torch.testing.assert_close(actual[:, 1:], activations[:, 1:], rtol=0, atol=0)
         control.set_frame_strengths((0.5, 2)).set_effect_mask(torch.arange(24).reshape(2, 1, 3, 4).float() / 8)
         masked_options = {**options, 'patches': original_patches}
+        masked_options['control_inputs'] = control.prepare_inputs(x, torch.tensor([0.5]), {}, 2, masked_options)
         control.get_control(x, torch.tensor([0.5]), {}, 2, masked_options)
         masked = masked_options['patches']['double_block'][0]({'img': activations.clone(), 'block_index': 0})['img']
         # Independent 2x2 patch averages in each original region/window, then
@@ -232,6 +241,7 @@ def test_qwen_checkpoint_source_mask_is_encoded_as_input_channels(supplied_mask)
     control.set_cond_hint(hint, strength=0.6, vae=ImageVAE())
     control.pre_run(None, lambda p: 1 - p)
     options = {}
+    options['control_inputs'] = control.prepare_inputs(torch.zeros(1, 16, 1, 4, 4), torch.tensor([0.5]), {}, 1, options)
     control.get_control(torch.zeros(1, 16, 1, 4, 4), torch.tensor([0.5]), {}, 1, options)
     latent = ImageVAE().encode(hint.movedim(1, -1))
     mask = (torch.nn.functional.interpolate(source_mask.unsqueeze(1), size=(4, 4), mode='bilinear', align_corners=False)
