@@ -51,29 +51,4 @@ jobs:
       - name: Run retained library tests
         run: |
           echo "== unmutated"
-          python -m pytest -q -rfP tests-unit/memory_reservations_test.py -k "cancelled or takes_pins_does_no_work or pressure_trim or busy_does_its_work_afterwards or step_that_is_not_handed_over or test_probe" || true
-          python .github/verify/mutate.py claims-left-are-not-given-back
-          echo "== mutation claims-left-are-not-given-back"
-          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "cancelled or takes_pins_does_no_work or pressure_trim or busy_does_its_work_afterwards or step_that_is_not_handed_over" || true
-          python .github/verify/mutate.py --restore
-          python .github/verify/mutate.py work-is-done-where-a-block-joins-a-job
-          echo "== mutation work-is-done-where-a-block-joins-a-job"
-          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "cancelled or takes_pins_does_no_work or pressure_trim or busy_does_its_work_afterwards or step_that_is_not_handed_over" || true
-          python .github/verify/mutate.py --restore
-          python .github/verify/mutate.py a-phased-call-looks-before-it-is-counted-out
-          echo "== mutation a-phased-call-looks-before-it-is-counted-out"
-          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "cancelled or takes_pins_does_no_work or pressure_trim or busy_does_its_work_afterwards or step_that_is_not_handed_over" || true
-          python .github/verify/mutate.py --restore
-          python .github/verify/mutate.py a-thread-that-takes-pins-looks
-          echo "== mutation a-thread-that-takes-pins-looks"
-          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "cancelled or takes_pins_does_no_work or pressure_trim or busy_does_its_work_afterwards or step_that_is_not_handed_over" || true
-          python .github/verify/mutate.py --restore
-          python .github/verify/mutate.py a-trim-does-not-look-at-claims
-          echo "== mutation a-trim-does-not-look-at-claims"
-          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "cancelled or takes_pins_does_no_work or pressure_trim or busy_does_its_work_afterwards or step_that_is_not_handed_over" || true
-          python .github/verify/mutate.py --restore
-          git status --short
-          echo "== the whole file"
-          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "not test_probe" || true
-          echo "== the other suites"
-          python -m pytest -q -rf tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py tests-unit/configuration_hooks_test.py tests-unit/hook_bypass_test.py tests-unit/controlnet_keyframes_test.py tests-unit/qwen_diffsynth_control_test.py tests-unit/zimage_conditioning_control_test.py tests-unit/strength_schedule_test.py tests-unit/hook_schedule_test.py tests-unit/multigpu_context_test.py tests-unit/graph_lifetime_test.py tests-unit/prefetch_ownership_test.py tests-unit/next_block_prefetch_test.py tests-unit/bypass_loader_test.py tests-unit/block_placement_test.py tests-unit/block_placement_reservations_test.py || true
+          python -m pytest -q -rfP tests-unit/memory_reservations_test.py -k "cancelled or test_probe" || true

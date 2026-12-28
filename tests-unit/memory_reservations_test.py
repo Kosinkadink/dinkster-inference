@@ -5376,6 +5376,8 @@ def test_probe_cancelled_work_at_the_end_of_a_call_that_trims(world, monkeypatch
         state.driver[OTHER], state.cached[OTHER] = 20, 200
         facts["a later call"] = job.run(mm.free_memory, 95, OTHER)
         facts["trims after it"] = list(state.calls)
+        # The model is on the CPU, of which the allocator of the trim tests says nothing.
+        state.driver[torch.device("cpu")], state.cached[torch.device("cpu")] = 10 * GIB, 0
         facts["the second runs"] = torch.equal(job.run(sample, second.joining), second.model.with_injection)
     finally:
         job.end()
