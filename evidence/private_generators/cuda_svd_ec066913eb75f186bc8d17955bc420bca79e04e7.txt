@@ -1,0 +1,13 @@
+{
+  "torch": "2.16.0+cu132",
+  "gpu": "NVIDIA GeForce RTX 3090",
+  "svd": {
+    "device": "cuda:0",
+    "global_streams_unchanged": true,
+    "runs_differ": true,
+    "std": [
+      0.24818378686904907,
+      0.24754580855369568
+    ]
+  }
+}

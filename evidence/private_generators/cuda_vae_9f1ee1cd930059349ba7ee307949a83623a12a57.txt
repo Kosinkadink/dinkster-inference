@@ -1,0 +1,112 @@
+{
+  "torch": "2.16.0+cu132",
+  "gpu": "NVIDIA GeForce RTX 3090",
+  "torch.float32": {
+    "ltx_decode": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "noise_std": [
+        1.0165339708328247,
+        0.9893486499786377
+      ]
+    },
+    "ltx_injected": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "field_std": [
+        0.9635940790176392,
+        1.0513933897018433
+      ],
+      "one_field_for_all_frames": true
+    },
+    "stable_audio": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "shape": [
+        1,
+        6,
+        256
+      ],
+      "regularizing_noise_differs": true,
+      "added_channel_std": [
+        3.065741539001465,
+        3.084916830062866
+      ]
+    }
+  },
+  "torch.float16": {
+    "ltx_decode": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "noise_std": [
+        0.9638624787330627,
+        1.0467017889022827
+      ]
+    },
+    "ltx_injected": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "field_std": [
+        0.9627993702888489,
+        1.0350606441497803
+      ],
+      "one_field_for_all_frames": true
+    },
+    "stable_audio": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "shape": [
+        1,
+        6,
+        256
+      ],
+      "regularizing_noise_differs": true,
+      "added_channel_std": [
+        3.084244966506958,
+        3.1146960258483887
+      ]
+    }
+  },
+  "torch.bfloat16": {
+    "ltx_decode": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "noise_std": [
+        0.9836004972457886,
+        1.0077322721481323
+      ]
+    },
+    "ltx_injected": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "field_std": [
+        1.015113115310669,
+        0.9576985239982605
+      ],
+      "one_field_for_all_frames": true
+    },
+    "stable_audio": {
+      "device": "cuda:0",
+      "global_streams_unchanged": true,
+      "runs_differ": true,
+      "shape": [
+        1,
+        6,
+        256
+      ],
+      "regularizing_noise_differs": true,
+      "added_channel_std": [
+        3.093432903289795,
+        2.904953956604004
+      ]
+    }
+  }
+}
