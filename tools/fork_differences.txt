@@ -61,8 +61,10 @@ dinkster_inference/model_state.py
 # Work handed to a device's thread says which device it is for, so the job's other threads take no pinned memory from its models there.
 dinkster_inference/multigpu.py
 # Preparing a job's noise must not reseed other jobs' random streams.
+# Callers can carry the initial noise generator into per-call churn sampling.
 dinkster_inference/sample.py
 # Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
+# Sampling releases its per-call generator through model and cleanup failures.
 # Batches on several devices are sized without the memory other jobs reserved there.
 # A step on several devices waits for every device before it raises the error of one.
 # Ordinary calls share lazy batching with caller-prepared window inputs and retain serial wrappers.

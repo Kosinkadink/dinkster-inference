@@ -1114,6 +1114,8 @@ class KSAMPLER(Sampler):
             model_k.noise = torch.randn(noise.shape, generator=generator, device="cpu").to(noise.dtype).to(noise.device)
         else:
             model_k.noise = noise
+        # The stream the initial noise came from, for samplers that draw noise during the steps.
+        model_k.noise_generator = getattr(model_wrap, "noise_generator", None)
 
         noise = model_wrap.inner_model.model_sampling.noise_scaling(sigmas[0], noise, latent_image, self.max_denoise(model_wrap, sigmas))
 
@@ -1423,6 +1425,8 @@ class CFGGuider:
 
         extra_model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
         extra_model_options.setdefault("transformer_options", {})["sample_sigmas"] = sigmas
+        # The seed of this sampling call, for model patches that draw during model calls.
+        extra_model_options["transformer_options"]["sample_seed"] = seed
         extra_args = {"model_options": extra_model_options, "seed": seed}
 
         executor = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
@@ -1475,7 +1479,7 @@ class CFGGuider:
 
     @_runs_its_model
     @dinkster_inference.model_prefetch.graph_execution()
-    def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
+    def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
         if sigmas.shape[-1] == 0:
             return latent_image
 
@@ -1525,6 +1529,8 @@ class CFGGuider:
         orig_model_options = self.model_options
         orig_hook_mode = self.model_patcher.hook_mode
         try:
+            # Read by the sampler for this call only; see KSAMPLER.sample.
+            self.noise_generator = noise_generator
             self.model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
             # if one hook type (or just None), then don't bother caching weights for hooks (will never change after first step)
             if get_total_hook_groups_in_conds(self.conds) <= 1:
@@ -1542,23 +1548,26 @@ class CFGGuider:
                 dinkster_inference.sampler_helpers.cleanup_models(self.conds, self.loaded_models)
             finally:
                 self.__dict__.pop("inner_model", None)
+                self.__dict__.pop("noise_generator", None)
                 del self.loaded_models
                 del self.conds
-                cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
-                self.model_options = orig_model_options
-                self.model_patcher.hook_mode = orig_hook_mode
-                self.model_patcher.restore_hook_patches()
+                try:
+                    cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
+                finally:
+                    self.model_options = orig_model_options
+                    self.model_patcher.hook_mode = orig_hook_mode
+                    self.model_patcher.restore_hook_patches()
 
         if len(latent_shapes) > 1:
             output = dinkster_inference.nested_tensor.NestedTensor(dinkster_inference.utils.unpack_latents(output, latent_shapes))
         return output
 
 
-def sample(model, noise, positive, negative, cfg, device, sampler, sigmas, model_options={}, latent_image=None, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
+def sample(model, noise, positive, negative, cfg, device, sampler, sigmas, model_options={}, latent_image=None, denoise_mask=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
     cfg_guider = CFGGuider(model)
     cfg_guider.set_conds(positive, negative)
     cfg_guider.set_cfg(cfg)
-    return cfg_guider.sample(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed)
+    return cfg_guider.sample(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, noise_generator=noise_generator)
 
 
 SAMPLER_NAMES = KSAMPLER_NAMES + ["ddim", "uni_pc", "uni_pc_bh2"]
@@ -1648,7 +1657,7 @@ class KSampler:
                 sigmas = self.calculate_sigmas(new_steps).to(self.device)
                 self.sigmas = sigmas[-(steps + 1):]
 
-    def sample(self, noise, positive, negative, cfg, latent_image=None, start_step=None, last_step=None, force_full_denoise=False, denoise_mask=None, sigmas=None, callback=None, disable_pbar=False, seed=None):
+    def sample(self, noise, positive, negative, cfg, latent_image=None, start_step=None, last_step=None, force_full_denoise=False, denoise_mask=None, sigmas=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
         if sigmas is None:
             sigmas = self.sigmas
 
@@ -1668,4 +1677,4 @@ class KSampler:
 
         sampler = sampler_object(self.sampler)
 
-        return sample(self.model, noise, positive, negative, cfg, self.device, sampler, sigmas, self.model_options, latent_image=latent_image, denoise_mask=denoise_mask, callback=callback, disable_pbar=disable_pbar, seed=seed)
+        return sample(self.model, noise, positive, negative, cfg, self.device, sampler, sigmas, self.model_options, latent_image=latent_image, denoise_mask=denoise_mask, callback=callback, disable_pbar=disable_pbar, seed=seed, noise_generator=noise_generator)
