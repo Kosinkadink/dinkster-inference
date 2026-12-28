@@ -1,5 +1,7 @@
 import hashlib
 import math
+from functools import partial
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -48,6 +50,61 @@ def test_asymmetric_sequence_roundtrip(fps, audio_len):
     vv, av = seq.forward(model, video, frame_times, audio, 0.6)
     torch.testing.assert_close(vv, video * 2 + 3)
     torch.testing.assert_close(av, audio * 2 + 3)
+
+
+@pytest.mark.parametrize("audio_len", [1, 7])
+def test_sequence_calls_real_transformer_forward_with_per_call_source(monkeypatch, audio_len):
+    from dinkster_inference.ldm.magi2 import model as magi2
+
+    class Projection(torch.nn.Module):
+        def __init__(self, inputs, outputs, **kwargs):
+            super().__init__()
+            self.out_features = outputs
+
+        def forward(self, x):
+            if self.out_features == 24576:
+                return x[:, :1].expand(-1, 24576)
+            return x[:, :self.out_features]
+
+    class BoundaryBlock(torch.nn.Module):
+        def __init__(self, index, **kwargs):
+            super().__init__()
+            self.index = index
+
+        def forward(self, streams, sizes, rope, source, options):
+            assert sizes == [4, audio_len, 3]
+            # Only one block changes the fixture, so changing the per-call
+            # source has an independently calculable effect on both streams.
+            return streams + source.offset if self.index == 2 else streams
+
+    # Execute the production top-level forward without release-sized matrices.
+    # Block math and real-weight parity are deliberately outside this fixture.
+    monkeypatch.setattr(magi2, "Magi2Block", BoundaryBlock)
+    model = magi2.Magi2Transformer(
+        device="cpu", dtype=torch.float32, operations=SimpleNamespace(Linear=Projection),
+    )
+    sequence = Sequence(grid=(2, 1, 2), fps=25, audio_len=audio_len,
+                        text=torch.zeros(3, 5120, dtype=torch.bfloat16))
+    video = torch.full((48, 2, 1, 2), 2.0)
+    audio = torch.full((audio_len, 64), -3.0)
+    times = torch.tensor([0.0, 0.4])
+    original_coords = sequence.coords.clone()
+    for offset in (1.0, 4.0):
+        source = SimpleNamespace(offset=offset)
+        vv, av = sequence.forward(partial(model, source=source), video, times, audio, 0.7)
+        expected = []
+        for time, base, channels in ((0.0, 2.0, 48), (0.4, 2.0, 48), (0.7, -3.0, 64)):
+            phases = [time * 1000 * math.exp(-math.log(10000) * i / 32) for i in range(32)]
+            features = [math.cos(p) + offset for p in phases] + [math.sin(p) + offset for p in phases]
+            rms = math.sqrt((sum(f * f for f in features) + (24576 - 64) * (base + offset) ** 2) / 24576 + 1e-6)
+            expected.append(torch.tensor(features[:channels]) / rms)
+        assert vv.shape == video.shape and av.shape == audio.shape
+        assert vv.dtype == av.dtype == torch.float32
+        torch.testing.assert_close(vv[:, 0], expected[0][:, None, None].expand(48, 1, 2))
+        torch.testing.assert_close(vv[:, 1], expected[1][:, None, None].expand(48, 1, 2))
+        # FP32 frequency/phase rounding differs from the scalar FP64 reference.
+        torch.testing.assert_close(av, expected[2].expand(audio_len, 64), atol=3e-5, rtol=1e-5)
+        torch.testing.assert_close(sequence.coords, original_coords, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("steps,locked", [(2, False), (2, True), (16, True)])
