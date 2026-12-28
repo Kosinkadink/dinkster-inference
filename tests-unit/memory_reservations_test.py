@@ -4498,10 +4498,14 @@ def test_control_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_cla
         raise cancelled
 
     first.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
-    with memory_reservations.LOCK:
-        for going in (first, second):
-            going.loading.clear()
-            gc.collect()
+    # A run of both models is stood in for while they go, so the work of both waits and is
+    # claimed at once by whoever looks next.
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    for going in (first, second):
+        going.loading.clear()
+        gc.collect()
+    standing[0] = False
     print("left before anybody looks:", [left.model is first.model.base.model for left in memory_reservations._LEFT])
     try:
         memory_reservations.settle()
