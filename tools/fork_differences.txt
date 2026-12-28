@@ -46,6 +46,7 @@ dinkster_inference/sample.py
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
 # Model-carried hooks reach every conditioning before whole-run capability routing.
 # Reused guiders validate retained roles against their source patcher before selecting a delegate.
+# The caller prepares destination batch tensors and control hints before pool workers start.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 # Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.

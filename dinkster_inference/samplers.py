@@ -557,16 +557,56 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
         cond_or_uncond: Any
         error: Exception = None
 
-    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result]):
+    def _batch_options(device: torch.device, transformer_options: dict, patches, cond_or_uncond: list, uuids: list):
+        """The transformer options of a batch on `device`, over those its hooks gave."""
+        if 'transformer_options' in model_options:
+            transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
+                                                                            model_options['transformer_options'],
+                                                                            copy_dict1=False)
+
+        if patches is not None:
+            transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
+                transformer_options.get("patches", {}),
+                patches
+            )
+
+        transformer_options["cond_or_uncond"] = cond_or_uncond[:]
+        transformer_options["uuids"] = uuids[:]
+        transformer_options["sigmas"] = timestep.to(device)
+        transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
+        transformer_options["multigpu_thread_device"] = device
+        return transformer_options
+
+    def _batch_inputs(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple]):
+        """Prepare batch tensors and control inputs on the caller before dispatch.
+
+        Control inputs are keyed by each destination wrapper in the chain. Hook
+        options are available here, but weight hooks run only on the worker.
+        """
+        inputs = []
+        for hooks, to_batch in batch_tuple:
+            input_x = torch.cat([x[0].input_x for x in to_batch]).to(device)
+            c = cond_cat([x[0].conditioning for x in to_batch], device=device)
+            timestep_ = torch.cat([timestep.to(device)] * len(to_batch))
+            control, prepared = to_batch[-1][0].control, None
+            if control is not None:
+                transformer_options = _batch_options(
+                    device, dinkster_inference.hooks.create_transformer_options_from_hooks(
+                        dinkster_inference.model_patcher.current_patcher(model_options["multigpu_clones"][device].model), hooks),
+                    to_batch[-1][0].patches, [x[1] for x in to_batch], [x[0].uuid for x in to_batch])
+                prepared = control.get_instance_for_device(device).prepare_inputs(
+                    input_x, timestep_, {**c, 'transformer_options': transformer_options}, len(to_batch), transformer_options)
+            inputs.append((input_x, c, timestep_, prepared))
+        return inputs
+
+    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result], inputs: list):
         try:
             dinkster_inference.model_management.set_torch_device(device)
             model_current: BaseModel = model_options["multigpu_clones"][device].model
             # run every hooked_to_run separately
             with torch.no_grad():
                 for hooks, to_batch in batch_tuple:
-                    input_x = []
                     mult = []
-                    c = []
                     cond_or_uncond = []
                     uuids = []
                     area = []
@@ -575,9 +615,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                     for x in to_batch:
                         o = x
                         p = o[0]
-                        input_x.append(p.input_x)
                         mult.append(p.mult)
-                        c.append(p.conditioning)
                         area.append(p.area)
                         cond_or_uncond.append(o[1])
                         uuids.append(p.uuid)
@@ -585,32 +623,15 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         patches = p.patches
 
                     batch_chunks = len(cond_or_uncond)
-                    input_x = torch.cat(input_x).to(device)
-                    c = cond_cat(c, device=device)
-                    timestep_ = torch.cat([timestep.to(device)] * batch_chunks)
+                    input_x, c, timestep_, control_inputs = inputs.pop(0)
 
-                    transformer_options = dinkster_inference.model_patcher.current_patcher(model_current).apply_hooks(hooks=hooks)
-                    if 'transformer_options' in model_options:
-                        transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
-                                                                                        model_options['transformer_options'],
-                                                                                        copy_dict1=False)
-
-                    if patches is not None:
-                        transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
-                            transformer_options.get("patches", {}),
-                            patches
-                        )
-
-                    transformer_options["cond_or_uncond"] = cond_or_uncond[:]
-                    transformer_options["uuids"] = uuids[:]
-                    transformer_options["sigmas"] = timestep.to(device)
-                    transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
-                    transformer_options["multigpu_thread_device"] = device
+                    transformer_options = _batch_options(device, dinkster_inference.model_patcher.current_patcher(model_current).apply_hooks(hooks=hooks), patches, cond_or_uncond, uuids)
 
                     cast_transformer_options(transformer_options, device=device)
                     c['transformer_options'] = transformer_options
 
                     if control is not None:
+                        transformer_options['control_inputs'] = control_inputs
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 
@@ -630,23 +651,29 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             raise
 
 
-    def _handle_batch_pooled(device, batch_tuple):
+    def _handle_batch_pooled(device, batch_tuple, inputs):
         worker_results = []
-        _handle_batch(device, batch_tuple, worker_results)
+        _handle_batch(device, batch_tuple, worker_results, inputs)
         return worker_results
 
     results: list[thread_result] = []
     thread_pool: dinkster_inference.multigpu.MultiGPUThreadPool = model_options.get("multigpu_thread_pool")
 
+    # Concatenation and copies can allocate where the source tensors reside.
+    # Prepare every device before any worker starts allocating for its model.
+    pool_inputs = {}
+    if thread_pool is not None:
+        pool_inputs = {device: _batch_inputs(device, batch_tuple) for device, batch_tuple in device_batched_hooked_to_run.items()}
+
     # Submit all GPU work to pool threads
     pool_devices = []
     for device, batch_tuple in device_batched_hooked_to_run.items():
         if thread_pool is not None:
-            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple)
+            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
             pool_devices.append(device)
         else:
             # Fallback: no pool, run everything on main thread
-            _handle_batch(device, batch_tuple, results)
+            _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
 
     # Collect results from pool workers. Every device is waited for before an error is
     # raised: the caller unloads and cleans up next, and no worker may still be running.
