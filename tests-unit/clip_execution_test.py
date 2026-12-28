@@ -40,7 +40,7 @@ def clip():
 TOKENS = {"l": [[(1, 1.0), (7, 1.3), (19, 0.6), (2, 1.0), (0, 1.0), (0, 1.0)]]}
 
 
-def test_ordinary_pipeline_matches_pooled_and_intermediate_encodings(clip):
+def test_ordinary_ranges_match_pooled_and_intermediate_encodings(clip):
     original = {name: value.clone() for name, value in clip.get_sd().items()}
     for layer in (None, -2, "all"):
         ordinary = clip.clone()
@@ -53,7 +53,7 @@ def test_ordinary_pipeline_matches_pooled_and_intermediate_encodings(clip):
             expected = ordinary.encode_from_tokens(TOKENS, return_dict=True)
         for counts in ([1, 2], [2, 1], [3], None):
             devices = [torch.device("cpu", rank) for rank in range(len(counts) if counts is not None else 2)]
-            placed = ordinary.with_execution_preferences(strategy="require:pp", devices=devices, counts=counts)
+            placed = ordinary.with_execution_preferences(strategy="require:layer_ranges", devices=devices, counts=counts)
             # The immutable request survives clones; caller-owned lists do not.
             sibling = placed.clone()
             devices.clear()
@@ -73,21 +73,100 @@ def test_ordinary_pipeline_matches_pooled_and_intermediate_encodings(clip):
     assert not torch.cuda.is_initialized()
 
 
+@pytest.mark.parametrize("model_class", ["Qwen3_06B", "Qwen3_4B", "Qwen3_8B"])
+def test_ordinary_qwen_ranges_preserve_weighted_encoding_masks_and_layer_taps(monkeypatch, model_class):
+    from dinkster_inference.text_encoders import llama
+
+    torch.set_num_threads(1)
+    config = {
+        "num_hidden_layers": 3, "hidden_size": 16, "num_attention_heads": 2,
+        "num_key_value_heads": 1, "intermediate_size": 23,
+        "vocab_size": 37, "max_position_embeddings": 32,
+    }
+    target = SimpleNamespace(
+        clip=sd1_clip.SD1ClipModel,
+        tokenizer=lambda **kwargs: SimpleNamespace(state_dict=lambda: {}),
+        params={"clip_model": sd1_clip.SDClipModel, "model_class": getattr(llama, model_class),
+                "textmodel_json_config": config, "max_length": 6,
+                "special_tokens": {"pad": 0}, "freeze": False,
+                "enable_attention_masks": True, "return_attention_masks": True},
+    )
+    value = sd.CLIP(target, model_options={"dtype": torch.float32}, disable_dynamic=True)
+    generator = torch.Generator().manual_seed(917)
+    with torch.no_grad():
+        for name, parameter in value.patcher.model.named_parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.04 + (1 if "norm" in name else 0))
+    core = value.patcher.model.clip_l.transformer
+    original = {name: parameter.clone() for name, parameter in core.state_dict().items()}
+    plain = {"l": [[(3, 1.0), (11, 1.0), (5, 1.0), (0, 1.0)]]}
+    weighted = {"l": [[(3, 1.0), (11, 1.3), (5, 0.6), (0, 1.0)]]}
+    try:
+        # This is a genuine ordinary CLIP consumer, not the generation API.
+        for layer in (None, -2, [0, 2, 3], "all"):
+            for normalized in (False, True):
+                inner = value.patcher.model.clip_l
+                inner.layer_norm_hidden_state = normalized
+                if isinstance(layer, (list, str)):
+                    inner.options_default = (layer, None, True)
+                    value.clip_layer(None)
+                else:
+                    inner.options_default = ("last", None, True)
+                    value.clip_layer(layer)
+                tokens = weighted if layer is None or isinstance(layer, int) else plain
+                with torch.inference_mode():
+                    expected = value.encode_from_tokens(tokens, return_dict=True)
+                for counts in ([1, 2], [2, 1], None):
+                    devices = ["cpu:0", "cpu:1"]
+                    request = value.with_execution_preferences(
+                        strategy="exact:2:require:layer_ranges", devices=devices, counts=counts,
+                    )
+                    sibling = request.clone()
+                    devices.clear()
+                    assert request._clip_execution[:4] == ("layer_ranges", True, 2, None)
+                    with torch.inference_mode():
+                        actual = sibling.encode_from_tokens_scheduled(tokens)[0]
+                    torch.testing.assert_close(actual[0], expected["cond"], rtol=0, atol=0)
+                    torch.testing.assert_close(actual[1]["attention_mask"], expected["attention_mask"])
+                    assert actual[1]["pooled_output"] is expected["pooled_output"] is None
+        # Once the real forward begins, a failed request is never retried as Prefer.
+        preferred = value.with_execution_preferences(strategy="layer_ranges", devices=["cpu:0", "cpu:1"], counts=[1, 2])
+        with monkeypatch.context() as patch:
+            def fail(*args, **kwargs):
+                raise RuntimeError("Qwen encoding interrupted")
+            patch.setattr(llama.TransformerBlock, "forward", fail)
+            with pytest.raises(RuntimeError, match="Qwen encoding interrupted"):
+                preferred.encode_from_tokens(plain)
+        with torch.inference_mode():
+            torch.testing.assert_close(preferred.encode_from_tokens(plain), value.encode_from_tokens(plain), rtol=0, atol=0)
+        assert getattr(value, "_clip_execution", None) is None
+        assert value.patcher.model.clip_l.transformer is core
+        for name, parameter in core.state_dict().items():
+            torch.testing.assert_close(parameter, original[name], rtol=0, atol=0)
+        assert memory_reservations.current() is None
+        assert not torch.cuda.is_initialized()
+    finally:
+        model_management.unload_model_and_clones(value.patcher)
+
+
 def test_require_refuses_and_prefer_explains_without_changing_siblings(clip, caplog):
     with torch.inference_mode():
         expected = clip.encode_from_tokens(TOKENS)
     with pytest.raises(PlacementRefused, match="tensor parallel needs"):
-        clip.with_execution_preferences(strategy="require:tp")
+        clip.with_execution_preferences(strategy="require:tp").encode_from_tokens(TOKENS)
+    with pytest.raises(PlacementRefused, match="concurrent pipeline"):
+        clip.with_execution_preferences(strategy="require:pp").encode_from_tokens(TOKENS)
     with pytest.raises(PlacementRefused, match="exactly 2"):
-        clip.with_execution_preferences(strategy="exact:2:pp", devices=["cpu:0"], counts=[3])
+        clip.with_execution_preferences(strategy="exact:2:layer_ranges", devices=["cpu:0"], counts=[3]).encode_from_tokens(TOKENS)
     fallback = clip.with_execution_preferences(strategy="tp")
+    with torch.inference_mode():
+        torch.testing.assert_close(fallback.encode_from_tokens(TOKENS), expected)
     assert "tensor parallel needs" in caplog.text
     # An unsupported execution path must refuse before it changes or runs weights.
-    routed = clip.with_execution_preferences(strategy="require:pp", devices=["cpu:0", "cpu:1"], counts=[1, 2])
+    routed = clip.with_execution_preferences(strategy="require:layer_ranges", devices=["cpu:0", "cpu:1"], counts=[1, 2])
     routed.patcher.add_object_patch("clip_l.logit_scale", torch.nn.Parameter(torch.tensor(0.3)))
     with pytest.raises(PlacementRefused, match="object patches"):
         routed.encode_from_tokens(TOKENS)
-    fallback = routed.with_execution_preferences(strategy="pp", devices=["cpu:0", "cpu:1"], counts=[1, 2])
+    fallback = routed.with_execution_preferences(strategy="layer_ranges", devices=["cpu:0", "cpu:1"], counts=[1, 2])
     with torch.inference_mode():
         torch.testing.assert_close(fallback.encode_from_tokens(TOKENS), expected)
         torch.testing.assert_close(clip.encode_from_tokens(TOKENS), expected)
@@ -116,7 +195,7 @@ def test_encoding_uses_retargeted_patcher_and_recovers_after_failure(clip, monke
         source = clip.encode_from_tokens(TOKENS, return_pooled=True)
     torch.testing.assert_close(actual[1], expected[1], rtol=0, atol=0)
     assert not torch.equal(actual[1], source[1])
-    placed = clip.with_execution_preferences(strategy="require:pp", devices=["cpu:0", "cpu:1"], counts=[2, 1])
+    placed = clip.with_execution_preferences(strategy="require:layer_ranges", devices=["cpu:0", "cpu:1"], counts=[2, 1])
     original = sd1_clip.SD1ClipModel.encode_token_weights
     def fail(self, tokens):
         raise RuntimeError("encoding interrupted")
