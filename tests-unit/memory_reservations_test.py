@@ -1990,6 +1990,51 @@ def test_a_step_is_handed_to_every_device_or_to_none(world, monkeypatch):
     assert sorted(map(str, model.ran)) == sorted(map(str, [here, there]))
 
 
+@pytest.mark.parametrize("failure", ["a device the pool has no thread for", "a leave that fails as the step is undone"])
+def test_a_step_that_is_not_handed_over_leaves_no_device_with_work_of_it(world, monkeypatch, failure):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    third = torch.device("cuda", 2)
+    unknown = failure == "a device the pool has no thread for"
+    pool = MultiGPUThreadPool([DEVICE, OTHER] if unknown else [DEVICE, OTHER, third])
+    a, b = Job(), Job()
+    try:
+        if unknown:
+            expected = KeyError
+        else:
+            # Another job uses the third device, so the step is refused for it. The work of
+            # the first device then fails to leave the job as the step is undone.
+            b.run(memory_reservations.use_devices, [third])
+            expected, attach, failed = memory_reservations.AdmissionRefused, memory_reservations.MemoryJob.attach, []
+
+            class Leaving:
+                def __init__(self, job):
+                    self.joined = attach(job)
+
+                def __enter__(self):
+                    return self.joined.__enter__()
+
+                def __exit__(self, *error):
+                    self.joined.__exit__(*error)
+                    if not failed:
+                        failed.append(self)
+                        raise RuntimeError("the work could not leave its job")
+
+            monkeypatch.setattr(memory_reservations.MemoryJob, "attach", lambda job: Leaving(job))
+        with pytest.raises(expected):
+            a.run(pool.submit_each, {device: (lambda: "of the step",) for device in (DEVICE, OTHER, third)})
+        # No device counts work of the step, and none was given any: what each runs next is
+        # what it is handed next.
+        assert not any(a.run(memory_reservations.current).at_work.values()) and memory_reservations._HANDED == {}
+        for device in (DEVICE, OTHER):
+            a.run(pool.submit, device, lambda: "next")
+            assert pool.get_result(device) == ("next", None)
+    finally:
+        pool.shutdown()
+        b.end()
+        a.end()
+
+
 @pytest.mark.parametrize('wrapped', [False, True])
 def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch, wrapped):
     here, there = torch.device("cpu"), SAMPLED
@@ -3145,6 +3190,43 @@ def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_
         pool.shutdown()
     assert seen.pop("taken") == (2 * GIB, None)
     assert seen in ({"refused": (memory_reservations.MODEL_IN_USE, True)}, {"work on OTHER ran beside the claim": (False, None)})
+
+
+def test_a_thread_with_its_work_of_a_step_takes_no_pins_from_the_model_of_a_device_yet_to_get_its_own(world, monkeypatch):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    here, there = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True)
+    a, tried, hand_over = Job(), threading.Event(), memory_reservations.hand_over
+
+    def short_of_pins():
+        # The thread of the first device, the moment it has its work.
+        try:
+            return take_pins()
+        finally:
+            tried.set()
+
+    def later(device, pool):
+        # A thread that has its work before the next device's is admitted gets its chance.
+        if device == OTHER:
+            tried.wait(0.2)
+        return hand_over(device, pool)
+
+    monkeypatch.setattr(memory_reservations, "hand_over", later)
+    try:
+        a.run(mm.load_models_gpu, [here, there])
+        here.pinned = there.pinned = GIB
+        a.run(pool.submit_each, {DEVICE: (short_of_pins,), OTHER: (lambda: tried.wait(10) and there.pinned,)})
+        # It took its own model's pins. The other device's work was admitted before any
+        # thread had its own, so that device's model kept every pin while its thread worked.
+        assert pool.get_result(DEVICE) == (GIB, None) and pool.get_result(OTHER) == (GIB, None)
+        assert (here.pinned, there.pinned) == (0, GIB) and not memory_reservations._TAKING_PINS
+        # A round of fewer devices follows without a refusal.
+        a.run(pool.submit_each, {DEVICE: (lambda: "next",)})
+        assert pool.get_result(DEVICE) == ("next", None)
+        a.end()
+    finally:
+        tried.set()
+        pool.shutdown()
 
 
 @pytest.mark.parametrize("alias", [False, True], ids=["indexed", "unindexed"])
