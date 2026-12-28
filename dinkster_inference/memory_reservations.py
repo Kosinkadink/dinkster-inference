@@ -334,7 +334,8 @@ def _left(left, marks, unmarked=None):
     every device answers, the work has run, and the job ends as after a wait that
     passed. Where one does not, the job keeps everything, for good: what it reserved,
     its models and what it was to release, of which nothing is called. The device is
-    quarantined. The first error is raised in either case: the one that kept this
+    quarantined in the step that says so: no thread finds the job gone for good and the
+    device still open. The first error is raised in either case: the one that kept this
     block from marking, or else that of the wait."""
     with LOCK:
         left.queued = [event for event in left.queued if not _happened(event)] + marks
@@ -356,11 +357,11 @@ def _left(left, marks, unmarked=None):
         failed = unfinished([*devices, *(device for device, _ in streams)])
         if failed:
             with LOCK:
+                for device, error in failed.items():
+                    quarantine([device], error)
                 left.never_ends = True
                 left.kept = [loaded.model for loaded in dinkster_inference.model_management.current_loaded_models
                              if loaded.model is not None and loaded.model.model in left.models]
-            for device, error in failed.items():
-                quarantine([device], error)
             raise first_error if first_error is not None else next(iter(failed.values()))
     try:
         for callback in left._release:
