@@ -590,8 +590,9 @@ def exclusive(patchers, places=()):
     is left, a job that would load one, plan for one, unload one or change one is refused
     with `MODEL_IN_USE`. What the caller copies is the models as it unloaded them.
 
-    `places` are objects that stand for where the caller puts a model that may not exist
-    yet, and it has them to itself as well: a job that asks for one of them is refused.
+    `places` are what no patcher wraps, and the job has them to itself as well: a module a
+    caller moves, runs and copies itself, or an object that stands for where a model that
+    may not exist yet is put. A job that asks for one of them is refused.
 
     Raises `AdmissionRefused`, with nothing taken, where another job holds one of the
     models or has it or one of the places to itself: the caller asks for all of them
@@ -602,8 +603,9 @@ def exclusive(patchers, places=()):
             ensure_unheld(patchers)
             for place in places:
                 if any(place in active.alone for active in _JOBS if active is not me):
+                    named = place.__class__.__name__ if isinstance(place, torch.nn.Module) else place
                     raise AdmissionRefused(
-                        f"{place} is another job's alone while that job changes it; it may be changed when that is done",
+                        f"{named} is another job's alone while that job changes it; it may be changed when that is done",
                         MODEL_IN_USE, None, 0, 0, True)
             taken = [mine for mine in [*(patcher.model for patcher in patchers), *places] if mine not in me.alone]
             me.alone.update(taken)
