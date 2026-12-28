@@ -27,7 +27,7 @@ import dinkster_inference.controlnet  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
 import dinkster_inference.model_state  # noqa: E402
-from dinkster_inference import memory_reservations, model_patcher, sampler_helpers, samplers  # noqa: E402
+from dinkster_inference import memory_reservations, model_base, model_patcher, model_prefetch, patcher_extension, sampler_helpers, samplers, supported_models  # noqa: E402
 from dinkster_inference.multigpu import MultiGPUThreadPool  # noqa: E402
 
 GIB = 2 ** 30
@@ -53,13 +53,15 @@ class Patcher:
         self.model.dynamic_pins = {device: {"active": False}}
         self.size = size
         self.patches = patches
-        self.object_patches = {}
+        self.object_patches, self.callbacks, self.wrappers = {}, {}, {}
         self.load_device = device
         self.offload_device = torch.device("cpu")
         self.parent = None
         self.clone_base_uuid = self.model
         self.detached = 0
         self.loads = 0
+        # The bytes the device takes of a load before it fails with `error`, when it does.
+        self.fits, self.error = None, None
 
     def is_dynamic(self):
         return self.dynamic
@@ -108,7 +110,10 @@ class Patcher:
             return 0
         added = int(min(extra_memory, self.size - self.loaded_size()))
         time.sleep(0.001)  # a load takes time, and another thread runs meanwhile
-        self.model.model_loaded_weight_memory += added
+        fits = added if self.fits is None else min(added, self.fits)
+        self.model.model_loaded_weight_memory += fits
+        if fits < added:
+            raise self.error
         return added
 
     def partially_unload(self, device, memory_to_free=0, force_patch_weights=False):
@@ -509,14 +514,183 @@ def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monk
         earlier.load(Values(), DEVICE)
     assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
     assert state.tensors is None and state.patcher.attachments["model_state"] is state._values
-    # A state with the values the model has is selected beside the job: the model stays as it is.
+    # So is selecting the values the model has: whoever selects them goes on to write to them.
     same = state.copy()
-    assert same.load(Values(), DEVICE) is model
+    with pytest.raises(memory_reservations.AdmissionRefused):
+        same.load(Values(), DEVICE)
+    assert state.patcher.attachments["model_state"] is state._values
 
     a.end()
-    assert earlier.load(Values(), DEVICE) is model
+    assert same.load(Values(), DEVICE) is model and earlier.load(Values(), DEVICE) is model
     for selected in (state, same, earlier):
         selected.release()
+
+
+def test_a_load_the_device_runs_out_of_memory_for_is_refused_with_the_error_as_its_cause(world):
+    out_of_memory = torch.OutOfMemoryError("CUDA out of memory")
+    for contended in (False, True):
+        before, patcher = Patcher(world, 1 * GIB), Patcher(world, 4 * GIB)
+        patcher.fits, patcher.error = 1 * GIB, out_of_memory
+        a, b = Job(), Job()
+        if contended:
+            b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+        # The device says 10 GiB are free and has less: the load is admitted, has unloaded what
+        # it may, and fails in the middle of the model.
+        with pytest.raises(memory_reservations.DeviceExhausted) as refused:
+            a.run(mm.load_models_gpu, [patcher, before], memory_required=1 * GIB)
+        refusal = refused.value
+        assert refusal.__cause__ is out_of_memory and mm.is_oom(refusal)
+        assert (refusal.reason, refusal.device, refusal.requested, refusal.temporary) == (memory_reservations.EXHAUSTED, DEVICE, 4 * GIB, contended)
+        # The model is off the device again, which is what `available` counts, and the job has
+        # reserved nothing for the load. A model the load had loaded before stays, held by nobody.
+        assert (patcher.loaded_size(), patcher.detached, refusal.available) == (0, 1, world.free())
+        mine = a.run(memory_reservations.current)
+        assert not mine.working and not len(mine.models) and before.loaded_size() == 1 * GIB
+        assert all(loaded.model is not patcher for loaded in mm.current_loaded_models)
+        # It loads once the device has the memory.
+        patcher.fits = None
+        a.run(mm.load_models_gpu, [patcher], memory_required=1 * GIB)
+        assert patcher.loaded_size() == 4 * GIB
+        a.end()
+        b.end()
+        mm.free_memory(1e30, DEVICE)
+
+    # Another error is not read as exhaustion, and a caller with no job gets the error as it was.
+    patcher = Patcher(world, 4 * GIB)
+    patcher.fits, patcher.error = 1 * GIB, RuntimeError("CUDA error: out of memory")
+    a = Job()
+    with pytest.raises(RuntimeError) as raised:
+        a.run(mm.load_models_gpu, [patcher], memory_required=1 * GIB)
+    assert raised.value is patcher.error and patcher.detached == 0
+    a.end()
+    patcher.error = out_of_memory
+    with pytest.raises(torch.OutOfMemoryError) as raised:
+        mm.load_models_gpu([patcher], memory_required=1 * GIB)
+    assert raised.value is out_of_memory and patcher.detached == 0
+    patcher.detach()
+
+
+@pytest.mark.parametrize("guard", [memory_reservations.exclusive, memory_reservations.executing])
+def test_a_module_no_patcher_wraps_is_one_jobs_alone_for_a_block(world, guard):
+    module = torch.nn.Linear(2, 2)
+    a, b = Job(), Job()
+
+    def alone(then=lambda: None, guard=guard):
+        with guard((), places=[module, module]):
+            then()
+
+    def fails():
+        # Another job, and a caller with no job, is told while the first moves, runs or copies it.
+        for use in (b.run, contextvars.Context().run):
+            for other_guard in (memory_reservations.exclusive, memory_reservations.executing):
+                with pytest.raises(memory_reservations.AdmissionRefused, match="^Linear is") as refused:
+                    use(alone, guard=other_guard)
+                assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, None, True)
+        # The job's own blocks are not refused, and a model loads beside it.
+        alone()
+        b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+        raise RuntimeError("the forward failed")
+
+    with pytest.raises(RuntimeError, match="the forward failed"):
+        a.run(alone, fails)
+    # The block was left by an error: the module is the next job's, and a caller's with no job.
+    b.run(alone)
+    alone()
+    assert memory_reservations._JOBS == [a.run(memory_reservations.current), b.run(memory_reservations.current)]
+    a.end()
+    b.end()
+
+
+class StateOwner:
+    """The patcher of the model whose states are selected: what a state is given as its owner."""
+
+    def __init__(self):
+        self.model, self.parent, self.attachments = torch.nn.Identity(), None, {}
+
+    def get_attachment(self, key):
+        return self.attachments.get(key)
+
+    def set_attachments(self, key, value):
+        self.attachments[key] = value
+
+
+class StateValues(torch.nn.Module):
+    def __init__(self, before=lambda: None):
+        super().__init__()
+        self.register_buffer("k", torch.empty(4))
+        self.before = before
+
+    def state_dict(self, *arguments, **named):
+        before, self.before = self.before, lambda: None
+        before()
+        return super().state_dict(*arguments, **named)
+
+
+@pytest.mark.parametrize("selects", ["the first model", "other values", "the values in the model"])
+def test_no_other_job_selects_a_model_state_while_one_is_selected(world, selects):
+    cpu = torch.device("cpu")
+    owner = StateOwner()
+
+    def state(value):
+        made = dinkster_inference.model_state.ModelState({"k": torch.full((4,), float(value))})
+        made.owner = owner
+        return made
+
+    if selects == "the first model":
+        first, second, values = state(1), state(2), (1, 2)
+    else:
+        start = state(0)
+        start.load(StateValues(), cpu)
+        first, second, values = (state(1), state(2), (1, 2)) if selects == "other values" else (start.copy(), start.copy(), (0, 0))
+    reached, resume = threading.Event(), threading.Event()
+
+    def held_up():
+        reached.set()
+        assert resume.wait(10)
+
+    a, b, selected, into = Job(), Job(), [], second.patcher
+    selecting = threading.Thread(target=lambda: selected.append(a.run(first.load, StateValues(held_up), cpu)))
+    selecting.start()
+    assert reached.wait(10)
+    # One job has looked at what is attached to the owner and is putting its values there. Another
+    # that selected now would make a second model, or have its values replaced in the model it runs.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another job's alone") as refused:
+        b.run(second.load, StateValues(), cpu)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert second.patcher is into and second.tensors["k"].tolist() == [values[1]] * 4
+    # A model the selection has nothing to do with loads meanwhile.
+    b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+    resume.set()
+    selecting.join(10)
+    model = first.patcher.model
+    assert selected == [model] and owner.attachments["model_state_model"][1] is first.patcher
+    assert model.k.tolist() == [values[0]] * 4 and first.patcher.attachments["model_state"] is first._values
+
+    # The first job goes on to run the model, and its values stay in it until the job ends.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+        b.run(second.load, StateValues(), cpu)
+    assert model.k.tolist() == [values[0]] * 4 and first.patcher.attachments["model_state"] is first._values
+    a.end()
+    assert b.run(second.load, StateValues(), cpu) is model and model.k.tolist() == [values[1]] * 4
+    b.end()
+
+    # A selection that fails gives up what it had to itself, and its job holds nothing by it.
+    def fails():
+        raise RuntimeError("the values cannot be read")
+
+    other = StateOwner()
+    c = Job()
+    for value in (3, 4):  # before the owner has a model, and with one attached
+        failed, next = state(value), state(value + 2)
+        failed.owner = next.owner = other
+        with pytest.raises(RuntimeError, match="the values cannot be read"):
+            c.run(failed.load, StateValues(fails), cpu)
+        d = Job()
+        assert d.run(next.load, StateValues(), cpu).k.tolist() == [value + 2] * 4
+        d.end()
+    c.end()
+    for made in (first, second, next):
+        made.release()
 
 
 def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is_refused(world):
@@ -1120,3 +1294,395 @@ def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world
         assert done == [1], "the caller cleans up next, and a device was still running the model"
     finally:
         pool.shutdown()
+
+
+def sampled_model():
+    """A UNet of two levels on the CPU, with its patcher: a real model for a real sampling."""
+    unet = {"image_size": 8, "in_channels": 4, "out_channels": 4, "model_channels": 32, "num_res_blocks": 1, "channel_mult": [1, 2],
+            "transformer_depth": [0, 0], "transformer_depth_middle": 0, "transformer_depth_output": [0, 0, 0, 0], "use_spatial_transformer": False,
+            "context_dim": None, "num_heads": 1, "num_head_channels": -1, "dtype": torch.float32, "adm_in_channels": None,
+            "use_linear_in_transformer": False, "legacy": False, "use_temporal_attention": False, "use_temporal_resblock": False}
+    model = model_base.BaseModel(supported_models.SD15(unet), device=torch.device("cpu"))
+    values = torch.Generator().manual_seed(1)
+    for parameter in model.parameters():
+        parameter.data.normal_(0, 0.05, generator=values)
+    return model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
+
+
+def sample(patcher, after_step=None, control=None):
+    guider = samplers.CFGGuider(patcher)
+    options = {} if control is None else {"control": control}
+    guider.set_conds([[torch.zeros(1, 4, 8), options]], [[torch.zeros(1, 4, 8), options]])
+    guider.set_cfg(2.0)
+    noise = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(2))
+    return guider.sample(noise, torch.zeros(1, 4, 8, 8), samplers.sampler_object("euler"), torch.tensor([5.0, 2.0, 0.5, 0.0]),
+                         callback=after_step, disable_pbar=True, seed=1)
+
+
+@pytest.mark.parametrize("holder_is", ["about to load the model", "between two steps"])
+def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_is_over(world, monkeypatch, holder_is):
+    patcher, other = sampled_model(), sampled_model()
+    alone = sample(patcher)
+    mm.free_memory(1e30, torch.device("cpu"))
+    prepared, prepare = [], sampler_helpers.prepare_model_patcher
+    reached, resume = threading.Event(), threading.Event()
+
+    def held_up(*arguments):
+        if not reached.is_set():
+            reached.set()
+            assert resume.wait(10)
+
+    def preparing(*arguments):
+        # The first thing a sampling changes: it registers the hooks of its conds on the patcher.
+        prepared.append(arguments[0])
+        if holder_is == "about to load the model":
+            held_up()
+        return prepare(*arguments)
+
+    monkeypatch.setattr(sampler_helpers, "prepare_model_patcher", preparing)
+    a, b, results = Job(), Job(), []
+    beside = a.context.copy()
+    running = patcher.clone()
+    running.add_wrapper_with_key(patcher_extension.WrappersMP.OUTER_SAMPLE, "passes on", lambda run, *arguments, **named: run(*arguments, **named))
+    sampling = threading.Thread(target=lambda: results.append(a.run(sample, running, held_up)))
+    sampling.start()
+    assert reached.wait(10)
+    loaded = holder_is == "between two steps"
+    assert (patcher.model.current_patcher is running) == loaded and (len(mm.current_loaded_models) == 1) == loaded
+
+    def as_it_was():
+        return (prepared == [running], patcher.model.current_patcher is (running if loaded else None), len(mm.current_loaded_models) == int(loaded),
+                [(tried.hook_mode, len(tried.hook_patches), tried.is_injected) for tried in (patcher, running, same, patched)])
+
+    # Another job samples the model, through the same patcher, a clone that would leave it as it
+    # is, and a clone with a patch of its own, and so does a caller with no job. Each is told
+    # before it has registered a hook, loaded or set the model up for its run.
+    same, patched = patcher.clone(), patcher.clone()
+    patched.add_object_patch("manual_cast_dtype", torch.float32)
+    before = as_it_was()
+    for sampler, tried in ((b.run, running), (b.run, same), (b.run, patched), (lambda function, *arguments: function(*arguments), same)):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job") as refused:
+            sampler(sample, tried)
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    assert as_it_was() == before and before[:3] == (True, True, True)
+    theirs = b.run(memory_reservations.current)
+    assert not theirs.working and not len(theirs.models) and not len(theirs.running)
+    # Loaded weights are shared with a job that only loads the model; before the running job
+    # has loaded it, it is that job's to load.
+    if loaded:
+        b.run(mm.load_models_gpu, [running.clone()])
+        assert len(mm.current_loaded_models) == 1 and patcher.model in theirs.models
+    else:
+        with pytest.raises(memory_reservations.AdmissionRefused, match="has not loaded it yet"):
+            b.run(mm.load_models_gpu, [running.clone()])
+        # Nor is it unloaded to be changed.
+        with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+            b.run(mm.unload_model_and_clones, same)
+    # A context of the running job that the run did not start would be a second run of it.
+    def runs_it_too():
+        with memory_reservations.executing([same]):
+            pass
+
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another run of this job"):
+        beside.run(runs_it_too)
+    # A context copied from the run, as a pool's thread has, is part of it, and the run is not
+    # over when that one leaves.
+    a.context.copy().run(runs_it_too)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job"):
+        b.run(sample, same)
+    # Another model is sampled meanwhile: nothing is locked while a model runs.
+    assert torch.equal(b.run(sample, other), alone)
+
+    resume.set()
+    sampling.join(10)
+    assert len(results) == 1 and torch.equal(results[0], alone)
+    # The sampling is over and its job is not: the other job samples the loaded model now, through
+    # a clone that leaves it as that job loaded it. One without the wrapper would not.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="other patches"):
+        b.run(sample, same)
+    assert torch.equal(b.run(sample, running.clone()), alone) and patcher.model.current_patcher is None
+    a.end()
+    b.end()
+
+
+def test_a_caller_with_no_job_samples_a_model_as_a_job_does(world):
+    patcher = sampled_model()
+    alone = sample(patcher)
+    reached, resume, results = threading.Event(), threading.Event(), []
+
+    def held_up(*arguments):
+        if not reached.is_set():
+            reached.set()
+            assert resume.wait(10)
+
+    # A caller with no job is between two steps. A job, and another caller with no job, are
+    # told as they would be beside a job; the order in which the two came does not matter.
+    sampling = threading.Thread(target=lambda: results.append(contextvars.Context().run(sample, patcher.clone(), held_up)))
+    sampling.start()
+    assert reached.wait(10)
+    b = Job()
+    for use in (b.run, contextvars.Context().run):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job") as refused:
+            use(sample, patcher.clone())
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    resume.set()
+    sampling.join(10)
+    assert len(results) == 1 and torch.equal(results[0], alone)
+    # Its sampling is over, and it holds nothing: the model is anyone's.
+    assert memory_reservations._JOBS == [b.run(memory_reservations.current)]
+    assert torch.equal(b.run(sample, patcher.clone()), alone) and torch.equal(sample(patcher.clone()), alone)
+    b.end()
+
+
+def test_of_jobs_that_sample_one_model_at_the_same_moment_one_is_admitted(world):
+    patcher = sampled_model()
+    alone = sample(patcher)
+    jobs = [Job() for _ in range(6)]
+    together, refused_all, results, refusals = threading.Barrier(len(jobs)), threading.Event(), [], []
+
+    def after_step(*arguments):
+        assert refused_all.wait(10)
+
+    def run(job):
+        together.wait(10)
+        try:
+            results.append(job.run(sample, patcher.clone(), after_step))
+        except memory_reservations.AdmissionRefused as refused:
+            refusals.append(refused)
+            if len(refusals) == len(jobs) - 1:
+                refused_all.set()
+
+    threads = [threading.Thread(target=run, args=(job,)) for job in jobs]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert len(results) == 1 and torch.equal(results[0], alone)
+    assert [(refused.reason, refused.temporary) for refused in refusals] == [(memory_reservations.MODEL_IN_USE, True)] * 5
+    for job in jobs:
+        job.end()
+
+
+@pytest.mark.parametrize("held_at", ["preparation", "step", "cleanup", "graph cleanup"])
+def test_different_denoisers_share_a_control_only_after_sampling_and_error_cleanup(world, monkeypatch, held_at):
+    from dinkster_inference.cldm.cldm import ControlNet
+
+    def control():
+        model = ControlNet(image_size=8, in_channels=4, model_channels=32, hint_channels=3,
+                           num_res_blocks=1, channel_mult=[1, 2], num_heads=1, num_head_channels=-1,
+                           use_spatial_transformer=True, context_dim=8, transformer_depth=[0, 0],
+                           transformer_depth_middle=0, dtype=torch.float32)
+        values = torch.Generator().manual_seed(3)
+        for parameter in model.parameters():
+            parameter.data.normal_(0, 0.05, generator=values)
+        return dinkster_inference.controlnet.ControlNet(model, load_device=torch.device("cpu")).set_cond_hint(
+            torch.ones(1, 3, 64, 64), 0.7)
+
+    first, second = sampled_model(), sampled_model()
+    shared, independent = control(), control()
+    expected = sample(first, control=shared)
+    assert not torch.equal(expected, sample(first))
+    a, b = Job(), Job()
+    reached, resume = threading.Event(), threading.Event()
+    errors = []
+
+    def pause():
+        reached.set()
+        assert resume.wait(10)
+
+    prepare, cleanup = sampler_helpers.prepare_model_patcher, sampler_helpers.cleanup_models
+    holder = a.run(memory_reservations.current)
+
+    def preparing(*arguments):
+        if held_at == "preparation" and memory_reservations.current() is holder:
+            pause()
+        return prepare(*arguments)
+
+    def cleaning(*arguments):
+        if held_at == "cleanup" and memory_reservations.current() is holder:
+            pause()
+        return cleanup(*arguments)
+
+    graph_cleanup = model_prefetch.cleanup_prefetch_queues
+
+    def cleaning_graphs(*arguments, **named):
+        if held_at == "graph cleanup" and memory_reservations.current() is holder:
+            pause()
+        return graph_cleanup(*arguments, **named)
+
+    monkeypatch.setattr(sampler_helpers, "prepare_model_patcher", preparing)
+    monkeypatch.setattr(sampler_helpers, "cleanup_models", cleaning)
+    monkeypatch.setattr(model_prefetch, "cleanup_prefetch_queues", cleaning_graphs)
+
+    def fail_after_step(*arguments):
+        if held_at == "step":
+            pause()
+        raise RuntimeError("sampling interrupted")
+
+    def run():
+        try:
+            a.run(sample, first, fail_after_step, shared)
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert reached.wait(10)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job"):
+            b.run(sample, second, control=shared.copy())
+        assert (shared.cond_hint is not None) == (held_at in ("step", "cleanup"))
+        assert (shared.model_sampling_current is not None) == (held_at in ("step", "cleanup"))
+        assert torch.equal(b.run(sample, second, control=independent), expected)
+    finally:
+        resume.set()
+        thread.join(10)
+        a.end()
+        b.end()
+    assert len(errors) == 1 and str(errors[0]) == "sampling interrupted"
+    assert shared.cond_hint is None and shared.model_sampling_current is None and shared.timestep_range is None
+    with memory_reservations.job():
+        assert torch.equal(sample(second, control=shared.copy()), expected)
+
+
+@pytest.fixture(params=["adapter copy", "shared lora", "chain"])
+def bare_controls(world, request):
+    from dinkster_inference.cldm.cldm import ControlNet
+    from dinkster_inference.controlnet import ControlLora, T2IAdapter
+
+    class Adapter(torch.nn.Module):
+        unshuffle_amount = 1
+
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 64, 16, stride=16)
+            self.conv.weight.data.fill_(0.001)
+            self.conv.bias.data.fill_(0.01)
+
+        def forward(self, hint):
+            return {"middle": [self.conv(hint)]}
+
+    first, second = sampled_model(), sampled_model()
+    for patcher in (first, second):
+        patcher.model.model_config.unet_config.update(use_spatial_transformer=True, context_dim=8)
+    model = ControlNet(image_size=8, in_channels=4, model_channels=32, hint_channels=3,
+                       num_res_blocks=1, channel_mult=[1, 2], num_heads=1, num_head_channels=-1,
+                       use_spatial_transformer=True, context_dim=8, transformer_depth=[0, 0],
+                       transformer_depth_middle=0, dtype=torch.float32)
+    values = torch.Generator().manual_seed(4)
+    for parameter in model.parameters():
+        parameter.data.normal_(0, 0.05, generator=values)
+    lora = ControlLora(model.state_dict()).set_cond_hint(torch.ones(1, 3, 64, 64))
+    adapter = T2IAdapter(Adapter(), 3, 8, "nearest-exact", device=torch.device("cpu"))
+    adapter.set_cond_hint(torch.ones(1, 3, 64, 64))
+    shared = lora if request.param == "shared lora" else adapter
+    if request.param == "chain":
+        shared.set_previous_controlnet(lora)
+    competing = shared.copy() if request.param == "adapter copy" else shared
+    if request.param == "chain":
+        competing = T2IAdapter(Adapter(), 3, 8, "nearest-exact", device=torch.device("cpu"))
+        competing.set_cond_hint(torch.ones(1, 3, 64, 64)).set_previous_controlnet(lora)
+    independent = lora.copy() if request.param == "shared lora" else T2IAdapter(
+        Adapter(), 3, 8, "nearest-exact", device=torch.device("cpu"))
+    independent.set_cond_hint(torch.ones(1, 3, 64, 64))
+    if request.param == "chain":
+        independent.set_previous_controlnet(lora.copy())
+    return first, second, shared, competing, independent
+
+
+def test_bare_controls_refuse_overlap_before_shared_state_changes(bare_controls):
+    first, second, shared, competing, independent = bare_controls
+    expected = sample(first, control=shared)
+    assert not torch.equal(expected, sample(first))
+    a, b = Job(), Job()
+    holder = a.run(memory_reservations.current)
+    reached, resume = threading.Event(), threading.Event()
+    results, errors = [], []
+    sibling_refused = False
+
+    def pause(*arguments):
+        if threading.current_thread() is thread:
+            nested_done = []
+            places = [shared]
+            if hasattr(shared, "t2i_model"):
+                places.append(shared.t2i_model)
+
+            def nested():
+                with holder.attach(), memory_reservations.exclusive((), places=places):
+                    with memory_reservations.executing([first], places=places):
+                        nested_done.append(True)
+
+            inherited = contextvars.copy_context()
+            worker = threading.Thread(target=lambda: inherited.run(nested))
+            worker.start()
+            worker.join(10)
+            assert not worker.is_alive() and nested_done == [True]
+            reached.set()
+            assert resume.wait(10)
+
+    hook = shared.t2i_model.register_forward_pre_hook(pause) if hasattr(shared, "t2i_model") else None
+
+    def run():
+        try:
+            results.append(a.run(sample, first, None if hook is not None else pause, shared))
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert reached.wait(10)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="another"):
+            b.run(sample, second, control=competing)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="another"):
+            sample(second, control=competing)
+        with holder.attach():
+            try:
+                sample(second, control=competing)
+            except memory_reservations.AdmissionRefused as refused:
+                assert (refused.reason, refused.temporary) == (memory_reservations.MODEL_IN_USE, True)
+                sibling_refused = True
+            assert torch.equal(sample(second, control=independent), expected)
+        assert torch.equal(b.run(sample, second, control=independent), expected)
+    finally:
+        resume.set()
+        thread.join(10)
+        if hook is not None:
+            hook.remove()
+        a.end()
+        b.end()
+    assert not errors and len(results) == 1 and torch.equal(results[0], expected)
+    assert sibling_refused, "a distinct sample of the same job entered the shared bare control"
+    assert torch.equal(sample(first, control=shared), expected)
+    assert torch.equal(sample(second, control=competing), expected)
+
+
+@pytest.mark.parametrize("failed_at", ["preparation", "control"])
+def test_bare_control_failure_cleans_partial_state_and_allows_retry(bare_controls, monkeypatch, failed_at):
+    first, second, shared, competing, independent = bare_controls
+    expected = sample(first, control=independent)
+
+    def fail(*arguments):
+        raise RuntimeError("control preparation interrupted")
+
+    with monkeypatch.context() as patch:
+        if failed_at == "preparation":
+            patch.setattr(sampler_helpers, "prepare_model_patcher", fail)
+        elif hasattr(shared, "t2i_model"):
+            patch.setattr(shared.t2i_model, "forward", fail)
+        else:
+            # Fail after constructing the per-run ControlLora model, during weight assignment.
+            patch.setitem(shared.control_weights, "missing_layer.weight", torch.ones(1))
+        error = AttributeError if failed_at == "control" and not hasattr(shared, "t2i_model") else RuntimeError
+        message = "missing_layer" if error is AttributeError else "control preparation interrupted"
+        with memory_reservations.job(), pytest.raises(error, match=message):
+            sample(first, control=shared)
+    current = shared
+    while current is not None:
+        assert current.cond_hint is None and current.timestep_range is None
+        if hasattr(current, "control_model"):
+            assert current.control_model is None and current.model_sampling_current is None
+        if hasattr(current, "control_input"):
+            assert current.control_input is None
+        current = current.previous_controlnet
+    assert torch.equal(sample(second, control=competing), expected)
