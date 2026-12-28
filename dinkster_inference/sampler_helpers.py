@@ -147,11 +147,11 @@ def cleanup_additional_models(models):
             m.cleanup()
 
 def _copies_control_models_alone(prepare):
-    """`preprocess_multigpu_conds` unloads the models of every control in the conds and of the
-    controls before each, and then copies them for the other devices. It has all of them to
-    itself from before it unloads the first until the copies are linked, or is refused before
-    it has unloaded any: a model that another job loaded in between would be copied from its
-    device, with that job's patches in it."""
+    """Keep control models exclusive while missing device copies are made and chains linked.
+
+    Refuse before unloading any model: a model another job loaded between its unload
+    and copy would be copied from its device, with that job's patches in it.
+    """
     @functools.wraps(prepare)
     def prepared(conds, model, model_options):
         models = []
@@ -180,20 +180,24 @@ def preprocess_multigpu_conds(conds: dict[str, list[dict[str]]], model: ModelPat
             if 'control' in kk:
                 controlnets.add(kk['control'])
     if len(controlnets) > 0:
-        # first, unload all controlnet clones
-        for cnet in list(controlnets):
-            cnet_models = cnet.get_models()
-            for cm in cnet_models:
-                dinkster_inference.model_management.unload_model_and_clones(cm, unload_additional_models=True)
-
-        # next, make sure each controlnet has a deepclone for all relevant devices
+        missing = {}
         for cnet in controlnets:
             curr_cnet = cnet
             while curr_cnet is not None:
-                for device in extra_devices:
-                    if device not in curr_cnet.multigpu_clones:
-                        curr_cnet.deepclone_multigpu(device, autoregister=True)
+                devices = [device for device in extra_devices if device not in curr_cnet.multigpu_clones]
+                if devices:
+                    missing[curr_cnet] = devices
                 curr_cnet = curr_cnet.previous_controlnet
+
+        # Only controls that will be copied need unloaded, unpatched source weights.
+        # A warm chain keeps its resident weights, including when a new member is added.
+        for cnet in missing:
+            for cm in cnet.get_models_only_self():
+                dinkster_inference.model_management.unload_model_and_clones(cm, unload_additional_models=True)
+
+        for cnet, devices in missing.items():
+            for device in devices:
+                cnet.deepclone_multigpu(device, autoregister=True)
         # since all device clones are now present, recreate the linked list for cloned cnets per device
         for cnet in controlnets:
             curr_cnet = cnet

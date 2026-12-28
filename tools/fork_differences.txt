@@ -116,7 +116,7 @@ dinkster_inference/model_patcher.py
 dinkster_inference/model_base.py
 # Configuration and supported forward-adapter hooks keep capable dynamic patchers.
 # Unsupported scheduled bypass fails before static delegation changes its semantics.
-# No other job loads or changes a control model between its unload and its copy for another device.
+# Missing control device copies require exclusive unloaded sources; warm reuse keeps resident weights.
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 # H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.

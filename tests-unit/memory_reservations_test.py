@@ -518,6 +518,105 @@ def test_sampling_copies_no_control_of_which_a_model_is_held_and_does_when_the_j
     assert first.patcher.loaded_size() == 0
 
 
+def test_sampling_reuses_resident_controls_and_only_unloads_missing_copies(world, monkeypatch):
+    monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
+    replicas = [types.SimpleNamespace(load_device=OTHER)]
+    model = types.SimpleNamespace(get_additional_models_with_key=lambda key: replicas)
+    first, second, replacement = Control(world), Control(world), Control(world)
+    conds = {"positive": [{"control": first}]}
+    traffic = {}
+    load, detach = Patcher.partially_load, Patcher.detach
+
+    def counted_load(patcher, *args, **kwargs):
+        before = patcher.loaded_size()
+        result = load(patcher, *args, **kwargs)
+        traffic.setdefault(patcher, [0, 0])[0] += patcher.loaded_size() - before
+        return result
+
+    def counted_detach(patcher, *args, **kwargs):
+        before = patcher.loaded_size()
+        result = detach(patcher, *args, **kwargs)
+        traffic.setdefault(patcher, [0, 0])[1] += before - patcher.loaded_size()
+        return result
+
+    monkeypatch.setattr(Patcher, "partially_load", counted_load)
+    monkeypatch.setattr(Patcher, "detach", counted_detach)
+
+    def counters():
+        return [tuple(traffic[p]) for p in first.get_models()]
+
+    def sample():
+        sampler_helpers.preprocess_multigpu_conds(conds, model, {})
+        mm.load_models_gpu(first.get_models())
+
+    # First creation must still copy unloaded, unpatched source weights.
+    mm.load_models_gpu([first.patcher])
+    sample()
+    first_copy = first.multigpu_clones[OTHER]
+    assert first_copy.copied_loaded == 0
+    assert traffic[first.patcher] == [2 * GIB, GIB]
+    counts = counters()
+    for _ in range(3):
+        sample()
+    assert first.multigpu_clones[OTHER] is first_copy
+    assert counters() == counts
+
+    # Only the newly attached chain member lacks a copy. The resident first
+    # control must not be unloaded just because the chain is partly missing.
+    mm.load_models_gpu([second.patcher])
+    first.set_previous_controlnet(second)
+    sample()
+    second_copy = second.multigpu_clones[OTHER]
+    assert second_copy.copied_loaded == 0
+    assert first_copy.previous_controlnet is second_copy
+    assert tuple(traffic[first.patcher]) == counts[-1]
+    assert traffic[second.patcher] == [2 * GIB, GIB]
+    counts = counters()
+    sample()
+    assert counters() == counts
+
+    # Refusal must precede any unload, copy or chain mutation, even when some
+    # copies already exist. Replacing the control then relinks the reused copy.
+    mm.load_models_gpu([replacement.patcher])
+    first.set_previous_controlnet(replacement)
+    peer = Job()
+    try:
+        peer.run(mm.load_models_gpu, [replacement.patcher])
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            sample()
+        assert refused.value.reason == memory_reservations.MODEL_IN_USE
+        assert not replacement.multigpu_clones
+        assert traffic[replacement.patcher] == [GIB, 0]
+        assert first_copy.previous_controlnet is second_copy
+        assert tuple(traffic[first.patcher]) == counts[-1]
+    finally:
+        peer.end()
+    sample()
+    replacement_copy = replacement.multigpu_clones[OTHER]
+    assert replacement_copy.copied_loaded == 0
+    assert first_copy.previous_controlnet is replacement_copy
+    assert first.previous_controlnet is replacement
+    assert tuple(traffic[first.patcher]) == counts[-1]
+    counts = counters()
+    sample()
+    assert counters() == counts
+
+    # Adding a destination requires fresh unloaded copies, without replacing
+    # the existing destination's wrappers or breaking either local chain.
+    added = torch.device("cuda", 2)
+    replicas.append(types.SimpleNamespace(load_device=added))
+    sample()
+    assert first.multigpu_clones[OTHER] is first_copy
+    assert replacement.multigpu_clones[OTHER] is replacement_copy
+    assert first.multigpu_clones[added].copied_loaded == 0
+    assert replacement.multigpu_clones[added].copied_loaded == 0
+    assert first.multigpu_clones[added].previous_controlnet is replacement.multigpu_clones[added]
+    assert first_copy.previous_controlnet is replacement_copy
+    counts = counters()
+    sample()
+    assert counters() == counts
+
+
 def test_no_other_job_takes_a_control_model_between_its_unload_and_its_copy(world, monkeypatch):
     monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
     model = types.SimpleNamespace(get_additional_models_with_key=lambda key: [types.SimpleNamespace(load_device=OTHER)])
