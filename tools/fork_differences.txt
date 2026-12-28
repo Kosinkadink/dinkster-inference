@@ -13,6 +13,10 @@ dinkster_inference/utils.py
 # Checkpoint callers can report missing components without filtering global logs.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
+# Packed latent boundaries belong to each sampling call and sequential window, never the shared model.
+dinkster_inference/model_base.py
+dinkster_inference/samplers.py
+dinkster_inference/context_windows.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.

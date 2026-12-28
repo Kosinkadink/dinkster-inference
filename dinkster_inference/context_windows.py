@@ -691,7 +691,7 @@ class IndexListContextHandler(ContextHandlerABC):
         owned = [0] * len(dims)  # per stream: first index no earlier window has sampled
         # the warmup windows fit one window, so they skip the context handler
         warm_args = {**extra_args, "model_options": {k: v for k, v in extra_args["model_options"].items() if k != "context_handler"}}
-        conds, latent_shapes = guider.conds, model.latent_shapes
+        conds = guider.conds
 
         for wi, window in enumerate(windows):
             if extra_args.get("seed") is not None:
@@ -726,11 +726,12 @@ class IndexListContextHandler(ContextHandlerABC):
                     callback(wi * steps + i, full, full, total_steps)
 
             guider.conds = dict(zip(conds.keys(), sub_conds))
-            model.latent_shapes = sub_shapes if window_state.is_multimodal else latent_shapes
+            if window_state.is_multimodal:
+                warm_args["model_options"]["latent_shapes"] = tuple(tuple(shape) for shape in sub_shapes)
             try:
                 out = executor(guider, sigmas, warm_args, window_callback, sub_noise, sub_latent, sub_mask, disable_pbar)
             finally:
-                guider.conds, model.latent_shapes = conds, latent_shapes
+                guider.conds = conds
             # the sampler returns the inverse noise scaled state, undo it to get the state at sigmas[-1]
             out = model.model_sampling.noise_scaling(sigmas[-1], torch.zeros_like(out), out)
 
