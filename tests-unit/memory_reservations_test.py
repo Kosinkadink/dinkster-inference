@@ -1963,6 +1963,51 @@ def test_a_step_is_handed_to_every_device_or_to_none(world, monkeypatch):
     assert sorted(map(str, model.ran)) == sorted(map(str, [here, there]))
 
 
+@pytest.mark.parametrize("failure", ["a device the pool has no thread for", "a leave that fails as the step is undone"])
+def test_a_step_that_is_not_handed_over_leaves_no_device_with_work_of_it(world, monkeypatch, failure):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    third = torch.device("cuda", 2)
+    unknown = failure == "a device the pool has no thread for"
+    pool = MultiGPUThreadPool([DEVICE, OTHER] if unknown else [DEVICE, OTHER, third])
+    a, b = Job(), Job()
+    try:
+        if unknown:
+            expected = KeyError
+        else:
+            # Another job uses the third device, so the step is refused for it. The work of
+            # the first device then fails to leave the job as the step is undone.
+            b.run(memory_reservations.use_devices, [third])
+            expected, attach, failed = memory_reservations.AdmissionRefused, memory_reservations.MemoryJob.attach, []
+
+            class Leaving:
+                def __init__(self, job):
+                    self.joined = attach(job)
+
+                def __enter__(self):
+                    return self.joined.__enter__()
+
+                def __exit__(self, *error):
+                    self.joined.__exit__(*error)
+                    if not failed:
+                        failed.append(self)
+                        raise RuntimeError("the work could not leave its job")
+
+            monkeypatch.setattr(memory_reservations.MemoryJob, "attach", lambda job: Leaving(job))
+        with pytest.raises(expected):
+            a.run(pool.submit_each, {device: (lambda: "of the step",) for device in (DEVICE, OTHER, third)})
+        # No device counts work of the step, and none was given any: what each runs next is
+        # what it is handed next.
+        assert not any(a.run(memory_reservations.current).at_work.values()) and memory_reservations._HANDED == {}
+        for device in (DEVICE, OTHER):
+            a.run(pool.submit, device, lambda: "next")
+            assert pool.get_result(device) == ("next", None)
+    finally:
+        pool.shutdown()
+        b.end()
+        a.end()
+
+
 def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch):
     here, there = torch.device("cpu"), SAMPLED
     caller, made, copies = threading.current_thread(), [], []

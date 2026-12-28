@@ -99,20 +99,28 @@ class MultiGPUThreadPool:
         `submit` does, or queues none: the work is admitted for every device before the
         thread of any of them is given its own. So no work of a step runs where another
         device's is refused, and no thread that already runs takes for itself what a device
-        that is yet to get its work is about to use."""
+        that is yet to get its work is about to use.
+
+        A device the pool has no thread for is a `KeyError` before any work is admitted, as
+        with `submit`. Where the work of one device is not admitted, that of every device
+        admitted before it is undone, also where undoing one fails, and the caller gets the
+        error that stopped the step."""
+        queues = {device: self._work_queues[device] for device in calls}
         admitted = {}
         try:
             for device, (fn, *args) in calls.items():
                 admitted[device] = self._admit(device, fn, args, {})
         except BaseException:
-            for context, joined, done, *_ in admitted.values():
+            for device, (context, joined, done, *_) in admitted.items():
                 try:
                     context.run(joined.__exit__, None, None, None)
+                except BaseException:
+                    logging.exception(f"MultiGPUThreadPool: work that was not handed to {device} could not leave its job")
                 finally:
                     done()
             raise
         for device, work in admitted.items():
-            self._work_queues[device].put(work)
+            queues[device].put(work)
 
     def _admit(self, device: torch.device, fn, args, kwargs):
         """Admits a call for the thread of `device`, and returns what that thread is given."""
