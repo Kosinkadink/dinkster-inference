@@ -476,6 +476,7 @@ def _stage_next(queue, device):
         if dinkster_inference.model_management.PREFETCHED_CASTS.get(modules[0], {}).get("scratch") is not hold:
             dinkster_inference.model_management.release_scratch(hold, modules[0])
 
+@dinkster_inference.memory_reservations.cleaning_up()
 def cleanup_prefetched_modules(module, comfy_modules):
     state = _graph_state()
     if state.resources.completion_error is not None:
@@ -568,6 +569,7 @@ def _drop_graph(module, *, streams_done=False):
     if first_error is not None:
         raise first_error
 
+@dinkster_inference.memory_reservations.cleaning_up()
 def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     state = _graph_state()
     if state.resources.completion_error is not None:

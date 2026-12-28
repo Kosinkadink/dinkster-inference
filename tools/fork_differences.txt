@@ -18,6 +18,7 @@
 # Pinned memory is taken from no model that another job, another run or another thread is using.
 # Private cast charges remain until reader completion and the last storage alias.
 # Taking the last staging reader of a model off does the work of its patchers that have gone.
+# A cleanup of several casts does that work once, after the last of them.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
@@ -43,6 +44,7 @@ dinkster_inference/controlnet.py
 # Planned scratch requires complete registered packed sources before speculative admission.
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
 # Torch captures exclude device-local pressure waits even outside allocation recording.
+# A cleanup of a staged unit or of the queues does the work of patchers that have gone once, at its end.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
