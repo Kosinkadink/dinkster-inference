@@ -119,8 +119,12 @@ def test_cancelled_scope_releases_pins_and_copied_context_cannot_revive_it(monke
 def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, failed_wait, fallback_fails, error_type):
     from dinkster_inference import graph_memory
 
-    monkeypatch.setattr(graph_memory._THREAD, "graphs", graph_memory.GraphState(), raising=False)
+    state = graph_memory.GraphState()
+    prepared_patch = object()
+    state.patches[prepared_patch] = "prepared transfer views"
+    monkeypatch.setattr(graph_memory._THREAD, "graphs", state, raising=False)
     monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
     order = []
     error = error_type("original completion failure")
     devices = [torch.device("cuda:0"), torch.device("cuda:1")]
@@ -164,6 +168,9 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
     assert set(item for item in order if isinstance(item, torch.device)) == set(devices)
     if fallback_fails:
         assert not {"current", "candidate", "pending-pin"}.intersection(order)
+        assert state.patches[prepared_patch] == "prepared transfer views"
+        for module in (current, candidate):
+            assert state.prefetches[module]["completion_error"] is error
         if failed_wait == "pending":
             assert 123 in management.PENDING_VBAR_CASTS
             with pytest.raises(RuntimeError):
@@ -194,6 +201,7 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
             assert order.count("pending-pin") == 1
         else:
             assert queue.staged is None and queue[0] is None
+            assert not state.patches
 
 
 @pytest.fixture

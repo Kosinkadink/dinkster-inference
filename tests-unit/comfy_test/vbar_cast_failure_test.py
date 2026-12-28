@@ -92,7 +92,7 @@ def test_failed_cast_leaves_a_record_that_cleanup_releases(vbar, failing_cast):
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
         dinkster_inference.ops.cast_modules_with_vbar([s], None, "cpu", None, False)
     assert vbar.pinned == ["weight"]
-    assert dinkster_inference.model_management.PREFETCHED_CASTS[s] == {"signature": "new", "resident": False}
+    assert dinkster_inference.model_management.PREFETCHED_CASTS[s] == {"signature": "new", "resident": False, "allocation": "weight"}
 
     dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, [s])
     assert vbar.pinned == []
@@ -163,11 +163,11 @@ def test_prefetch_queue_cleanup_releases_a_partial_record(vbar, failing_cast):
 
 def test_direct_cast_failure_releases_pin_and_record(vbar, failing_cast, monkeypatch):
     s = _module("weight")
-    s.weight = torch.zeros(4)
+    s.weight = torch.empty(4, device="meta")
     s.bias = None
     monkeypatch.setattr(dinkster_inference.model_management, "is_device_cpu", lambda device: False)
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
-        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("meta"), bias_dtype=torch.float32, offloadable=True)
+        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("cpu"), bias_dtype=torch.float32, offloadable=True)
     assert vbar.pinned == []
     assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
@@ -175,7 +175,7 @@ def test_direct_cast_failure_releases_pin_and_record(vbar, failing_cast, monkeyp
 
 def test_direct_cast_resolve_failure_releases_pin_and_record(vbar, monkeypatch):
     s = _module("weight")
-    s.weight = torch.zeros(4)
+    s.weight = torch.empty(4, device="meta")
     s.bias = None
 
     def cast(modules, *args, **kwargs):
@@ -189,7 +189,7 @@ def test_direct_cast_resolve_failure_releases_pin_and_record(vbar, monkeypatch):
     monkeypatch.setattr(dinkster_inference.ops, "cast_modules_with_vbar", cast)
     monkeypatch.setattr(dinkster_inference.ops, "resolve_cast_module_with_vbar", resolve)
     with pytest.raises(RuntimeError, match="Allocation on device failed"):
-        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("meta"), bias_dtype=torch.float32, offloadable=True)
+        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("cpu"), bias_dtype=torch.float32, offloadable=True)
     assert vbar.pinned == []
     assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
@@ -242,7 +242,7 @@ def test_direct_cast_cleanup_preserves_stream_wait_and_unpins_once(vbar, direct_
         if wait_fails:
             raise RuntimeError("stream wait failed")
 
-    stream = SimpleNamespace(wait_stream=wait)
+    stream = SimpleNamespace(wait_stream=wait, synchronize=lambda: None)
     current_stream = object()
     cast_modules = dinkster_inference.ops.cast_modules_with_vbar
 
@@ -580,7 +580,7 @@ def test_global_cleanup_uses_cast_device_and_restores_previous_device(vbar, monk
     monkeypatch.setattr(torch.cuda, "set_device", set_device)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: f"compute-{active[0]}")
     monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
-    stream = SimpleNamespace(wait_stream=lambda current: events.append(("wait", current)))
+    stream = SimpleNamespace(wait_stream=lambda current: events.append(("wait", current)), synchronize=lambda: None)
     vbar.pinned.append("allocation")
     state = (stream, torch.device("cuda:1"), object())
     dinkster_inference.model_management.PENDING_VBAR_CASTS[state[2]] = ("allocation", state)

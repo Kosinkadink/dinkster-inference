@@ -1,7 +1,9 @@
 """Interleaved CPU casts with deterministic stand-ins for VBAR and file IO."""
 
 import asyncio
+import contextlib
 import threading
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -14,7 +16,7 @@ from dinkster_inference import memory_management as memory
 from dinkster_inference import model_management as management
 from dinkster_inference import model_prefetch as prefetch
 from dinkster_inference import ops
-from dinkster_inference import hook_bypass, memory_reservations
+from dinkster_inference import graph_memory, hook_bypass, memory_reservations
 from dinkster_inference.model_patcher import LowVramPatch
 from dinkster_inference.weight_adapter.lora import LoRAAdapter
 
@@ -166,3 +168,119 @@ def test_shared_layers_keep_each_invocations_transfer_and_cleanup(monkeypatch, k
             torch.testing.assert_close(value, expected, rtol=0, atol=0)
     assert not pins
     assert all(layer.weight.device.type == "meta" for layer in layers)
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("boundary", ["demand_copy", "direct_copy", "direct_wait", "direct_resolve", "direct_prepared", "buffered_wait"])
+def test_unpublished_cast_failure_releases_only_after_completion(monkeypatch, completed, boundary):
+    state = graph_memory.GraphState()
+    monkeypatch.setattr(graph_memory._THREAD, "graphs", state, raising=False)
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    device = torch.device("cuda:0")
+    layer = ops.manual_cast.Linear(3, 2, device="cpu" if boundary == "buffered_wait" else "meta")
+    if boundary == "buffered_wait":
+        layer.weight.data.fill_(2)
+        layer.bias.data.fill_(3)
+    if boundary != "buffered_wait":
+        layer._v = object()
+        layer._v_signature = None
+        layer._pin_state = {"fast_disk": False}
+    original_allocation = getattr(layer, "_v", None)
+    released, completions = [], []
+    error = RuntimeError("cast wait failed")
+    failing = [True]
+
+    def transfer(*args, **kwargs):
+        if failing[0] and boundary.endswith("copy"):
+            raise error
+
+    def wait(*args):
+        if failing[0] and boundary.endswith("wait"):
+            # Placement may change while the original transfer is in flight.
+            if hasattr(layer, "_v"):
+                layer._v = object()
+            raise error
+
+    def resolve(*args):
+        if failing[0] and boundary == "direct_resolve":
+            raise error
+        if failing[0] and boundary == "direct_prepared":
+            layer.weight_lowvram_function = SimpleNamespace(clear_prepared=lambda: (_ for _ in ()).throw(error))
+        return torch.ones(2, 3), torch.ones(2)
+
+    def synchronize(affected):
+        assert not memory_reservations.LOCK._is_owned()
+        completions.append(affected)
+        if not completed:
+            raise RuntimeError("device completion failed")
+
+    stream = SimpleNamespace(device=device, wait_stream=lambda other: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
+    monkeypatch.setattr(management, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(management, "get_offload_stream", lambda device: stream)
+    monkeypatch.setattr(management, "current_stream", lambda device: object())
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(management, "get_cast_buffer", lambda *args: torch.empty(2048, dtype=torch.uint8))
+    monkeypatch.setattr(management, "cast_to", lambda source, *args, **kwargs: source.clone())
+    monkeypatch.setattr(management, "cast_to_gathered", transfer)
+    monkeypatch.setattr(management, "sync_stream", wait)
+    monkeypatch.setattr(ops, "resolve_cast_module_with_vbar", resolve)
+    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_fault", lambda allocation: "pinned")
+    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda *args: torch.empty(2048, dtype=torch.uint8))
+    monkeypatch.setattr(ops, "materialize_meta_param", lambda *args: None)
+    monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
+
+    with pytest.raises(RuntimeError) as raised:
+        if boundary == "demand_copy":
+            ops.cast_modules_with_vbar([layer], torch.float32, device, torch.float32, True)
+        else:
+            ops.cast_bias_weight(layer, dtype=torch.float32, bias_dtype=torch.float32,
+                                 device=device, offloadable=True)
+    assert raised.value is error
+    assert completions == [device]
+    if completed:
+        if boundary == "demand_copy":
+            management.cleanup_cast_module(layer)
+        assert released == ([] if boundary == "buffered_wait" else [original_allocation])
+        assert layer not in state.prefetches
+        graph_memory.ensure_device_available(device)
+        failing[0] = False
+        if hasattr(layer, "weight_lowvram_function"):
+            del layer.weight_lowvram_function
+        if boundary == "demand_copy":
+            ops.cast_modules_with_vbar([layer], torch.float32, device, torch.float32, True)
+            management.cleanup_cast_module(layer)
+        else:
+            result = ops.cast_bias_weight(layer, dtype=torch.float32, bias_dtype=torch.float32,
+                                          device=device, offloadable=True)
+            output = torch.nn.functional.linear(torch.tensor([[1.0, 2.0, 3.0]]), *result[:2])
+            torch.testing.assert_close(output, torch.full((1, 2), 15.0 if boundary == "buffered_wait" else 7.0), rtol=0, atol=0)
+            ops.uncast_bias_weight(layer, *result)
+        assert not state.prefetches and not state.casts
+        assert len(released) == (0 if boundary == "buffered_wait" else 2)
+    else:
+        assert not released and layer in state.prefetches
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            management.cleanup_vbar_casts()
+        # A fresh invocation's orphan sweep cannot detach the old record either.
+        monkeypatch.setattr(graph_memory._THREAD, "graphs", graph_memory.GraphState())
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            management.cleanup_cast_module(layer)
+        layer._comfy_graph = {
+            "graph": SimpleNamespace(reset=lambda: pytest.fail("quarantined graph reset")),
+            "device": device,
+        }
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            prefetch._drop_graph(layer)
+        for destination in (device, str(device)):
+            with pytest.raises(RuntimeError, match="unproven completion"):
+                ops.cast_bias_weight(layer, dtype=torch.float32, device=destination)
+        with memory_reservations.job() as job:
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                job.place({device: 1})
+            assert refused.value.reason == memory_reservations.DEVICE_UNPROVEN
+        assert not released and layer in state.prefetches

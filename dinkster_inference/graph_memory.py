@@ -4,6 +4,10 @@ import contextvars
 import threading
 import weakref
 
+import torch
+
+from dinkster_inference import memory_reservations
+
 
 # Failed completion is not permission to free storage. Keep these owners alive
 # even when their worker exits; only process teardown releases an unproven owner.
@@ -12,6 +16,13 @@ _QUARANTINE_LOCK = threading.RLock()
 
 
 def quarantine(state, devices, error, modules=()):
+    normalized = set()
+    for device in devices:
+        try:
+            normalized.add(torch.device(device) if device is not None else None)
+        except (TypeError, RuntimeError):
+            normalized.add(None)
+    devices = normalized
     with _QUARANTINE_LOCK:
         if state.resources.completion_error is None:
             state.resources.completion_error = error
@@ -33,13 +44,23 @@ def quarantine(state, devices, error, modules=()):
                 prefetch["completion_error"] = error
         if not any(owner is state for owner, _, _, _ in _QUARANTINED):
             _QUARANTINED.append((state, frozenset(devices), error, [list(state.graphs.items()), owned]))
+    memory_reservations.quarantine(devices, error)
 
 
 def ensure_device_available(device):
+    # Keep the ordinary compiled cast path free of Python locks. Dynamo guards
+    # these containers and invalidates compiled calls when quarantine changes.
+    if not _QUARANTINED and not memory_reservations._QUARANTINED:
+        return
+    if device is not None:
+        device = torch.device(device)
+    error = memory_reservations.quarantined(device)
+    if error is not None:
+        raise RuntimeError("device has resources with unproven completion; restart the process") from error
     with _QUARANTINE_LOCK:
         for _, devices, error, _ in _QUARANTINED:
             if not devices or any(other == device or other is None or device is None or
-                                  (other.type == device.type == "cuda" and
+                                  (getattr(other, "type", None) == getattr(device, "type", None) == "cuda" and
                                    (other.index is None or device.index is None)) for other in devices):
                 raise RuntimeError("device has resources with unproven completion; restart the process") from error
 

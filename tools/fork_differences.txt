@@ -22,6 +22,7 @@ dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
 # Fused linear calls use the invoking context's adapter selection without changing shared flags.
+# Unpublished casts prove completion or retain their pins and transfer views in quarantine.
 dinkster_inference/ops.py
 # Speculative admission inspects host pins without registering unused storage.
 dinkster_inference/pinned_memory.py

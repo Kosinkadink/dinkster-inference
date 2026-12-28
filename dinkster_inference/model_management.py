@@ -1442,6 +1442,7 @@ def _register_cross_step(module):
 def get_cast_buffer(offload_stream, device, size, ref):
     global LARGEST_CASTED_WEIGHT
 
+    ensure_device_available(device)
     if offload_stream is not None:
         wf_context = offload_stream
         if hasattr(wf_context, "as_context"):
@@ -1472,6 +1473,7 @@ def get_cast_buffer(offload_stream, device, size, ref):
     return cast_buffer
 
 def get_aimdo_cast_buffer(offload_stream, device):
+    ensure_device_available(device)
     cast_buffer = STREAM_AIMDO_CAST_BUFFERS.get(offload_stream, None)
     if cast_buffer is None:
         cast_buffer = comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
@@ -1553,6 +1555,8 @@ def completion_fallback(devices):
     complete = bool(devices)
     for device in set(devices):
         try:
+            if device is not None:
+                device = torch.device(device)
             if device is not None and device.type == "cpu":
                 continue
             if device is None or device.type != "cuda":
@@ -1569,20 +1573,21 @@ def cleanup_vbar_casts():
     if state.resources.completion_error is not None:
         raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
     first_error = None
-    for module in list(PREFETCHED_CASTS):
-        try:
-            cleanup_cast_module(module)
-        except Exception as e:
-            if first_error is None:
-                first_error = e
     for _, offload_state in list(PENDING_VBAR_CASTS.values()):
         try:
             uncast_weights(offload_state)
         except BaseException as e:
             if first_error is None:
                 first_error = e
-    if state.resources.completion_error is None:
-        state.patches.clear()
+    if state.resources.completion_error is not None:
+        raise first_error
+    for module in list(PREFETCHED_CASTS):
+        try:
+            cleanup_cast_module(module)
+        except BaseException as e:
+            if first_error is None:
+                first_error = e
+    state.patches.clear()
     if first_error is not None:
         raise first_error
 
@@ -1644,6 +1649,7 @@ def new_stream(device):
     return s
 
 def get_offload_stream(device):
+    ensure_device_available(device)
     stream_counter = stream_counters.get(device, 0)
     if NUM_STREAMS == 0:
         return None

@@ -438,6 +438,9 @@ def fault_graph_blocks(module, blocks):
             comfy_aimdo.model_vbar.vbar_unpin(block)
 
 def _drop_graph(module, *, streams_done=False):
+    error = getattr(module, "_graph_completion_error", None)
+    if error is not None:
+        raise RuntimeError("graph owner has unproven completion") from error
     state = _graph_state()
     if state.resources.completion_error is not None:
         raise RuntimeError("graph owner has unproven completion") from state.resources.completion_error
@@ -495,6 +498,11 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
             if stream is not None and all(stream is not other for other in waits):
                 waits.append(stream)
                 devices.add(getattr(stream, "device", None))
+    for _, (stream, device, _) in list(dinkster_inference.model_management.PENDING_VBAR_CASTS.values()):
+        devices.add(device)
+        if stream is not None and all(stream is not other for other in waits):
+            waits.append(stream)
+            devices.add(getattr(stream, "device", device))
     first_error = None
     # A failed forward may not have joined its capture stream back to the
     # caller's stream. Join before resetting graphs or returning their memory.
