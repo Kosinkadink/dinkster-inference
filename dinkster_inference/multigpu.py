@@ -67,6 +67,7 @@ class MultiGPUThreadPool:
             dinkster_inference.model_prefetch.cleanup_malloc_graph()
 
     def submit(self, device: torch.device, fn, *args, **kwargs):
+        fn = dinkster_inference.model_management.capture_worker_call(fn)
         self._work_queues[device].put((contextvars.copy_context(), fn, args, kwargs))
 
     def get_result(self, device: torch.device):
