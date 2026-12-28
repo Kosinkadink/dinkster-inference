@@ -45,8 +45,35 @@ primary decoder device. The call joins the current memory job, or opens a
 call-scoped job, and atomically places every device's existing decode estimate
 and every replica's complete weights before loading or dispatching. Ordinary
 image/video tiling then uses the shared callbacks. The image path reserves the
-largest of its three tile shapes. This does not create replicas or call
-`create_multigpu_deepclones`, whose BaseModel assumptions need separate review.
+largest of its three tile shapes. Decode never creates replicas.
+
+Prepare replicas outside decode with the shared loader-backed path, after the
+execution owner selects the devices and before it submits decode work:
+
+```python
+from dinkster_inference.multigpu import create_multigpu_deepclones, MultiGPUThreadPool
+
+# The source loader must register patcher.cached_patcher_init. Core disk-backed
+# VAE loaders register sd.load_vae_patcher or the checkpoint VAE reload factory.
+prepared = vae.clone()
+prepared.patcher = create_multigpu_deepclones(vae.patcher, max_gpus=2)
+devices = [prepared.patcher.load_device]
+devices.extend(p.load_device for p in prepared.patcher.get_additional_models_with_key("multigpu"))
+pool = MultiGPUThreadPool(devices)
+try:
+    pixels = prepared.decode_tiled(samples, tile_pool=pool)
+finally:
+    pool.shutdown()
+```
+
+The shared preparation helper selects available devices relative to the source
+patcher's load device, reloads independent models through `deepclone_multigpu`
+and attaches them to a cloned patcher. It does not need a denoiser `BaseModel`.
+The execution owner must not run preparation concurrently with use of the
+source: reloading can unload the source and its clones. This is separate from
+decode's atomic memory admission. A missing reload factory raises rather than
+deep-copying a loaded model. Device selection and pool lifetime remain owned by
+the caller; this example adds no automatic VAE routing policy.
 
 MiniMax also accepts `sd.VAE.decode(..., tile_pool=pool)`. Its row batches become
 ordered jobs without changing batch shapes, temporal rolling, trimming or
@@ -61,9 +88,9 @@ copies context variables but does not inherit PyTorch's thread-local inference
 mode. A decoder with trainable parameters can fail when an inference tensor
 reaches a worker with autograd enabled. Reduced-model caller checks explicitly
 freeze their parameters; this is not evidence that ordinary loaded checkpoints
-are safe. Execution-owned worker context, replica clone isolation and the final
-combined reservation producer pin remain coordinated prerequisites. No local
-inference-mode or freeze policy is added to library code.
+are safe. Execution-owned worker context remains a coordinated prerequisite.
+The caller composes the joined-pool reservation producer at `0541b107`.
+No local inference-mode or freeze policy is added to library code.
 
 ## Temporal rolling and spatial tiling are separate measurements
 
@@ -113,6 +140,14 @@ serial rolling output exactly. A pointwise image decoder checks full output,
 worker failure/reuse and atomic refusal when another job occupies only the
 second device. These are CPU controls with synthetic weights, not trained
 checkpoint measurements.
+
+A disk-backed TAESD check constructs a real `sd.VAE`, registers the core
+`load_vae_patcher` factory, and prepares replicas with
+`create_multigpu_deepclones` before decode. It verifies independent patchers,
+models and weight storage, unchanged source weights and additional-models,
+bit-identical serial/replicated tiled pixels at uneven boundaries, and refusal
+without a reload factory. This check runs with ordinary trainable parameters
+and ordinary tensors; it does not establish inference-mode propagation.
 
 Physical checks remain: two real devices with independent loaded replicas;
 reservation admission and release on success, failure and cancellation;

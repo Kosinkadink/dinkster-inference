@@ -179,42 +179,42 @@ def test_vae_caller_replicas_preserve_full_decode_and_release_after_failure(pool
                 assert Context().run(memory_reservations.reserved, pool.devices[1]) == 100 * 1024
 
 
-def test_loader_backed_replica_preserves_source_and_requires_a_reload_factory(pool, tmp_path):
+def test_loader_backed_replica_preserves_source_and_requires_a_reload_factory(pool, tmp_path, monkeypatch):
+    from dinkster_inference.multigpu import create_multigpu_deepclones
+    from dinkster_inference.taesd.taesd import TAESD
+
     checkpoint = tmp_path / "decoder.pt"
-    original = torch.nn.Conv2d(2, 3, 1)
-    torch.save(original.state_dict(), checkpoint)
-
-    def reload_patcher():
-        decoder = torch.nn.Conv2d(2, 3, 1)
-        decoder.load_state_dict(torch.load(checkpoint, weights_only=True))
-        decoder.requires_grad_(False)
-        decoder.decode = decoder.forward
-        return model_patcher.ModelPatcher(decoder, pool.devices[0], torch.device("cpu"))
-
-    source = reload_patcher()
-    source.cached_patcher_init = (reload_patcher, ())
+    original = TAESD()
+    rng = torch.Generator().manual_seed(2374)
+    weights = {key: torch.randn(value.shape, generator=rng) * 0.01
+               for key, value in original.state_dict().items()}
+    weights["vae_scale"].fill_(1)
+    torch.save(weights, checkpoint)
+    vae = sd.VAE(sd=weights, device=pool.devices[0], dtype=torch.float32)
+    source = vae.patcher
+    source.cached_patcher_init = (sd.load_vae_patcher, (str(checkpoint), None, pool.devices[0]))
     source_model = source.model
     before = {key: value.clone() for key, value in source.model.state_dict().items()}
-    prepared = source.clone()
-    replica = prepared.deepclone_multigpu(new_load_device=pool.devices[1])
+    monkeypatch.setattr(sd.model_management, "get_all_torch_devices", lambda **kwargs: pool.devices)
+    prepared = create_multigpu_deepclones(source, len(pool.devices))
+    replica, = prepared.get_additional_models_with_key("multigpu")
     assert source is not prepared and replica is not prepared
     assert replica.model is not source_model
     assert all(a.data_ptr() != b.data_ptr() for a, b in zip(source.model.parameters(), replica.model.parameters()))
-    prepared.set_additional_models("multigpu", [replica])
     assert source.get_additional_models_with_key("multigpu") == []
-    vae = wrapped_vae(source.model, pool)
     vae.patcher = prepared
-    samples = torch.arange(2 * 9 * 13).reshape(1, 2, 9, 13).float() / 100
-    with torch.inference_mode():
-        expected = vae.decode_tiled(samples, tile_x=6, tile_y=6, overlap=2)
-        actual = vae.decode_tiled(samples, tile_x=6, tile_y=6, overlap=2, tile_pool=pool)
+    samples = torch.arange(4 * 3 * 5).reshape(1, 4, 3, 5).float() / 100
+    expected = vae.decode_tiled(samples, tile_x=4, tile_y=4, overlap=1)
+    actual = vae.decode_tiled(samples, tile_x=4, tile_y=4, overlap=1, tile_pool=pool)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert actual.shape == (1, 24, 40, 3)
+    assert torch.isfinite(actual).all()
     assert source.model is source_model
     for key, value in source.model.state_dict().items():
         torch.testing.assert_close(value, before[key], rtol=0, atol=0)
-    unsupported = reload_patcher()
+    unsupported = model_patcher.ModelPatcher(original, pool.devices[0], torch.device("cpu"))
     with pytest.raises(RuntimeError, match="loader.*does not support multigpu"):
-        unsupported.deepclone_multigpu(new_load_device=pool.devices[1])
+        create_multigpu_deepclones(unsupported, len(pool.devices))
 
 
 @pytest.mark.parametrize("frames,free", [(1, 1), (2, 1), (7, 4096), (8, 1)])
