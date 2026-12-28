@@ -1612,13 +1612,14 @@ def get_aimdo_cast_buffer(offload_stream, device):
     return cast_buffer
 
 def cleanup_cast_module(s):
+    error = graph_state().resources.completion_error
+    if error is not None:
+        raise RuntimeError("cast owner has unproven completion") from error
     prefetch = PREFETCHED_CASTS.get(s)
     if prefetch is None:
         return
     if prefetch.get("completion_error") is not None:
         raise RuntimeError("cast has unproven completion") from prefetch["completion_error"]
-    if graph_state().resources.completion_error is not None:
-        raise RuntimeError("cast owner has unproven completion") from graph_state().resources.completion_error
     first_error = None
     try:
         # An unsuccessful reader wait must keep the record, prepared views and pin.
@@ -1699,13 +1700,13 @@ def uncast_weights(offload_state):
         raise first_error
 
 def completion_fallback(devices, *, error=None, modules=()):
-    """Prove completion after a failed wait, without relying on the current device.
+    """Prove completion after failed async work, independent of the current device.
 
     Call only on an error path and outside locks. CPU work is synchronous. Every
     affected CUDA device must complete; missing or unsupported devices fail closed.
     With the original error, retain this invocation on failure and close only
     devices whose completion is unproven, before returning to caller cleanup.
-    The caller still raises its original wait error after safe cleanup.
+    The caller still raises its original error after safe cleanup.
     """
     normalized = {}
     for device in devices:
@@ -1827,13 +1828,13 @@ def new_stream(device):
     return s
 
 def get_offload_stream(device):
-    ensure_device_available(device)
     if NUM_STREAMS == 0:
         return None
 
     if torch.compiler.is_compiling():
         return None
 
+    ensure_device_available(device)
     # Threads that cast on one device take turns at its streams. The lock covers the
     # turn only: the wait is queued outside it.
     with SCRATCH_LOCK:
