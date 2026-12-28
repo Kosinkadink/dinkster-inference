@@ -1134,6 +1134,11 @@ class T2IAdapter(ControlBase):
             device = dinkster_inference.model_management.get_torch_device()
         self.device = device
 
+    @property
+    def load_device(self):
+        """Worker admission uses the same placement as adapter execution."""
+        return self.device
+
     def scale_image_to(self, width, height):
         unshuffle_amount = self.t2i_model.unshuffle_amount
         width = math.ceil(width / unshuffle_amount) * unshuffle_amount
@@ -1184,7 +1189,7 @@ class T2IAdapter(ControlBase):
                                   effect=inputs['effect'])
 
     def copy(self):
-        c = T2IAdapter(self.t2i_model, self.channels_in, self.compression_ratio, self.upscale_algorithm)
+        c = T2IAdapter(self.t2i_model, self.channels_in, self.compression_ratio, self.upscale_algorithm, device=self.device)
         self.copy_to(c)
         return c
 
