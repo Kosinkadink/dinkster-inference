@@ -40,7 +40,8 @@ def fixture(adapter):
 
 @pytest.mark.parametrize("adapter", [h3, flux], ids=["h3", "flux"])
 @pytest.mark.parametrize("mode", ["ulysses", "ring"])
-def test_forward_after_worker_failure(adapter, mode):
+@pytest.mark.parametrize("failure", ["first rank", "peer", "attention"])
+def test_forward_after_worker_failure(adapter, mode, failure):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
     pool = MultiGPUThreadPool(devices)
     errors = []
@@ -59,8 +60,12 @@ def test_forward_after_worker_failure(adapter, mode):
                 root.diffusion_model = model if not clones else copy.deepcopy(model)
                 clones[device] = ModelPatcher(root, device, device)
             calls = []
+            caller = threading.get_ident()
+            fail_attention = failure == "attention"
 
             def kernel(q, k, v, scale=None):
+                if fail_attention and threading.get_ident() != caller:
+                    raise MemoryError("attention failed")
                 calls.append(q.shape)
                 scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
                 out = scores.softmax(-1) @ v
@@ -98,14 +103,18 @@ def test_forward_after_worker_failure(adapter, mode):
                 return model(**inputs, transformer_options=opts["transformer_options"])
 
             def fail(*args):
-                raise MemoryError("peer failed before attention")
+                raise MemoryError(f"{failure} failed before attention")
 
-            peer = clones[devices[1]].model.diffusion_model
-            block = peer.blocks[0] if adapter is h3 else peer.single_blocks[0]
-            hook = block.register_forward_pre_hook(fail)
-            with pytest.raises(MemoryError, match="peer failed"):
+            if not fail_attention:
+                target = model if failure == "first rank" else clones[devices[1]].model.diffusion_model
+                block = target.blocks[1] if adapter is h3 else target.single_blocks[1]
+                hook = block.register_forward_pre_hook(fail)
+            with pytest.raises(MemoryError, match=f"{failure} failed"):
                 wrapper(forward, model, None, None, None, options)
-            hook.remove()
+            assert not split.ran
+            if not fail_attention:
+                hook.remove()
+            fail_attention = False
             calls.clear()
             refiner.clear()
             updates.clear()
