@@ -493,6 +493,7 @@ tooling tools/fork_differences.txt
 tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/qwen_checkpoint_probe.py
+tooling tools/qwen_prefill_diagnostic.py
 tooling tools/qwen_range_probe.py
 tooling tools/qwen_replay_probe.py
 tooling tools/regenerate_upstream_library.py
