@@ -7,6 +7,9 @@ import comfy_aimdo.host_buffer
 import comfy_aimdo.torch
 import torch
 
+class PackedSourceUnavailable(RuntimeError):
+    pass
+
 def flush_pin(module, module_pin):
     if module_pin.get("dirty", False):
         value = dinkster_inference.memory_management.interpret_gathered_like([module.weight], module_pin["pin"])[0]
@@ -34,6 +37,9 @@ def _steal_pin(module, stack, buckets, size, priority, subset):
         return False
 
     if priority <= -bucket[-1][0]:
+        return False
+
+    if bucket[-1][-1]._pins[subset].get("staging_readers", 0):
         return False
 
     # The victim's pin may still be the source of a queued copy, and the caller overwrites it next.
@@ -75,6 +81,26 @@ def get_pin(module, subset="weights", *, register=True):
     dinkster_inference.model_management.TOTAL_PINNED_MEMORY += size
     pinned_size[0] += size
     return pin
+
+def registered_packed_source(module, expected=None):
+    """Inspect an existing complete packed source without registering or replacing it."""
+    if dinkster_inference.model_management.DISABLE_PINNED_MEMORY:
+        return None
+    subsets = ("weights-fast",) if module._pin_state["fast_disk"] else ("weights", "weights-loaded")
+    pins = module.__dict__.get("_pins", {})
+    for subset in subsets:
+        entry = pins.get(subset, {})
+        pin = entry.get("pin")
+        if pin is None:
+            continue
+        if (not entry.get("registered", False) or pin.device.type != "cpu"
+                or pin.dtype != torch.uint8 or pin.dim() != 1 or not pin.is_contiguous()
+                or pin.nbytes != dinkster_inference.memory_management.vram_aligned_size([module.weight, module.bias])):
+            return None
+        if expected is not None and (subset != expected[0] or entry is not expected[1] or pin is not expected[2]):
+            return None
+        return subset, entry, pin
+    return None
 
 def pin_memory(module, subset="weights", size=None):
     pin_state = module._pin_state

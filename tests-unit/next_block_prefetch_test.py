@@ -432,6 +432,14 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         for module in candidate:
             module._combined_linear = group
 
+    packed = {}
+    if planned:
+        for module in candidate:
+            pin = torch.zeros(prefetch.dinkster_inference.memory_management.vram_aligned_size([module.weight]), dtype=torch.uint8)
+            mm.cast_to_gathered([module.weight], pin)
+            module._pins = {"weights": {"pin": pin, "registered": True}}
+            packed[module] = pin
+
     def fault(allocation):
         assert not planned or allocation[1] < 32 << 20, "planned scratch must never fault VBAR"
         faults.append(allocation)
@@ -461,7 +469,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     real_gather = mm.cast_to_gathered
 
     def gather(sources, dest, **kwargs):
-        owner = next(module for module in modules if sources[0] is module.weight)
+        owner = next(module for module in modules if sources[0] is module.weight or sources[0] is packed.get(module))
         if owner is not current:
             assert current._v in pins
             assert all(module._v in pins or mm.PREFETCHED_CASTS[module].get("planned_scratch") for module in candidate)
@@ -557,7 +565,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 # The current pin retires before demand casting after a discard.
 
                 def gather_candidate(sources, dest, **kwargs):
-                    copies.append(next(module for module in candidate if sources[0] is module.weight))
+                    copies.append(next(module for module in candidate if sources[0] is module.weight or sources[0] is packed.get(module)))
                     real_gather(sources, dest, **kwargs)
 
                 monkeypatch.setattr(mm, "cast_to_gathered", gather_candidate)
@@ -588,6 +596,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     assert not pins
     assert all(module not in mm.PREFETCHED_CASTS for module in modules)
     assert not mm.SCRATCH_HOLDS
+    assert all(module._pins["weights"].get("staging_readers", 0) == 0 for module in packed)
     mm.STREAM_AIMDO_CAST_BUFFERS[staging].bytes.zero_()
     for kept, expected in retained:
         assert torch.equal(kept, expected)
@@ -605,3 +614,235 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         assert faults == [current._v, candidate[0]._v]
     if boundary in (None, "group_miss", "refused", "error", "cancel"):
         assert faults == original_allocations
+
+
+@pytest.mark.parametrize("mode", ["cold", "pressure", "unregistered", "short", "selection_replace",
+                                  "consume_loss", "consume_replace", "cancel", "copy_error", "loaded", "fast"])
+@pytest.mark.parametrize("convert", [False, True])
+def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypatch, mode, convert):
+    """Demand can warm a mixed unit; a refused source never disables future lookahead."""
+    from dinkster_inference import pinned_memory, model_patcher
+
+    device = torch.device("cuda:0")
+    pass_index = 0
+    copies, entries, faults, staged_passes = [], [], [], []
+    speculative_registrations = []
+    injected = False
+    eviction = None
+    real_pin_memory = pinned_memory.pin_memory
+
+    class VBar:
+        base_addr = 0
+
+        def get_watermark(self):
+            return 1
+
+        def get_residency(self):
+            return [1]
+
+    vbar = VBar()
+    current = torch.nn.Linear(3, 1, bias=False)
+    candidate = torch.nn.Sequential(*(torch.nn.Linear(n, 1, bias=True) for n in (5, 7, 9)))
+    modules = [current, *candidate]
+    for index, module in enumerate(modules):
+        module.weight.data.fill_(index + 2)
+        if module.bias is not None:
+            module.bias.data.fill_(-index - 3)
+        # Mixed unit: its first member uses VBAR, the last two require scratch.
+        module._v = (vbar, (index - 1) * (32 << 20) if index >= 2 else index * 4096, 4096)
+        module._v_signature = None
+        module._combined_linear = None
+        module._pin_state = {"fast_disk": mode == "fast", "writable": False}
+        if convert:
+            module.weight._model_dtype = torch.float64
+            if module.bias is not None:
+                module.bias._model_dtype = torch.float64
+
+    scratch_modules = list(candidate)[1:]
+    target = scratch_modules[-1]
+
+    def invalidate():
+        nonlocal injected
+        entry = target._pins["weights"]
+        if mode.endswith("replace"):
+            target._pins["weights"] = {"pin": entry["pin"].clone(), "registered": True}
+            entries.append(target._pins["weights"])
+        else:
+            del entry["pin"]
+        injected = True
+
+    class Stream:
+        def __init__(self):
+            self.device = device
+
+        def wait_stream(self, other):
+            if self is staging and pass_index == 1 and mode in ("consume_loss", "consume_replace") and not injected:
+                invalidate()
+
+        def synchronize(self):
+            pass
+
+        def as_context(self, stream):
+            return nullcontext()
+
+    compute, demand, staging = Stream(), Stream(), Stream()
+
+    class Scratch:
+        def __init__(self, stream):
+            self.stream = stream
+            self.bytes = torch.zeros(16384, dtype=torch.uint8)
+
+        def size(self):
+            if self.stream is staging and pass_index == 1 and mode == "selection_replace" and not injected:
+                invalidate()
+            return self.bytes.numel()
+
+        def get(self, size, offset):
+            return self.bytes[offset:offset + size]
+
+    def fault(allocation):
+        if current in mm.PREFETCHED_CASTS and allocation is not current._v:
+            assert allocation[1] < 32 << 20, "speculation faulted a scratch-only span"
+        faults.append(allocation)
+        return "new" if allocation[1] < 32 << 20 else None
+
+    def pin_host(module, subset="weights", size=None):
+        assert not mm.PREFETCHED_CASTS[module].get("planned_scratch"), "speculation packed a new source"
+        if mode == "pressure" and pass_index < 2:
+            return
+        pin = torch.zeros(size, dtype=torch.uint8)
+        entry = {"pin": pin, "registered": True}
+        module.__dict__.setdefault("_pins", {})[subset] = entry
+        entries.append(entry)
+
+    def get_pin(module, subset="weights", *, register=True):
+        record = mm.PREFETCHED_CASTS.get(module, {})
+        if register and record.get("planned_scratch"):
+            speculative_registrations.append(module)
+        entry = module.__dict__.get("_pins", {}).get(subset, {})
+        pin = entry.get("pin")
+        if pin is not None and pin.nbytes != prefetch.dinkster_inference.memory_management.vram_aligned_size([module.weight, module.bias]):
+            return None
+        if register and pin is not None:
+            entry["registered"] = True
+        return pin
+
+    real_gather = mm.cast_to_gathered
+
+    def gather(sources, dest, **kwargs):
+        records = [mm.PREFETCHED_CASTS.get(module, {}) for module in modules]
+        planned = next((record for record in records if record.get("packed_source") is not None
+                        and sources[0] is record["packed_source"][2]), None)
+        if kwargs.get("stream") is staging:
+            if planned is not None:
+                assert planned["packed_source"][1]["staging_readers"] == 1
+                if mode == "copy_error" and pass_index == 1:
+                    raise RuntimeError("packed copy failed")
+            copies.append((pass_index, "stage", sum(source.nbytes for source in sources if source is not None)))
+        else:
+            copies.append((pass_index, "demand", sum(source.nbytes for source in sources if source is not None)))
+        real_gather(sources, dest, **kwargs)
+
+    monkeypatch.setattr(mm, "NUM_STREAMS", 2)
+    monkeypatch.setattr(mm, "DISABLE_PINNED_MEMORY", False)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
+    monkeypatch.setattr(mm, "current_stream", lambda device: compute)
+    monkeypatch.setattr(mm, "get_offload_stream", lambda device: demand)
+    monkeypatch.setattr(mm, "sync_stream", lambda device, stream: stream.synchronize())
+    monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
+    monkeypatch.setattr(mm, "cast_to_gathered", gather)
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device: None)
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
+    monkeypatch.setattr(pinned_memory, "get_pin", get_pin)
+    monkeypatch.setattr(pinned_memory, "pin_memory", pin_host)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda allocation: None)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(prefetch.comfy_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: allocation if isinstance(allocation, torch.Tensor) else torch.empty(4096, dtype=torch.uint8))
+
+    def run_candidate():
+        for module in candidate:
+            dtype = torch.float64 if convert else torch.float32
+            weight, bias = ops.resolve_cast_module_with_vbar(module, dtype, torch.device("cpu"), dtype, None, False)
+            assert torch.equal(weight, module.weight.to(dtype))
+            assert torch.equal(bias, module.bias.to(dtype))
+
+    for pass_index in range(4):
+        if pass_index == 1 and mode in ("unregistered", "short"):
+            entry = target._pins["weights"]
+            if mode == "unregistered":
+                entry["registered"] = False
+            else:
+                entry["pin"] = entry["pin"][:-1]
+        expected_stage = pass_index > (2 if mode == "pressure" else 0)
+        if pass_index == 1 and mode in ("unregistered", "short", "selection_replace", "consume_loss", "consume_replace"):
+            expected_stage = False
+        expected_error = asyncio.CancelledError if mode == "cancel" and pass_index == 1 else RuntimeError if mode == "copy_error" and pass_index == 1 else None
+        with pytest.raises(expected_error) if expected_error else nullcontext():
+            with prefetch.graph_execution():
+                queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
+
+                def run_current():
+                    nonlocal eviction
+                    assert (queue.staged is not None) == expected_stage
+                    if expected_stage:
+                        staged_passes.append(pass_index)
+                        transfers = [size for p, kind, size in copies if p == pass_index and kind == "stage"]
+                        assert len(transfers) == len(candidate)
+                        packed_bytes = sum(prefetch.dinkster_inference.memory_management.vram_aligned_size([m.weight, m.bias]) for m in scratch_modules)
+                        # Fast-disk demand leaves the VBAR member unpacked; only
+                        # the scratch members must transfer complete packed pins.
+                        resident_bytes = candidate[0].weight.nbytes + candidate[0].bias.nbytes if mode == "fast" else prefetch.dinkster_inference.memory_management.vram_aligned_size([candidate[0].weight, candidate[0].bias])
+                        assert sum(transfers) == packed_bytes + resident_bytes
+                    else:
+                        assert not any(p == pass_index and kind == "stage" for p, kind, _ in copies)
+                        assert all(module not in mm.PREFETCHED_CASTS for module in candidate)
+                    if mode == "cold" and not convert and pass_index == 3:
+                        # Exercise the real three eviction paths while the packed
+                        # source belongs to an outstanding staged transfer.
+                        entry = target._pins["weights"]
+                        size = entry["pin"].nbytes
+                        idle = SimpleNamespace(_pins={"weights": {"pin": torch.zeros(size, dtype=torch.uint8), "registered": True}})
+                        truncated = []
+                        host = SimpleNamespace(size=2 * size, truncate=lambda *a, **kw: truncated.append(a))
+                        bucket_entry = [-1, 1, target]
+                        pool = (host, [(idle, 0), (target, size)], [1], [2 * size], [0], {size: [bucket_entry]})
+                        entry.update(stack_index=1, balancer_entry=bucket_entry)
+                        requester = torch.nn.Linear(1, 1, bias=False)
+                        requester._pin_state = {"writable": False, "weights": pool}
+                        requester._pins = {"weights": {"balancer_priority": 2}}
+                        patcher = object.__new__(model_patcher.ModelPatcherDynamic)
+                        patcher.model = SimpleNamespace(dynamic_pins={device: {"weights": pool}})
+                        patcher.load_device = device
+                        patcher.get_all_callbacks = lambda callback: []
+                        monkeypatch.setattr(torch.cuda, "cudart", lambda: SimpleNamespace(cudaHostUnregister=lambda pointer: 0))
+                        monkeypatch.setattr(mm, "ensure_pin_budget", lambda *a, **kw: False)
+                        monkeypatch.setattr(mm, "sync_all_offload_streams", lambda: None)
+                        monkeypatch.setattr(prefetch.dinkster_inference.memory_management, "extra_ram_release", lambda *a: None)
+                        assert patcher.unregister_inactive_pins(2 * size, subsets=["weights"]) == size
+                        assert entry["registered"] and pool[2][0] == 1
+                        assert patcher.partially_unload_ram(size, subsets=["weights"]) == 0
+                        assert real_pin_memory(requester, subset="weights", size=size) is False
+                        assert entry["registered"] and not truncated
+                        eviction = patcher, requester, size, truncated
+                    if mode == "cancel" and pass_index == 1:
+                        raise asyncio.CancelledError()
+
+                prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
+                prefetch.prefetch_queue_pop(queue, device, candidate, core=run_candidate)
+        assert not mm.PREFETCHED_CASTS and not mm.SCRATCH_HOLDS
+        assert all(entry.get("staging_readers", 0) == 0 for entry in entries)
+        if pass_index == 0 and mode == "loaded":
+            for module in scratch_modules:
+                module._pins["weights-loaded"] = module._pins.pop("weights")
+    assert 3 in staged_passes, "a cold/refused unit permanently lost lookahead"
+    assert not speculative_registrations
+    if eviction is not None:
+        patcher, requester, size, truncated = eviction
+        assert real_pin_memory(requester, subset="weights", size=size) is True
+        assert patcher.unregister_inactive_pins(size, subsets=["weights"]) == size
+        assert patcher.partially_unload_ram(size, subsets=["weights"]) == size
+        assert truncated

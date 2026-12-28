@@ -180,6 +180,11 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                 not prefaulted or not fixed_stream or hold is None or hold.stream is not offload_stream
                 or hold.submitted or planned["signature"] is not None or planned["resident"]):
             raise RuntimeError("Planned scratch requires an admitted fixed-stream destination")
+        if planned.get("planned_scratch") and (
+                planned.get("packed_source") is None
+                or not planned["packed_source"][1].get("staging_readers", 0)
+                or dinkster_inference.pinned_memory.registered_packed_source(module, planned["packed_source"]) is None):
+            raise dinkster_inference.pinned_memory.PackedSourceUnavailable("Planned scratch lost its registered packed source")
 
     def ensure_offload_stream(module, required_size, check_largest):
         nonlocal offload_stream
@@ -303,8 +308,14 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             xfer_source = [ s.weight, s.bias ]
             fast_disk = s._pin_state["fast_disk"]
             subset = "weights-fast" if fast_disk else "weights"
-            pin = dinkster_inference.pinned_memory.get_pin(s, subset=subset)
-            if pin is None and not fast_disk:
+            if prefetch.get("planned_scratch"):
+                source = dinkster_inference.pinned_memory.registered_packed_source(s, prefetch["packed_source"])
+                if source is None:
+                    raise dinkster_inference.pinned_memory.PackedSourceUnavailable("Planned scratch lost its registered packed source")
+                subset, _, pin = source
+            else:
+                pin = dinkster_inference.pinned_memory.get_pin(s, subset=subset)
+            if pin is None and not fast_disk and not prefetch.get("planned_scratch"):
                 loaded_pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded")
                 if loaded_pin is not None or signature is not None:
                     subset = "weights-loaded"
@@ -352,11 +363,6 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             def handle_pin(m, pin, source, dest, subset="weights", size=None):
                 if pin is not None:
                     cast_maybe_lowvram_patch([pin], dest, offload_stream)
-                    return
-                if prefetch.get("planned_scratch"):
-                    # Admission sized these existing sources. Do not create or
-                    # steal host storage while speculating about the next block.
-                    cast_maybe_lowvram_patch(source, dest, offload_stream)
                     return
                 if signature is None or not fast_disk or args.high_ram:
                     dinkster_inference.pinned_memory.pin_memory(m, subset=subset, size=size)
