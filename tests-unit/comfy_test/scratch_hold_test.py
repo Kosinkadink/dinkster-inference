@@ -164,6 +164,47 @@ def scratch_places(layer, count=6):
     return places
 
 
+@pytest.mark.parametrize("streams", [2], indirect=True)
+@pytest.mark.parametrize("large_index", [0, 1])
+@pytest.mark.parametrize("busy", [False, True])
+def test_largest_cast_reuses_available_capacity_without_growing_a_second_slot(streams, monkeypatch, large_index, busy):
+    mm.get_offload_stream(DEVICE)
+    slots = mm.STREAMS[DEVICE]
+    large, small = slots[large_index], slots[1 - large_index]
+    buffers = {large: Scratch(0, 0), small: Scratch(0, 0)}
+    foreign = Stream(torch.device("cpu", 1))
+    foreign_buffer = Scratch(0, 1)
+    foreign_buffer.bytes.fill_(31)
+    buffers[small].bytes = torch.full((1024,), 17, dtype=torch.uint8)
+    buffers[large].bytes.fill_(23)
+    mm.STREAM_AIMDO_CAST_BUFFERS.update(buffers)
+    mm.STREAM_AIMDO_CAST_BUFFERS[foreign] = foreign_buffer
+    layer = Missed(7)
+    monkeypatch.setattr(mm, "LARGEST_AIMDO_CASTED_WEIGHT", (layer, 2048))
+    monkeypatch.setattr(mm, "current_stream", lambda device: None)
+    # Both possible first selections must converge on the already-large slot.
+    retained = object()
+    held = mm.claim_scratch(large, DEVICE, retained) if busy else None
+    try:
+        for selected in (large, small):
+            mm.stream_counters[DEVICE] = slots.index(selected) - 1
+            before = {slot: buffer.bytes.clone() for slot, buffer in buffers.items()}
+            weight, bias, state = cast(layer)
+            assert intact(layer, weight, bias)
+            assert torch.all(foreign_buffer.bytes == 31)
+            assert buffers[small].size() == 1024
+            assert torch.equal(buffers[small].bytes, before[small])
+            if busy:
+                assert torch.equal(buffers[large].bytes, before[large])
+                assert place(weight) != place(buffers[large].bytes)
+            else:
+                assert place(weight) == place(buffers[large].bytes)
+            ops.uncast_bias_weight(layer, weight, bias, state)
+            assert len(mm.SCRATCH_HOLDS) == int(busy)
+    finally:
+        mm.release_scratch(held, retained)
+
+
 def in_another_thread(call, *given):
     failed = []
 

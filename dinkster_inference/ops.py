@@ -177,14 +177,32 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
     def ensure_offload_stream(module, required_size, check_largest):
         nonlocal offload_stream
         nonlocal cast_buffer
+        nonlocal hold
+        nonlocal claim_refused
 
         if offload_stream is None:
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
         if fixed_stream or offload_stream is None or not check_largest or len(comfy_modules) != 1:
             return
 
-        current_size = 0 if cast_buffer is None else cast_buffer.size()
+        if required_size > 0 and scratch:
+            if hold is None and not claim_refused:
+                hold = dinkster_inference.model_management.claim_scratch(offload_stream, device, module)
+                claim_refused = hold is None
+            if hold is None:
+                return
+            # The call-local buffer starts empty even when this stream already
+            # has enough mapped capacity. Inspect it only under its reader hold.
+            cast_buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(offload_stream)
+        try:
+            current_size = 0 if cast_buffer is None else cast_buffer.size()
+        except BaseException:
+            dinkster_inference.model_management.release_scratch(hold, module)
+            hold = None
+            raise
         if current_size < required_size and module is dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT[0]:
+            dinkster_inference.model_management.release_scratch(hold, module)
+            hold = None
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
             cast_buffer = None
         if required_size > dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT[1]:
