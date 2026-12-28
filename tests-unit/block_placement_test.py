@@ -89,9 +89,10 @@ class Wrapped:
 class Patcher:
     """What a placement uses of a model patcher: its device and its object patches."""
 
-    def __init__(self, device, model):
+    def __init__(self, device, model, vbar=None):
         self.load_device = device
         self.model = Wrapped(model)
+        self.model.dynamic_vbars = {} if vbar is None else {device: vbar}
         self.object_patches = {}
 
     def add_object_patch(self, key, value):
@@ -128,6 +129,56 @@ def test_each_block_runs_on_the_copy_that_keeps_it_in_the_models_order():
     assert log == [("a", "first", 0), ("b", "first", 1), ("b", "second", 0), ("c", "second", 1), ("c", "second", 2),
                    ("a", "second", 3)]
     assert dict(placement.ran) == {B: 2, C: 2}
+
+
+class Slot:
+    """A device's VBAR as the report reads it: layers below the watermark page are kept."""
+
+    PAGE = 32 << 20
+    base_addr = 0
+
+    def __init__(self, kept_layers):
+        self.kept_layers = kept_layers
+
+    def get_watermark(self):
+        return self.kept_layers
+
+
+def test_a_range_reports_what_its_device_keeps_and_what_it_is_sent_each_forward():
+    spans = [Span(A, 0, 2, 160), Span(B, 2, 5, 240), Span(A, 5, 6, 80)]
+    placement = BlockPlacement(_Family(("first", "second"), None), [2, 4], spans)
+    assert [(span["resident_bytes"], span["streamed_bytes"]) for span in placement.describe()] == [(None, None)] * 3
+    # Every block has one 80-byte layer with a place in its device's VBAR, in the model's
+    # order, and after the blocks comes a layer outside them. The first device keeps one
+    # layer and the second three. A range counts its own blocks only: of blocks 0 to 1
+    # the first device is sent block 1, of its other range all of block 5, and of blocks
+    # 2 to 4 the second keeps block 2 and is sent the other two.
+    patchers, slots = {}, {}
+    for device, kept in ((A, 1), (B, 3)):
+        model, slots[device] = Model(str(device), []), Slot(kept)
+        model.last = torch.nn.Linear(4, 4)
+        for block in [*model.first, *model.second]:
+            block.layer = torch.nn.Linear(4, 4)
+        for position, layer in enumerate([*(block.layer for block in [*model.first, *model.second]), model.last]):
+            layer._v = (slots[device], position * Slot.PAGE, 80)
+        patchers[device] = Patcher(device, model, slots[device])
+        placement.patch(patchers[device])
+        patchers[device].apply()
+
+    def report():
+        pool = MultiGPUThreadPool([A, B])
+        try:
+            placement.calc_cond_batch(lambda model, conds, x, timestep, options: patchers[A].model.diffusion_model(x, options["transformer_options"]),
+                                      None, [], torch.ones(3), None, {"multigpu_clones": patchers, "multigpu_thread_pool": pool})
+        finally:
+            pool.shutdown()
+        return [(span["bytes"], span["resident_bytes"], span["streamed_bytes"]) for span in placement.describe()]
+
+    assert report() == [(160, 80, 80), (240, 80, 160), (80, 0, 80)]
+    assert placement.streamed_outside_at_most == 80
+    # The second device comes to keep one layer more, and the next forward says so.
+    slots[B].kept_layers = 4
+    assert report() == [(160, 80, 80), (240, 160, 80), (80, 0, 80)]
 
 
 def test_a_placed_forward_needs_the_copies_and_refuses_controls():
