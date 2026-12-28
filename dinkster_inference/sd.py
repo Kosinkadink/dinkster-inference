@@ -194,6 +194,8 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
 
     if model is not None:
         new_modelpatcher = model.clone()
+        # Even an untargeted clone does not own the source's active injections.
+        new_modelpatcher.is_injected = False
 
         # Apply regular patches (bias diff, weight diff, etc.) via normal patching
         if regular_patches:
@@ -214,12 +216,13 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         injections = manager.create_injections(new_modelpatcher.model)
 
         if manager.get_hook_count() > 0:
-            new_modelpatcher.set_injections("bypass_lora", injections)
+            new_modelpatcher.set_injections("bypass_lora", [*(new_modelpatcher.get_injections("bypass_lora") or []), *injections])
     else:
         new_modelpatcher = None
 
     if clip is not None:
         new_clip = clip.clone()
+        new_clip.patcher.is_injected = False
 
         # Apply regular patches to clip
         if regular_patches:
@@ -237,7 +240,7 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
 
         clip_injections = clip_manager.create_injections(new_clip.cond_stage_model)
         if clip_manager.get_hook_count() > 0:
-            new_clip.patcher.set_injections("bypass_lora", clip_injections)
+            new_clip.patcher.set_injections("bypass_lora", [*(new_clip.patcher.get_injections("bypass_lora") or []), *clip_injections])
     else:
         new_clip = None
 
