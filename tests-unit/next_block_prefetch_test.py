@@ -92,7 +92,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     for i, s in enumerate(modules):
         s.weight.data.fill_(i + 1)
         s._v = (vbar, i * (32 << 20), 1024)
-        s._v_signature = None
+        s._v_signature = "new" if stop == "graph_transition" else None
         s._pin_state = {"fast_disk": False}
     if stop == "cast_capacity":
         modules[1].weight._model_dtype = torch.float64
@@ -204,10 +204,15 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 if graph_requested:
                     assert queue.staged is not None
                     s._v_block = object()
-                    s._comfy_graph = {"graph": SimpleNamespace(replay=lambda: pytest.fail("staged unit replayed"))}
+                    s._comfy_graph = {"graph": SimpleNamespace(replay=lambda: pytest.fail("staged unit replayed")),
+                                      "key": (), "signatures": ["new"], "weight_signatures": ("new",),
+                                      "weights": prefetch._graph_weights((s,))}
                     monkeypatch.setattr(args, "disable_cuda_graphs", False)
+                    monkeypatch.setattr(prefetch, "GRAPH_CAPTURE_STREAMS", {device: compute_stream})
+                    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda allocation: None)
                     prefetch.MALLOC_GRAPHS[threading.get_ident()] = SimpleNamespace(_comfy_active=True)
-                prefetch.prefetch_queue_pop(queue, device, s, core=lambda: run(s), enable_graph=graph_requested)
+                prefetch.prefetch_queue_pop(queue, device, s, core=lambda: run(s), enable_graph=graph_requested,
+                                            graph_key=() if graph_requested else None)
                 prefetch.MALLOC_GRAPHS.clear()
             prefetch.prefetch_queue_pop(queue, device, None)
             assert output == [3, 119 if stop == "stale_weight" else 14, 15, 36]
@@ -219,8 +224,9 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     assert prefetch.PREFETCH_QUEUES == []
 
 
+@pytest.mark.parametrize("jobbed", [False, True])
 @pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
-def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, failure):
+def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, failure, jobbed):
     device = torch.device("cuda:0")
     transfers, released = [], []
     copied = []
@@ -263,7 +269,10 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         stream = offload_stream or demand
         if stream is staged:
             job = reservations.current()
-            assert job.streams[device, stream.cuda_stream] is stream
+            if jobbed:
+                assert job.streams[device, stream.cuda_stream] is stream
+            else:
+                assert job is None
         for module in unit:
             copied.append(module)
             transfer = torch.empty(17)
@@ -301,7 +310,7 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         if failure is asyncio.CancelledError:
             raise asyncio.CancelledError()
 
-    with reservations.job() as job:
+    with reservations.job() if jobbed else nullcontext() as job:
         with pytest.raises(failure) if failure else nullcontext():
             with prefetch.graph_execution():
                 queue = prefetch.make_prefetch_queue(modules, device, {"prefetch_dynamic_vbars": True})
@@ -327,7 +336,8 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert copied == [modules[0], modules[1], modules[1]]
         assert not prefetch.PREFETCH_QUEUES and not mm.PENDING_VBAR_CASTS
         assert all(transfer() is None for transfer in transfers)
-    assert not job.active() and not job.streams and not job._graph_resources
+    if jobbed:
+        assert not job.active() and not job.streams and not job._graph_resources
     with reservations.job() as next_job, prefetch.graph_execution():
         assert next_job is not job
         assert not prefetch.PREFETCH_QUEUES and not mm.PENDING_VBAR_CASTS
