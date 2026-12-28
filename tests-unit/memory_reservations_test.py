@@ -4190,10 +4190,12 @@ def test_the_device_probe_of_pin_claims_ends_the_whole_group_of_a_process_it_sta
     assert len(output) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
 
 
-def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path):
+def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path, monkeypatch):
     """The process that starts the cases is told to end while a case runs: the process of
-    the case is gone before it ends itself, so whoever waits for it has waited for both."""
-    driver = ("import sys; sys.path.insert(0, sys.argv[1]); import pin_claims_beside_finalizer_cuda as probe\n"
+    the case is gone before it ends itself, so whoever waits for it has waited for both.
+    Once told, it starts nothing more."""
+    driver = ("import faulthandler, signal, sys; sys.path.insert(0, sys.argv[1]); import pin_claims_beside_finalizer_cuda as probe\n"
+              "faulthandler.register(signal.SIGUSR1)\n"
               "probe.stop_on_signals()\n"
               "try:\n"
               "    probe.supervise([sys.executable, '-c', sys.argv[2]], limit=120)\n"
@@ -4203,6 +4205,7 @@ def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_proce
     case = f"import os, time; open({str(says)!r}, 'w').write(str(os.getpid()) + chr(10)); time.sleep(120)"
     running = subprocess.Popen([sys.executable, "-c", driver, os.path.dirname(os.path.abspath(pin_probe.__file__)), case],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    started = None
     try:
         deadline = time.monotonic() + 30
         while not (says.exists() and says.read_text().endswith("\n")) and time.monotonic() < deadline:
@@ -4210,13 +4213,28 @@ def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_proce
         started = int(says.read_text())
         assert alive(started)
         running.send_signal(signal.SIGTERM)
-        output, _ = running.communicate(timeout=60)
+        try:
+            output, _ = running.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            # Where each of its threads is, and which signals it holds back.
+            with open(f"/proc/{running.pid}/status") as status:
+                signals = [line.strip() for line in status if line.startswith(("Sig", "Shd"))]
+            running.send_signal(signal.SIGUSR1)
+            time.sleep(1)
+            running.kill()
+            pytest.fail("\n".join(["it did not end", *signals, *running.communicate()]))
         assert running.returncode == 2 and output == f"stopped {int(signal.SIGTERM)}\n"
         assert not alive(started), "the process of the case outlived the one that started it"
     finally:
         if running.poll() is None:
             running.kill()
             running.wait()
+        if started is not None and alive(started):
+            os.kill(started, signal.SIGKILL)
+    monkeypatch.setattr(pin_probe, "TOLD", [signal.SIGHUP])
+    with pytest.raises(pin_probe.Stopped):
+        pin_probe.supervise([sys.executable, "-c", f"open({str(tmp_path / 'later')!r}, 'w')"], limit=30)
+    assert not (tmp_path / "later").exists()
 
 
 @pytest.mark.parametrize("case", pin_probe.JUDGED + pin_probe.OBSERVED)
