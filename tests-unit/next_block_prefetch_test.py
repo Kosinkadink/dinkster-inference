@@ -1,6 +1,7 @@
 """CPU transport controls for the public prefetch queue contract, not GPU timing evidence."""
 
 from types import SimpleNamespace
+import threading
 
 import pytest
 import torch
@@ -12,7 +13,7 @@ args.cpu = True
 from dinkster_inference import model_management as mm, model_prefetch as prefetch  # noqa: E402
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched", "graph_transition"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     pending = {}
     copied = []
@@ -89,11 +90,20 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 prefetch.prefetch_queue_pop(queue, "device", modules[0], core=lambda: run(modules[0]))
         else:
             for s in modules:
-                prefetch.prefetch_queue_pop(queue, "device", s, core=lambda: run(s))
+                graph_requested = stop == "graph_transition" and s is modules[1]
+                if graph_requested:
+                    assert queue.staged is not None
+                    s._v_block = object()
+                    s._comfy_graph = {"graph": SimpleNamespace(replay=lambda: pytest.fail("staged unit replayed"))}
+                    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+                    prefetch.MALLOC_GRAPHS[threading.get_ident()] = SimpleNamespace(_comfy_active=True)
+                prefetch.prefetch_queue_pop(queue, "device", s, core=lambda: run(s), enable_graph=graph_requested)
+                prefetch.MALLOC_GRAPHS.clear()
             prefetch.prefetch_queue_pop(queue, "device", None)
             assert output == [3, 14, 15, 36]
             assert copied == modules
     finally:
+        prefetch.MALLOC_GRAPHS.clear()
         prefetch.cleanup_prefetch_queues()
     assert all(not hasattr(s, "_prefetch") for s in modules)
     assert prefetch.PREFETCH_QUEUES == []
