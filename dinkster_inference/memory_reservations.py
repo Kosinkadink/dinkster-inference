@@ -39,9 +39,11 @@ are refused with `DEVICE_UNPROVEN` (`quarantined`). Its other devices stay open 
 what it keeps on them, and a refusal that only its claims or its hold of a model
 cause is not temporary.
 
-Memory is counted once. A job that loads a model another job holds, as the same patcher
-or as a clone that would leave the model exactly as it is, joins the loaded model: it is
-not loaded, detached or patched again.
+Memory is counted once. A job that loads a model another job holds joins the loaded
+model where a load of its patcher would put on the model exactly what the load that is
+there put on it: it is not loaded, detached or patched again. What is there is what
+that load applied, whatever patcher the loaded model names since: it names the parent
+once a clone that loaded it is gone, and the clone's weights stay.
 
 What a job reserved stays reserved while the job lasts, whether it has allocated it or
 not. Torch does not say who allocated what, so memory a job has allocated is not taken
@@ -103,6 +105,7 @@ import weakref
 import torch
 
 import dinkster_inference
+import dinkster_inference.patcher_extension
 
 LOCK = threading.RLock()
 _CURRENT = contextvars.ContextVar("dinkster_inference_memory_job", default=None)
@@ -121,6 +124,10 @@ _QUARANTINED = {}
 # The device of a model whose patcher names a CUDA device without its index, by the model:
 # the one the thread that placed or loaded it was on.
 _NAMED = weakref.WeakKeyDictionary()
+
+# The patcher that last loaded a model, weakly, and what its load left on the model
+# (`_applies`), by the model.
+_APPLIED = weakref.WeakKeyDictionary()
 
 
 def _resolved(device):
@@ -804,14 +811,86 @@ def _run_elsewhere(model):
     return any(model in active.running for active in _JOBS if active is not me)
 
 
-def join_held(models_to_load):
-    """Splits a load into the models to load and the loaded models it joins.
+def _applies(patcher):
+    """What a load of `patcher` leaves on its model until an unload, and after the patcher
+    itself has gone: the weight patches, by the patcher's id for them and whether it has
+    any; the objects of its object patches, by name; and whether it forces hooks. Nothing
+    here refers to the patcher or to what it holds: an object patch that is on the model
+    is the model's, so its `id` is no other object's while it is there."""
+    return (patcher.patches_uuid, bool(patcher.patches or patcher.weight_wrapper_patches),
+            {name: id(patch) for name, patch in patcher.object_patches.items()}, patcher.forced_hooks is not None)
 
-    A model another job holds is in use. The caller joins it where its patcher is the
-    loaded one, or a clone that would leave the model as it is. Any other patcher would
-    patch the model under the job that runs it, and is refused.
+
+def _does_on_load(patcher):
+    """What a load and an unload of `patcher` do for it and for no patcher that joins the
+    loaded model: its injections, the callbacks of a load, an unload, an injection and an
+    ejection, and the hooks it forces. Wrappers and the callbacks of a run are not here: a
+    sampling calls its own patcher's, whoever loaded the model."""
+    kinds = dinkster_inference.patcher_extension.CallbacksMP
+    return ([injection for injections in patcher.injections.values() for injection in injections],
+            [[callback for callbacks in patcher.callbacks.get(kind, {}).values() for callback in callbacks]
+             for kind in (kinds.ON_LOAD, kinds.ON_DETACH, kinds.ON_UNLOAD_RAM, kinds.ON_INJECT_MODEL, kinds.ON_EJECT_MODEL)],
+            patcher.forced_hooks)
+
+
+def _leaves_as_it_is(loaded, patcher):
+    """Whether a load of `patcher` would leave the model of `loaded` as it is.
+
+    The weights and object patches on the model are those the last load applied
+    (`_APPLIED`), not those of the patcher the loaded model names: that is the parent once
+    a clone that loaded the model is gone, with the clone's weights and object patches
+    still there, and a patcher may have been given other patches since it loaded. The
+    patcher must have the same weight patches, or none where none are there, and the same
+    objects as object patches.
+
+    What a load does besides (`_does_on_load`) is compared with the patcher that loaded,
+    object for object, while it is there. Its injections are its own to take off: a clone
+    made of it since it loaded says of itself that it has made them, takes them off around
+    its cleanup and when it goes, and would do so under the job that runs the model, so it
+    does not join. A patcher that has gone took its injections off and called its unload
+    callbacks when it went. Nothing of the kind is there any more, a patcher that has any
+    does not join what it left, and hooks it forced are nobody's to take off.
+
+    Hook patches, attachments and additional models are compared by their keys with the
+    patcher the loaded model names, as `clone_has_same_weights` compares them."""
+    record = _APPLIED.get(patcher.model)
+    if record is None:
+        return False
+    loader, (uuid, patched, objects, forced) = record[0](), record[1]
+    its_uuid, its_patched, its_objects, _ = _applies(patcher)
+    if (uuid != its_uuid and (patched or its_patched)) or objects != its_objects:
+        return False
+    injections, callbacks, hooks = _does_on_load(patcher)
+    if loader is None:
+        if forced or injections or any(callbacks) or hooks is not None:
+            return False
+    else:
+        there, their_callbacks, their_hooks = _does_on_load(loader)
+        if not loader.is_injected:
+            there = []
+        if (injections, callbacks, hooks) != (there, their_callbacks, their_hooks):
+            return False
+        if injections and patcher is not loader and patcher.is_injected:
+            return False
+    named = loaded.model
+    return named is patcher or (
+        named.current_hooks == patcher.current_hooks and named.hook_patches.keys() == patcher.hook_patches.keys()
+        and named.attachments.keys() == patcher.attachments.keys()
+        and named.additional_models.keys() == patcher.additional_models.keys())
+
+
+def join_held(models_to_load):
+    """Splits a load into the models to load, the loaded models it joins and the patchers
+    that join them, one for each.
+
+    A model another job holds is in use. The caller joins it where a load of its patcher
+    would leave the model as it is (`_leaves_as_it_is`): the patcher that loaded it, or a
+    clone, as long as what is on the model is what the patcher applies. Any other patcher
+    would patch the model under the job that runs it, and is refused before anything is
+    loaded or changed. So is the patcher the loaded model names, and a plain clone of it,
+    when the weights there are those of a patched clone that loaded the model and is gone.
     """
-    load, joined = [], []
+    load, joined, joining = [], [], []
     with LOCK:
         for loaded_model in models_to_load:
             _ensure_proven(_name(loaded_model.model), loaded_model.model.model_size())
@@ -829,13 +908,9 @@ def join_held(models_to_load):
                         "that job's to load; it may load when that job has loaded it or its run ends",
                         MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
                 load.append(loaded_model)
-            # `clone_has_same_weights` looks up each kind of callback and wrapper of the loaded
-            # patcher in the clone, so a clone without one of them is told apart before it.
-            elif using.model is patcher or (using.model.callbacks.keys() == patcher.callbacks.keys()
-                                            and using.model.wrappers.keys() == patcher.wrappers.keys()
-                                            and using.model.clone_has_same_weights(patcher)
-                                            and using.model.object_patches == patcher.object_patches):
+            elif _leaves_as_it_is(using, patcher):
                 joined.append(using)
+                joining.append(patcher)
             else:
                 for_good = _kept_for_good(patcher.model)
                 raise AdmissionRefused(
@@ -844,7 +919,7 @@ def join_held(models_to_load):
                     + ("that job's work was never shown to have run, and it keeps the model" if for_good
                        else "it may load when that job ends"),
                     MODEL_IN_USE, using.device, patcher.model_size(), 0, not for_good)
-    return load, joined
+    return load, joined, joining
 
 
 def ensure_unheld(patchers):
@@ -988,9 +1063,16 @@ def loading(loaded_model):
     device again as `available`. It is temporary where another job has a claim on the
     device. Only PyTorch's out-of-memory error counts, which is also what AIMDO raises for
     a device that has no memory; no other error is read as one. A caller with no job gets
-    the error as it was."""
+    the error as it was.
+
+    A load that succeeds is recorded as what is on the model (`_applies`), with the
+    patcher that made it, for the jobs that ask to join it."""
+    patcher = loaded_model.model
+    # Until the load has succeeded nothing says what is on the model, and nobody joins it.
+    _APPLIED.pop(patcher.model, None)
     try:
         yield
+        _APPLIED[patcher.model] = (weakref.ref(patcher), _applies(patcher))
     except torch.OutOfMemoryError as error:
         me = current()
         if me is None or isinstance(error, AdmissionRefused):
