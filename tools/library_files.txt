@@ -480,6 +480,7 @@ tests tests-unit/requirements.txt
 tests tests-unit/spatial_windows_test.py
 tests tests-unit/controlnet_keyframes_test.py
 tests tests-unit/qwen_diffsynth_control_test.py
+tests tests-unit/sampler_batch_inputs_test.py
 tests tests-unit/zimage_conditioning_control_test.py
 tests tests-unit/strength_schedule_test.py
 library dinkster_inference/strength_schedule.py

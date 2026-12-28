@@ -23,6 +23,9 @@ dinkster_inference/sample.py
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
 # Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
 # Callers prepare each device batch's control inputs before worker submission.
+# The thread of one device does not concatenate or copy its inputs on another device; the caller does, before any thread starts.
+# The controls of a batch prepare their inputs on the calling thread, before any thread starts; the thread of the device runs them.
+# Ordinary calls share lazy batching with caller-prepared window inputs and retain serial wrappers.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 # Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
