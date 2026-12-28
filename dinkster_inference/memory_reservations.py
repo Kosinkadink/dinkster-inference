@@ -1466,9 +1466,10 @@ def staging_reader_gone(pins):
     """Takes a reader that `staging_reader` admitted off again, and returns whether it was
     the last of these pins. Called with the lock, once the copy the reader read for is
     proven over; a reader whose wait failed stays, and the work of a patcher that has
-    gone keeps waiting for it. Whoever takes the last one off calls `settle_after_cleanup`
-    when what belongs to the reader is given back and it has no lock: nobody else says
-    that the model is no longer busy."""
+    gone keeps waiting for it. So does a reader whose cast the device did not give back.
+    Whoever takes the last one off calls `settle_after_cleanup` when what belongs to the
+    reader is given back and it has no lock: nobody else says that the model is no
+    longer busy."""
     pins["staging_readers"] -= 1
     return not pins["staging_readers"]
 
