@@ -149,6 +149,46 @@ def binary_identity(side):
             "files": {str(path.resolve()): digest(path) for path in files}}
 
 
+def mapped_native_identity(identity):
+    """Attest current mapped files by kernel device/inode and pinned file hash."""
+    expected = {path: sha for path, sha in identity["files"].items()
+                if path.endswith("/aimdo.so") or path.endswith("/comfy_kitchen/backends/cuda/_C.abi3.so")}
+    if len(expected) != 2:
+        raise RuntimeError("Expected one pinned AIMDO and one pinned Kitchen native file")
+    observed = {}
+    for line in Path("/proc/self/maps").read_text().splitlines():
+        fields = line.split(None, 5)
+        if len(fields) != 6:
+            continue
+        name = fields[5]
+        if "/aimdo.so" not in name and "/comfy_kitchen/backends/cuda/_C.abi3.so" not in name:
+            continue
+        if name not in expected:
+            raise RuntimeError("Unexpected or deleted AIMDO/Kitchen native mapping")
+        major, minor = (int(value, 16) for value in fields[3].split(":"))
+        key = (major, minor, int(fields[4]))
+        if name in observed and observed[name] != key:
+            raise RuntimeError("Native mapping spans disagree on file identity")
+        observed[name] = key
+    if observed.keys() != expected.keys():
+        raise RuntimeError("Pinned AIMDO/Kitchen native files are not both mapped")
+    result = {}
+    for name, key in observed.items():
+        # Hash the opened inode, not a pathname that can change during hashing.
+        with open(name, "rb") as native:
+            before = os.fstat(native.fileno())
+            if (os.major(before.st_dev), os.minor(before.st_dev), before.st_ino) != key:
+                raise RuntimeError("Mapped native inode differs from the pinned path")
+            sha = digest(f"/proc/self/fd/{native.fileno()}")
+            after = os.fstat(native.fileno())
+            if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise RuntimeError("Mapped native file changed during attestation")
+            if sha != expected[name]:
+                raise RuntimeError("Mapped native file hash differs from the approved pin")
+            result[name] = {"sha256": sha, "device": list(key[:2]), "inode": key[2], "bytes": before.st_size}
+    return result
+
+
 def load_modules(stock, cpu):
     if stock:
         # A site-installed regular alias would otherwise beat stock's namespace.
@@ -386,6 +426,7 @@ def child(options):
     if (approved["identity"] != identity or approved["inputs"] != manifest
             or approved["checkpoint"] != record["checkpoint"]):
         raise RuntimeError("CPU-preflight binary or input identities changed")
+    record["mapped_native_start"] = mapped_native_identity(identity)
     total = torch.cuda.get_device_properties(0).total_memory
     reserve = headroom(total)
     if not control.init_device(0):
@@ -497,6 +538,9 @@ def child(options):
                 del result, tensor
         if "diagnostics" in state:
             record["source_attribution"] = state["diagnostics"].report()
+    record["mapped_native_end"] = mapped_native_identity(identity)
+    if record["mapped_native_end"] != record["mapped_native_start"]:
+        raise RuntimeError("Mapped AIMDO/Kitchen identity changed during sampling")
     record["trace_scope"] = "warm sampling forward 2 only; not full-sampling transfer totals"
     record["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     write_json(output, record)
@@ -619,6 +663,8 @@ def parent(options, source, stops, output_lock_fd):
             raise RuntimeError("Initial noise, sigmas or saved inputs differ")
         if side == "packed" and records[side]["identity"] != records["normal"]["identity"]:
             raise RuntimeError("Normal and packed binary identities differ")
+        if options.run and side == "packed" and records[side]["mapped_native_start"] != records["normal"]["mapped_native_start"]:
+            raise RuntimeError("Normal and packed mapped AIMDO/Kitchen identities differ")
         if options.run and side != "normal":
             import numpy as np
             differences = {}
