@@ -5445,7 +5445,8 @@ def test_no_pressure_trim_of_a_device_starts_while_a_patcher_that_has_gone_does_
 def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_device_waits(world, monkeypatch, request, work):
     """A pressure trim waits without the lock, inside a call that frees memory. The work of
     a patcher whose model is placed on the trimmed device is not started meanwhile, by the
-    thread the patcher goes on or by any thread that looks, and is done once afterwards."""
+    thread the patcher goes on or by any thread that looks. The call that kept it waiting
+    does it when it ends, once."""
     cleanup = Cleanup(monkeypatch)
     placed_on(monkeypatch, cleanup, OTHER)
     state = request.getfixturevalue("async_pool")
@@ -5476,11 +5477,10 @@ def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_
     job = Job()
     try:
         assert job.run(mm.free_memory, 95, OTHER) == []
+        state_of_the_model, done = cleanup.since_the_load()
     finally:
         job.end()
     assert state.calls == [(OTHER, 75)]
     assert meanwhile == [((("flipped", 1), []), False)]
-    memory_reservations.settle()
-    state_of_the_model, done = cleanup.since_the_load()
     assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
     assert not memory_reservations._LEFT
