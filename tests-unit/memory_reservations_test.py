@@ -3614,6 +3614,7 @@ class Injected:
 
     def __init__(self):
         self.base, self.done, self.brought = sampled_model(), [], Brought()
+        self.before = lambda what: None
         self.original = self.weight().detach().clone()
         self.shared = self.base.clone()
         self.shared.set_injections("flip", [patcher_extension.PatcherInjection(inject=self.flip("inject"), eject=self.flip("eject"))])
@@ -3628,6 +3629,7 @@ class Injected:
 
     def flip(self, what):
         def flipped(patcher):
+            self.before(what)
             self.done.append(what)
             self.weight().data.neg_()
         return flipped
@@ -3787,7 +3789,7 @@ def test_no_run_of_a_model_starts_while_a_patcher_that_has_gone_does_its_work_on
     assert model.seen()[2:] == ("as loaded", 0)
 
 
-@pytest.mark.parametrize("the_run_ends", ["before the patcher is put down", "after the finalizer has seen it"])
+@pytest.mark.parametrize("the_run_ends", ["before the patcher is put down", "after the finalizer has claimed its work and seen it"])
 def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_a_later_load(world, monkeypatch, the_run_ends):
     """The patcher that loaded a model goes on one thread while the run of a job that
     joined ends on another. Nothing is loaded and no run ends afterwards."""
@@ -3804,11 +3806,16 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
             until_the_run_has_ended()
             super().append(left)
 
-    run_by_a_job = memory_reservations._run_by_a_job
+    run_by_a_job, looks = memory_reservations._run_by_a_job, []
 
     def seen_running(module):
         running = run_by_a_job(module)
-        if running:
+        if running and threading.current_thread() is dropping:
+            looks.append(module)
+            if len(looks) == 1:
+                # As if the run had started right after this look: the finalizer goes on
+                # to claim its work, and sees the run then.
+                return False
             until_the_run_has_ended()
         return running
 
@@ -4334,3 +4341,190 @@ def test_the_end_of_a_job_goes_on_when_the_work_of_a_patcher_that_has_gone_does_
     with pytest.raises(RuntimeError if released == "with an error" else Stopped):
         a.end()
     assert after[-2:] == ["pins", "backing"] and not memory_reservations._JOBS and not memory_reservations._LEFT
+
+
+PLACES = ["while a weight is unpinned", "while an injection is taken off"]
+PINNED = ["diffusion_model.input_blocks.0.0.weight", "diffusion_model.input_blocks.0.0.bias"]
+
+
+class Cleanup:
+    """The work of the finalizer of the patcher that loaded the model of an `Injected`,
+    held up once at one of `PLACES`. The model is loaded and injected, no job holds it,
+    and two of its weights are pinned."""
+
+    def __init__(self, monkeypatch, place=None):
+        self.place, self.thread, self.then = place, None, None
+        self.reached, self.go_on, self.unpinned = threading.Event(), threading.Event(), []
+        self.model = model = Injected()
+        model.before = lambda what: self.at(PLACES[1]) if what == "eject" else None
+        monkeypatch.setattr(mm, "unpin_memory", self.unpin)
+        self.joining = model.shared.clone()
+        self.loading = [model.shared.clone()]
+        assert torch.equal(contextvars.Context().run(sample, self.loading[0]), model.with_injection)
+        gc.collect()
+        assert model.seen()[2:] == ("flipped", 1)
+        self.loading[0].pinned.update(PINNED)
+        assert self.joining.pinned is self.loading[0].pinned
+        self.loaded = model.seen()
+
+    def unpin(self, weight):
+        self.unpinned.append(weight)
+        self.at(PLACES[0])
+        return True
+
+    def at(self, place):
+        if place != self.place or self.then is None or self.reached.is_set():
+            return
+        if self.thread is not None and threading.current_thread() is not self.thread:
+            return
+        self.reached.set()
+        self.then()
+
+    def on_a_thread(self):
+        """Drops the patcher on a thread, and returns when its work is held up there."""
+        self.thread, self.then = dropped_on_a_thread(self.loading), lambda: self.go_on.wait(10)
+        self.thread.start()
+        assert self.reached.wait(10)
+
+    def finish(self):
+        self.go_on.set()
+        self.thread.join(10)
+        assert not self.thread.is_alive()
+
+    def here(self, then):
+        """Drops the patcher on this thread, and calls `then` where its work is held up."""
+        self.then = then
+        self.loading.clear()
+        gc.collect()
+        assert self.reached.is_set()
+
+    def since_the_load(self):
+        """How the model is, and what has been done to it since it was loaded."""
+        seen = self.model.seen()
+        return seen[2:], seen[0][len(self.loaded[0]):]
+
+
+def test_a_model_is_not_loaded_unloaded_or_changed_while_a_patcher_that_has_gone_does_its_work_on_it(world, monkeypatch):
+    """The finalizer of the patcher that loaded a model is held up while it takes an
+    injection off. A load or an unload beside it would take the same injection off, and
+    the model would be left with it taken off twice."""
+    cleanup = Cleanup(monkeypatch, PLACES[1])
+    model, joining = cleanup.model, cleanup.joining
+    monkeypatch.setattr(mm, "get_torch_device", lambda: torch.device("cpu"))
+    b = Job()
+    cleanup.on_a_thread()
+    before = model.seen()
+
+    def alone():
+        with memory_reservations.exclusive([joining]):
+            pass
+
+    for asked in ([mm.load_models_gpu, [joining]], [mm.unload_model_and_clones, joining], [alone]):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="has gone") as refused:
+            b.run(*asked)
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    # A call that frees memory leaves the model where it is.
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert model.seen() == before and len(mm.current_loaded_models) == 1
+    cleanup.finish()
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert torch.equal(b.run(sample, joining), model.with_injection)
+    b.end()
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
+
+
+@pytest.mark.parametrize("goes", ["on another thread", "on the same thread"])
+def test_patchers_of_one_model_that_go_together_do_their_work_one_after_another(world, monkeypatch, goes):
+    """A clone goes while the finalizer of the patcher that loaded the model gives up a
+    pin. Both would give up the same pins, and the one that finds a pin gone would fail
+    before it has taken its injections off."""
+    cleanup = Cleanup(monkeypatch, PLACES[0])
+    clone, meanwhile = [cleanup.model.shared.clone()], []
+
+    def gone():
+        clone.clear()
+        gc.collect()
+        meanwhile.append((cleanup.since_the_load(), len(cleanup.unpinned)))
+
+    if goes == "on another thread":
+        cleanup.on_a_thread()
+        gone()
+        cleanup.finish()
+    else:
+        cleanup.here(gone)
+    # The work of the clone waited for the work that was under way.
+    assert meanwhile == [((("flipped", 1), []), 1)]
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 2)
+    assert len(cleanup.unpinned) == len(PINNED) and not cleanup.joining.pinned
+
+
+@pytest.mark.parametrize("meanwhile", ["a job has the model to itself", "a load or an unload is under way", "its thread has the lock"])
+def test_a_patcher_that_goes_while_its_model_is_busy_does_its_work_afterwards(world, monkeypatch, meanwhile):
+    cleanup = Cleanup(monkeypatch)
+    seen = []
+
+    def goes():
+        if meanwhile == "its thread has the lock":
+            cleanup.loading.clear()
+            gc.collect()
+        else:
+            dropping = dropped_on_a_thread(cleanup.loading)
+            dropping.start()
+            dropping.join(10)
+            assert not dropping.is_alive()
+        seen.append(cleanup.since_the_load())
+
+    if meanwhile == "a job has the model to itself":
+        with memory_reservations.exclusive([cleanup.joining]):
+            goes()
+    elif meanwhile == "a load or an unload is under way":
+        memory_reservations.serialized(goes)()
+    else:
+        with memory_reservations.LOCK:
+            goes()
+        # No callback of that work runs under the lock, and letting go of it does none:
+        # whoever looks next does the work.
+        assert cleanup.since_the_load() == (("flipped", 1), [])
+        memory_reservations.settle()
+    assert seen == [(("flipped", 1), [])]
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+
+
+def test_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed(world, monkeypatch):
+    """The patchers that loaded two models go together, and the work of the first is
+    cancelled in the middle. Whoever looked gets that error. The second model is not left
+    as one a finalizer is at work on: its pins can be taken, its work is still to do and
+    is done by whoever looks next, and it runs."""
+    first, second = Cleanup(monkeypatch), Cleanup(monkeypatch)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    first.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    # Put down under the lock, the work of both is claimed at once by whoever looks next.
+    with memory_reservations.LOCK:
+        for going in (first, second):
+            going.loading.clear()
+            gc.collect()
+    assert [left.model for left in memory_reservations._LEFT] == [first.model.base.model, second.model.base.model]
+    with pytest.raises(asyncio.CancelledError) as raised:
+        memory_reservations.settle()
+    assert raised.value is cancelled
+    assert not memory_reservations.finalizing(first.model.base.model)
+    assert not memory_reservations.finalizing(second.model.base.model)
+    # The work of the second is neither done nor lost, and waits while its pins are taken.
+    assert [left.model for left in memory_reservations._LEFT] == [second.model.base.model]
+    with memory_reservations.taking_pins(second.joining) as taken:
+        assert taken
+        memory_reservations.settle()
+        assert second.since_the_load() == (("flipped", 1), [])
+    memory_reservations.settle()
+    state, done = second.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert not memory_reservations._LEFT
+    b = Job()
+    assert torch.equal(b.run(sample, second.joining), second.model.with_injection)

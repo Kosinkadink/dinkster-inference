@@ -125,6 +125,9 @@ import dinkster_inference
 import dinkster_inference.patcher_extension
 
 LOCK = threading.RLock()
+# How many calls of the functions marked `serialized` are under way. They load and unload
+# models, any model: while one is under way no finalizer starts its work on a model.
+_CHANGING = 0
 _CURRENT = contextvars.ContextVar("dinkster_inference_memory_job", default=None)
 _JOBS = []
 _PRIVATE_ALLOCATIONS = []
@@ -132,7 +135,7 @@ _PRIVATE_ALLOCATIONS = []
 # Why a request was refused.
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
 PLACEMENT = "placement"  # a share stated with `MemoryJob.place` does not fit
-MODEL_IN_USE = "model_in_use"  # another job holds the model: it is not patched, unloaded or changed under it
+MODEL_IN_USE = "model_in_use"  # another job holds the model, or a finalizer is at work on it: it is not patched, unloaded or changed under them
 DEVICE_IN_USE = "device_in_use"  # another job uses the device, and AIMDO's state of a device is not safe for two threads
 EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
 DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown to have run
@@ -163,16 +166,18 @@ _APPLIED = weakref.WeakKeyDictionary()
 # work is done (`leaving`).
 _LEFT = []
 
+# The claim on the work of the patchers of one model that have gone, by the model: a lock
+# that is only ever taken without waiting. Whoever has it does that work, one patcher
+# after another, and nobody else loads, unloads, runs or changes the model meanwhile.
+_CLAIMS = weakref.WeakKeyDictionary()
+
 
 class _Leaving:
-    """A patcher that has gone and the work of its finalizer. Whoever takes `claim`,
-    without waiting for it, does the work or gives the claim back; it is kept once the
-    work has started."""
+    """A patcher that has gone and the work of its finalizer, with the claim of its model."""
 
     def __init__(self, patcher, work):
         self.patcher, self.work, self.model = patcher, work, patcher.model
-        self.claim = threading.Lock()
-        self.done = False
+        self.claim = _CLAIMS.setdefault(self.model, threading.Lock())
 
 
 def _resolved(device):
@@ -263,8 +268,13 @@ def serialized(function):
     marked: they read a device's free memory and act on it."""
     @functools.wraps(function)
     def call(*args, **kwargs):
-        with LOCK:
-            return function(*args, **kwargs)
+        global _CHANGING
+        with _looking_after(), LOCK:
+            _CHANGING += 1
+            try:
+                return function(*args, **kwargs)
+            finally:
+                _CHANGING -= 1
     return call
 
 
@@ -1124,82 +1134,160 @@ def leaving(patcher, work):
     model: it takes off injections, calls the callbacks of an unload and gives up pins,
     all on a model the patcher shares with its clones.
 
-    While a job runs the model the work waits: the run has the model as its patcher left
-    it, and a forward in the middle of which injections go or pins are given up computes
-    something else. The patcher is kept, with everything that names it weakly still
-    naming it, and the work is done once, when the run is over. Otherwise the work is
-    done here, and no run of the model starts until it is done (`executing`).
+    The work has the model to itself. While a job runs the model, while a thread takes
+    pinned memory from it, and while a load or an unload is under way, the work waits: a
+    forward in the middle of which injections go or pins are given up computes something
+    else, a load or an unload takes the same injections off and puts them on, and a
+    thread that takes pins walks the stack the work gives up. The patcher is kept, with
+    everything that names it weakly still naming it, and the work is done once, when the
+    model is no longer busy. While the work is done a run, a load, an unload or a change
+    of the model is refused with `MODEL_IN_USE`, and may be asked for again, and nobody
+    is given the pins of the model. Patchers of one model that go together do their work
+    one after another, also one that goes in the middle of the work of another.
 
-    The patcher is put down before anything is asked, so a run that ends meanwhile finds
-    it. Nothing here waits for a lock, and no lock of this module is taken for the work:
-    it calls callbacks."""
+    The patcher is put down before anything is asked, so whoever is busy with the model
+    finds it when it is done. Nothing here waits for a lock, and the work is never done
+    by a thread that has the lock of this module: it calls callbacks. Work that waits is
+    done by whoever looks next (`settle`): a load, an unload, a block of a run and a job
+    look when they end."""
     _LEFT.append(_Leaving(patcher, work))
     settle()
 
 
+def _busy(model):
+    """Whether the work of a patcher of `model` that has gone is to wait: a job runs the
+    model, which a job that has it to itself does as well (`exclusive`), a thread is
+    taking pinned memory from it (`taking_pins`), or a load or an unload is under way,
+    which may be of any model."""
+    return _CHANGING > 0 or _run_by_a_job(model) or id(model) in _TAKING_PINS
+
+
+def finalizing(model):
+    """Whether `model`, the module a patcher wraps, has the work of a patcher that has gone
+    done on it (`leaving`): the claim on that work is taken, by somebody who does it, is
+    about to, or is about to leave it for later. The model is not unloaded meanwhile."""
+    claim = _CLAIMS.get(model)
+    return claim is not None and claim.locked()
+
+
+def _ensure_not_finalizing(patcher):
+    """Refuses to load, unload or change `patcher`'s model while it has the work of a
+    patcher that has gone done on it. A job that runs the model asks nothing: the work
+    waits for its run."""
+    me = _CURRENT.get()
+    if finalizing(patcher.model) and (me is None or patcher.model not in me.running):
+        raise _left_to_a_finalizer(patcher.model, patcher)
+
+
+def _left_to_a_finalizer(model, patcher=None):
+    return AdmissionRefused(
+        f"{model.__class__.__name__} has the work of a patcher that has gone done on it: its "
+        "injections, callbacks of an unload or pins; it may be run, loaded or changed when that is done",
+        MODEL_IN_USE, patcher.load_device if patcher is not None else None,
+        patcher.model_size() if patcher is not None else 0, 0, True)
+
+
 def _claim_work():
-    """Claims the work of the patchers that have gone and whose model no job runs, and
-    returns them for `_do`. Waits for nothing and calls nothing.
+    """Takes the claims of the models that have patchers in `_LEFT` and that nothing is
+    busy with, and returns them for `_do`, each with its model. Waits for nothing and
+    calls nothing.
 
-    A claim and the start of a run each say what they are about to do and then look for
-    the other: the claim is taken before the runs are read here, and `executing` puts a
-    run down before it reads the claims. So at least one of them sees the other, and work
-    and a run never both go ahead. A claim that sees a run is given back. Whoever takes a
-    run off again looks here afterwards, so the work is left only to a run that is there
-    after the claim was given back. A run whose blocks are left is over when what it
-    queued has run, which nobody says: the work then waits for the next block that leaves
-    a run, or for the end of the job, which looks here too.
+    A claim and whoever is about to be busy with a model each say so and then look for
+    the other: the claim is taken before `_busy` is asked here, and a run, a thread that
+    takes pins of the model, a load and an unload are put down before they read the
+    claim. So at least one of them sees the other, and the
+    work and they never both go ahead. A claim that sees the model busy is given back,
+    and the model is asked about once more. A claim somebody else has is theirs to see
+    to.
 
-    The work of the last dynamic patcher of a model gives up the pins of the model, which
-    a thread that takes pinned memory walks as well (`taking_pins`), and neither is a job.
-    They keep apart the same way: `taking_pins` puts its claim down before it reads the
-    claims here, and a claim here that sees a thread taking pins is given back. That
-    thread does not look here when it is done: it may be inside a load or a page-out. The
-    work is done by whoever looks next."""
+    Work that is left waits for whoever looks next. A load, an unload and a block of a
+    run look when they are over, and so does the end of a job. A run whose blocks are
+    left is over when what it queued has run, which nobody says, and a thread that took
+    pins does not look when it is done, since it may be inside a load or a page-out:
+    their work waits for the next of the others."""
     taken = []
     for entry in list(_LEFT):
-        while not entry.done and entry.claim.acquire(blocking=False):
-            if not _in_others_hands(entry.model):
-                taken.append(entry)
+        model, claim = entry.model, entry.claim
+        if any(claim is mine for mine, _ in taken):
+            continue
+        while not _busy(model) and claim.acquire(blocking=False):
+            if not _busy(model):
+                taken.append((claim, model))
                 break
-            entry.claim.release()
-            if _in_others_hands(entry.model):
-                break
+            claim.release()
     return taken
 
 
-def _in_others_hands(model):
-    """Whether the work of a patcher of `model` that has gone is to wait: a job runs the
-    model, or a thread is taking pinned memory from it (`taking_pins`)."""
-    return _run_by_a_job(model) or id(model) in _TAKING_PINS
-
-
 def _do(taken):
-    """Does the work `_claim_work` returned. Called with no lock taken for it."""
-    for entry in taken:
+    """Does the work of the patchers of the models whose claims `_claim_work` returned, also
+    of those that go meanwhile, and gives the claims back. Returns whether it did any. A
+    thread that has the lock gives them back at once: the work is for whoever looks next.
+    Work that raises what is no `Exception`, as a cancellation does, ends this: the claims
+    that are left are given back, with the work of their patchers still to do for whoever
+    looks next, and the error goes on as it is."""
+    if LOCK._is_owned():
+        for claim, _ in taken:
+            claim.release()
+        return False
+    given_back = 0
+    try:
+        for claim, model in taken:
+            try:
+                given_back += 1
+                _do_for(model)
+            finally:
+                claim.release()
+    finally:
+        for claim, _ in taken[given_back:]:
+            claim.release()
+    return bool(taken)
+
+
+def _do_for(model):
+    """Does the work of the patchers of `model` that have gone, also of those that go
+    meanwhile. Called with the claim of the model."""
+    while True:
+        entry = next((left for left in list(_LEFT) if left.model is model), None)
+        if entry is None:
+            break
         patcher = entry.patcher
         try:
             entry.work()
         except Exception:
             logging.exception("The work of the finalizer of a patcher failed")
         finally:
-            record = _APPLIED.get(entry.model)
+            record = _APPLIED.get(model)
             if record is not None and record[1][0] == id(patcher) and record[0]() in (None, patcher):
                 # Its `id` is another patcher's from now on.
                 record[1][0] = None
-            entry.done = True
             _LEFT.remove(entry)
             entry.patcher = entry.work = patcher = None
 
 
-def _left_at_work(model):
-    """Whether the work of a patcher of `model` that has gone is claimed and not done."""
-    return any(entry.model is model and entry.claim.locked() and not entry.done for entry in list(_LEFT))
-
-
 def settle():
-    """Does the finalizer work of the patchers that have gone and whose model no job runs."""
-    _do(_claim_work())
+    """Does the work of the finalizers of the patchers that have gone and whose models
+    nothing is busy with. A thread that has the lock does none: that work calls
+    callbacks."""
+    if LOCK._is_owned():
+        return
+    while _do(_claim_work()):
+        pass
+
+
+@contextlib.contextmanager
+def _looking_after():
+    """Looks for the work of patchers that have gone once the block is left, whatever it
+    did: inside it the caller was busy with models, and has said under the lock that it
+    no longer is. An error of the block is the one raised."""
+    try:
+        yield
+    except BaseException:
+        try:
+            settle()
+        except BaseException:
+            logging.exception("The work of the finalizer of a patcher was ended beside another error")
+        raise
+    settle()
 
 
 def join_held(models_to_load):
@@ -1212,6 +1300,8 @@ def join_held(models_to_load):
     would patch the model under the job that runs it, and is refused before anything is
     loaded or changed. So is the patcher the loaded model names, and a plain clone of it,
     when the weights there are those of a patched clone that loaded the model and is gone.
+    A model that has the work of a patcher that has gone done on it (`leaving`) is neither
+    loaded nor joined until that is done.
     """
     load, joined, joining = [], [], []
     with LOCK:
@@ -1220,6 +1310,7 @@ def join_held(models_to_load):
         for loaded_model in models_to_load:
             patcher = loaded_model.model
             _ensure_not_alone(patcher)
+            _ensure_not_finalizing(patcher)
             using = None
             if held(patcher.model):
                 using = next((loaded for loaded in dinkster_inference.model_management.current_loaded_models
@@ -1249,10 +1340,12 @@ def ensure_unheld(patchers):
     """Refuses to unload or change the models of `patchers` where another job holds one
     of them, loaded or still to load. The caller asks before it touches any of them:
     whoever unloads a model for good goes on to change it or to copy it, and the job
-    runs it as it is, or has planned for it as it is."""
+    runs it as it is, or has planned for it as it is. Refuses the same way while one of
+    them has the work of a patcher that has gone done on it (`leaving`)."""
     with LOCK:
         for patcher in patchers:
             _ensure_not_alone(patcher)
+            _ensure_not_finalizing(patcher)
             if held(patcher.model):
                 for_good = _kept_for_good(patcher.model)
                 raise AdmissionRefused(
@@ -1344,7 +1437,7 @@ def taking_pins(patcher):
             if taken:
                 _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
                 # Read after the claim is put down (`_claim_work`).
-                if _left_at_work(patcher.model):
+                if finalizing(patcher.model):
                     del _TAKING_PINS[key]
                     taken = False
         finally:
@@ -1502,7 +1595,7 @@ def executing(patchers, *, places=()):
                 put.append((model, run, previous))
             # Read after the runs are put down (`_claim_work`). A run that is under way has
             # nothing to ask: the work waits for it.
-            at_work = next((model for model, run, previous in put if run is not previous and _left_at_work(model)), None)
+            at_work = next((model for model, run, previous in put if run is not previous and finalizing(model)), None)
             if at_work is None:
                 runs.extend((model, run) for model, run, _ in put)
                 me.ran_on.update(_resolved(patcher.load_device) for patcher in patchers)
@@ -1515,13 +1608,9 @@ def executing(patchers, *, places=()):
                     else:
                         me.running[model] = previous
         if at_work is not None:
+            # Whoever had the claim may have given it back for the run that is off again.
             settle()
-            patcher = models[at_work]
-            raise AdmissionRefused(
-                f"{at_work.__class__.__name__} has the work of a patcher that has gone done on it: its "
-                "injections, callbacks of an unload or pins; it may run when that is done",
-                MODEL_IN_USE, patcher.load_device if patcher is not None else None,
-                patcher.model_size() if patcher is not None else 0, 0, True)
+            raise _left_to_a_finalizer(at_work, models[at_work])
         entered = _RUNS.set(inside.union(run for _, run in runs))
         try:
             yield
