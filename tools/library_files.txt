@@ -299,6 +299,7 @@ library dinkster_inference/pinned_memory.py
 library dinkster_inference/pixel_space_convert.py
 library dinkster_inference/quant_ops.py
 library dinkster_inference/qwen_placement.py
+library dinkster_inference/regional_conditioning.py
 library dinkster_inference/ravu/__init__.py
 library dinkster_inference/ravu/r2.f16
 library dinkster_inference/ravu/r3.f16
@@ -520,6 +521,7 @@ tests tests-unit/qwen_diffsynth_control_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/qwen_placement_test.py
 tests tests-unit/qwen_replay_probe_test.py
+tests tests-unit/regional_conditioning_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/sampler_batch_inputs_test.py
