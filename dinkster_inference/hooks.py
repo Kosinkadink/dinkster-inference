@@ -464,7 +464,7 @@ class HookKeyframeGroup:
         self._current_used_steps = 0
         self._current_index = 0
         self._current_strength = None
-        self.curr_t = -1.
+        self._curr_t = -1.
         self._set_first_as_current()
 
     def add(self, keyframe: HookKeyframe):
