@@ -64,6 +64,45 @@ def test_effects_follow_original_reordered_frames_windows_and_chunk_areas(tempor
         torch.testing.assert_close(result['output'][0], torch.full(evaluated, 11 + 2 * value), rtol=0, atol=0)
 
 
+def test_failed_hint_encode_restores_models_and_retry_never_uses_pixels_as_latents(monkeypatch):
+    from dinkster_inference import model_management
+
+    resident = ['denoiser']
+
+    class VAE:
+        fail = True
+
+        def spacial_compression_encode(self):
+            return 1
+
+        def encode(self, pixels):
+            resident[:] = ['vae']
+            if self.fail:
+                self.fail = False
+                raise RuntimeError('hint encode failed')
+            return pixels.movedim(-1, 1) * 2
+
+    monkeypatch.setattr(model_management, 'loaded_models', lambda **kwargs: resident.copy())
+    monkeypatch.setattr(model_management, 'load_models_gpu', lambda models: resident.__setitem__(slice(None), models))
+    control = ControlNet(compression_ratio=1)
+    control.control_model = ResidualModel()
+    hint = torch.tensor([[[[1., 3.], [2., 4.]]]]).transpose(-1, -2)
+    control.set_cond_hint(hint)
+    control.vae = VAE()
+    control.pre_run(SimpleNamespace(model_sampling=SimpleNamespace(
+        timestep=lambda t: t, calculate_input=lambda t, x: x)), lambda p: 1 - p)
+    arguments = (torch.zeros_like(hint), torch.tensor([0.5]), {'c_crossattn': torch.zeros(1, 1, 1)}, 1, {})
+    with pytest.raises(RuntimeError, match='hint encode failed'):
+        control.get_control(*arguments)
+    assert resident == ['denoiser']
+    assert control.cond_hint is None
+    for _ in range(2):
+        result = control.get_control(*arguments)
+        torch.testing.assert_close(result['output'][0], torch.tensor([[[[24.]]]]), rtol=0, atol=0)
+    control.cleanup()
+    assert control.cond_hint is None
+
+
 @pytest.mark.parametrize('adapter', [False, True])
 def test_scheduled_residual_composition_and_lifecycle(adapter):
     hint = torch.tensor([[[[1., 2.], [3., 4.]]], [[[5., 6.], [7., 8.]]]])

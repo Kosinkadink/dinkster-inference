@@ -453,26 +453,28 @@ class ControlNet(ControlBase):
             else:
                 if self.latent_format is not None:
                     raise ValueError("This Controlnet needs a VAE but none was provided, please use a ControlNetApply node with a VAE input and connect it.")
-            self.cond_hint = dinkster_inference.utils.common_upscale(self.cond_hint_original, x_noisy.shape[-1] * compression_ratio, x_noisy.shape[-2] * compression_ratio, self.upscale_algorithm, "center")
-            self.cond_hint = self.preprocess_image(self.cond_hint)
+            cond_hint = dinkster_inference.utils.common_upscale(self.cond_hint_original, x_noisy.shape[-1] * compression_ratio, x_noisy.shape[-2] * compression_ratio, self.upscale_algorithm, "center")
+            cond_hint = self.preprocess_image(cond_hint)
             if self.vae is not None:
                 loaded_models = dinkster_inference.model_management.loaded_models(only_currently_used=True)
-                self.cond_hint = self.vae.encode(self.cond_hint.movedim(1, -1))
-                dinkster_inference.model_management.load_models_gpu(loaded_models)
+                try:
+                    cond_hint = self.vae.encode(cond_hint.movedim(1, -1))
+                finally:
+                    dinkster_inference.model_management.load_models_gpu(loaded_models)
             if self.latent_format is not None:
-                self.cond_hint = self.latent_format.process_in(self.cond_hint)
+                cond_hint = self.latent_format.process_in(cond_hint)
             if len(self.extra_concat_orig) > 0:
                 to_concat = []
                 for c in self.extra_concat_orig:
-                    c = c.to(self.cond_hint.device)
-                    c = dinkster_inference.utils.common_upscale(c, self.cond_hint.shape[-1], self.cond_hint.shape[-2], self.upscale_algorithm, "center")
-                    if c.ndim < self.cond_hint.ndim:
+                    c = c.to(cond_hint.device)
+                    c = dinkster_inference.utils.common_upscale(c, cond_hint.shape[-1], cond_hint.shape[-2], self.upscale_algorithm, "center")
+                    if c.ndim < cond_hint.ndim:
                         c = c.unsqueeze(2)
-                        c = dinkster_inference.utils.repeat_to_batch_size(c, self.cond_hint.shape[2], dim=2)
-                    to_concat.append(dinkster_inference.utils.repeat_to_batch_size(c, self.cond_hint.shape[0]))
-                self.cond_hint = torch.cat([self.cond_hint] + to_concat, dim=1)
+                        c = dinkster_inference.utils.repeat_to_batch_size(c, cond_hint.shape[2], dim=2)
+                    to_concat.append(dinkster_inference.utils.repeat_to_batch_size(c, cond_hint.shape[0]))
+                cond_hint = torch.cat([cond_hint] + to_concat, dim=1)
 
-            self.cond_hint = self.cond_hint.to(device=x_noisy.device, dtype=dtype)
+            self.cond_hint = cond_hint.to(device=x_noisy.device, dtype=dtype)
         if x_noisy.shape[0] != self.cond_hint.shape[0]:
             self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
 

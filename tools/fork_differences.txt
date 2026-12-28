@@ -11,6 +11,7 @@ dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
 # Bare control cleanup releases partial run state and adapter forwards offload on error.
+# Hint encode failures restore loaded models and never cache unencoded pixels.
 dinkster_inference/controlnet.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
 # CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
