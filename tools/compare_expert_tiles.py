@@ -1,14 +1,18 @@
-"""Compare resident and dynamically offloaded INT8 expert pairs in fresh processes.
+"""Compare resident and dynamically offloaded expert pairs in fresh processes.
 
 Default geometry matches one released MAGI-2 routed bank pair, not its weights
 or routing distribution. This is a synthetic full-sweep transport experiment,
-not model parity or a quality test. No downloads or external code are used.
+not model parity or a quality test. --real-slices instead uses existing local
+layer-2 experts 0 and 17, with explicit patcher eviction between sweeps. This
+small-subset test does not establish automatic eviction under model pressure.
+No downloads or external code are used.
 Run CUDA only inside an assigned exclusive single-card claim. --cpu-smoke
 checks the harness with reduced geometry and makes no CUDA/offload claim.
 """
 
 import argparse
 from contextlib import nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +23,40 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+
+
+def real_weight(options, projection, expert):
+    """Read a bounded local fixture before execution; never read in forward."""
+    import torch
+
+    rows, columns = (4096, 512) if projection == "W_gate_up" else (512, 2048)
+    if options.format == "bf16":
+        path = options.real_slices / f"layer2-{projection}-expert{expert}.bf16"
+        raw = bytearray(path.read_bytes())
+        if len(raw) != rows * columns * 2:
+            raise ValueError("Unexpected released expert slice size")
+        return {"weight": torch.frombuffer(raw, dtype=torch.bfloat16).reshape(1, rows, columns).clone()}
+    from safetensors import safe_open
+
+    folder = options.real_slices / f"converted-{options.format}-18-128"
+    manifest = json.loads((folder / "magi2-packed.json").read_text())
+    if manifest["source"]["revision"] != "43a3c128df8df62625dde2742306ce401c3cef34":
+        raise ValueError("Unexpected released source revision")
+    entry = manifest["tensors"][f"block.layers.2.mlp.moe_mlp.{projection}"]
+    part = next(p for p in entry["parts"] if p["start"] <= expert < p["end"])
+    path = folder / part["file"]
+    if hashlib.sha256(path.read_bytes()).hexdigest() != part["sha256"]:
+        raise ValueError("Converted fixture digest mismatch")
+    with safe_open(path, framework="pt", device="cpu") as source:
+        offset = expert - part["start"]
+        state = {name: source.get_slice(key)[offset:offset + 1].clone() for name, key in part["keys"].items()}
+    if options.format == "nvfp4":
+        from comfy_kitchen.float_utils import swap_nibbles, to_blocked
+
+        state["weight"] = swap_nibbles(state["weight"])
+        state["weight_scale"] = to_blocked(state["weight_scale"][0].view(torch.float8_e4m3fn)).unsqueeze(0)
+    state["comfy_quant"] = torch.tensor(list(json.dumps({"format": "nvfp4" if options.format == "nvfp4" else "int8_tensorwise"}).encode()), dtype=torch.uint8)
+    return state
 
 
 def worker(options):
@@ -56,20 +94,20 @@ def worker(options):
     args.disable_cuda_graphs = True
     args.async_offload = 2
     args.force_non_blocking = True
-    dtype = torch.float32 if options.cpu_smoke else torch.bfloat16
+    dtype = torch.bfloat16 if options.real_slices or not options.cpu_smoke else torch.float32
     device = torch.device("cpu" if options.cpu_smoke else "cuda:0")
     if not options.cpu_smoke and options.mode == "offloaded":
         import dinkster_aimdo.control as aimdo
 
         if not aimdo.init("cuda") or not aimdo.init_device(0):
             raise RuntimeError("AIMDO initialization failed")
-        headroom = total - int(options.budget_gib * 1024 ** 3)
+        headroom = (400 << 20) if options.real_slices else total - int(options.budget_gib * 1024 ** 3)
         args.reserve_vram = headroom / 1024 ** 3
         aimdo.set_simple_vram_headroom(headroom)
     from dinkster_inference import memory_management, memory_reservations, model_management as mm
     from dinkster_inference import model_patcher, model_prefetch as prefetch, ops
     from dinkster_inference.expert_tiles import ExpertTiles
-    from compare_block_streaming import trace_summary
+    from compare_block_streaming import digest, trace_summary
 
     if not options.cpu_smoke and options.mode == "offloaded":
         memory_management.aimdo_enabled = True
@@ -112,7 +150,10 @@ def worker(options):
     generator = torch.Generator(device="cpu").manual_seed(options.seed)
     # Construct one tile at a time. No BF16 or FP32 bank is ever materialized.
     for bank in (model.gate_up, model.down):
-        for tile in bank.tiles:
+        for index, tile in enumerate(bank.tiles):
+            if options.real_slices:
+                tile.load_state_dict(real_weight(options, "W_gate_up" if bank is model.gate_up else "W_down", (0, 17)[index]))
+                continue
             shape = (tile.num_experts, tile.out_features, tile.in_features)
             weight = torch.randint(-16, 17, shape, dtype=torch.int8, generator=generator)
             scale = torch.linspace(0.0002, 0.0007, tile.num_experts * tile.out_features).reshape(tile.num_experts, tile.out_features, 1)
@@ -122,12 +163,14 @@ def worker(options):
             })
     packed_bytes = sum(memory_management.vram_aligned_size([tile.weight, tile.bias])
                        for bank in (model.gate_up, model.down) for tile in bank.tiles)
-    if not options.cpu_smoke and options.mode == "offloaded" and packed_bytes <= options.budget_gib * 1024 ** 3:
+    if not options.real_slices and not options.cpu_smoke and options.mode == "offloaded" and packed_bytes <= options.budget_gib * 1024 ** 3:
         raise ValueError("The offload budget must force eviction of the packed bank")
     x = torch.linspace(-0.5, 0.7, options.tokens * options.width, device=device, dtype=dtype).reshape(options.tokens, options.width)
     native_peaks = []
     phases = []
     patcher = None
+    fixture_hashes = {str(path.relative_to(options.real_slices)): digest(path)
+                      for path in options.real_slices.rglob("*") if path.is_file()} if options.real_slices else {}
 
     def measure(name, call):
         native_peaks.clear()
@@ -149,6 +192,7 @@ def worker(options):
             rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             data["host_peak_rss"] = rss if sys.platform == "darwin" else rss * 1024
         data["pinned_host_bytes"] = mm.TOTAL_PINNED_MEMORY
+        data["torch_cast_scratch_bytes"] = sum(t.numel() * t.element_size() for t in mm.STREAM_CAST_BUFFERS.values())
         if not options.cpu_smoke:
             profile.export_chrome_trace(str(trace))
             data.update(torch_peak_allocated=torch.cuda.max_memory_allocated(),
@@ -166,6 +210,10 @@ def worker(options):
                 measure("load", lambda: model.to(device))
             outputs = []
             for index in range(options.repeats):
+                if patcher is not None and options.real_slices:
+                    torch.cuda.synchronize()
+                    freed = patcher.partially_unload(torch.device("cpu"), memory_to_free=1e30)
+                    phases.append({"name": f"evict-{index}", "freed_bytes": freed})
                 if index == 1:
                     try:
                         model(x, cancel=True)
@@ -173,13 +221,19 @@ def worker(options):
                         pass
                     if prefetch.PREFETCH_QUEUES or mm.PREFETCHED_CASTS or mm.PENDING_VBAR_CASTS or mm.SCRATCH_HOLDS:
                         raise RuntimeError("Cancellation left owned casts, queues or scratch")
+                    if patcher is not None and options.real_slices:
+                        torch.cuda.synchronize()
+                        freed = patcher.partially_unload(torch.device("cpu"), memory_to_free=1e30)
+                        if freed <= 0:
+                            raise RuntimeError("Cancellation/reuse did not evict resident weights")
+                        phases.append({"name": "evict-after-cancel", "freed_bytes": freed})
                 result = measure(f"sweep-{index}", lambda: model(x))
                 if not torch.isfinite(result).all():
                     raise RuntimeError("Nonfinite expert output")
                 outputs.append(result.float().cpu().numpy())
                 del result
             if not options.cpu_smoke and options.mode == "offloaded":
-                if not all(phase["transfer"]["h2d_bytes"] for phase in phases[1:]):
+                if not all(phase["transfer"]["h2d_bytes"] for phase in phases if phase["name"].startswith("sweep-")):
                     raise RuntimeError("The traces did not prove repeated eviction/reload transfers")
         finally:
             prefetch.cleanup_prefetch_queues()
@@ -187,7 +241,12 @@ def worker(options):
                 mm.unload_all_models()
             mm.reset_cast_buffers()
     np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
-    summary = {"scope": "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
+    summary = {"scope": "real layer-2 experts 0 and 17" if options.real_slices else "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
+               "format": options.format if options.real_slices else "int8",
+               "math": f"selected-expert decode then {dtype} linear; no native FP4",
+               "fixture_sha256": fixture_hashes,
+               "timing_scope": "profiled wall time including transfers and synchronization; not throughput",
+               "host_memory_scope": "process RSS high-water mark including setup/profiler; pinned bytes reported separately",
                "mode": options.mode, "torch": torch.__version__, "device": str(device),
                "device_name": "cpu" if options.cpu_smoke else torch.cuda.get_device_name(),
                "power_limits": power, "packed_bytes": packed_bytes, "budget_gib": options.budget_gib,
@@ -208,13 +267,18 @@ def main():
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--budget-gib", type=float, default=2)
     parser.add_argument("--cpu-smoke", action="store_true")
+    parser.add_argument("--real-slices", type=Path, help="Existing local released layer-2 fixtures; reads occur only during setup")
+    parser.add_argument("--format", choices=("bf16", "int8-row", "nvfp4"), default="bf16")
     parser.add_argument("--mode", choices=("resident", "offloaded"), help=argparse.SUPPRESS)
     options = parser.parse_args()
+    if options.real_slices:
+        options.real_slices = options.real_slices.resolve()
+        options.experts, options.tile_size, options.width, options.hidden = 2, 1, 512, 2048
     if min(options.experts, options.tile_size, options.width, options.hidden, options.tokens, options.repeats) <= 0 or not 0 < options.budget_gib < 23:
         parser.error("Geometry/repeats must be positive; budget must be between 0 and 23 GiB")
     if options.repeats < 2:
         parser.error("At least two sweeps are required to compare cancellation and reload")
-    if options.cpu_smoke and max(options.experts, options.width, options.hidden) > 128:
+    if options.cpu_smoke and not options.real_slices and max(options.experts, options.width, options.hidden) > 128:
         parser.error("Pass reduced geometry (each dimension <= 128) for CPU smoke")
     options.output_dir = options.output_dir.resolve()
     options.output_dir.mkdir(parents=True, exist_ok=True)
