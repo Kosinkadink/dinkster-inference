@@ -1,4 +1,5 @@
 """Run directly under an exclusive CUDA claim with cudaMallocAsync."""
+import contextlib
 import gc
 import logging
 import os
@@ -33,7 +34,7 @@ class Model(torch.nn.Module):
         return list(self.blocks), []
 
 
-def regression():
+def regression(group_size=0):
     model = Model()
     loader = model_patcher.ModelPatcherDynamic(model, device, torch.device("cpu"))
     loader.partially_load(device)
@@ -58,17 +59,37 @@ def regression():
 
     def run(expected, *, cancel=False):
         before = len(traffic)
+        cancellation_polls = 0
+
+        def poll_cancellation():
+            nonlocal cancellation_polls
+            cancellation_polls += 1
+            if cancellation_polls == 2:
+                raise RuntimeError("cancelled")
+
+        def grouped_core(index, block, graph):
+            core(index)
+            if cancel and index == 1:
+                raise RuntimeError("cancelled")
+
         try:
             with model_prefetch.malloc_graph_scope(device):
-                queue = model_prefetch.make_prefetch_queue(list(model.blocks), device, {"prefetch_dynamic_vbars": True})
-                assert queue is not None
-                for index, block in enumerate(model.blocks):
-                    model_prefetch.prefetch_queue_pop(queue, device, block, dtype=x.dtype,
-                                                    core=lambda index=index: core(index), enable_graph=True,
-                                                    malloc_scope="block")
-                    if cancel and index == 1:
-                        raise RuntimeError("cancelled")
-                model_prefetch.prefetch_queue_pop(queue, device, None, malloc_scope="block")
+                if group_size:
+                    with (patch.object(model_management, "throw_exception_if_processing_interrupted", poll_cancellation)
+                          if cancel else contextlib.nullcontext()):
+                        model_prefetch.run_prefetch_blocks(
+                            model.blocks, device, x.dtype, {"prefetch_dynamic_vbars": True}, grouped_core,
+                            group_size=group_size, graph_inputs=(x, outputs))
+                else:
+                    queue = model_prefetch.make_prefetch_queue(list(model.blocks), device, {"prefetch_dynamic_vbars": True})
+                    assert queue is not None
+                    for index, block in enumerate(model.blocks):
+                        model_prefetch.prefetch_queue_pop(queue, device, block, dtype=x.dtype,
+                                                        core=lambda index=index: core(index), enable_graph=True,
+                                                        malloc_scope="block")
+                        if cancel and index == 1:
+                            raise RuntimeError("cancelled")
+                    model_prefetch.prefetch_queue_pop(queue, device, None, malloc_scope="block")
             torch.cuda.synchronize()
             torch.testing.assert_close(outputs[-1].cpu(), expected, rtol=0, atol=0)
         except RuntimeError as error:
@@ -87,7 +108,10 @@ def regression():
             assert cold_bytes == 3 * 128 * 128 * 4, cold_bytes
             for _ in range(2):
                 assert run(x_cpu * 30) == 0
-            assert all(hasattr(block, "_comfy_graph") for block in model.blocks), "real CUDA capture did not occur"
+            owners = model.blocks[:1] if group_size > 1 else model.blocks
+            assert all(hasattr(block, "_comfy_graph") for block in owners), "real CUDA capture did not occur"
+            if group_size > 1:
+                assert len(model.blocks[0]._comfy_graph["signatures"]) == len(model.blocks)
             calls = len(eager_calls)
             assert run(x_cpu * 30) == 0
             assert len(eager_calls) == calls, "resident execution did not replay"
@@ -150,4 +174,4 @@ def regression():
 
 
 if __name__ == "__main__":
-    regression()
+    regression(int(os.environ.get("REPLAY_GROUP_SIZE", "0")))

@@ -4,6 +4,7 @@
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 dinkster_inference/model_management.py
 # CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
+# Diffusion block callers opt in to shared resident-group replay.
 dinkster_inference/model_prefetch.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
@@ -16,7 +17,10 @@ dinkster_inference/utils.py
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
+# H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
 dinkster_inference/ldm/minimax/model.py
+dinkster_inference/ldm/flux/model.py
+dinkster_inference/model_base.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.
