@@ -12,9 +12,11 @@ returns shows whose bytes it holds. A stream stand-in refuses to wait or synchro
 while the lock of the scratch record is held.
 """
 
+import asyncio
 import contextlib
 import gc
 import threading
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -29,7 +31,7 @@ import dinkster_inference.model_management as mm
 import dinkster_inference.model_prefetch
 import dinkster_inference.ops as ops
 import dinkster_inference.pinned_memory
-from dinkster_inference import graph_memory
+from dinkster_inference import graph_memory, memory_reservations as reservations
 
 DEVICE = torch.device("cpu", 0)
 
@@ -244,6 +246,129 @@ def test_scratch_is_used_again_once_its_cast_is_given_back(streams, layer):
     assert scratch in places and len(places) == streams
     mm.reset_cast_buffers()
     assert len(mm.STREAM_CAST_BUFFERS) + len(mm.STREAM_AIMDO_CAST_BUFFERS) == 0
+
+
+@LAYERS
+@STREAMS
+def test_reset_leaves_a_live_jobs_pins_scratch_and_registered_state_alone(streams, layer, monkeypatch):
+    released, waited, errors = [], [], []
+    ready, finish = threading.Event(), threading.Event()
+    held = {}
+
+    def patcher(name):
+        module = torch.nn.Module()
+        state = {"active": True}
+        for subset in ("weights", "weights-loaded", "weights-fast", "patches", "patches-loaded", "patches-fast"):
+            state[subset] = (object(), [], [-1], [0], [0], {4: [[name, None], [name, "kept"]]})
+        module.dynamic_pins = {DEVICE: state}
+        return SimpleNamespace(model=module, load_device=DEVICE, is_dynamic=lambda: True, model_size=lambda: 16,
+                               partially_unload_ram=lambda *a, **kw: released.append(name))
+
+    live, idle = patcher("live"), patcher("idle")
+    mmap = SimpleNamespace(bounces=0)
+    class Mapping:
+        def bounce(self):
+            mmap.bounces += 1
+
+    mapping = Mapping()
+    monkeypatch.setattr(mm, "current_loaded_models", [SimpleNamespace(model=live), SimpleNamespace(model=idle)])
+    monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: object())
+    monkeypatch.setattr(mm, "soft_empty_cache", lambda: None)
+    def sync(stream=None):
+        assert not reservations.LOCK._is_owned()
+        assert not mm.SCRATCH_LOCK.locked()
+        waited.append(stream)
+        if stream is not None:
+            claims = []
+            contender = threading.Thread(target=lambda: claims.append(mm.claim_scratch(stream, DEVICE, object())))
+            contender.start()
+            contender.join(5)
+            assert not contender.is_alive() and claims == [None]
+    monkeypatch.setattr(mm, "synchronize", sync)
+    monkeypatch.setattr(Stream, "synchronize", sync)
+
+    def worker():
+        try:
+            with reservations.executing([live]), dinkster_inference.model_prefetch.graph_execution():
+                made = layer(7)
+                weight, bias, state = cast(made)
+                held["stream"] = state[0]
+                live.model._comfy_cross_step_state = object()
+                mm._register_cross_step(live.model)
+                mm.mark_mmap_dirty(SimpleNamespace(_comfy_tensor_mmap_refs=[mapping]))
+                ready.set()
+                assert finish.wait(5)
+                assert intact(made, weight, bias)
+                assert hasattr(live.model, "_comfy_cross_step_state") and mmap.bounces == 0
+                ops.uncast_bias_weight(made, weight, bias, state)
+                mm.reset_cast_buffers()
+        except BaseException as error:
+            errors.append(error)
+            ready.set()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        assert ready.wait(5) and not errors
+        with reservations.job():
+            mm.reset_cast_buffers()
+        assert released == ["idle"]
+        assert held["stream"] not in waited
+        assert len(live.model.dynamic_pins[DEVICE]["weights"][-1][4]) == 2
+        assert len(idle.model.dynamic_pins[DEVICE]["weights"][-1][4]) == 1
+        assert hasattr(live.model, "_comfy_cross_step_state") and mmap.bounces == 0
+        assert len(mm.STREAM_CAST_BUFFERS) + len(mm.STREAM_AIMDO_CAST_BUFFERS) == 1
+    finally:
+        finish.set()
+        thread.join(10)
+    assert not thread.is_alive() and not errors
+    assert "live" in released and mmap.bounces == 1
+    assert not hasattr(live.model, "_comfy_cross_step_state")
+    mm.reset_cast_buffers()
+    assert not mm.STREAM_CAST_BUFFERS and not mm.STREAM_AIMDO_CAST_BUFFERS
+
+
+@PROVEN
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+def test_reset_retains_unproven_scratch_without_a_later_recovery(monkeypatch, proven, error_type):
+    device = torch.device("cuda:0")
+    stream = Stream(device)
+    error = stream.fails = error_type("reset wait failed")
+    regular, native = torch.empty(16, dtype=torch.uint8), Scratch(16, 0)
+    calls = []
+    def wait():
+        assert not reservations.LOCK._is_owned() and not mm.SCRATCH_LOCK.locked()
+        if stream.fails is not None:
+            raise stream.fails
+    def unfinished(devices):
+        calls.extend(devices)
+        return {} if proven else {device: error}
+    monkeypatch.setattr(stream, "synchronize", wait)
+    monkeypatch.setattr(mm, "STREAM_CAST_BUFFERS", {stream: regular})
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: native})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "synchronize", lambda: None)
+    monkeypatch.setattr(mm, "soft_empty_cache", lambda: None)
+    monkeypatch.setattr(reservations, "unfinished", unfinished)
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    with pytest.raises(error_type) as caught:
+        mm.reset_cast_buffers()
+    assert caught.value is error and calls == [device]
+    assert mm.STREAM_CAST_BUFFERS[stream] is regular and mm.STREAM_AIMDO_CAST_BUFFERS[stream] is native
+    stream.fails = None
+    if proven:
+        assert not mm.SCRATCH_HOLDS and not reservations.quarantined(device)
+        mm.reset_cast_buffers()
+        assert not mm.STREAM_CAST_BUFFERS and not mm.STREAM_AIMDO_CAST_BUFFERS
+    else:
+        with pytest.raises(RuntimeError, match="unproven completion") as retry:
+            mm.reset_cast_buffers()
+        assert retry.value.__cause__ is error and calls == [device]
+        assert reservations.quarantined(device) is error
+        assert mm.SCRATCH_HOLDS[id(stream)].error is error
+        assert mm.STREAM_CAST_BUFFERS[stream] is regular and mm.STREAM_AIMDO_CAST_BUFFERS[stream] is native
+        graph_memory.ensure_device_available(DEVICE)
 
 
 @LAYERS
