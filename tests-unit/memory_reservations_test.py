@@ -4594,3 +4594,32 @@ def test_a_job_ends_although_work_of_a_finalizer_was_cancelled_while_a_block_joi
             raised.append(error)
     assert raised == [cancelled] and not memory_reservations._LEFT
     assert memory_reservations.reserved(DEVICE) == 0 and not memory_reservations._JOBS
+
+
+@pytest.mark.parametrize("taking", ["eviction", "reset"])
+def test_a_thread_that_takes_pins_does_no_work_of_a_patcher_that_has_gone(world, monkeypatch, taking):
+    """The work of a patcher that has gone waits for a run of its model, which is over when
+    what it queued has run: nobody says so. A thread then takes pins of another model. It
+    lets go of the lock at each pin and may be inside a page-out, so it does none of that
+    work, and whoever looks next does it."""
+    cleanup = Cleanup(monkeypatch)
+    pinned = Pinned(monkeypatch, "weights" if taking == "eviction" else "patches")
+    running, run_by_a_job = [True], memory_reservations._run_by_a_job
+    waited_for = cleanup.model.base.model
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: (running[0] and model is waited_for) or run_by_a_job(model))
+    dropping = dropped_on_a_thread(cleanup.loading)
+    dropping.start()
+    dropping.join(10)
+    assert not dropping.is_alive() and cleanup.since_the_load() == (("flipped", 1), [])
+    running[0] = False
+    at_a_pin = []
+    pinned_memory = model_patcher.dinkster_inference.pinned_memory
+    flush = pinned_memory.flush_pin
+    monkeypatch.setattr(pinned_memory, "flush_pin", lambda module, module_pin: at_a_pin.append(cleanup.since_the_load()) or flush(module, module_pin))
+    pinned.take(taking)
+    assert at_a_pin and all(seen == (("flipped", 1), []) for seen in at_a_pin)
+    assert cleanup.since_the_load() == (("flipped", 1), [])
+    memory_reservations.settle()
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert memory_reservations._TAKING_PINS == {}
