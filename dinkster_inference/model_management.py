@@ -1005,7 +1005,7 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
                 logging.info(f"Requested to load {x.model.__class__.__name__}")
             models_to_load.append(loaded_model)
 
-    models_to_load, joined_models = dinkster_inference.memory_reservations.join_held(models_to_load)
+    models_to_load, joined_models, joining = dinkster_inference.memory_reservations.join_held(models_to_load)
     dinkster_inference.memory_reservations.use_devices([loaded_model.device for loaded_model in models_to_load + joined_models])
 
     for loaded_model in models_to_load:
@@ -1072,6 +1072,12 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         ram_used = model.loaded_ram_size() if model.is_dynamic() else loaded_model.model_memory() - vram_used
         detail("Model loaded: patcher=%s model=%s ram_mb=%.1f vram_mb=%.1f", model.__class__.__name__, model.model.__class__.__name__, ram_used / (1024 ** 2), vram_used / (1024 ** 2))
         current_loaded_models.insert(0, loaded_model)
+    # A patcher that joins a loaded model is not loaded. What its own options bring to a
+    # forward goes to the device and the dtype all the same, as a load takes it there.
+    for patcher, loaded_model in zip(joining, joined_models):
+        if patcher is not loaded_model.model:
+            patcher.model_patches_to(loaded_model.device)
+            patcher.model_patches_to(patcher.model_dtype())
     dinkster_inference.memory_reservations.reserve_loaded(total_memory_required, extra_mem - extra_reserved_memory(), models_to_load + joined_models,
                                                           minimum_memory_required - extra_reserved_memory())
     return

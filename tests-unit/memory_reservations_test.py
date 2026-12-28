@@ -57,6 +57,10 @@ class Patcher:
         self.size = size
         self.patches = patches
         self.object_patches, self.callbacks, self.wrappers = {}, {}, {}
+        # What a load that joins a loaded model reads of a patcher besides these.
+        self.weight_wrapper_patches, self.injections, self.is_injected = {}, {}, False
+        self.forced_hooks = self.current_hooks = None
+        self.hook_patches, self.attachments, self.additional_models = {}, {}, {}
         self.load_device = device
         self.offload_device = torch.device("cpu")
         self.parent = None
@@ -68,6 +72,10 @@ class Patcher:
 
     def is_dynamic(self):
         return self.dynamic
+
+    @property
+    def patches_uuid(self):
+        return self.patches
 
     def loaded_ram_size(self):
         return 0
@@ -1964,9 +1972,11 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
     sampling.join(10)
     assert len(results) == 1 and torch.equal(results[0], alone)
     # The sampling is over and its job is not: the other job samples the loaded model now, through
-    # a clone that leaves it as that job loaded it. One without the wrapper would not.
+    # a clone that leaves it as that job loaded it. The wrapper is the sampling patcher's own,
+    # so a clone without it does too. One that would put another object on the model does not.
     with pytest.raises(memory_reservations.AdmissionRefused, match="other patches"):
-        b.run(sample, same)
+        b.run(sample, patched)
+    assert torch.equal(b.run(sample, same), alone)
     assert torch.equal(b.run(sample, running.clone()), alone) and patcher.model.current_patcher is None
     a.end()
     b.end()
@@ -2773,3 +2783,257 @@ def test_reset_and_handoff_keep_pins_on_the_device_chosen_at_placement(world, mo
         finish.set()
         pool.shutdown()
         job.end()
+
+
+def refused_in_use(run, *arguments):
+    with pytest.raises(memory_reservations.AdmissionRefused, match="other patches") as refused:
+        run(*arguments)
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+
+
+def count_loads(monkeypatch):
+    """How often a patcher has been loaded, in a list of one number."""
+    loads, load = [0], model_patcher.ModelPatcher.partially_load
+
+    def counted(patcher, *arguments, **named):
+        loads[0] += 1
+        return load(patcher, *arguments, **named)
+
+    monkeypatch.setattr(model_patcher.ModelPatcher, "partially_load", counted)
+    return loads
+
+
+def test_a_job_joins_the_weights_that_are_on_a_held_model_and_not_those_of_the_patcher_it_names(world, monkeypatch):
+    """A job samples a clone with a weight patch and drops the clone, as a node does that
+    patches a model for its own sampling, and goes on holding the model. The loaded model then
+    names the clone's parent, and the weights are still the clone's."""
+    base, loads = sampled_model(), count_loads(monkeypatch)
+    key = "diffusion_model.input_blocks.0.0.weight"
+
+    def patched():
+        clone = base.clone()
+        assert clone.add_patches({key: ("diff", (torch.full_like(base.model_state_dict()[key], 0.5),))}) == [key]
+        return clone
+
+    def alone(patcher):
+        result = contextvars.Context().run(sample, patcher)
+        mm.free_memory(1e30, torch.device("cpu"))
+        return result
+
+    plain, with_patch = alone(base.clone()), alone(patched())
+    assert not torch.equal(plain, with_patch)
+
+    a, b = Job(), Job()
+    assert torch.equal(a.run(sample, patched()), with_patch)
+    gc.collect()
+    loaded, there, count = mm.current_loaded_models[0], base.model.current_weight_patches_uuid, loads[0]
+    assert loaded.model is base and there != base.patches_uuid
+    # The patcher the loaded model names and a plain clone of it would run on the patched
+    # weights. Each is told before anything is loaded or changed, and holds nothing.
+    for tried in (base, base.clone()):
+        refused_in_use(b.run, sample, tried)
+        theirs = b.run(memory_reservations.current)
+        assert mm.current_loaded_models == [loaded] and loaded.model is base and not theirs.working and not len(theirs.models)
+        assert (base.model.current_weight_patches_uuid, loads[0], base.model.current_patcher) == (there, count, None)
+    # When the holder has ended the same sampling loads the model with its own weights.
+    a.end()
+    assert torch.equal(b.run(sample, base.clone()), plain) and loads[0] == count + 1
+    b.end()
+    mm.free_memory(1e30, torch.device("cpu"))
+
+    # A patcher that applies what is there joins it and is not loaded: the patched clone the
+    # holder keeps and a clone of that one. A plain clone does not.
+    a, b = Job(), Job()
+    kept = patched()
+    assert torch.equal(a.run(sample, kept), with_patch)
+    count = loads[0]
+    assert torch.equal(b.run(sample, kept.clone()), with_patch) and torch.equal(b.run(sample, kept), with_patch)
+    refused_in_use(b.run, sample, base.clone())
+    assert loads[0] == count and mm.current_loaded_models[0].model is kept
+    a.end()
+    b.end()
+    mm.free_memory(1e30, torch.device("cpu"))
+
+    # So do the parent and a plain clone once a clone without patches that loaded the model is
+    # gone: what it left there is what they apply.
+    a, b = Job(), Job()
+    assert torch.equal(a.run(sample, base.clone()), plain)
+    gc.collect()
+    count = loads[0]
+    assert mm.current_loaded_models[0].model is base
+    assert torch.equal(b.run(sample, base.clone()), plain) and torch.equal(b.run(sample, base), plain)
+    refused_in_use(b.run, sample, patched())
+    assert loads[0] == count
+    a.end()
+    b.end()
+
+
+def test_a_patcher_joins_with_the_run_of_its_own_and_with_what_the_load_put_on_the_model(world, monkeypatch):
+    """What a load puts on a model is the loading patcher's: object patches, injections and
+    the callbacks of a load and an unload. A patcher joins the model with exactly those.
+    Wrappers and the callbacks of a run are called for the patcher a sampling runs."""
+    callbacks, wrappers = patcher_extension.CallbacksMP, patcher_extension.WrappersMP
+    base, loads, ran = sampled_model(), count_loads(monkeypatch), []
+
+    def note(what):
+        return lambda *arguments, **named: ran.append(what)
+
+    def passes_on(what):
+        def wrapper(executor, *arguments, **named):
+            ran.append(what)
+            return executor(*arguments, **named)
+        return wrapper
+
+    def events():
+        seen = sorted(set(ran))
+        ran.clear()
+        return seen
+
+    shared = base.clone()
+    shared.add_callback_with_key(callbacks.ON_LOAD, "probe", note("load"))
+    shared.add_callback_with_key(callbacks.ON_DETACH, "probe", note("detach"))
+    shared.set_injections("probe", [patcher_extension.PatcherInjection(inject=note("inject"), eject=note("eject"))])
+    # Clones made before the model is loaded: none says of itself that it has injected.
+    loading, same = shared.clone(), shared.clone()
+    own_run = shared.clone()
+    own_run.add_wrapper_with_key(wrappers.OUTER_SAMPLE, "mine", passes_on("the wrapper of the patcher that joined"))
+    own_run.add_callback_with_key(callbacks.ON_PRE_RUN, "mine", note("the pre_run of the patcher that joined"))
+    loads_more, injects_other, patches_object = shared.clone(), shared.clone(), shared.clone()
+    # Another callable under the key the loading patcher has one under, and another injection
+    # under its key: the kinds and the keys are the same, and what a load would call is not.
+    loads_more.add_callback_with_key(callbacks.ON_LOAD, "probe", note("another load"))
+    injects_other.set_injections("probe", [patcher_extension.PatcherInjection(inject=note("another inject"), eject=note("another eject"))])
+    patches_object.add_object_patch("manual_cast_dtype", torch.float32)
+
+    a, b = Job(), Job()
+    alone = a.run(sample, loading)
+    assert {"load", "inject"} <= set(events()) and loading.is_injected and mm.current_loaded_models[0].model is loading
+    count = loads[0]
+    assert torch.equal(b.run(sample, same), alone) and events() == []
+    assert torch.equal(b.run(sample, own_run), alone)
+    assert events() == ["the pre_run of the patcher that joined", "the wrapper of the patcher that joined"]
+    # A clone made of the loading patcher since it loaded has not made the injections itself
+    # and takes none off, so it joins as one made before the load does.
+    since = loading.clone()
+    assert not since.is_injected and torch.equal(b.run(sample, since), alone) and events() == []
+    for tried in (loads_more, injects_other, patches_object):
+        refused_in_use(b.run, sample, tried)
+    assert (events(), loads[0], loading.is_injected) == ([], count, True) and mm.current_loaded_models[0].model is loading
+    a.end()
+    b.end()
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert events() == ["detach", "eject"]
+
+    # A loading patcher that goes takes its injections off, and the model stays loaded under
+    # its parent's name. A patcher with those injections does not join what is left: nothing
+    # would make them again. With no job on the model it loads, and makes them.
+    a, b = Job(), Job()
+    a.run(sample, shared.clone())
+    gc.collect()
+    assert "eject" in events() and mm.current_loaded_models[0].model is shared
+    count = loads[0]
+    refused_in_use(b.run, sample, same)
+    assert (events(), loads[0]) == ([], count)
+    a.end()
+    assert torch.equal(b.run(sample, same), alone) and "inject" in events()
+    b.end()
+
+
+def test_what_the_options_of_a_joining_patcher_bring_to_a_forward_goes_to_the_device(world, monkeypatch):
+    class Brought:
+        """A patch of a patcher's options, which a load takes to the device and the dtype."""
+
+        def __init__(self):
+            self.went = []
+
+        def to(self, where):
+            self.went.append(where)
+            return self
+
+    base, loads = sampled_model(), count_loads(monkeypatch)
+    loading, joining, other = base.clone(), base.clone(), base.clone()
+    mine, unmoved = Brought(), Brought()
+    joining.set_model_patch(mine, "attn1_patch")
+    other.set_model_patch(unmoved, "attn1_patch")
+    other.add_object_patch("manual_cast_dtype", torch.float32)
+    a, b = Job(), Job()
+    a.run(mm.load_models_gpu, [loading])
+    b.run(mm.load_models_gpu, [joining])
+    assert loads[0] == 1 and mine.went == [torch.device("cpu"), joining.model_dtype()]
+    # A patcher that is refused has changed nothing, its own options included.
+    refused_in_use(b.run, mm.load_models_gpu, [other])
+    assert unmoved.went == [] and loads[0] == 1
+    a.end()
+    b.end()
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_a_load_joins_what_a_patcher_that_is_gone_left_loaded_and_not_what_its_parent_would_load(world, dynamic):
+    parent = Patcher(world, 3 * GIB, dynamic=dynamic)
+
+    def clone(patches=()):
+        patcher = Patcher(world, 3 * GIB, module=parent.model, patches=patches, dynamic=dynamic)
+        patcher.parent = parent
+        return patcher
+
+    a, b = Job(), Job()
+    a.run(mm.load_models_gpu, [clone(("style",))], memory_required=1 * GIB)
+    gc.collect()
+    assert mm.current_loaded_models[0].model is parent and parent.model.patched_by == ("style",)
+    for tried in (parent, clone()):
+        refused_in_use(b.run, mm.load_models_gpu, [tried], 1 * GIB)
+        assert (tried.loads, parent.detached, parent.model.patched_by) == (0, 0, ("style",))
+    same = clone(("style",))
+    b.run(mm.load_models_gpu, [same], memory_required=1 * GIB)
+    assert (same.loads, parent.detached) == (0, 0) and parent.model in b.run(memory_reservations.current).models
+    a.end()
+    b.end()
+    # With no job on the model the plain clone loads, and its patches are the model's.
+    c, plain = Job(), clone()
+    c.run(mm.load_models_gpu, [plain], memory_required=1 * GIB)
+    assert plain.loads == 1 and parent.model.patched_by == ()
+    c.end()
+
+
+def test_a_dynamic_patcher_joins_by_what_its_load_applied(world, monkeypatch):
+    """The patcher class whose weights AIMDO places, its clones and its finalizer, with the
+    staging of a load left out: there is no device here to stage on."""
+    staged = []
+
+    def stage(patcher, device, extra_memory=0, force_patch_weights=False):
+        # What `ModelPatcherDynamic.partially_load` decides and leaves on the model.
+        staged.append(patcher.model.current_weight_patches_uuid not in (None, patcher.patches_uuid))
+        patcher.model.current_weight_patches_uuid = patcher.patches_uuid
+
+    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
+    monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_load", stage)
+    monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_unload_ram", lambda patcher, ram_to_unload: 0)
+    layer = torch.nn.Linear(2, 2)
+    base = model_patcher.ModelPatcherDynamic(layer, DEVICE, torch.device("cpu"))
+    assert base.is_dynamic() and base.clone().is_dynamic()
+
+    def patched():
+        clone = base.clone()
+        assert clone.add_patches({"weight": ("diff", (torch.ones(2, 2),))}) == ["weight"]
+        return clone
+
+    a, b = Job(), Job()
+    a.run(mm.load_models_gpu, [patched()])
+    gc.collect()
+    there = layer.current_weight_patches_uuid
+    assert mm.current_loaded_models[0].model is base and there != base.patches_uuid
+    for tried in (base, base.clone()):
+        refused_in_use(b.run, mm.load_models_gpu, [tried])
+    assert staged == [False] and layer.current_weight_patches_uuid == there
+    a.end()
+    # With no job on the model a plain clone stages it again, over the other patches.
+    plain = base.clone()
+    b.run(mm.load_models_gpu, [plain])
+    assert staged == [False, True] and layer.current_weight_patches_uuid == base.patches_uuid
+    # Its clone joins what it staged, in another job, and a patched one does not.
+    c = Job()
+    c.run(mm.load_models_gpu, [plain.clone()])
+    refused_in_use(c.run, mm.load_models_gpu, [patched()])
+    assert staged == [False, True]
+    b.end()
+    c.end()
