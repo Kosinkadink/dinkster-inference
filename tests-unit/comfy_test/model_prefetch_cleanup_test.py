@@ -102,7 +102,7 @@ def _reset_queues():
 
 
 def _prefetched(module):
-    module._prefetch = {"signature": None}
+    model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS[module] = {"signature": None}
     return (None, (module, [module]))
 
 
@@ -118,7 +118,7 @@ def test_cleanup_skips_unconsumed_grouped_unit(pending_unit):
     model_prefetch.cleanup_prefetch_queues()
 
     assert model_prefetch.PREFETCH_QUEUES == []
-    assert not hasattr(embed, "_prefetch")
+    assert embed not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS
 
 
 def test_cleanup_resets_queues_when_entry_cleanup_fails(monkeypatch):
@@ -163,7 +163,7 @@ def test_cleanup_unpins_later_queues_when_an_earlier_one_fails(monkeypatch):
     with pytest.raises(RuntimeError, match="unpin failed"):
         model_prefetch.cleanup_prefetch_queues()
     # The first failure is re-raised, but only after every other queue was cleaned up.
-    assert not hasattr(later, "_prefetch")
+    assert later not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS
     assert model_prefetch.PREFETCH_QUEUES == []
 
 
@@ -182,14 +182,14 @@ def test_failed_unpin_still_clears_prefetch_markers(monkeypatch):
     second = torch.nn.Linear(4, 4)
     for module, v in ((first, "first"), (second, "second")):
         module._v = v
-        module._prefetch = {"signature": "sig"}
+        model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS[module] = {"signature": "sig"}
     model_prefetch.PREFETCH_QUEUES = [[(None, (first, [first, second])), None]]
 
     with pytest.raises(RuntimeError, match="unpin failed"):
         model_prefetch.cleanup_prefetch_queues()
     assert calls == ["first", "second"]
-    assert not hasattr(first, "_prefetch")
-    assert not hasattr(second, "_prefetch")
+    assert first not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS
+    assert second not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS
 
 
 def test_malloc_graph_cleanup_failure_still_cleans_queues(monkeypatch):
@@ -206,7 +206,7 @@ def test_malloc_graph_cleanup_failure_still_cleans_queues(monkeypatch):
         model_prefetch.cleanup_prefetch_queues()
 
     assert model_prefetch.PREFETCH_QUEUES == []
-    assert not hasattr(module, "_prefetch")
+    assert module not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS
 
 
 def test_cleanup_releases_block_pin_without_module_records(monkeypatch):
@@ -234,12 +234,12 @@ def test_failed_unpin_still_cleans_all_graph_blocks(monkeypatch, failing):
     monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
     module = torch.nn.Linear(4, 4)
     module._v = "weight"
-    module._prefetch = {"signature": "sig"}
+    model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS[module] = {"signature": "sig"}
     module._v_blocks_faulted = ["first", "second"]
     with pytest.raises(RuntimeError, match="unpin failed"):
         model_prefetch.cleanup_prefetched_modules(module, [module])
     assert calls == ["weight", "first", "second"]
-    assert not hasattr(module, "_prefetch") and not hasattr(module, "_v_blocks_faulted")
+    assert module not in model_prefetch.dinkster_inference.model_management.PREFETCHED_CASTS and not hasattr(module, "_v_blocks_faulted")
 
 
 def test_partial_graph_fault_releases_already_pinned_blocks(monkeypatch):

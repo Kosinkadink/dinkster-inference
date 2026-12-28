@@ -43,6 +43,7 @@ import dinkster_inference.utils
 import comfy_aimdo.host_buffer
 from dinkster_inference.comfy_types import UnetWrapperFunction
 from dinkster_inference.configurable import ConfigurableModule
+from dinkster_inference.graph_memory import graph_state
 from dinkster_inference.internal_logging import detail
 from dinkster_inference.quant_ops import QuantizedTensor
 from dinkster_inference.patcher_extension import CallbacksMP, PatcherInjection, WrappersMP
@@ -189,12 +190,12 @@ class LowVramPatch:
             return 0
         memory = self.memory_required()
         if dinkster_inference.model_management.is_device_cpu(device):
-            self.clear_prepared()
+            self.prepared_patches = None
+            self.prepared_device = None
             return 0
         if self.prepared_device != device:
-            self.clear_prepared()
             destination = torch.empty(memory, dtype=torch.uint8, device=device)
-            self.prepare(destination, None)
+            self.prepared_patches = self.prepare(destination, None, commit=False)
             self.prepared_device = device
         return memory
 
@@ -211,15 +212,18 @@ class LowVramPatch:
             for patch in self.patches[self.key]
         ]
         if commit:
-            self.prepared_patches = prepared_patches
+            graph_state().patches[self] = prepared_patches
         return prepared_patches
 
     def clear_prepared(self):
-        self.prepared_patches = None
-        self.prepared_device = None
+        graph_state().patches.pop(self, None)
 
     def __call__(self, weight):
-        patches = self.prepared_patches if self.prepared_patches is not None else self.patches[self.key]
+        # Device-resident immutable patches can be shared. Transfer-buffer views
+        # belong only to the invocation that prepared them.
+        patches = graph_state().patches.get(self, self.prepared_patches)
+        if patches is None:
+            patches = self.patches[self.key]
         return dinkster_inference.lora.calculate_weight(patches, weight, self.key, intermediate_dtype=self.intermediate_dtype or weight.dtype)
 
 LOWVRAM_PATCH_ESTIMATE_MATH_FACTOR = 2

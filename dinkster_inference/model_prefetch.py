@@ -253,7 +253,7 @@ def pin_modules(comfy_modules, device, dtype=None):
     # A miss whose modules all have VBAR slots and no runtime weight functions is resolved
     # here rather than in the forward, so the block is combined and relaid out on its first
     # residency and the eager warm pass runs the kernels the graph captures on the next hit.
-    elif dtype is not None and all(s._prefetch["signature"] is not None and not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias")):
+    elif dtype is not None and all(dinkster_inference.model_management.PREFETCHED_CASTS[s]["signature"] is not None and not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias")):
         for comfy_module in comfy_modules:
             dinkster_inference.ops.resolve_cast_module_with_vbar(comfy_module, dtype, device, dtype, None, False, return_weights=False)
     else:
@@ -278,7 +278,7 @@ def pin_modules(comfy_modules, device, dtype=None):
     return offload_stream, fully_faulted
 
 def cleanup_prefetched_modules(module, comfy_modules):
-    # Always drop the _prefetch marker, even if unpinning fails: a stale marker makes cast_bias_weight
+    # Always drop the prefetch record, even if unpinning fails: a stale record makes cast_bias_weight
     # skip the fresh cast and read the old transfer state. Clean up every module, then raise the first error.
     first_error = None
     for s in comfy_modules:

@@ -8,6 +8,9 @@
 dinkster_inference/model_management.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
 dinkster_inference/model_prefetch.py
+# Prefetch transfers and writable access belong to their invocation, not shared layers.
+dinkster_inference/ops.py
+dinkster_inference/ldm/qwen_image21/model.py
 # A model state does not read out or replace the values of a model that another job runs.
 dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
@@ -35,6 +38,7 @@ dinkster_inference/utils.py
 # Encode and decode calls bound graph resources to their last use.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 dinkster_inference/sd.py
+# Temporary low-VRAM patch views belong to the invocation that consumes them.
 dinkster_inference/model_patcher.py
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
@@ -48,3 +52,7 @@ tests-unit/comfy_quant/test_mixed_precision.py
 tests-unit/comfy_test/test_muse_glimmer.py
 # LTX graph scope assertions need deterministic fixture values pending upstream PR #18640.
 tests-unit/comfy_test/ltx_graph_test.py
+# Cast fixtures use invocation-owned transfers instead of layer attributes.
+tests-unit/comfy_test/combined_linear_test.py
+tests-unit/comfy_test/model_prefetch_cleanup_test.py
+tests-unit/comfy_test/vbar_cast_failure_test.py

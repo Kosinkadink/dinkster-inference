@@ -25,6 +25,8 @@ class GraphState:
         self.graphs = self.resources.graphs
         self.queues = []
         self.casts = {}
+        self.prefetches = {}
+        self.patches = {}
         self.devices = set()
         self.closed = False
 
