@@ -53,8 +53,19 @@ def main():
         logits = model.transformer.logits(hidden)
         assert torch.isfinite(logits).all()
         direct_token = int(logits[0, -1].argmax())
-        generated = model.generate(tokens, do_sample=False, max_length=3, temperature=1.0,
-                                   top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=42)
+        first_generation_logits = []
+
+        def capture_first_logits(module, inputs, output):
+            if not first_generation_logits:
+                first_generation_logits.append(output.detach().clone())
+
+        handle = model.transformer.model.lm_head.register_forward_hook(capture_first_logits)
+        try:
+            generated = model.generate(tokens, do_sample=False, max_length=3, temperature=1.0,
+                                       top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=42)
+        finally:
+            handle.remove()
+        torch.testing.assert_close(first_generation_logits[0], logits, rtol=0, atol=0)
     assert generated[0] == direct_token, (generated, direct_token)
     reference_report = None
     if options.reference_prefix is not None:
@@ -74,6 +85,7 @@ def main():
         "prompt_ids": ids, "logits_shape": list(logits.shape), "finite_logits": True,
         "padding_count": len(padded) - len(ids), "generated_ids": generated,
         "decoded": tokenizer.qwen3_8b.tokenizer.decode(generated),
+        "first_logits_padding_invariant_exact": True,
         "first_token_matches_direct_forward": True, "reference": reference_report}) + "\n")
 
 

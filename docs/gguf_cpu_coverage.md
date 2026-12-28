@@ -116,7 +116,14 @@ same 19 chat IDs as llama.cpp's tokenizer. The ordinary caller adds 493 right
 pads to reach 512. Before the shared padding fix, both files generated token
 83913 from the padded input instead of the unpadded/reference token 785. The
 caller now selects valid embeddings using process_tokens' attention mask;
-valid chat special tokens remain. Both padded and unpadded first tokens agree.
+valid chat special tokens remain. Both files' padded-generation first logits
+equal the unpadded direct-forward logits exactly across all 151936 entries
+(zero absolute and relative tolerance), not just the selected first token.
+The harness observes the existing output head with a call-local hook, removes
+the hook on success or error, and changes no model or generation implementation.
+The shared caller passes only embeddings, with no accompanying input IDs or
+position data to select. Other callers' input-ID and position contracts are
+unchanged.
 A dense, non-GGUF regression also checks left padding, right padding and a
 valid interior token with the same ID as padding when the mask admits it.
 
