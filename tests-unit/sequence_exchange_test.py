@@ -187,7 +187,8 @@ def test_ring_joins_the_parts_into_the_attention_of_the_whole_sequence(counts, k
     assert apart(split, exact(q, k, v)) < 1e-5
 
 
-def test_a_model_attention_layer_runs_a_ranks_tokens_through_the_library_hook():
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_model_attention_layer_runs_a_ranks_tokens_through_the_library_hook(explicit):
     # MiniMax H3's attention layer, unchanged, on the first 7 and the last 4 of 11 tokens.
     layer = Attention(24, 3, 8, 1e-6, dtype=torch.float32, device="cpu", operations=nn)
     generator = torch.Generator().manual_seed(11)
@@ -195,7 +196,10 @@ def test_a_model_attention_layer_runs_a_ranks_tokens_through_the_library_hook():
         parameter.data = torch.randn(parameter.shape, generator=generator) * 0.3
     x = torch.randn(11, 24, generator=generator)
     whole = layer(x, transformer_options={})
-    exchange = SequenceExchange(2, "ulysses")
+    def selected(q, k, v, scale=None):
+        return torch.nn.functional.scaled_dot_product_attention(q, k, v, scale=scale)
+
+    exchange = SequenceExchange(2, "ulysses", attend=selected if explicit else None)
     shares = [x[:7], x[7:]]
 
     def work(rank, handle):
@@ -204,6 +208,40 @@ def test_a_model_attention_layer_runs_a_ranks_tokens_through_the_library_hook():
     results, errors = run_ranks(exchange, work)
     assert errors == [None, None]
     torch.testing.assert_close(torch.cat(results), whole, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("counts,heads", [([7, 4], 3), ([0, 3, 8], 1)])
+def test_explicit_ulysses_backend_overrides_the_process_backend_and_preserves_scale(counts, heads):
+    q, k, v = tokens(heads, 8, sum(counts), torch.float64)
+    scale = 0.27
+    exchange = SequenceExchange(len(counts), attend=torch.nn.functional.scaled_dot_product_attention)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the process backend must not run")
+
+    def work(rank, handle):
+        start, stop = sum(counts[:rank]), sum(counts[:rank + 1])
+        return handle(forbidden, *(t[:, :, start:stop] for t in (q, k, v)), heads,
+                      skip_reshape=True, skip_output_reshape=True, scale=scale)
+
+    results, errors = run_ranks(exchange, work)
+    assert errors == [None] * len(counts)
+    expected = torch.softmax((q @ k.transpose(-1, -2)) * scale, dim=-1) @ v
+    torch.testing.assert_close(torch.cat(results, dim=2), expected, rtol=1e-12, atol=1e-12)
+
+
+def test_an_attention_function_given_with_a_call_runs_instead_of_the_exchanges():
+    q, k, v = tokens(2, 8, 6, torch.float64)
+
+    def forbidden(q, k, v, scale=None):
+        raise AssertionError("the exchange's whole attention must not run")
+
+    def work(rank, handle):
+        return handle.attention(*(t[:, :, rank * 3:rank * 3 + 3] for t in (q, k, v)), double_attention)
+
+    results, errors = run_ranks(SequenceExchange(2, attend=forbidden), work)
+    assert errors == [None, None]
+    torch.testing.assert_close(torch.cat(results, dim=2), exact(q, k, v), rtol=1e-12, atol=1e-12)
 
 
 def test_the_exchange_holds_no_tensor_after_a_call():
@@ -270,14 +308,16 @@ def test_a_rank_that_raises_releases_the_rank_that_waits_for_it(make):
     assert len(passed) == 3 and all(ref() is None for ref in passed)
 
 
-def test_an_attention_function_that_raises_ends_the_exchange_for_every_rank():
-    exchange = SequenceExchange(3, "ulysses")
+@pytest.mark.parametrize("explicit", [False, True])
+def test_an_attention_function_that_raises_ends_the_exchange_for_every_rank(explicit):
     q, k, v = tokens(3, 8, 9, torch.float32)
 
-    def attend(q, k, v):
+    def attend(q, k, v, scale=None):
         if threading.current_thread().name == "failing":
             raise RuntimeError("CUDA error: out of memory")
         return double_attention(q, k, v)
+
+    exchange = SequenceExchange(3, "ulysses", attend=attend if explicit else None)
 
     def work(rank, handle):
         if rank == 2:
