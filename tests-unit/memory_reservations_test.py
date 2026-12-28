@@ -520,7 +520,7 @@ def test_sampling_copies_no_control_of_which_a_model_is_held_and_does_when_the_j
 
 def test_sampling_reuses_resident_controls_and_only_unloads_missing_copies(world, monkeypatch):
     monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
-    replicas = [types.SimpleNamespace(load_device=OTHER)]
+    replicas = [types.SimpleNamespace(load_device=device) for device in (DEVICE, OTHER)]
     model = types.SimpleNamespace(get_additional_models_with_key=lambda key: replicas)
     first, second, replacement = Control(world), Control(world), Control(world)
     conds = {"positive": [{"control": first}]}
@@ -605,7 +605,11 @@ def test_sampling_reuses_resident_controls_and_only_unloads_missing_copies(world
     # the existing destination's wrappers or breaking either local chain.
     added = torch.device("cuda", 2)
     replicas.append(types.SimpleNamespace(load_device=added))
+    siblings = [control.multigpu_clones[device].patcher
+                for control in (first, replacement) for device in (DEVICE, OTHER)]
+    sibling_counts = [tuple(traffic[p]) for p in siblings]
     sample()
+    assert [tuple(traffic[p]) for p in siblings] == sibling_counts
     assert first.multigpu_clones[OTHER] is first_copy
     assert replacement.multigpu_clones[OTHER] is replacement_copy
     assert first.multigpu_clones[added].copied_loaded == 0

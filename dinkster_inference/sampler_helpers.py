@@ -3,6 +3,7 @@ import torch
 import uuid
 import math
 import collections
+import copy
 import functools
 import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
@@ -192,7 +193,10 @@ def preprocess_multigpu_conds(conds: dict[str, list[dict[str]]], model: ModelPat
         # Only controls that will be copied need unloaded, unpatched source weights.
         # A warm chain keeps its resident weights, including when a new member is added.
         for cnet in missing:
-            for cm in cnet.get_models_only_self():
+            source = copy.copy(cnet)
+            source.previous_controlnet = None
+            source.multigpu_clones = {}
+            for cm in source.get_models():
                 dinkster_inference.model_management.unload_model_and_clones(cm, unload_additional_models=True)
 
         for cnet, devices in missing.items():
