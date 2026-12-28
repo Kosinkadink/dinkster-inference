@@ -509,6 +509,7 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                         and prefetch["signature"] is None and not prefetch["needs_cast"]):
                     shared = prefetch["xfer_dest"]
                     prefetch["xfer_dest"] = shared.clone()
+                    prefetch["private_dest"] = prefetch["xfer_dest"]
             try:
                 weight, bias = resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant)
             finally:
@@ -532,13 +533,20 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                         dinkster_inference.model_management.release_scratch(hold, s)
                 dinkster_inference.model_management.PREFETCHED_CASTS.pop(s)
         except BaseException as error:
-            if not prefetched and dinkster_inference.graph_memory.graph_state().resources.completion_error is None:
+            if dinkster_inference.graph_memory.graph_state().resources.completion_error is None:
                 prefetch = dinkster_inference.model_management.PREFETCHED_CASTS.get(s)
                 if prefetch is not None:
                     prefetch.setdefault("allocation", allocation)
+                hold = prefetch.get("scratch") if prefetch is not None else None
+                devices = (device, getattr(hold.stream if hold is not None else offload_stream, "device", device))
                 # The caster can fail after queuing a copy, before returning its
                 # stream. Prove device completion before releasing its pin/views.
-                if not cast_returned or dinkster_inference.model_management.completion_fallback((device,), error=error, modules=[s]):
+                proven = not prefetched and not cast_returned
+                if not proven:
+                    proven = dinkster_inference.model_management.completion_fallback(devices, error=error, modules=[s, hold])
+                if not proven:
+                    dinkster_inference.model_management.keep_scratch(hold, error)
+                elif not prefetched:
                     try:
                         dinkster_inference.model_management.cleanup_cast_module(s)
                     except BaseException:

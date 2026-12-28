@@ -1512,6 +1512,8 @@ def release_scratch(hold, reader, ordered=False):
     with SCRATCH_LOCK:
         if SCRATCH_HOLDS.get(id(hold.stream)) is not hold or hold.readers.get(id(reader)) is not reader:
             return
+        if hold.owner.resources.completion_error is not None:
+            hold.error = hold.error or hold.owner.resources.completion_error
         if hold.error is not None or hold.retiring:
             return
         if len(hold.readers) > 1:
@@ -1617,20 +1619,29 @@ def cleanup_cast_module(s):
         raise RuntimeError("cast has unproven completion") from prefetch["completion_error"]
     if graph_state().resources.completion_error is not None:
         raise RuntimeError("cast owner has unproven completion") from graph_state().resources.completion_error
-    PREFETCHED_CASTS.pop(s)
+    first_error = None
     try:
-        for param_key in ("weight", "bias"):
-            lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
-            if lowvram_fn is not None:
-                lowvram_fn.clear_prepared()
-    finally:
+        # An unsuccessful reader wait must keep the record, prepared views and pin.
+        release_scratch(prefetch.get("scratch"), s)
+    except BaseException as error:
+        if graph_state().resources.completion_error is not None or prefetch["scratch"].error is not None:
+            raise
+        first_error = error
+    try:
+        PREFETCHED_CASTS.pop(s)
         try:
-            # A failed patch cleanup must still release this invocation's pin.
+            for param_key in ("weight", "bias"):
+                lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
+                if lowvram_fn is not None:
+                    lowvram_fn.clear_prepared()
+        finally:
             if prefetch["signature"] is not None:
                 comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
-        finally:
-            # A group's scratch goes back with its last member, cleaned up together or apart.
-            release_scratch(prefetch.get("scratch"), s)
+    except BaseException:
+        if first_error is None:
+            raise
+    if first_error is not None:
+        raise first_error
 
 def uncast_weights(offload_state):
     if offload_state is None:
@@ -1660,6 +1671,8 @@ def uncast_weights(offload_state):
     if state.resources.completion_error is not None:
         raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
     hold = scratch_hold(offload_stream, reader)
+    if hold is not None and hold.error is not None:
+        return
     first_error = None
     with cuda_device_context(device) if pending else nullcontext():
         try:
@@ -1735,6 +1748,8 @@ def cleanup_vbar_casts():
         except BaseException as e:
             if first_error is None:
                 first_error = e
+    if state.resources.completion_error is not None:
+        raise first_error
     # Scratch of this invocation that no reader gave back, as when a forward failed with
     # a cast in its hands: its readers are over with the invocation.
     with SCRATCH_LOCK:
@@ -1745,6 +1760,8 @@ def cleanup_vbar_casts():
         except BaseException as e:
             if first_error is None:
                 first_error = e
+    if state.resources.completion_error is not None:
+        raise first_error
     state.patches.clear()
     if first_error is not None:
         raise first_error

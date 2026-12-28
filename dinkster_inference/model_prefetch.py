@@ -438,6 +438,8 @@ def cleanup_prefetched_modules(module, comfy_modules):
         except Exception as e:
             if first_error is None:
                 first_error = e
+    if state.resources.completion_error is not None:
+        raise first_error
     batches = state.block_pins.get(module, [])
     blocks = batches.pop(0) if batches else ()
     if not batches:

@@ -116,8 +116,12 @@ def failing_wait(monkeypatch, proven):
     current = Stream(DEVICE)
     quarantined = []
     monkeypatch.setattr(mm, "current_stream", lambda device: current)
-    monkeypatch.setattr(mm, "completion_fallback", lambda devices: proven)
-    monkeypatch.setattr(mm, "quarantine", lambda state, devices, error, modules=(): quarantined.append((state, error)))
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "unfinished",
+                        lambda devices: {} if proven else {device: RuntimeError("unproven") for device in devices})
+    def quarantine(state, devices, error, modules=()):
+        if (state, error) not in quarantined:
+            quarantined.append((state, error))
+    monkeypatch.setattr(mm, "quarantine", quarantine)
     return quarantined
 
 
@@ -424,3 +428,68 @@ def test_a_group_staged_on_a_given_stream_writes_under_the_hold_its_caller_claim
     assert all(intact(module, *bytes_) for module, bytes_ in zip(group, kept))
     dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, group)
     assert not mm.SCRATCH_HOLDS
+
+
+@STREAMS
+@PROVEN
+def test_scratch_cleanup_proves_completion_before_retiring_invocation_records(streams, monkeypatch, proven):
+    module = Missed(1)
+    ops.cast_modules_with_vbar([module], None, DEVICE, None, False)
+    state = graph_memory.graph_state()
+    record = mm.PREFETCHED_CASTS[module]
+    hold = record["scratch"]
+    failed, healthy = torch.device("cuda:1"), torch.device("cuda:0")
+    hold.device, hold.stream.device = failed, healthy
+    record["signature"] = "acquired pin"
+    state.block_pins[module] = [["block pin"]]
+    patch, cleared, unpinned, waited = object(), [], [], []
+    state.patches[patch] = {"prepared": record["xfer_dest"]}
+
+    class Prepared:
+        def clear_prepared(self):
+            cleared.append(module)
+
+    module.weight_lowvram_function = Prepared()
+    original = hold.stream.fails = RuntimeError("reader wait failed")
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
+    current = Stream(healthy)
+    monkeypatch.setattr(mm, "current_stream", lambda device: current)
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(mm.comfy_aimdo.model_vbar, "vbar_unpin", unpinned.append)
+
+    def unfinished(devices):
+        waited.extend(devices)
+        return {device: RuntimeError("device failed") for device in devices if device == failed and not proven}
+
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "unfinished", unfinished)
+    with pytest.raises(RuntimeError) as raised:
+        dinkster_inference.model_prefetch.cleanup_prefetched_modules(module, [module])
+    assert raised.value is original
+    assert set(waited) == {failed, healthy}
+    if proven:
+        assert unpinned == [module._v, "block pin"] and cleared == [module]
+        assert not state.prefetches and not state.block_pins and not hold.current()
+        mm.cleanup_vbar_casts()
+        dinkster_inference.model_prefetch.cleanup_prefetched_modules(module, [module])
+        assert unpinned == [module._v, "block pin"] and not state.patches
+        return
+
+    assert state.prefetches[module] is record and state.block_pins[module] == [["block pin"]]
+    assert patch in state.patches and not cleared and not unpinned
+    assert hold.current() and hold.error is original
+    assert state.resources.completion_error is original
+    graph_memory.ensure_device_available(healthy)
+    with pytest.raises(RuntimeError) as refused:
+        graph_memory.ensure_device_available(failed)
+    assert refused.value.__cause__ is original
+    before = list(hold.stream.waited), list(waited)
+    hold.stream.fails = None
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "unfinished", lambda devices: {})
+    for cleanup in (mm.cleanup_vbar_casts, lambda: dinkster_inference.model_prefetch.cleanup_prefetched_modules(module, [module])):
+        with pytest.raises(RuntimeError):
+            cleanup()
+    mm.release_scratch(hold, module, ordered=True)
+    assert before == (hold.stream.waited, waited)
+    assert hold.current() and state.prefetches[module] is record and patch in state.patches
+    assert not cleared and not unpinned
