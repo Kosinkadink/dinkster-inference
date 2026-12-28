@@ -1409,6 +1409,83 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
         memory_reservations._JOBS.clear()
 
 
+@pytest.mark.parametrize("failure", [None, "forward", "event", "device"])
+def test_same_model_execution_is_excluded_until_completion_is_proven(world, devices, monkeypatch, request, failure):
+    patcher = Patcher(world, 2 * GIB)
+    clone = Patcher(world, 2 * GIB, module=patcher.model)
+    unrelated = Patcher(world, GIB, device=OTHER)
+    waiting, release = threading.Event(), threading.Event()
+    owner, errors, runs = [], [], []
+    devices.lost = {DEVICE} if failure == "device" else set()
+    if failure == "device":
+        request.addfinalizer(memory_reservations._JOBS.clear)
+    monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+
+    class Completion:
+        def query(self):
+            return release.is_set() and failure not in ("event", "device")
+
+        def synchronize(self):
+            waiting.set()
+            assert release.wait(10)
+            if failure in ("event", "device"):
+                raise RuntimeError("completion wait failed")
+
+    completion = Completion()
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: (
+        [completion] if streams and threading.get_ident() in owner else []))
+
+    def work():
+        owner.append(threading.get_ident())
+        try:
+            with memory_reservations.job():
+                # Sequential scopes in one job must not wait on their device work.
+                for index in range(2):
+                    with memory_reservations.executing([patcher]):
+                        mm.load_models_gpu([patcher], memory_required=GIB)
+                        runs.append(index)
+                        if failure == "forward" and index == 1:
+                            raise RuntimeError("forward failed")
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    try:
+        assert waiting.wait(10)
+        assert runs == [0, 1]
+        # Read-only joins of already loaded weights remain valid, including a clone.
+        for selected in (patcher, clone):
+            with memory_reservations.job():
+                mm.load_models_gpu([selected], memory_required=0)
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                with memory_reservations.executing([selected]):
+                    pytest.fail("a second job entered a forward before completion")
+            assert refused.value.reason == memory_reservations.MODEL_IN_USE
+        assert patcher.loaded_size() == 2 * GIB and patcher.model.patched_by == ()
+        with memory_reservations.executing([unrelated]):
+            mm.load_models_gpu([unrelated], memory_required=GIB)
+        assert unrelated.loaded_size() == GIB
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert [str(error) for error in errors] == ([] if failure is None else [
+        "forward failed" if failure == "forward" else "completion wait failed"])
+    if failure == "device":
+        try:
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                with memory_reservations.executing([clone]):
+                    pytest.fail("unproven work lost same-model exclusion")
+            assert refused.value.reason == memory_reservations.MODEL_IN_USE
+            assert not refused.value.temporary
+        finally:
+            memory_reservations._JOBS.clear()
+    else:
+        with memory_reservations.executing([clone]):
+            mm.load_models_gpu([clone], memory_required=0)
+
+
 def test_work_that_a_block_could_not_mark_or_ask_about_is_proven_by_the_devices(world, devices, monkeypatch):
     released = []
 
