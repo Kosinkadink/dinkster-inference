@@ -47,6 +47,7 @@ dinkster_inference/sample.py
 # Model-carried hooks reach every conditioning before whole-run capability routing.
 # Reused guiders validate retained roles against their source patcher before selecting a delegate.
 # The caller prepares destination batch tensors and control hints before pool workers start.
+# Caller preparation and CFG evaluation share original shape and chunk-ordered regional coordinates.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py

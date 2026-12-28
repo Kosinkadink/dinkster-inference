@@ -167,6 +167,65 @@ def test_qwen_branch_evaluations_share_weights_without_sharing_temporary_hints(m
     assert patcher.model is positive.model_patch.model is negative.model_patch.model
 
 
+@pytest.mark.parametrize('pooled', [False, True])
+def test_cfg_preparation_and_evaluation_share_original_regional_coordinates(models, monkeypatch, pooled):
+    from dinkster_inference import model_management, samplers
+    from dinkster_inference.multigpu import MultiGPUThreadPool
+
+    _, patcher = models
+    hint = torch.arange(36, dtype=torch.float32).reshape(1, 3, 3, 4) / 35
+    mask = torch.arange(12, dtype=torch.float32).reshape(1, 1, 3, 4) / 8
+    control = QwenDiffSynthControl(patcher).set_cond_hint(hint, vae=ImageVAE()).set_effect_mask(mask)
+    control.pre_run(None, lambda p: 1 - p)
+    areas = ((2, 2, 0, 0), (2, 2, 1, 2))
+    activations = torch.linspace(-1, 1, 8).reshape(1, 1, 8)
+
+    class Model:
+        def __init__(self):
+            self.model = self.current_patcher = self
+
+        def prepare_state(self, *arguments):
+            pass
+
+        def apply_hooks(self, hooks):
+            return {}
+
+        def memory_required(self, input_shape, cond_shapes):
+            return 0
+
+        def apply_model(self, x, timestep, transformer_options, **conds):
+            assert transformer_options['cond_full_shape'] == (3, 4)
+            assert tuple(transformer_options['cond_areas']) == tuple(areas[i] for i in transformer_options['uuids'])
+            image = activations.expand(x.shape[0], -1, -1).clone()
+            image = transformer_options['patches']['double_block'][0]({'img': image, 'block_index': 0})['img']
+            return image.mean(dim=(1, 2)).reshape(-1, 1, 1, 1).expand_as(x)
+
+    model = Model()
+    device = torch.device('cpu')
+    monkeypatch.setattr(model_management, 'get_free_memory', lambda *a, **k: 1e12)
+    pool = MultiGPUThreadPool([device]) if pooled else None
+    options = {'multigpu_clones': {device: model}, 'multigpu_thread_pool': pool,
+               'transformer_options': {'sample_sigmas': torch.ones(1)}}
+    try:
+        for order in ((0, 1), (1, 0)):
+            conds = [[{'model_conds': {}, 'uuid': i, 'area': areas[i], 'control': control}] for i in order]
+            outputs = samplers.calc_cond_batch(model, conds, torch.zeros(1, 16, 3, 4), torch.tensor([0.5]), options)
+            # Crop the original source independently, before reference encoding.
+            # The two 2x2 mask means are 2.5/8 and 8.5/8, not a resized global mask.
+            for output, i in zip(outputs, order):
+                y, x = areas[i][2:]
+                cropped_hint = hint[..., y:y + 2, x:x + 2]
+                strength = (2.5 / 8, 8.5 / 8)[i]
+                expected_image = reference_patch(patcher.model, cropped_hint, (strength, strength))(
+                    {'img': activations.clone(), 'block_index': 0})['img']
+                expected = torch.zeros_like(output)
+                expected[..., y:y + 2, x:x + 2] = expected_image.mean()
+                torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    finally:
+        if pool is not None:
+            pool.shutdown()
+
+
 def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinates(models):
     _, patcher = models
     hint = torch.arange(72, dtype=torch.float32).reshape(2, 3, 3, 4) / 71
