@@ -30,6 +30,7 @@ import gc
 import os
 from contextlib import contextmanager, nullcontext
 import dinkster_inference.memory_management
+import dinkster_inference.memory_reservations
 import dinkster_inference.system_memory
 import dinkster_inference.utils
 import dinkster_inference.quant_ops
@@ -889,6 +890,7 @@ def extra_reserved_memory():
 def minimum_inference_memory():
     return (1024 * 1024 * 1024) * 0.8 + extra_reserved_memory()
 
+@dinkster_inference.memory_reservations.serialized
 def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins_required=0, ram_required=0):
     cleanup_models_gc()
     if not for_dynamic:
@@ -904,6 +906,8 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
                 model = shift_model.model
                 if for_dynamic and model.is_dynamic() and model.model.dynamic_pins[model.load_device]["active"]:
                     memory_required -= model.loaded_size()
+                    continue
+                if dinkster_inference.memory_reservations.held(model.model):
                     continue
                 can_unload.append((-shift_model.model_offloaded_memory(), sys.getrefcount(shift_model.model), shift_model.model_memory(), i))
                 shift_model.currently_used = False
@@ -939,6 +943,7 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
                 soft_empty_cache()
     return unloaded_models
 
+@dinkster_inference.memory_reservations.serialized
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
     cleanup_models_gc()
     global vram_state
@@ -981,6 +986,8 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
                 logging.info(f"Requested to load {x.model.__class__.__name__}")
             models_to_load.append(loaded_model)
 
+    models_to_load, joined_models = dinkster_inference.memory_reservations.join_held(models_to_load)
+
     for loaded_model in models_to_load:
         to_unload = []
         for i in range(len(current_loaded_models)):
@@ -998,20 +1005,24 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         total_memory_required[device] = total_memory_required.get(device, 0) + loaded_model.model_memory_required(device)
         if not loaded_model.model.is_dynamic():
             total_pins_required[device] = total_pins_required.get(device, 0) + loaded_model.model_memory()
+    for loaded_model in joined_models:
+        total_memory_required.setdefault(loaded_model.device, 0)
 
     for device in total_memory_required:
         if device != torch.device("cpu"):
-            free_memory(total_memory_required[device] * 1.1 + extra_mem,
+            free_memory(total_memory_required[device] * 1.1 + extra_mem + dinkster_inference.memory_reservations.reserved(device),
                         device,
                         for_dynamic=free_for_dynamic,
                         pins_required=total_pins_required.get(device, 0))
 
     for device in total_memory_required:
         if device != torch.device("cpu"):
-            free_mem = get_free_memory(device)
+            reserved_mem = dinkster_inference.memory_reservations.reserved(device)
+            free_mem = get_free_memory(device) - reserved_mem
             if free_mem < minimum_memory_required:
-                models_l = free_memory(minimum_memory_required, device, for_dynamic=free_for_dynamic)
+                models_l = free_memory(minimum_memory_required + reserved_mem, device, for_dynamic=free_for_dynamic)
                 logging.info("{} models unloaded.".format(len(models_l)))
+            dinkster_inference.memory_reservations.ensure_room(device, minimum_memory_required)
 
     for loaded_model in models_to_load:
         model = loaded_model.model
@@ -1023,7 +1034,7 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         lowvram_model_memory = 0
         if (vram_set_state == VRAMState.LOW_VRAM or vram_set_state == VRAMState.NORMAL_VRAM) and not force_full_load:
             loaded_memory = loaded_model.model_loaded_memory()
-            current_free_mem = get_free_memory(torch_dev) + loaded_memory
+            current_free_mem = get_free_memory(torch_dev) + loaded_memory - dinkster_inference.memory_reservations.reserved(torch_dev)
 
             lowvram_model_memory = max(0, (current_free_mem - minimum_memory_required), min(current_free_mem * MIN_WEIGHT_MEMORY_RATIO, current_free_mem - minimum_inference_memory()))
             lowvram_model_memory = lowvram_model_memory - loaded_memory
@@ -1039,6 +1050,7 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         ram_used = model.loaded_ram_size() if model.is_dynamic() else loaded_model.model_memory() - vram_used
         detail("Model loaded: patcher=%s model=%s ram_mb=%.1f vram_mb=%.1f", model.__class__.__name__, model.model.__class__.__name__, ram_used / (1024 ** 2), vram_used / (1024 ** 2))
         current_loaded_models.insert(0, loaded_model)
+    dinkster_inference.memory_reservations.reserve_loaded(total_memory_required, extra_mem - extra_reserved_memory(), models_to_load + joined_models)
     return
 
 def load_model_gpu(model):
