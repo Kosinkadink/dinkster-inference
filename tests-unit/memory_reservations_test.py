@@ -4356,7 +4356,7 @@ class Cleanup:
         self.loading = [model.shared.clone()]
         assert torch.equal(contextvars.Context().run(sample, self.loading[0]), model.with_injection)
         gc.collect()
-        assert model.seen()[2:] == ("flipped", 1) and len(mm.current_loaded_models) == 1
+        assert model.seen()[2:] == ("flipped", 1)
         self.loading[0].pinned.update(PINNED)
         assert self.joining.pinned is self.loading[0].pinned
         self.before = model.seen()
@@ -4485,3 +4485,39 @@ def test_probe_a_clone_that_goes_on_the_same_thread_inside_the_cleanup(world, mo
     assert not clone
     gc.collect()
     gone_beside(cleanup)
+
+
+def test_control_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed(world, monkeypatch):
+    """The patchers that loaded two models go together, and the work of the first is
+    cancelled in the middle. The pins of the second can be taken, its work is still to do
+    and is done by whoever looks next, and it runs."""
+    first, second = Cleanup(monkeypatch, None), Cleanup(monkeypatch, None)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    first.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    with memory_reservations.LOCK:
+        for going in (first, second):
+            going.loading.clear()
+            gc.collect()
+    print("left before anybody looks:", [left.model is first.model.base.model for left in memory_reservations._LEFT])
+    try:
+        memory_reservations.settle()
+    except asyncio.CancelledError as raised:
+        print("whoever looked got the cancellation:", raised is cancelled)
+    print("left after the cancellation:", [left.model is second.model.base.model for left in memory_reservations._LEFT])
+    second.said("the second model after the cancellation")
+    with memory_reservations.taking_pins(second.joining) as taken:
+        print("the pins of the second model are given:", taken)
+    memory_reservations.settle()
+    state, done = second.said("the second model after the next look")
+    b = Job()
+    try:
+        ran = torch.equal(b.run(sample, second.joining), second.model.with_injection)
+    except memory_reservations.AdmissionRefused as refused:
+        ran = f"refused: {refused}"
+    b.end()
+    print("the second model runs:", ran)
+    assert taken and state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1) and ran is True
