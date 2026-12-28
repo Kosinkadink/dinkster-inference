@@ -5,15 +5,27 @@ import threading
 import weakref
 
 
-class GraphState:
+class GraphResources:
     def __init__(self):
         self.thread = threading.get_ident()
-        self.queues = []
         self.warmed = weakref.WeakSet()
         self.streams = {}
         self.allocations = {}
         self.graphs = weakref.WeakKeyDictionary()
+
+
+class GraphState:
+    def __init__(self, resources=None):
+        self.thread = threading.get_ident()
+        self.job = None
+        self.resources = resources if resources is not None else GraphResources()
+        self.warmed = self.resources.warmed
+        self.streams = self.resources.streams
+        self.allocations = self.resources.allocations
+        self.graphs = self.resources.graphs
+        self.queues = []
         self.casts = {}
+        self.devices = set()
         self.closed = False
 
 

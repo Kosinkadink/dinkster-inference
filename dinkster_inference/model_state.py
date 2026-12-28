@@ -241,6 +241,10 @@ class ModelState:
         previous = None
         if patcher is not None:
             previous = patcher.attachments.get("model_state")
+            if previous is None or previous.version != self._values.version:
+                # The model gets other values, or is unloaded for another. A job that runs it
+                # keeps the values it has: they are not read out, replaced or unloaded under it.
+                dinkster_inference.memory_reservations.ensure_unheld([patcher])
             if previous is not None and previous is not self._values:
                 previous.flush(patcher)
             geometry = {k: (v.shape, v.dtype) for k, v in model.state_dict().items()}

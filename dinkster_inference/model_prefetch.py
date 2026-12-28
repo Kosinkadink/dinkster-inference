@@ -13,10 +13,11 @@ import comfy_aimdo.model_vbar
 import comfy_aimdo.torch
 from dinkster_inference.cli_args import args, PerformanceFeature
 import dinkster_inference.memory_management
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.ops
 from dinkster_inference.quant_ops import QuantizedTensor
-from dinkster_inference.graph_memory import EXECUTION as _EXECUTION, GraphState as _GraphState, LocalResources, graph_state as _graph_state
+from dinkster_inference.graph_memory import EXECUTION as _EXECUTION, GraphResources as _GraphResources, GraphState as _GraphState, LocalResources, graph_state as _graph_state
 
 
 PREFETCH_QUEUES = LocalResources("queues")
@@ -30,18 +31,32 @@ DIFFUSION_GRAPHS_WARNED = False
 
 @contextlib.contextmanager
 def graph_execution():
-    """Own graph memory for one execution, inside its memory reservation.
+    """Own invocation pins and recording inside a job's graph lifetime.
 
-    Nested calls on a thread reuse graphs. Copied worker contexts get their own
-    graph state: allocation recorders and module capture are thread-bound. Capture
-    allocations are part of the caller's reserved working memory, not another pool.
+    Nonnested calls on the same job and worker reuse inactive recorders and graphs.
+    Without a memory job, resources end with the outermost invocation. Capture
+    allocations use the caller's working reservation, not another pool.
     """
     current = _EXECUTION.get()
     thread = threading.get_ident()
-    if current is not None and not current.closed and current.thread == thread:
+    job = dinkster_inference.memory_reservations.current()
+    if current is not None and not current.closed and current.thread == thread and current.job is job:
         yield
         return
-    state = _GraphState()
+    resources = None
+    if job is not None:
+        with dinkster_inference.memory_reservations.LOCK:
+            if not hasattr(job, "_graph_resources"):
+                job._graph_resources = {}
+                job.on_release(job._graph_resources.clear)
+            worker = threading.current_thread()
+            resources = job._graph_resources.get(worker)
+            if resources is None:
+                resources = _GraphResources()
+                job._graph_resources[worker] = resources
+                job.on_release(lambda: _release_graph_resources(resources))
+    state = _GraphState(resources)
+    state.job = job
     token = _EXECUTION.set(state)
     try:
         try:
@@ -53,7 +68,24 @@ def graph_execution():
                 logging.exception("Failed to release graph execution after an execution error")
             raise
         else:
-            cleanup_prefetch_queues()
+            if job is None:
+                cleanup_prefetch_queues()
+            else:
+                # An inactive recorder can be replayed by the next submission. An
+                # unfinished recording cannot, even if its caller swallowed an error.
+                active = any(graph._comfy_active for graph in MALLOC_GRAPHS.values())
+                cleanup_prefetch_queues(release_graphs=active)
+    finally:
+        state.closed = True
+        _EXECUTION.reset(token)
+
+def _release_graph_resources(resources):
+    # MemoryJob calls this after its final stream events complete, before removing
+    # reservations, and outside its lock. The final caller need not be the worker.
+    state = _GraphState(resources)
+    token = _EXECUTION.set(state)
+    try:
+        cleanup_prefetch_queues(streams_done=True)
     finally:
         state.closed = True
         _EXECUTION.reset(token)
@@ -132,6 +164,7 @@ def malloc_graph_begin(device):
     global MALLOC_GRAPH_USED
     if not malloc_graph_enabled(device):
         return
+    _graph_state().devices.add(device)
     thread_id = threading.get_ident()
     graph = MALLOC_GRAPHS.get(thread_id)
     if graph is not None and getattr(graph, "_comfy_device", device) != device:
@@ -174,17 +207,17 @@ def malloc_graph_end():
         graph._comfy_depth = max(0, getattr(graph, "_comfy_depth", 1) - 1)
         graph._comfy_active = graph._comfy_depth > 0
 
-def cleanup_malloc_graph():
+def cleanup_malloc_graph(*, streams_done=False):
     global MALLOC_GRAPH_ROGUES
 
-    graph = MALLOC_GRAPHS.pop(threading.get_ident(), None)
+    graph = MALLOC_GRAPHS.pop(_graph_state().resources.thread, None)
     first_error = None
     if graph is not None:
         try:
             if graph._comfy_active:
                 graph.abort()
                 graph._comfy_active = False
-            else:
+            elif not streams_done:
                 device = getattr(graph, "_comfy_device", None)
                 with dinkster_inference.model_management.cuda_device_context(device) if device is not None and torch.cuda.is_initialized() else contextlib.nullcontext():
                     dinkster_inference.model_management.synchronize()
@@ -192,7 +225,7 @@ def cleanup_malloc_graph():
             first_error = error
         for module in graph._comfy_cuda_graph_modules:
             try:
-                _drop_graph(module)
+                _drop_graph(module, streams_done=streams_done)
             except Exception as error:
                 if first_error is None:
                     first_error = error
@@ -282,11 +315,11 @@ def fault_graph_blocks(module, blocks):
         for block in pinned:
             comfy_aimdo.model_vbar.vbar_unpin(block)
 
-def _drop_graph(module):
+def _drop_graph(module, *, streams_done=False):
     graph = _graph_state().graphs.pop(module, None)
     if graph is None:
         graph = getattr(module, "_comfy_graph", None)
-        if graph is not None and graph.get("owner", _graph_state()) is not _graph_state():
+        if graph is not None and graph.get("owner", _graph_state().resources) is not _graph_state().resources:
             return
     if graph is None:
         return
@@ -295,7 +328,7 @@ def _drop_graph(module):
     # a plain del frees from the C++ dealloc path and spams stderr instead
     try:
         device = graph.get("device")
-        if device is not None and torch.cuda.is_initialized():
+        if not streams_done and device is not None and torch.cuda.is_initialized():
             # A replay may still be queued when placement or weights change.
             with dinkster_inference.model_management.cuda_device_context(device):
                 dinkster_inference.model_management.synchronize()
@@ -306,7 +339,7 @@ def _drop_graph(module):
         if getattr(module, "_comfy_graph", None) is graph:
             del module._comfy_graph
 
-def cleanup_prefetch_queues():
+def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     global MALLOC_GRAPH_BREAKS
     global MALLOC_GRAPH_ROGUES
     global MALLOC_GRAPH_USED
@@ -319,30 +352,52 @@ def cleanup_prefetch_queues():
     # caller's stream. Join before resetting graphs or returning their memory.
     for device, stream in list(GRAPH_CAPTURE_STREAMS.items()):
         try:
-            with dinkster_inference.model_management.cuda_device_context(device) if torch.cuda.is_initialized() else contextlib.nullcontext():
-                dinkster_inference.model_management.sync_stream(device, stream)
-                dinkster_inference.model_management.synchronize()
+            if not streams_done:
+                with dinkster_inference.model_management.cuda_device_context(device) if torch.cuda.is_initialized() else contextlib.nullcontext():
+                    dinkster_inference.model_management.sync_stream(device, stream)
+                    if release_graphs:
+                        dinkster_inference.model_management.synchronize()
         except Exception as e:
             if first_error is None:
                 first_error = e
-    GRAPH_CAPTURE_STREAMS.clear()
-    try:
-        cleanup_malloc_graph()
-    except Exception as e:
-        if first_error is None:
-            first_error = e
-    for module in list(_graph_state().graphs):
+    if not streams_done:
+        # A stream dependency only orders future work; unpinning happens on the
+        # host now. Wait for this invocation's compute streams before releasing
+        # pins, including when its inactive recorders are kept for another call.
+        for device in _graph_state().devices:
+            try:
+                if device.type == "cuda" and torch.cuda.is_initialized():
+                    with dinkster_inference.model_management.cuda_device_context(device):
+                        dinkster_inference.model_management.current_stream(device).synchronize()
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
+    _graph_state().devices.clear()
+    if release_graphs:
+        GRAPH_CAPTURE_STREAMS.clear()
         try:
-            _drop_graph(module)
+            if streams_done:
+                cleanup_malloc_graph(streams_done=True)
+            else:
+                cleanup_malloc_graph()
         except Exception as e:
             if first_error is None:
                 first_error = e
+        for module in list(_graph_state().graphs):
+            try:
+                _drop_graph(module, streams_done=streams_done)
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
     for queue in queues:
         # Only the head can have been pinned, as (offload_stream, (module, comfy_modules)). Later
         # entries, and a head that was not reached yet, still hold the raw module or module group.
         head = queue[0] if queue else None
         if not isinstance(head, tuple) or len(head) != 2 or not isinstance(head[1], tuple):
             continue
+        # A caller may resume this multi-block queue in another invocation. The
+        # consumed head is unpinned now; later raw blocks remain in their order.
+        queue[0] = None
         prefetched_module, comfy_modules = head[1]
         try:
             cleanup_prefetched_modules(prefetched_module, comfy_modules)
@@ -355,7 +410,8 @@ def cleanup_prefetch_queues():
     except Exception as e:
         if first_error is None:
             first_error = e
-    GRAPH_WARMED_MODULES.clear()
+    if release_graphs:
+        GRAPH_WARMED_MODULES.clear()
     if MALLOC_GRAPH_USED:
         logging.info("Comfy model compiler graph breaks: %d, rogues: %d", MALLOC_GRAPH_BREAKS, MALLOC_GRAPH_ROGUES)
     MALLOC_GRAPH_BREAKS = 0
@@ -385,6 +441,7 @@ def _graph_weights(roots):
     return tuple(weights)
 
 def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False):
+    _graph_state().devices.add(device)
     malloc_graph = MALLOC_GRAPHS.get(threading.get_ident())
     if malloc_graph is not None and not malloc_graph._comfy_active:
         malloc_graph = None
@@ -399,6 +456,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             core()
         return
 
+    if not any(owned is queue for owned in PREFETCH_QUEUES):
+        PREFETCH_QUEUES.append(queue)
     capture_stream = None
     if enable_graph:
         capture_stream = GRAPH_CAPTURE_STREAMS.get(device)
@@ -422,7 +481,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     graph_hit = False
     graph = _graph_state().graphs.get(module, getattr(module, "_comfy_graph", None)) if enable_graph else None
     replaced = graph is not None
-    if graph is not None and (graph.get("owner", _graph_state()) is not _graph_state()
+    if graph is not None and (graph.get("owner", _graph_state().resources) is not _graph_state().resources
                               or graph.get("device", device) != device):
         graph = None
     if graph is not None and not graph.get("ready", True):
@@ -485,7 +544,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 graph = torch.cuda.CUDAGraph()
                 # Own the graph before capture: a failing core must still reset it.
                 entry = {"graph": graph, "signatures": signatures,
-                         "owner": _graph_state(), "device": device, "ready": False}
+                         "owner": _graph_state().resources, "device": device, "ready": False}
                 _graph_state().graphs[module] = entry
                 malloc_graph._comfy_cuda_graph_modules.add(module)
                 if generator is not None:

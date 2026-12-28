@@ -22,6 +22,7 @@ import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
 import dinkster_inference.utils
+from dinkster_inference import sampling_seed
 from dinkster_inference.internal_logging import detail
 import scipy.stats
 import numpy
@@ -448,7 +449,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             to_batch_temp.reverse()
             to_batch = to_batch_temp[:1]
 
-            free_memory = dinkster_inference.model_management.get_free_memory(current_device)
+            free_memory = dinkster_inference.memory_reservations.spendable(current_device, dinkster_inference.model_management.get_free_memory(current_device))
             for i in range(1, len(to_batch_temp) + 1):
                 batch_amount = to_batch_temp[:len(to_batch_temp)//i]
                 input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
@@ -566,12 +567,17 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             # Fallback: no pool, run everything on main thread
             _handle_batch(device, batch_tuple, results)
 
-    # Collect results from pool workers
+    # Collect results from pool workers. Every device is waited for before an error is
+    # raised: the caller unloads and cleans up next, and no worker may still be running.
+    failed = None
     for device in pool_devices:
         worker_results, error = thread_pool.get_result(device)
         if error is not None:
-            raise error
+            failed = failed or error
+            continue
         results.extend(worker_results)
+    if failed is not None:
+        raise failed
 
     for output, mult, area, batch_chunks, cond_or_uncond, error in results:
         if error is not None:
@@ -997,7 +1003,7 @@ class KSAMPLER(Sampler):
         model_k = KSamplerX0Inpaint(model_wrap, sigmas)
         model_k.latent_image = latent_image
         if self.inpaint_options.get("random", False): #TODO: Should this be the default?
-            generator = torch.manual_seed(extra_args.get("seed", 41) + 1)
+            generator = sampling_seed.generator(extra_args.get("seed", 41), offset=1)
             model_k.noise = torch.randn(noise.shape, generator=generator, device="cpu").to(noise.dtype).to(noise.device)
         else:
             model_k.noise = noise
@@ -1297,6 +1303,7 @@ class CFGGuider:
         if sigmas.shape[-1] == 0:
             return latent_image
 
+        seed = sampling_seed.resolve_seed(seed)
         if latent_image.is_nested:
             sampler_shapes = [tuple(x.shape) for x in latent_image.unbind()]
             latent_image, latent_shapes = dinkster_inference.utils.pack_latents(latent_image.unbind())

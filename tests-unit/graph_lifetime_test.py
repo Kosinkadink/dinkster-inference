@@ -15,18 +15,8 @@ args.cpu = True
 
 from dinkster_inference import model_management as management
 from dinkster_inference import model_prefetch as prefetch
+from dinkster_inference import memory_reservations as reservations
 from dinkster_inference.multigpu import MultiGPUThreadPool
-from dinkster_inference.graph_memory import LocalResources
-
-
-@pytest.fixture(autouse=True)
-def local_resources(monkeypatch):
-    # Upstream fixtures replace these containers directly. Exercise the real
-    # ownership implementation even when running after those fixtures.
-    for name, resource in (("PREFETCH_QUEUES", "queues"), ("GRAPH_WARMED_MODULES", "warmed"),
-                           ("GRAPH_CAPTURE_STREAMS", "streams"), ("MALLOC_GRAPHS", "allocations")):
-        monkeypatch.setattr(prefetch, name, LocalResources(resource))
-    monkeypatch.setattr(management, "PENDING_VBAR_CASTS", LocalResources("casts"))
 
 
 def test_cleanup_does_not_release_another_threads_queue(monkeypatch):
@@ -115,17 +105,29 @@ def test_cancelled_scope_releases_pins_and_copied_context_cannot_revive_it(monke
     assert released == ["cancelled", "next"]
 
 
-def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(monkeypatch):
+@pytest.fixture
+def graph_backend(monkeypatch):
     captured, recorders = [], []
-    stream = SimpleNamespace(wait_stream=lambda other: None)
     device = torch.device("cuda")
+    stream = SimpleNamespace(device=device, cuda_stream=17, wait_stream=lambda other: None)
     residency = ["resident"]
 
     def recorder(*unused):
         graph = SimpleNamespace(
-            rogue_count=0, push=lambda: None, pop=lambda: False, abort=lambda: None,
+            rogue_count=0, recording=True, aborts=0,
             pause=lambda **kw: None, resume=lambda **kw: None, iterate=lambda scope: False,
             use_stream=lambda stream: contextlib.nullcontext())
+        def push():
+            assert not graph.recording, "cannot push an active allocation recorder"
+            graph.recording = True
+        def pop():
+            assert graph.recording
+            graph.recording = False
+            return False
+        def abort():
+            graph.recording = False
+            graph.aborts += 1
+        graph.push, graph.pop, graph.abort = push, pop, abort
         recorders.append(graph)
         return graph
 
@@ -155,6 +157,16 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(monkey
     monkeypatch.setattr(torch.cuda, "graph", lambda *args, **kw: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "CUDAGraph", capture)
     monkeypatch.setattr(args, "disable_cuda_graphs", False)
+    monkeypatch.setattr(management, "set_torch_device", lambda device: None)
+    monkeypatch.setattr(reservations, "marked", lambda streams: [])
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    return SimpleNamespace(captured=captured, recorders=recorders, device=device,
+                           residency=residency, stream=stream)
+
+
+def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_backend):
+    captured, recorders = graph_backend.captured, graph_backend.recorders
+    device, residency = graph_backend.device, graph_backend.residency
     module = torch.nn.Linear(1, 1)
     module.weight.requires_grad_(False)
     module.register_buffer("scale", torch.ones(1))
@@ -177,10 +189,14 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(monkey
 
     with prefetch.graph_execution():
         run()  # eager warmup
+        with reservations.job():
+            with prefetch.graph_execution():
+                run()  # a nested different job must warm its own resources
+                assert not captured
         with prefetch.graph_execution():
             run()  # capture
         run()  # replay, without calling the Python core
-        assert len(executed) == 2
+        assert len(executed) == 3
         assert captured[0].replays == 2 and captured[0].resets == 0
         module.weight.add_(1)
         run()
@@ -200,7 +216,7 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(monkey
     with prefetch.graph_execution():
         run()
         assert len(captured) == 5  # a new job warms up instead of replaying
-    assert len(recorders) == 2
+    assert len(recorders) == 3
     with pytest.raises(RuntimeError, match="capture failed"):
         with prefetch.graph_execution():
             run()
@@ -209,3 +225,185 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(monkey
     assert captured[-1].resets == 1
     assert not hasattr(module, "_comfy_graph")
     assert not hasattr(module, "_v_blocks_faulted")
+
+
+def test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue(graph_backend, monkeypatch):
+    backend = graph_backend
+    modules = [torch.nn.Linear(1, 1), torch.nn.Linear(1, 1)]
+    for index, module in enumerate(modules):
+        module._v_block = index
+    executed = []
+    completed = []
+    monkeypatch.setattr(reservations, "_room", lambda *a, **kw: 1024)
+    monkeypatch.setattr(management, "get_total_memory", lambda device: 1024)
+    monkeypatch.setattr(reservations, "work_done", lambda marks: completed.append(True))
+    pool = MultiGPUThreadPool([backend.device])
+
+    def block(queue, module):
+        prefetch.prefetch_queue_pop(queue, backend.device, module,
+                                    core=lambda: executed.append(module), enable_graph=True)
+
+    def forward():
+        with prefetch.malloc_graph_scope(backend.device):
+            queue = [None, *modules, None]
+            for module in modules:
+                block(queue, module)
+            prefetch.prefetch_queue_pop(queue, backend.device, None)
+
+    def first():
+        forward()  # warm both blocks
+        forward()  # capture both blocks
+        queue = [None, *modules, None]
+        with prefetch.malloc_graph_scope(backend.device):
+            block(queue, modules[0])
+        return queue
+
+    def resume(queue):
+        with prefetch.malloc_graph_scope(backend.device):
+            block(queue, modules[1])
+            prefetch.prefetch_queue_pop(queue, backend.device, None)
+
+    try:
+        with reservations.job() as job:
+            job.place(working={backend.device: 128})
+            pool.submit(backend.device, first)
+            queue, error = pool.get_result(backend.device)
+            assert error is None
+            assert queue == [None, modules[1], None]
+            assert len(backend.captured) == 2
+            pool.submit(backend.device, resume, queue)
+            assert pool.get_result(backend.device) == (None, None)
+            assert queue == [None]
+            assert executed == modules * 2
+            assert [graph.replays for graph in backend.captured] == [2, 2]
+            assert all(graph.resets == 0 for graph in backend.captured)
+            assert job.streams[backend.device, 17] is backend.stream
+
+            def other_job():
+                with reservations.job():
+                    pool.submit(backend.device, forward)
+                    assert pool.get_result(backend.device) == (None, None)
+
+            contextvars.Context().run(other_job)
+            assert executed == modules * 3  # another job warms, never replays ours
+            assert all(graph.resets == 0 for graph in backend.captured)
+            completed.clear()
+
+            def check_release():
+                assert completed and job.working == {backend.device: 128}
+                acquired = []
+                def acquire_elsewhere():
+                    got = reservations.LOCK.acquire(blocking=False)
+                    acquired.append(got)
+                    if got:
+                        reservations.LOCK.release()
+                probe = threading.Thread(target=acquire_elsewhere)
+                probe.start()
+                probe.join(5)
+                assert acquired == [True]
+                assert all(graph.resets == 1 for graph in backend.captured)
+
+            job.on_release(check_release)
+        assert all(graph.resets == 1 for graph in backend.captured)
+        assert not job.working and not job.streams
+        assert all(not hasattr(module, "_comfy_graph") for module in modules)
+    finally:
+        pool.shutdown()
+
+
+@pytest.mark.parametrize("enable_graph", [False, True])
+def test_worker_completes_invocation_before_unpinning_retained_resources(graph_backend, monkeypatch, enable_graph):
+    backend = graph_backend
+    order = []
+    backend.stream.synchronize = lambda: order.append("complete")
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(prefetch, "cleanup_prefetched_modules", lambda *args: order.append("unpin"))
+    module = torch.nn.Linear(1, 1)
+    module._v_block = "weights"
+    pool = MultiGPUThreadPool([backend.device])
+
+    def forward():
+        with prefetch.malloc_graph_scope(backend.device):
+            queue = [None, module, None]
+            prefetch.prefetch_queue_pop(queue, backend.device, module, core=lambda: None, enable_graph=enable_graph)
+
+    try:
+        with reservations.job():
+            pool.submit(backend.device, forward)
+            assert pool.get_result(backend.device) == (None, None)
+            assert order == ["complete", "unpin"]
+    finally:
+        pool.shutdown()
+
+
+def test_h3_failure_unwinds_recording_before_same_job_worker_retry(graph_backend):
+    from dinkster_inference.ldm.minimax.model import MiniMaxH3ImageModel
+
+    # Use H3's actual outer forward and wrapper dispatch. Only model math and the
+    # CUDA allocator are replaced; the missing end() on its exception path is real.
+    model = MiniMaxH3ImageModel.__new__(MiniMaxH3ImageModel)
+    torch.nn.Module.__init__(model)
+    failures = [True]
+    completed = []
+
+    def core(x, *args, **kwargs):
+        if failures:
+            failures.pop()
+            raise ValueError("H3 failed")
+        completed.append(True)
+        return x * 2 + 3
+
+    model._forward = core
+    pool = MultiGPUThreadPool([graph_backend.device])
+    x = torch.tensor([2.0, -5.0])
+    try:
+        with reservations.job():
+            pool.submit(graph_backend.device, model.forward, x, None, None)
+            result, error = pool.get_result(graph_backend.device)
+            assert result is None and isinstance(error, ValueError) and str(error) == "H3 failed"
+            assert not completed and graph_backend.recorders[0].aborts == 1
+            pool.submit(graph_backend.device, model.forward, x, None, None)
+            result, error = pool.get_result(graph_backend.device)
+            assert error is None and torch.equal(result, torch.tensor([7.0, -7.0]))
+            assert completed == [True]
+            assert not graph_backend.recorders[-1].recording
+    finally:
+        pool.shutdown()
+
+
+@pytest.mark.parametrize("wait_fails", [False, True])
+def test_job_release_attempts_all_resources_before_removing_claim(graph_backend, monkeypatch, wait_fails):
+    device = graph_backend.device
+    released = []
+    completed = []
+    monkeypatch.setattr(reservations, "_room", lambda *a, **kw: 1024)
+    monkeypatch.setattr(management, "get_total_memory", lambda device: 1024)
+
+    def first_stream():
+        completed.append("first")
+        if wait_fails:
+            raise RuntimeError("completion failed")
+
+    def failed_release():
+        assert completed == ["first", "last"]
+        released.append("failed")
+        raise RuntimeError("release failed")
+
+    def next_release():
+        assert contextvars.Context().run(reservations.reserved, device) == 128
+        released.append("next")
+
+    marks = [SimpleNamespace(synchronize=first_stream),
+             SimpleNamespace(synchronize=lambda: completed.append("last"))]
+    monkeypatch.setattr(reservations, "marked", lambda streams: marks if streams else [])
+    with pytest.raises(RuntimeError, match="completion failed" if wait_fails else "release failed"):
+        with reservations.job() as job:
+            job.place(working={device: 128})
+            job.queues_on(graph_backend.stream)
+            job.on_release(failed_release)
+            job.on_release(next_release)
+    assert released == ["failed", "next"]
+    assert reservations.reserved(device) == 0
+    with pytest.raises(RuntimeError, match="ended"):
+        job.on_release(next_release)
