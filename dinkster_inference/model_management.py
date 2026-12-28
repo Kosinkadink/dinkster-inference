@@ -1638,7 +1638,8 @@ def cleanup_cast_module(s):
         finally:
             source = prefetch.get("packed_source")
             if source is not None:
-                source[1]["staging_readers"] -= 1
+                with dinkster_inference.memory_reservations.LOCK:
+                    source[1]["staging_readers"] -= 1
             if prefetch["signature"] is not None:
                 comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
     except BaseException:

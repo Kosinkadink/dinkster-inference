@@ -617,7 +617,8 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
 
 
 @pytest.mark.parametrize("mode", ["cold", "pressure", "unregistered", "short", "selection_replace",
-                                  "consume_loss", "consume_replace", "cancel", "copy_error", "loaded", "fast"])
+                                  "consume_loss", "consume_replace", "cancel", "copy_error", "loaded", "fast",
+                                  "steal_race", "unregister_race", "truncate_race", "late_loss", "late_unproven"])
 @pytest.mark.parametrize("convert", [False, True])
 def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypatch, mode, convert):
     """Demand can warm a mixed unit; a refused source never disables future lookahead."""
@@ -630,6 +631,10 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
     injected = False
     eviction = None
     real_pin_memory = pinned_memory.pin_memory
+    reclaim_started, reclaim_finish = threading.Event(), threading.Event()
+    reclaim_worker = None
+    reclaim_errors = []
+    in_flight = []
 
     class VBar:
         base_addr = 0
@@ -660,6 +665,47 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
 
     scratch_modules = list(candidate)[1:]
     target = scratch_modules[-1]
+
+    def start_reclaim():
+        nonlocal reclaim_worker, injected
+        entry = target._pins["weights"]
+        size = entry["pin"].nbytes
+        host = SimpleNamespace(size=size, truncate=lambda *a, **kw: None)
+        bucket_entry = [-1, 1, target]
+        pool = (host, [(target, 0)], [0], [size], [0], {size: [bucket_entry]})
+        entry.update(stack_index=0, balancer_entry=bucket_entry)
+        requester = torch.nn.Linear(1, 1, bias=False)
+        requester._pin_state = {"writable": False, "weights": pool}
+        requester._pins = {"weights": {"balancer_priority": 2}}
+        patcher = object.__new__(model_patcher.ModelPatcherDynamic)
+        patcher.model = SimpleNamespace(dynamic_pins={device: {"weights": pool}})
+        patcher.load_device = device
+        patcher.get_all_callbacks = lambda callback: []
+
+        def pause(*args):
+            reclaim_started.set()
+            assert reclaim_finish.wait(10), "reclaim was not released"
+            return 0
+
+        monkeypatch.setattr(mm, "sync_all_offload_streams", pause)
+        monkeypatch.setattr(torch.cuda, "cudart", lambda: SimpleNamespace(cudaHostUnregister=pause))
+        monkeypatch.setattr(pinned_memory, "flush_pin", pause)
+
+        def reclaim():
+            try:
+                if mode == "steal_race":
+                    pinned_memory._steal_pin(requester, pool[1], pool[5], size, 2, "weights")
+                elif mode == "unregister_race":
+                    patcher.unregister_inactive_pins(size, subsets=["weights"])
+                else:
+                    patcher.partially_unload_ram(size, subsets=["weights"])
+            except BaseException as error:
+                reclaim_errors.append(error)
+
+        reclaim_worker = threading.Thread(target=reclaim)
+        reclaim_worker.start()
+        assert reclaim_started.wait(10), "reclaim did not reach its native boundary"
+        injected = True
 
     def invalidate():
         nonlocal injected
@@ -695,6 +741,8 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
         def size(self):
             if self.stream is staging and pass_index == 1 and mode == "selection_replace" and not injected:
                 invalidate()
+            if self.stream is staging and pass_index == 1 and mode.endswith("_race") and not injected:
+                start_reclaim()
             return self.bytes.numel()
 
         def get(self, size, offset):
@@ -742,6 +790,16 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
         else:
             copies.append((pass_index, "demand", sum(source.nbytes for source in sources if source is not None)))
         real_gather(sources, dest, **kwargs)
+        if (kwargs.get("stream") is staging and planned is not None and pass_index == 1
+                and mode in ("late_loss", "late_unproven") and not injected):
+            in_flight.append((mm.graph_state(), planned))
+            invalidate()
+
+    def synchronize(device):
+        if in_flight:
+            assert in_flight[0][1]["packed_source"][1]["staging_readers"] == 1
+            if mode == "late_unproven":
+                raise RuntimeError("device completion failed")
 
     monkeypatch.setattr(mm, "NUM_STREAMS", 2)
     monkeypatch.setattr(mm, "DISABLE_PINNED_MEMORY", False)
@@ -754,7 +812,10 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
     monkeypatch.setattr(mm, "cast_to_gathered", gather)
     monkeypatch.setattr(mm, "cuda_device_context", lambda device: nullcontext())
-    monkeypatch.setattr(torch.cuda, "synchronize", lambda device: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
+    if mode == "late_unproven":
+        monkeypatch.setattr(reservations, "_QUARANTINED", {})
+        monkeypatch.setattr(ops.dinkster_inference.graph_memory, "_QUARANTINED", [])
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
     monkeypatch.setattr(pinned_memory, "get_pin", get_pin)
     monkeypatch.setattr(pinned_memory, "pin_memory", pin_host)
@@ -778,15 +839,19 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
             else:
                 entry["pin"] = entry["pin"][:-1]
         expected_stage = pass_index > (2 if mode == "pressure" else 0)
-        if pass_index == 1 and mode in ("unregistered", "short", "selection_replace", "consume_loss", "consume_replace"):
+        if pass_index == 1 and mode in ("unregistered", "short", "selection_replace", "consume_loss", "consume_replace", "steal_race", "unregister_race", "truncate_race", "late_loss"):
             expected_stage = False
-        expected_error = asyncio.CancelledError if mode == "cancel" and pass_index == 1 else RuntimeError if mode == "copy_error" and pass_index == 1 else None
+        expected_error = asyncio.CancelledError if mode == "cancel" and pass_index == 1 else RuntimeError if mode in ("copy_error", "late_unproven") and pass_index == 1 else None
         with pytest.raises(expected_error) if expected_error else nullcontext():
             with prefetch.graph_execution():
                 queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
 
                 def run_current():
                     nonlocal eviction
+                    if reclaim_worker is not None:
+                        reclaim_finish.set()
+                        reclaim_worker.join(10)
+                        assert not reclaim_worker.is_alive() and not reclaim_errors
                     assert (queue.staged is not None) == expected_stage
                     if expected_stage:
                         staged_passes.append(pass_index)
@@ -798,7 +863,7 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
                         resident_bytes = candidate[0].weight.nbytes + candidate[0].bias.nbytes if mode == "fast" else prefetch.dinkster_inference.memory_management.vram_aligned_size([candidate[0].weight, candidate[0].bias])
                         assert sum(transfers) == packed_bytes + resident_bytes
                     else:
-                        assert not any(p == pass_index and kind == "stage" for p, kind, _ in copies)
+                        assert sum(p == pass_index and kind == "stage" for p, kind, _ in copies) == (2 if mode == "late_loss" and pass_index == 1 else 0)
                         assert all(module not in mm.PREFETCHED_CASTS for module in candidate)
                     if mode == "cold" and not convert and pass_index == 3:
                         # Exercise the real three eviction paths while the packed
@@ -833,6 +898,14 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
 
                 prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
                 prefetch.prefetch_queue_pop(queue, device, candidate, core=run_candidate)
+        if mode == "late_unproven" and pass_index == 1:
+            state, record = in_flight[0]
+            assert state.resources.completion_error is not None
+            assert record["packed_source"][1]["staging_readers"] == 1
+            assert state.prefetches[scratch_modules[0]] is record
+            assert mm.SCRATCH_HOLDS
+            assert reservations.quarantined(device) is not None
+            return
         assert not mm.PREFETCHED_CASTS and not mm.SCRATCH_HOLDS
         assert all(entry.get("staging_readers", 0) == 0 for entry in entries)
         if pass_index == 0 and mode == "loaded":
