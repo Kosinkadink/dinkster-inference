@@ -8,7 +8,8 @@ returns one whose forward runs each block on the device that keeps it:
   device: by forced block counts, by shares of the weights, or by the room each device
   has. It reports the ranges and bytes it uses and refuses what it cannot honor. A cut
   by room is made when sampling is prepared, from what each device has free then and
-  the working memory the model asks for the latent at hand;
+  the working memory the model asks for the latent at hand, and a later sampling keeps
+  it unless another cut leaves the devices less short of room;
 - on every device's patcher the blocks another device keeps are replaced by `PlacedBlock`
   through object patches, so a device loads, stages and keeps only its own range. The
   model's own block loop runs unchanged on the first device. A `PlacedBlock` passes the
@@ -342,16 +343,31 @@ class BlockPlacement:
             import dinkster_inference.sampler_helpers
 
             # What each device has free, counting what this model already keeps there, less the
-            # working memory of a forward, which any device needs for the blocks it runs.
-            working, _ = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
+            # working memory of a forward of one condition, which any device needs for the
+            # blocks it runs. The sampler batches conditions only into memory left over.
+            _, working = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
             working += dinkster_inference.model_management.minimum_inference_memory()
             patchers = [model] + model.get_additional_models_with_key("multigpu")
             room = [max(0, int(dinkster_inference.model_management.get_free_memory(patcher.load_device)
                                + patcher.loaded_size() - working)) for patcher in patchers]
             room[0] = max(0, room[0] - (model.model_size() - sum(self.sizes)))
             self.room = room
-            self.spans = plan_spans(self.sizes, [patcher.load_device for patcher in patchers], room=room)
-            self.patch(model)
+            devices = [patcher.load_device for patcher in patchers]
+            spans = plan_spans(self.sizes, devices, room=room)
+            by_device = dict(zip(devices, room))
+
+            def short(spans):
+                return sum(max(0, span.bytes - by_device.get(span.device, 0)) for span in spans)
+
+            # The cut in use stays while another would leave the devices no less short of room:
+            # its blocks are loaded where they are. A device gives up what it loaded for the
+            # model before its blocks change, since a weight it kept for a block is restored
+            # into the model it was taken from.
+            if short(spans) < short(self.spans):
+                dinkster_inference.model_management.unload_model_and_clones(model, all_devices=True)
+                self.spans = spans
+                for patcher in patchers:
+                    self.patch(patcher)
         return executor(model, noise_shape, conds, *args, **kwargs)
 
     def calc_cond_batch(self, executor, model, conds, x_in, timestep, model_options):
