@@ -379,6 +379,9 @@ def test_control_regional_chunk_coordinates(worker):
         def get_instance_for_device(self, device):
             return self
 
+        def prepare_inputs(self, *args):
+            return {}
+
         def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
             areas = transformer_options["cond_areas"]
             assert isinstance(areas, tuple)

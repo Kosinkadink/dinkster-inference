@@ -22,6 +22,7 @@ dinkster_inference/sample.py
 # A sampling is refused, before it changes anything, while another job samples the same model.
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
 # Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
+# Callers prepare each device batch's control inputs before worker submission.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 # Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
@@ -58,3 +59,5 @@ tests-unit/comfy_quant/test_mixed_precision.py
 tests-unit/comfy_test/test_muse_glimmer.py
 # LTX graph scope assertions need deterministic fixture values pending upstream PR #18640.
 tests-unit/comfy_test/ltx_graph_test.py
+# Controls prepare batch-owned hints and effects before workers run learned operations.
+dinkster_inference/controlnet.py
