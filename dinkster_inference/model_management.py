@@ -1786,8 +1786,6 @@ def reset_cast_buffers():
     for stream in streams:
         reader = object()
         with SCRATCH_LOCK:
-            if id(stream) in SCRATCH_HOLDS:
-                continue
             # Claim before waiting: a new caster must not take this buffer between
             # the idle check and its removal. The same hold protects a None stream.
             hold = ScratchHold(stream, getattr(stream, "device", None), state)
