@@ -1,0 +1,31 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+harness 8ecbfc8d2e51375f11f2cebe907d9a1a91f12afa changed=[] trials=[pooldyn partial]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-base 57e800a6a948e8a56f5e85d143a4f3d0dd70209b changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-head 806b344a17512262cb799a77851ad07517838aff changed=[]
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/dinkster-aimdo-trim-diag 19ea4d320f25124dc182e3a19e6328b0002482ca changed=[] library 7473d94dfe9f312be1dd6a38715580329f5747419d92117a215e53e572356474
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+pooldyn-partial-57e800a6: exit 0, device has 60 MiB in use (60 before), 6 s
+pooldyn-partial-806b344a: exit 0, device has 60 MiB in use (60 before), 11 s
+resident case    tree         ordering     trims asked>released(resident then)  unloaded still-short second:loaded/run reloaded outputs cleanup
+pooldyn  partial 57e800a6a948 evict-first     1 384.0>384.0(32)                    480.0         0.0 0/64                 480.0 equal   clean
+pooldyn  partial 806b344a1751 cache-first     1 288.0>256.0(512)                   288.0       128.0 0/64                 288.0 equal   clean
+CACHE-FIRST-DONE 2 trials, 20 KiB of logs, 11 s
+harness 8ecbfc8d2e51375f11f2cebe907d9a1a91f12afa changed=[] trials=[pool fit,pool partial,pooldyn partial,vbar fit,vbar partial,ondemand fit]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-succ 37f8f9b6f743888823affc91b7f7c06199495294 changed=[]
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/dinkster-aimdo-trim-diag 19ea4d320f25124dc182e3a19e6328b0002482ca changed=[] library 7473d94dfe9f312be1dd6a38715580329f5747419d92117a215e53e572356474
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+pool-fit-37f8f9b6: exit 0, device has 60 MiB in use (60 before), 6 s
+pool-partial-37f8f9b6: exit 0, device has 60 MiB in use (60 before), 11 s
+pooldyn-partial-37f8f9b6: exit 0, device has 60 MiB in use (60 before), 16 s
+vbar-fit-37f8f9b6: exit 0, device has 60 MiB in use (60 before), 21 s
+vbar-partial-37f8f9b6: exit 0, device has 60 MiB in use (60 before), 26 s
+ondemand-fit-37f8f9b6: exit 0, device has 60 MiB in use (60 before), 31 s
+resident case    tree         ordering     trims asked>released(resident then)  unloaded still-short second:loaded/run reloaded outputs cleanup
+pool     fit     37f8f9b6f743 cache-first     1 256.0>256.0(512)                     0.0         0.0 64/64                  0.0 equal   clean
+pool     partial 37f8f9b6f743 cache-first     2 288.0>256.0(512) 128.0>128.0(288)     224.0         0.0 64/64                224.0 equal   clean
+pooldyn  partial 37f8f9b6f743 cache-first     2 288.0>256.0(512) 128.0>128.0(288)     224.0         0.0 0/64                 224.0 equal   clean
+vbar     fit     37f8f9b6f743 cache-first     1 256.0>256.0(512)                     0.0         0.0 64/64                  0.0 equal   clean
+vbar     partial 37f8f9b6f743 cache-first     1 288.0>256.0(512)                   128.0         0.0 64/64                128.0 equal   clean
+ondemand fit     37f8f9b6f743 cache-first     1 256.0>256.0(512)                     0.0         0.0 0/64                   0.0 equal   clean
+CACHE-FIRST-DONE 6 trials, 52 KiB of logs, 31 s
+claim exit 0

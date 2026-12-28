@@ -493,6 +493,8 @@ tests tests-unit/load_cache_first_cuda.py
 tests tests-unit/load_cache_first_cuda.sh
 tests tests-unit/load_cache_first_cuda-270k-plus2.jsonl
 tests tests-unit/load_cache_first_cuda-270k-plus2.txt
+tests tests-unit/load_cache_first_cuda-270k-plus2-successor.jsonl
+tests tests-unit/load_cache_first_cuda-270k-plus2-successor.txt
 tests tests-unit/memory_reservations_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
