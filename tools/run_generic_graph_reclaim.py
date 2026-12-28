@@ -12,6 +12,10 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests-unit"))
+from generic_graph_reclaim_cuda import NO_TRIM_CASES
+
+CASES = (*NO_TRIM_CASES, "generic", "live", "race")
 THREAD = "T-01a2bb25-1ba1-7081-b9b6-f41b492c4437"
 UUIDS = ["GPU-d958ae5c-6055-5992-72cf-49a022f9615a", "GPU-c809aa00-974a-a2ab-8c91-8c53decff0c3"]
 
@@ -64,8 +68,11 @@ def claimed(args):
     (args.output_dir / f"{args.case}.claimed.json").write_text(json.dumps(receipt, indent=2) + "\n")
     env = os.environ.copy()
     env.update(GENERIC_GRAPH_CLEARANCE=args.clearance, GENERIC_GRAPH_HARNESS_PIN=args.pin,
-               GENERIC_GRAPH_NATIVE_WHEEL=str(args.wheel), PYTORCH_ALLOC_CONF="backend:cudaMallocAsync",
+               PYTORCH_ALLOC_CONF="backend:cudaMallocAsync",
                DINKSTER_ACCELERATOR="cuda", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
+    env.pop("GENERIC_GRAPH_NATIVE_WHEEL", None)
+    if args.wheel is not None:
+        env["GENERIC_GRAPH_NATIVE_WHEEL"] = str(args.wheel)
     env.pop("PYTHONPATH", None)
     status = None
     try:
@@ -89,9 +96,9 @@ def claimed(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", required=True, choices=("generic", "live", "race"))
+    parser.add_argument("--case", required=True, choices=CASES)
     parser.add_argument("--python", type=Path, required=True)
-    parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--wheel", type=Path)
     parser.add_argument("--claim-tool", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--pin", required=True)
@@ -99,15 +106,17 @@ def main():
     parser.add_argument("--clearance", required=True, choices=("successor-once-only",))
     parser.add_argument("--claimed", action="store_true")
     args = parser.parse_args()
+    assert args.case in NO_TRIM_CASES or args.wheel is not None, "trim cases require the pinned native wheel"
     if args.claimed:
         claimed(args)
         return
     assert os.uname().nodename.lower() == "lesserripperpc"
     assert args.output_dir.is_dir()
-    for previous in ("generic", "live")[:("generic", "live", "race").index(args.case)]:
-        assert json.loads((args.output_dir / f"{previous}.json").read_text())["status"] == "PASS"
+    for previous in CASES[:CASES.index(args.case)]:
+        report = json.loads((args.output_dir / f"{previous}.json").read_text())
+        assert report["status"] == "PASS" and report["harness_pin"] == args.pin
         assert json.loads((args.output_dir / f"{previous}.recovery.json").read_text())["within_baseline_64mib"]
-    indices = [0, 1] if args.case == "race" else [1]
+    indices = [0, 1] if args.case == "race" or args.case in NO_TRIM_CASES else [1]
     idle()
     baseline = smi()
     for index in indices:
@@ -120,7 +129,7 @@ def main():
     # Exclusive creation persists even when a case fails. Hardware retries are forbidden.
     with (args.output_dir / f"{args.case}.start.json").open("x") as marker:
         json.dump(receipt, marker, indent=2)
-    selection = ["--count", "2"] if args.case == "race" else ["--gpu", "1"]
+    selection = ["--count", "2"] if len(indices) == 2 else ["--gpu", "1"]
     cmd = [str(args.claim_tool), "run", "--thread", THREAD, "--purpose", f"generic-reclaim-{args.case}", *selection,
            "--", sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--claimed"]
     with (args.output_dir / f"{args.case}.claim.log").open("x") as log:

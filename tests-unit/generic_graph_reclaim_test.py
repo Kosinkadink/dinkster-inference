@@ -16,7 +16,7 @@ def diagnostic(tmp_path):
     args.cpu = True
     from dinkster_inference import memory_reservations as reservations
 
-    state = SimpleNamespace(device=0, complete=False, cycles=[])
+    state = SimpleNamespace(device=0, complete=False, cycles=[], launches=[])
 
     @contextlib.contextmanager
     def device(value):
@@ -31,7 +31,8 @@ def diagnostic(tmp_path):
     cuda = SimpleNamespace(device=device, stream=lambda _: contextlib.nullcontext(),
                            current_stream=lambda _: stream, current_device=lambda: state.device,
                            Stream=lambda **_: stream, Event=lambda: event,
-                           CUDAGraph=lambda: SimpleNamespace(replay=lambda: None, reset=lambda: None),
+                           CUDAGraph=lambda: SimpleNamespace(replay=lambda: state.launches.append(state.device), reset=lambda: None),
+                           max_memory_allocated=lambda _: 4 * harness.MIB,
                            graph=lambda *_, **__: contextlib.nullcontext(), _sleep=state.cycles.append)
     item = harness.Diagnostic("race", tmp_path / "report.json")
     item.torch = SimpleNamespace(cuda=cuda, float32=torch.float32, equal=torch.equal,
@@ -117,4 +118,22 @@ def test_pending_probe_requires_pending_entry_and_completed_exit(diagnostic, ear
             pass
     assert calls == ([] if early else [1])
     assert state.cycles == [100_000_000]
+    assert not torch.cuda.is_initialized()
+
+
+@pytest.mark.parametrize("case", harness.NO_TRIM_CASES)
+def test_no_trim_discard_preserves_zero_launch_and_reset_device(diagnostic, case):
+    item, state = diagnostic
+    item.case, item.no_trim = case, True
+    # The control must run without either product reservations or native setup.
+    del item.reservations
+    item.no_trim_control()
+    replayed = "-replayed-" in case
+    assert state.launches == ([1] if replayed else [])
+    assert not item.graph_calls and not item.default_calls and not item.graphs
+    resets = [row for row in item.report["events"] if row["kind"] == "owner_reset_before"]
+    assert len(resets) == 1
+    assert resets[0]["replays"] == int(replayed)
+    assert resets[0]["current_device"] == (1 if case.endswith("-target") else 0)
+    assert resets[0]["owning_device"] == "cuda:1"
     assert not torch.cuda.is_initialized()

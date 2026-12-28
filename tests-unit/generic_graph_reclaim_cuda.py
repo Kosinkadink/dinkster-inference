@@ -3,9 +3,9 @@
 CPU preflight exercises real shared submission/trim exclusion with host barriers.
 Hardware cases use real CUDA graphs and the unchanged shared reclaim entry point.
 
-The successor has no hardware clearance. The ordinary race replays both owners;
-it does not qualify disposal of cancelled or refused work. Separate no-trim
-control design: in fresh processes capture one owner on a worker, then either
+Hardware launch requires separate clearance. The ordinary race replays both
+owners; it does not qualify disposal of cancelled or refused work. The no-trim
+controls in fresh processes capture one owner on a worker, then either
 replay once or never replay; reset/release on the main thread under either the
 target device or the original neighbor ambient device. Retain pointer/owner
 breadcrumbs and the same Torch pin, device mapping, allocation/time bounds and
@@ -46,6 +46,8 @@ UUID_5060 = "GPU-d958ae5c-6055-5992-72cf-49a022f9615a"
 MIB = 2**20
 BUDGET = 128 * MIB
 QUEUE_CYCLES = 100_000_000
+NO_TRIM_CASES = ("no-trim-replayed-target", "no-trim-never-target",
+                 "no-trim-replayed-neighbor", "no-trim-never-neighbor")
 THREAD = "T-01a2bb25-1ba1-7081-b9b6-f41b492c4437"
 
 
@@ -156,6 +158,7 @@ def cpu_preflight(output):
 class Diagnostic:
     def __init__(self, case, output):
         self.case, self.output = case, output
+        self.no_trim = case in NO_TRIM_CASES
         self.lock = threading.RLock()
         self.report = {"case": case, "pid": os.getpid(), "status": "STARTED", "events": [],
                        "product": PRODUCT, "native": NATIVE, "budget_bytes": BUDGET}
@@ -225,7 +228,7 @@ class Diagnostic:
         assert not any(os.environ.get(key) for key in ("CUDA_MPS_PIPE_DIRECTORY", "CUDA_MPS_LOG_DIRECTORY",
                                                       "CUDA_INJECTION64_PATH", "LD_PRELOAD"))
         assert "sitecustomize" not in sys.modules and "usercustomize" not in sys.modules
-        self.uuids = [UUID_3090] if self.case != "race" else [UUID_5060, UUID_3090]
+        self.uuids = [UUID_5060, UUID_3090] if self.case == "race" or self.no_trim else [UUID_3090]
         assert os.environ["CUDA_VISIBLE_DEVICES"].split(",") == self.uuids
         assert not command("git", "-C", str(ROOT), "status", "--porcelain")
         head = command("git", "-C", str(ROOT), "rev-parse", "HEAD")
@@ -247,6 +250,12 @@ class Diagnostic:
         self.devices = [torch.device("cuda", index) for index in range(len(self.uuids))]
         for device, uuid in zip(self.devices, self.uuids):
             assert str(torch.cuda.get_device_properties(device).uuid).removeprefix("GPU-") == uuid.removeprefix("GPU-")
+        assert torch.cuda.get_allocator_backend() == "cudaMallocAsync"
+        if self.no_trim:
+            assert not any(name.startswith(("dinkster_aimdo", "dinkster_inference", "comfy"))
+                           for name in sys.modules), "no-trim control imported product/native modules"
+            self.save()
+            return
         from dinkster_aimdo import control
         wheel = Path(os.environ["GENERIC_GRAPH_NATIVE_WHEEL"])
         library = Path(control.__file__).with_name("aimdo.so").resolve()
@@ -257,7 +266,6 @@ class Diagnostic:
         mappings = {Path(line.split()[-1]).resolve() for line in Path("/proc/self/maps").read_text().splitlines()
                     if "aimdo" in line and ".so" in line}
         assert mappings == {library} and digest(library) == LIB_HASH
-        assert torch.cuda.get_allocator_backend() == "cudaMallocAsync"
         self.report["native_identity"] = {"path": str(library), "sha256": digest(library),
                                           "mapped": [str(path) for path in mappings], "wheel_sha256": digest(wheel)}
         runtimes = {Path(line.split()[-1]).resolve() for line in Path("/proc/self/maps").read_text().splitlines()
@@ -321,7 +329,8 @@ class Diagnostic:
             expected = eager.cpu()
             del eager
             graph = torch.cuda.CUDAGraph()
-            with self.reservations.cuda_graph_capture(device), torch.cuda.graph(
+            scope = contextlib.nullcontext() if self.no_trim else self.reservations.cuda_graph_capture(device)
+            with scope, torch.cuda.graph(
                 graph, stream=stream, capture_error_mode="thread_local"
             ):
                 y = (x + 1) * 2
@@ -338,7 +347,8 @@ class Diagnostic:
 
     def replay(self, owner, device, pause=None):
         with self.torch.cuda.device(device), self.torch.cuda.stream(owner["stream"]):
-            with self.reservations.cuda_graph_replay(device):
+            scope = contextlib.nullcontext() if self.no_trim else self.reservations.cuda_graph_replay(device)
+            with scope:
                 owner["graph"].replay()
                 owner["replays"] += 1
                 if pause is not None:
@@ -403,6 +413,35 @@ class Diagnostic:
                 with self.reservations.LOCK:
                     scope.__exit__(None, None, None)
         self.check(owner, device, 1)
+
+    def no_trim_control(self):
+        """Discard one capture without native initialization or any pool trim."""
+        neighbor, target = self.devices
+        errors = []
+
+        def capture():
+            try:
+                self.capture(target)
+            except BaseException as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=capture, daemon=True)
+        worker.start()
+        worker.join(10)
+        assert not worker.is_alive(), "no-trim capture worker timed out"
+        if errors:
+            raise errors[0]
+        assert len(self.graphs) == 1
+        owner = self.graphs[0]
+        if "-replayed-" in self.case:
+            self.check(owner, target, 1)
+        assert owner["replays"] == int("-replayed-" in self.case)
+        peak = sum(self.torch.cuda.max_memory_allocated(device) for device in self.devices)
+        self.event("no_trim_disposal", replayed=bool(owner["replays"]), peak_allocated=peak,
+                   reset_device=str(target if self.case.endswith("-target") else neighbor))
+        assert peak <= BUDGET, "test tensor budget exceeded"
+        with self.torch.cuda.device(target if self.case.endswith("-target") else neighbor):
+            self.teardown()
 
     def generic(self):
         device = self.devices[0]
@@ -496,6 +535,14 @@ class Diagnostic:
 
     def run(self):
         self.setup()
+        if self.no_trim:
+            self.no_trim_control()
+            assert not any(name.startswith(("dinkster_aimdo", "dinkster_inference", "comfy"))
+                           for name in sys.modules), "no-trim control imported product/native modules"
+            assert not self.graph_calls and not self.default_calls
+            self.report.update(status="PASS", explicit_trim_calls=0, native_initialized=False)
+            self.save()
+            return
         self.baseline = self.snapshot("baseline")
         self.mm._GRAPH_POOL_RECLAIM_ENABLED = True
         try:
@@ -532,7 +579,7 @@ class Diagnostic:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=("generic", "live", "race"))
+    parser.add_argument("--case", choices=("generic", "live", "race", *NO_TRIM_CASES))
     parser.add_argument("--cpu-preflight", action="store_true")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
