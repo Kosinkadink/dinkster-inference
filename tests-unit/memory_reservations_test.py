@@ -3842,3 +3842,138 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+@pytest.mark.parametrize("the_run", ["has queued work that has not run", "is that of a job that waits to end"])
+def test_a_patcher_that_goes_does_no_work_on_a_model_whose_run_is_not_shown_to_have_run(world, monkeypatch, the_run):
+    """The block of the run is left, and the patcher that loaded the model goes while the
+    device may still read the model for that run. A job whose wait fails keeps the patcher
+    itself, with its models."""
+    class Queued(Mark):
+        ran = False
+
+        def query(self):
+            return self.ran
+
+    queued, measured, waiting, go_on = [], [], threading.Event(), threading.Event()
+    job_ends = the_run == "is that of a job that waits to end"
+
+    def marked(streams):
+        queued.extend(Queued(key) for key in streams if measured)
+        return queued[len(queued) - len(streams):] if measured else []
+
+    def work_done(marks):
+        if marks and job_ends and not waiting.is_set():
+            waiting.set()
+            assert go_on.wait(10)
+        for mark in marks:
+            mark.ran = True
+
+    def another_run_ends():
+        with memory_reservations.executing([other]):
+            pass
+
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "default"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    monkeypatch.setattr(memory_reservations, "work_done", work_done)
+    model, other = Injected(), sampled_model()
+    measured.append(True)
+    a, loading = Job(), [model.shared.clone()]
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    ending = threading.Thread(target=a.end)
+    if job_ends:
+        # What the run marked has run. The job's own wait, for everything it queued, is not over.
+        for mark in queued:
+            mark.ran = True
+        ending.start()
+        assert waiting.wait(10)
+    try:
+        loading.clear()
+        gc.collect()
+        # The run has the model as its patcher left it, also once a run of another model is over.
+        another_run_ends()
+        assert model.seen() == before
+        if job_ends:
+            # The end of the job does the work itself, when its wait is over.
+            go_on.set()
+            ending.join(10)
+            assert not ending.is_alive() and not memory_reservations._JOBS
+        else:
+            # What the run queued has run, which nobody says: the next block of a run that is
+            # left finds it.
+            for mark in queued:
+                mark.ran = True
+            another_run_ends()
+        after = model.seen()
+        done = after[0][len(before[0]):]
+        assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+        # Once: nobody who looks later does it again.
+        another_run_ends()
+        assert model.seen() == after
+    finally:
+        go_on.set()
+        if not job_ends:
+            a.end()
+
+
+def test_a_patcher_that_goes_while_a_run_is_not_shown_done_does_its_work_when_the_job_ends(world, monkeypatch):
+    """What a run queued on its device is not shown to have run when its last block is
+    left: the job runs the model until it ends. Nothing is loaded and no run ends after
+    that."""
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "thread"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: None)
+    model = Injected()
+    a = Job()
+    loading = model.shared.clone()
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    del loading
+    gc.collect()
+    assert model.seen() == before
+    a.end()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
+
+
+@pytest.mark.parametrize("released", ["as it should be", "with an error"])
+def test_the_end_of_a_job_goes_on_when_the_work_of_a_patcher_that_has_gone_does_not_return(world, monkeypatch, released):
+    """A callback of a detach stops the thread, in the work a patcher that has gone left for
+    the end of the job. What the end of a job does after it is still done, and an error
+    from before it is the one raised."""
+    class Stopped(BaseException):
+        pass
+
+    def stop(*arguments):
+        raise Stopped()
+
+    def fail():
+        raise RuntimeError("release failed")
+
+    model = Injected()
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "thread"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: None)
+    a = Job()
+    loading = model.shared.clone()
+    loading.add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "stops", stop)
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    if released == "with an error":
+        a.run(lambda: memory_reservations.current().on_release(fail))
+    del loading
+    gc.collect()
+    # The end of a job reclaims what a reset left of its models' pins, and then of their backing.
+    after = []
+    monkeypatch.setattr(mm, "reclaim_reset_pins", lambda models=None: after.append("pins"))
+    monkeypatch.setattr(mm, "reclaim_reset_backing", lambda: after.append("backing"))
+    with pytest.raises(RuntimeError if released == "with an error" else Stopped):
+        a.end()
+    assert after[-2:] == ["pins", "backing"] and not memory_reservations._JOBS and not memory_reservations._LEFT
