@@ -134,7 +134,7 @@ def worker(options):
 
     memory_management.aimdo_enabled = True
     aimdo.set_simple_vram_headroom(headroom)
-    from dinkster_inference import model_management as mm, model_patcher, model_prefetch as prefetch, sd
+    from dinkster_inference import graph_memory, model_management as mm, model_patcher, model_prefetch as prefetch, sd
 
     if not mm.device_supports_non_blocking(torch.device("cuda:0")) or mm.NUM_STREAMS != 2:
         raise RuntimeError("Matched streaming comparison requires non-blocking transfers and two streams")
@@ -183,8 +183,21 @@ def worker(options):
     handles = []
     ranges = []
     stage_next = prefetch._stage_next
+    invocations = {}
+    cleanup = {"queues": 0, "prefetched": 0, "pending": 0}
+
+    def remember_invocation():
+        state = graph_memory.graph_state()
+        invocations[id(state)] = state
+
+    def observe_cleanup():
+        # Keep the actual owners even if forward exit closed their contexts.
+        # A later empty context must not hide a retained cast or queue.
+        for name, field in (("queues", "queues"), ("prefetched", "prefetches"), ("pending", "casts")):
+            cleanup[name] = max(cleanup[name], sum(len(getattr(state, field)) for state in invocations.values()))
 
     def observe_stage(queue, device):
+        remember_invocation()
         before = getattr(queue, "staged", None)
         roots = queue[1] if len(queue) > 1 else None
         root = roots[0] if isinstance(roots, (list, tuple)) else roots
@@ -198,11 +211,12 @@ def worker(options):
             buffer = mm.STREAM_AIMDO_CAST_BUFFERS[stream]
             offsets = []
             for module in modules:
-                vbar, address, size = module._v
-                transfer = module._prefetch.get("xfer_dest")
+                record = mm.PREFETCHED_CASTS[module]
+                vbar, address, size = record["allocation"] if "allocation" in record else module._v
+                transfer = record.get("xfer_dest")
                 pointer = transfer.data_ptr() if transfer is not None else None
                 offsets.append({"vbar_offset": address - vbar.base_addr, "vbar_bytes": size,
-                                "resident": module._prefetch["resident"],
+                                "resident": record["resident"],
                                 "transfer_bytes": transfer.numel() * transfer.element_size() if transfer is not None else 0,
                                 "fallback_offset": pointer - buffer.base_addr if pointer is not None
                                 and buffer.base_addr <= pointer < buffer.base_addr + buffer.size() else None})
@@ -213,6 +227,7 @@ def worker(options):
 
     def begin_block(index):
         def begin(module, values):
+            remember_invocation()
             scope = torch.profiler.record_function(f"diffusion_block_{index}")
             scope.__enter__()
             ranges.append(scope)
@@ -237,6 +252,7 @@ def worker(options):
                 torch.cuda.synchronize()
                 torch.cuda.reset_peak_memory_stats()
                 peaks.clear()
+                invocations.clear()
                 before = staged[0]
                 started = time.perf_counter()
                 with profiler as measured:
@@ -259,10 +275,12 @@ def worker(options):
                     measured.export_chrome_trace(str(trace))
                 del result
                 prefetch.cleanup_prefetch_queues()
+                observe_cleanup()
     finally:
         for handle in handles:
             handle.remove()
         prefetch.cleanup_prefetch_queues()
+        observe_cleanup()
         mm.reset_cast_buffers()
     np.savez(options.output_dir / f"{options.family}-{options.mode}-outputs.npz", **arrays)
     summary = {
@@ -277,8 +295,7 @@ def worker(options):
         "timings": timings, "trace": trace_summary(trace),
         "stage_admission": dict(stage_admission),
         "stage_offsets": stage_offsets,
-        "cleanup": {"queues": len(prefetch.PREFETCH_QUEUES), "markers": sum(hasattr(s, "_prefetch") for s in model.modules()),
-                    "cast_buffers": len(mm.STREAM_AIMDO_CAST_BUFFERS)},
+        "cleanup": {**cleanup, "cast_buffers": len(mm.STREAM_AIMDO_CAST_BUFFERS)},
     }
     (options.output_dir / f"{options.family}-{options.mode}.json").write_text(json.dumps(summary, indent=2) + "\n")
 

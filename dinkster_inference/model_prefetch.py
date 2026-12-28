@@ -245,7 +245,7 @@ def cleanup_malloc_graph(*, streams_done=False):
     if first_error is not None:
         raise first_error
 
-def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, transfer_only=False, prefaulted=False, scratch_hold=None):
+def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, transfer_only=False, prefaulted=False, scratch_hold=None, reuse_capacity=True):
     registerable_size = 0
     for s in comfy_modules:
         registerable_size += dinkster_inference.memory_management.vram_aligned_size([s.weight, s.bias])
@@ -259,6 +259,8 @@ def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, trans
         options["prefaulted"] = True
     if scratch_hold is not None:
         options["scratch_hold"] = scratch_hold
+    if not reuse_capacity:
+        options["reuse_capacity"] = False
     offload_stream, fully_faulted = dinkster_inference.ops.cast_modules_with_vbar(comfy_modules, None, device, None, True, return_faulted=True, **options)
     if not (comfy_modules and comfy_modules[0]._pin_state["fast_disk"]):
         dinkster_inference.model_management.ensure_pin_registerable(registerable_size)
@@ -336,34 +338,38 @@ def _stage_next(queue, device):
         if group is not None and any(peer not in modules for peer in group.linears):
             return "partial_combined_group"
 
-    # Speculation cannot grow a second buffer or fault absent VBAR pages. The
-    # demand path sizes the two ordinary buffers; later passes reuse that bounded
-    # capacity. An oversized or cold unit simply stays on the demand path.
+    # Speculation cannot grow a buffer or fault absent VBAR pages. Spans outside
+    # the watermark have explicitly planned scratch destinations, never faults.
+    # The demand path sizes the ordinary buffers; speculation reuses that capacity.
     residency = {}
+    scratch_only = set()
     required = 0
     for s in modules:
         vbar, address, size = s._v
         end = address - vbar.base_addr + size
         if end > vbar.get_watermark() * (32 << 20):
-            return "outside_vbar_watermark"
-        if vbar not in residency:
-            residency[vbar] = vbar.get_residency()
-        first = (address - vbar.base_addr) // (32 << 20)
-        last = (end + (32 << 20) - 1) // (32 << 20)
-        if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
-            return "nonresident_vbar_page"
+            scratch_only.add(s)
+        else:
+            if vbar not in residency:
+                residency[vbar] = vbar.get_residency()
+            first = (address - vbar.base_addr) // (32 << 20)
+            last = (end + (32 << 20) - 1) // (32 << 20)
+            if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
+                return "nonresident_vbar_page"
         weights = [s.weight, s.bias]
         geometry = dinkster_inference.memory_management.tensors_to_geometries(weights)
         needs_cast = any(data is not None and data.dtype != target.dtype for data, target in zip(weights, geometry))
         # Match cast_modules_with_vbar: native destinations need no scratch
         # slot unless source dtype conversion needs temporary storage.
-        if not needs_cast:
+        if not needs_cast and s not in scratch_only:
             continue
         fast_disk = s._pin_state["fast_disk"]
         pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-fast" if fast_disk else "weights", register=False)
         if pin is None and not fast_disk:
             pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded", register=False)
         required += dinkster_inference.memory_management.vram_aligned_size([pin] if pin is not None else weights)
+        if needs_cast and s in scratch_only:
+            required += dinkster_inference.memory_management.vram_aligned_size(geometry)
 
     # Refused speculation must not rotate demand's stream counter or register
     # unused host pins. Reuse another already-warmed slot without allocating it.
@@ -400,6 +406,11 @@ def _stage_next(queue, device):
         refused = None
         try:
             for s in modules:
+                if s in scratch_only:
+                    dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
+                        "signature": None, "resident": False, "allocation": s._v, "planned_scratch": True,
+                    }
+                    continue
                 signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
                 if signature is None:
                     refused = "vbar_fault_refused"
@@ -810,7 +821,14 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             queue.staged_key = None
             staged = None
         if staged is None:
-            offload_stream, fully_faulted = pin_modules(comfy_modules, device, dtype)
+            options = {}
+            if (lookahead and getattr(queue, "streaming_blocks", False) and not runtime_weights
+                    and dinkster_inference.model_management.NUM_STREAMS > 1
+                    and dinkster_inference.model_management.is_device_cuda(device) and not torch.compiler.is_compiling()):
+                # Demand warms the ordinary alternating slots for this block
+                # region. Standalone casts retain their capacity affinity.
+                options["reuse_capacity"] = False
+            offload_stream, fully_faulted = pin_modules(comfy_modules, device, dtype, **options)
         else:
             offload_stream, (_, staged_modules), fully_faulted = staged
             queue.staged = None
@@ -872,7 +890,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             dinkster_inference.model_management.current_stream(device).wait_stream(capture_stream)
             GRAPH_WARMED_MODULES.add(module)
 
-def make_prefetch_queue(queue, device, transformer_options):
+def make_prefetch_queue(queue, device, transformer_options, *, streaming_blocks=False):
     ensure_device_available(device)
     if (not transformer_options.get("prefetch_dynamic_vbars", False)
         or dinkster_inference.model_management.NUM_STREAMS == 0
@@ -884,6 +902,8 @@ def make_prefetch_queue(queue, device, transformer_options):
     # Keep their demand-time semantics rather than staging across that boundary.
     queue_type = list if any(transformer_options.get(key) for key in ("patches", "patches_replace", "wrappers", "callbacks", "hooks")) else _PrefetchQueue
     queue = queue_type([None] + queue + [None])
+    if isinstance(queue, _PrefetchQueue):
+        queue.streaming_blocks = streaming_blocks
     PREFETCH_QUEUES.append(queue)
     return queue
 
@@ -963,7 +983,7 @@ def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_
         else:
             groups.append((i, [block], resident))
 
-    queue = make_prefetch_queue([group for _, group, _ in groups], device, transformer_options)
+    queue = make_prefetch_queue([group for _, group, _ in groups], device, transformer_options, streaming_blocks=True)
     enable_graph = bool(group_size and queue is not None)
 
     def signature(value):

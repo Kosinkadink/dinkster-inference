@@ -166,6 +166,78 @@ def scratch_places(layer, count=6):
 
 
 @pytest.mark.parametrize("streams", [2], indirect=True)
+@pytest.mark.parametrize("converted", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_block_queue_warms_two_slots_without_duplicating_embedding(streams, monkeypatch, converted, cancel):
+    prefetch = dinkster_inference.model_prefetch
+
+    class Buffer:
+        def __init__(self, size, index):
+            self.bytes = torch.empty(1 << 16, dtype=torch.uint8)
+            self.mapped = 0
+
+        def size(self):
+            return self.mapped
+
+        def get(self, size, offset):
+            self.mapped = max(self.mapped, (offset + size + 4095) // 4096 * 4096)
+            return self.bytes[offset:offset + size]
+
+    class Vbar:
+        base_addr = 0
+
+        def get_watermark(self):
+            return 0
+
+    vbar = Vbar()
+    dtype = torch.float16 if converted else torch.float32
+    modules = [torch.nn.Linear(n, m, bias=False, dtype=dtype) for n, m in [(64, 128)] + [(8, 16)] * 6]
+    for index, module in enumerate(modules):
+        module.weight.data.fill_(index + 1)
+        if converted:
+            module.weight._model_dtype = torch.float32
+        module._v = (vbar, index * (32 << 20), 65536)
+        module._v_signature = None
+        module._pin_state = {"fast_disk": False}
+        module._combined_linear = None
+    embedding, *blocks = modules
+    compute = Stream(DEVICE)
+    monkeypatch.setattr(mm.comfy_aimdo.vram_buffer, "VRAMBuffer", Buffer)
+    monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(mm, "current_stream", lambda device: compute)
+    monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
+    monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
+
+    def consume(module):
+        weight, bias = ops.resolve_cast_module_with_vbar(module, torch.float32, DEVICE, torch.float32, None, False)
+        assert bias is None and torch.equal(weight, module.weight.float())
+
+    for _ in range(3):
+        ops.cast_modules_with_vbar([embedding], None, DEVICE, None, True)
+        consume(embedding)
+        mm.cleanup_cast_module(embedding)
+
+        def core(index, module, graph):
+            consume(module)
+            if index + 1 < len(blocks):
+                assert blocks[index + 1] in mm.PREFETCHED_CASTS, "next block was not staged"
+            if cancel and index == 2:
+                raise asyncio.CancelledError()
+
+        try:
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    prefetch.run_prefetch_blocks(blocks, DEVICE, None, {"prefetch_dynamic_vbars": True}, core)
+            else:
+                prefetch.run_prefetch_blocks(blocks, DEVICE, None, {"prefetch_dynamic_vbars": True}, core)
+        finally:
+            prefetch.cleanup_prefetch_queues()
+        capacities = sorted(buffer.size() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values())
+        assert capacities == [4096, embedding.weight.numel() * embedding.weight.element_size()]
+        assert not mm.PREFETCHED_CASTS and not mm.SCRATCH_HOLDS
+
+
+@pytest.mark.parametrize("streams", [2], indirect=True)
 @pytest.mark.parametrize("large_index", [0, 1])
 @pytest.mark.parametrize("busy", [False, True])
 @pytest.mark.parametrize("distinct", [False, True])
