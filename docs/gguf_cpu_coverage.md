@@ -141,8 +141,9 @@ Raw first logits are finite [151936] vectors but are not numerically equal:
 
 These measurements establish chat-ID and short greedy agreement for this
 prompt, not exact logit parity. The reference's quantized CPU arithmetic differs
-from the explicit FP32 dequantize-and-matmul path. No cause for the remaining
-logit differences has been isolated. Broader Unicode, multi-turn/tool templates,
+from the explicit FP32 dequantize-and-matmul path. The layer-zero projection
+control below isolates one difference, but does not explain the full-logit
+residual. Broader Unicode, multi-turn/tool templates,
 unequal-length batch generation, default mixed precision and CUDA remain open.
 
 To reproduce, build that llama.cpp revision's llama target with a CPU-only
@@ -157,6 +158,56 @@ CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verif
 
 The comparison rejects mismatched chat IDs or greedy continuations and reports
 raw logit errors without labeling numerical differences as a parity pass.
+
+## CPU arithmetic attribution
+
+Both files supply the same Qwen3 architecture metadata: 4096 hidden width,
+12288 intermediate width, 36 layers, 32 query heads, 8 KV heads, 40960 context,
+RMS epsilon 9.999999974752427e-7 and RoPE base 1000000. The Python compute
+dtype and reference KV dtype are FP32. Embeddings match exactly. Layer-zero
+RMS normalization differs by at most 5.96e-8 (Q4) or 2.98e-8 (Q5).
+The full [4096,4096] layer-zero query weight decodes exactly against both
+native GGML and independent NumPy, ruling out that weight's unpacking as the
+source of its projection difference.
+
+Using the identical captured reference normalization output separates input
+and weight differences from arithmetic. Native GGML quantizes that input to
+Q8_K for a Q4_K query weight, or Q8_0 for a Q5_0 query weight. Calling its
+existing activation quantizer and dequantizer before ordinary FP32 matmul
+reduces the projection error to FP32 reduction noise:
+
+| Same-input query projection RMSE | Q4_K_M | Q5_0 |
+| --- | --- | --- |
+| Existing decoded-weight FP32 matmul | 2.28518e-4 | 9.33951e-5 |
+| Native activation roundtrip, decoded-weight FP32 matmul | 1.08014e-8 | 8.87041e-9 |
+| Native packed GGML vec-dot | 9.42304e-9 | 0 (exact) |
+
+This attributes the first substantial query-projection divergence to CPU
+activation precision, not a decoder error or padding. It does not establish
+full-model numerical parity. Applying native activation roundtrips to every
+packed Linear input in the existing Python model still leaves first-logit
+RMSE 0.168560 (Q4) and 0.096459 (Q5), versus 0.171835 and 0.119756 without
+those diagnostic hooks. Further attention/layer arithmetic attribution is
+still needed; no production arithmetic was changed to chase the reference.
+
+The diagnostic tools call existing model, quantization and native reference
+APIs. They contain no second decoder or model. Use the pinned llama.cpp build
+above, including its libggml-base and libggml-cpu shared libraries. Initialize
+the native CPU backend before calling packed vec-dot; its FP16 lookup tables
+are required even when calling kernels directly.
+
+```sh
+c++ -O2 -std=c++20 -I/path/to/llama.cpp/include -I/path/to/llama.cpp/ggml/include tools/trace_gguf_reference.cpp -L/path/to/llama.cpp/build/bin -Wl,-rpath,/path/to/llama.cpp/build/bin -lllama -lggml-base -o /path/to/trace-reference
+GGUF_TRACE_PREFIX=/path/to/trace CUDA_VISIBLE_DEVICES="" /path/to/trace-reference /path/to/model.gguf /path/to/prompt.txt /path/to/trace-logits.f32 /path/to/trace-result.json
+CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/attribute_gguf_cpu.py /path/to/model.gguf /path/to/trace /path/to/llama.cpp/build/bin
+```
+
+The prompt is the exact chat string above. Repeat for each file. The native
+callback captures the first prompt evaluation only, including raw query
+projection before normalization/RoPE. The Python tool writes
+`/path/to/trace-attribution.json` with metadata, shapes and numerical metrics.
+It requires the pinned native ABI and a CPU-only Torch environment; it is a
+diagnostic harness, not a selectable inference backend.
 
 ## Source comparison and missing coverage
 

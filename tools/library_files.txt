@@ -472,6 +472,7 @@ tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/workflow_comparison_test.py
 tooling tools/adapted_upstream_tests.json
+tooling tools/attribute_gguf_cpu.py
 tooling tools/check_dependencies.py
 tooling tools/check_library_files.py
 tooling tools/check_upstream_parity.py
@@ -482,5 +483,6 @@ tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
+tooling tools/trace_gguf_reference.cpp
 tooling tools/verify_gguf_cpu.py
 tooling tools/verify_qwen_gguf_cpu.py
