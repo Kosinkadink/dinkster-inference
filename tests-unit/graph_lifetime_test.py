@@ -228,7 +228,7 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
 
 
 @pytest.mark.parametrize("keyed", [False, True])
-def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, keyed):
+def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, recwarn, keyed):
     backend = graph_backend
     modules = [torch.nn.Linear(1, 1, bias=False) for _ in range(3)]
     for index, (module, scale) in enumerate(zip(modules, (2, 3, 5))):
@@ -314,6 +314,9 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
         assert all(graph.resets == 1 for graph in backend.captured)
     finally:
         pool.shutdown()
+    diagnostics = [warning for warning in recwarn if "without graph_key" in str(warning.message)]
+    assert bool(diagnostics) is not keyed
+    assert all(warning.category is RuntimeWarning and warning.filename == __file__ for warning in diagnostics)
 
 
 def test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue(graph_backend, monkeypatch):

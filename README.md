@@ -46,7 +46,8 @@ execution keep eager Python execution. Training and gradient-enabled calls do no
 capture. Flux2 and H3 Image retain their existing loading layouts.
 
 Direct `prefetch_queue_pop` calls without `graph_key` run their core eagerly,
-even with `enable_graph=True`. A replay caller supplies an immutable key covering
+even with `enable_graph=True`. An otherwise eligible CUDA graph request emits a
+`RuntimeWarning` at the caller when its key is missing. A replay caller supplies an immutable key covering
 input storage addresses, devices, dtypes, shapes, strides and captured Python
 state. The grouped runner supplies input keys through `graph_inputs`; a matching
 key does not bypass weight, placement or runtime-hook eligibility checks.
