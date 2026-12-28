@@ -192,6 +192,7 @@ class _PrefetchQueue(list):
     # The ordinary head owns the computing unit. Only this one additional unit
     # may be in flight; it uses the existing per-stream AIMDO cast buffers.
     staged = None
+    consumer_stream = None
 
 def _stage_next(queue, device):
     if not isinstance(queue, _PrefetchQueue):
@@ -314,6 +315,13 @@ def cleanup_prefetch_queues():
     except Exception as e:
         first_error = e
     for queue in queues:
+        consumer_stream = getattr(queue, "consumer_stream", None)
+        if consumer_stream is not None:
+            try:
+                consumer_stream.synchronize()
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
         staged = getattr(queue, "staged", None)
         if staged is not None:
             queue.staged = None
@@ -406,14 +414,23 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         if malloc_graph.iterate(malloc_scope if module is not None and not graph_hit else None):
             _malloc_graph_break()
 
-    consumed = queue.pop(0)
+    consumed = queue[0]
     if consumed is not None:
+        consumer_stream = getattr(queue, "consumer_stream", None)
+        if consumer_stream is not None:
+            # Native unpin has no deferred-release event. A queued offload wait
+            # cannot protect a host-side unpin/remap of the previous consumer.
+            consumer_stream.synchronize()
         offload_stream, prefetch_state = consumed
         if offload_stream is not None:
             offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
-        prefetched_module, comfy_modules = prefetch_state
-        if comfy_modules is not None:
-            cleanup_prefetched_modules(prefetched_module, comfy_modules)
+        prefetched_module, consumed_modules = prefetch_state
+        if consumed_modules is not None:
+            cleanup_prefetched_modules(prefetched_module, consumed_modules)
+    queue.pop(0)
+
+    if isinstance(queue, _PrefetchQueue) and dinkster_inference.model_management.is_device_cuda(device):
+        queue.consumer_stream = dinkster_inference.model_management.current_stream(device)
 
     if graph_hit:
         queue[0] = (None, (module, []))
