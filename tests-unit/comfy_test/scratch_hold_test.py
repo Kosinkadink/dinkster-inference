@@ -1570,3 +1570,18 @@ def test_the_device_scripts_torch_only_way_tells_a_device_that_did_not_keep_the_
         # Every layer read before its own copy was done.
         assert order["layers_that_read_before_their_copy_was_done"] == 2 * 3 * 4
         assert order["the_first_of_them"][0].keys() >= {"by", "copy_done_ms", "read_from_ms"}
+
+
+def test_the_device_scripts_torch_only_way_runs_one_thread_alone(monkeypatch):
+    script = device_script()
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    clock, compute = Ticks(), Stream(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32)
+    report = script.apart(bench, 3, {}, 1)
+
+    # One thread finds no scratch held, and every layer of its three rounds is there.
+    assert report["overlap"]["forwards_each_thread_gave"] == [3] and report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[]]
+    assert report["overlap"]["layers_left"] == [12] and report["overlap"]["layers_that_took_memory_of_their_own"] == [0]
+    assert report["trace"]["errors"] == [] and report["trace"]["lag"]["layers"] == [12] and len(report["trace"]["copies"]) == 12
+    assert report["trace"]["layers"] == [] and not any(report["trace"]["order"].values())

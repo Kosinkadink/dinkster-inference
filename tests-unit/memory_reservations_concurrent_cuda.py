@@ -5,8 +5,8 @@ Run alone on a device nothing else is using, with the dinkster-aimdo this branch
     python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming [--one-job]]
                                                              [--trace [--lag private|all [--lag-by products|sleep] [--lag-ms N]] [--markers FILE]]
                                                              [--watchdog SECONDS]
-    python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--device N] [--rounds N] [--lag-by products|sleep] [--lag-ms N]
-                                                             [--markers FILE] [--watchdog SECONDS]
+    python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--one-thread] [--allocator native] [--device N] [--rounds N]
+                                                             [--lag-by products|sleep] [--lag-ms N] [--markers FILE] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
@@ -117,7 +117,14 @@ report also says what the process ran (`identity`).
              prints what it measured, then TWO_THREADS_ONE_DEVICE_TORCH_ONLY_PASS, or
              the same with FAILED and the error. It says whether a device that stops
              under two jobs held back also stops with no job and no library there; it
-             says nothing of what the library does.
+             says nothing of what the library does. Where a forward differs it says how:
+             the layers that differ from the same layer of the model alone, and for the
+             first of them the largest difference and whose weight each value was
+             computed with; and it gives the device's time for every layer's copy, read
+             and compute, with how many were out of the order the waits ask for
+             (`examined`). With --one-thread one thread runs its model and no other
+             does. With --allocator native PyTorch's own allocator gives the device's
+             memory, where every other way of this script uses cudaMallocAsync.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -163,6 +170,8 @@ LAG = sys.argv[sys.argv.index("--lag") + 1] if "--lag" in sys.argv else None
 LAG_BY = sys.argv[sys.argv.index("--lag-by") + 1] if "--lag-by" in sys.argv else "products"
 LAG_MS = float(sys.argv[sys.argv.index("--lag-ms") + 1]) if "--lag-ms" in sys.argv else 10.0
 TORCH_ONLY = "--torch-only" in sys.argv
+ONE_THREAD = "--one-thread" in sys.argv
+ALLOCATOR = sys.argv[sys.argv.index("--allocator") + 1] if "--allocator" in sys.argv else "cudaMallocAsync"
 MARKERS = sys.argv[sys.argv.index("--markers") + 1] if "--markers" in sys.argv else None
 ONE_JOB = "--one-job" in sys.argv
 WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
@@ -171,7 +180,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BEGAN = time.perf_counter()
 if ON_DEVICE:
     faulthandler.dump_traceback_later(WATCHDOG, exit=True)
-    os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
+    os.environ.setdefault("PYTORCH_ALLOC_CONF", f"backend:{ALLOCATOR}")
     sys.path.insert(0, str(ROOT))
 
 import torch
@@ -1156,11 +1165,11 @@ def examined(bench, models, threads, since, ended):
     return told
 
 
-def apart(bench, rounds, report):
-    """Runs each of two models of `bench` alone, then both at once on a thread each,
-    `rounds` forwards each, and puts what it measured in `report` before anything about it
-    is asserted. Raises the error a thread ended by, or that forwards differ from the
-    model alone."""
+def apart(bench, rounds, report, count=2):
+    """Runs each of two models of `bench` alone, then both at once on a thread each, or
+    the first on its thread where `count` is one, `rounds` forwards each, and puts what it
+    measured in `report` before anything about it is asserted. Raises the error a thread
+    ended by, or that forwards differ from the model alone."""
     trace, clock = bench.trace, bench.trace.clock
     models, alone = [bench.model(1), bench.model(2)], []
     come_to("the models are made")
@@ -1177,7 +1186,7 @@ def apart(bench, rounds, report):
         alone.append(threaded(bench.forward, model))
         come_to("its forward alone is done")
     assert not torch.equal(alone[0], alone[1]), "two models give one output, so outputs would tell nothing"
-    go, start, gave = threading.Event(), threading.Barrier(2), [([], None), ([], None)]
+    go, start, gave = threading.Event(), threading.Barrier(count), [([], None)] * count
 
     def job(index, model):
         outputs = []
@@ -1190,7 +1199,7 @@ def apart(bench, rounds, report):
         except BaseException as error:
             gave[index] = (outputs, error)
 
-    threads = [threading.Thread(target=job, args=(index, model), daemon=True) for index, model in enumerate(models)]
+    threads = [threading.Thread(target=job, args=(index, model), daemon=True) for index, model in enumerate(models[:count])]
     for thread in threads:
         thread.start()
     trace.wrote("jobs", *(thread.ident for thread in threads))
@@ -1582,8 +1591,11 @@ def asks_before_the_watchdog(trace):
 
 
 def torch_only():
-    library = sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
-    assert not library, f"--torch-only is to run with nothing of the library in the process, and has {library[:4]}"
+    def library():
+        return sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
+
+    assert not library(), f"--torch-only is to run with nothing of the library in the process, and has {library()[:4]}"
+    assert torch.cuda.get_allocator_backend() == ALLOCATOR, f"the allocator is {torch.cuda.get_allocator_backend()}, and {ALLOCATOR} was asked for"
     device = torch.device("cuda", INDEX)
     assert torch.cuda.mem_get_info(device)[0] > 3 * 2 ** 30, "this needs a device with 3 GiB free"
     clock = Clock(device)
@@ -1592,12 +1604,15 @@ def torch_only():
                       lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device))
     come_to(f"the bench is made, and one {'product' if LAG_BY == 'products' else 'sleep'} of the lag takes {trace.lag.unit:.3f} ms")
     asks_before_the_watchdog(trace)
-    report = {"way": "torch_only", "device": torch.cuda.get_device_name(device), "torch": torch.__version__, "allocator": torch.cuda.get_allocator_backend(),
-              "identity": identity()}
+    report = {"way": "torch_only", "threads": 1 if ONE_THREAD else 2, "device": torch.cuda.get_device_name(device), "torch": torch.__version__,
+              "allocator": torch.cuda.get_allocator_backend(), "identity": identity()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     try:
-        apart(bench, rounds, report)
-        report["library_modules_in_the_process"] = sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
+        try:
+            apart(bench, rounds, report, 1 if ONE_THREAD else 2)
+        finally:
+            # Said however the threads ended: what they did, they did with these modules.
+            report["library_modules_in_the_process"] = library()
         assert not report["library_modules_in_the_process"], "the library came into the process"
     except BaseException as error:
         report["error"] = f"{type(error).__name__}: {error}"
@@ -1617,6 +1632,7 @@ def main():
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
     assert LAG is not None or not {"--lag-by", "--lag-ms"} & set(sys.argv), "--lag-by and --lag-ms say what --lag does, and need --lag"
+    assert not {"--one-thread", "--allocator"} & set(sys.argv), "--one-thread and --allocator are of --torch-only"
     assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
