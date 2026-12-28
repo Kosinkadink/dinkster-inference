@@ -9,6 +9,7 @@ import contextlib
 import ctypes
 import contextvars
 import gc
+import importlib
 import itertools
 import math
 import sys
@@ -4395,3 +4396,36 @@ def test_graph_trim_success_is_not_credit_for_a_load(graph_pool, world, monkeypa
             assert state.driver[OTHER] == 20 + recovered
         finally:
             job.end()
+
+
+@pytest.mark.parametrize("module, owner, operation, arguments", [
+    ("sd", "CLIP", "encode_from_tokens_scheduled", (None,)),
+    ("sd", "CLIP", "encode_from_tokens", (None,)),
+    ("sd", "CLIP", "generate", (None,)),
+    ("clip_vision", "ClipVisionModel", "encode_image", (None,)),
+    ("bg_removal_model", "BackgroundRemovalModel", "encode_image", (None,)),
+    ("ldm.moge.model", "MoGeModel", "infer", (None,)),
+    ("ldm.hunyuan_video.upsampler", "HunyuanVideo15SRModel", "resample_latent", (None,)),
+    ("audio_encoders.audio_encoders", "AudioEncoderModel", "encode_audio", (None, 16000)),
+    ("audio_encoders.audio_encoders", "SheetSage2AudioEncoder", "generate_abc", (None, 16000)),
+])
+def test_outer_encoder_operation_refuses_a_competing_clone_before_preparation(monkeypatch, module, owner, operation, arguments):
+    method = getattr(getattr(importlib.import_module("dinkster_inference." + module), owner), operation)
+    cpu = torch.device("cpu")
+    patcher = model_patcher.ModelPatcher(torch.nn.Linear(2, 3), cpu, cpu)
+    # Loading compatible resident weights can be a no-op. It cannot stand in
+    # for a run covering the preprocessing and forward of the outer method.
+    monkeypatch.setattr(mm, "load_model_gpu", lambda patcher: None)
+    # Accessing anything but the patcher would prepare an operation that must
+    # refuse before options, preprocessing, loading or forwards can change.
+    caller = types.SimpleNamespace(patcher=patcher)
+    competitor = contextvars.Context()
+    held = contextlib.ExitStack()
+    try:
+        competitor.run(held.enter_context, memory_reservations.executing([patcher.clone()]))
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            method(caller, *arguments)
+        assert refused.value.reason == memory_reservations.MODEL_IN_USE
+        assert refused.value.temporary
+    finally:
+        competitor.run(held.close)

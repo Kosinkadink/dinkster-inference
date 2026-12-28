@@ -373,7 +373,8 @@ def test_default_clip_dense_qwen_continuation_is_portable_and_call_local(
                 **options,
             )
             state, outputs = ModelState(), []
-            for count in (3, 2, 4):
+            fallback = clip.with_execution_preferences(strategy="pp")
+            for selected, count in ((clip, 3), (fallback, 2), (clip, 4)):
                 supplied = tokens(prompt if not outputs else [])
                 original = copy.deepcopy(supplied)
                 previous = state.copy()
@@ -390,10 +391,16 @@ def test_default_clip_dense_qwen_continuation_is_portable_and_call_local(
                 try:
                     competitor.run(
                         held.enter_context,
-                        reservations.exclusive([], places=list(model.model.modules())),
+                        reservations.executing(
+                            [preferred.patcher], places=list(model.model.modules())
+                        ),
                     )
                     with pytest.raises(reservations.AdmissionRefused):
                         preferred.encode_from_tokens(tokens(prompt))
+                    with pytest.raises(reservations.AdmissionRefused):
+                        selected.generate(
+                            supplied, state=state, max_length=count, **options
+                        )
                     assert clip.patcher in model_management.loaded_models()
                     assert state.metadata == previous.metadata
                     for name, tensor in previous.tensors.items():
@@ -402,9 +409,10 @@ def test_default_clip_dense_qwen_continuation_is_portable_and_call_local(
                         )
                 finally:
                     competitor.run(held.close)
-                outputs += clip.generate(
-                    supplied, state=state, max_length=count, **options
-                )
+                with reservations.executing([clip.patcher]):
+                    outputs += selected.generate(
+                        supplied, state=state, max_length=count, **options
+                    )
                 assert supplied == original
                 assert (
                     state.metadata["length"]
@@ -412,7 +420,7 @@ def test_default_clip_dense_qwen_continuation_is_portable_and_call_local(
                     == len(prompt) + len(outputs) - 1
                 )
                 assert state.metadata["pending"] == outputs[-1:]
-                assert state.patcher is None and state.owner is clip.patcher
+                assert state.patcher is None and state.owner is selected.patcher
                 for name, tensor in previous.tensors.items():
                     torch.testing.assert_close(
                         tensor, state.tensors[name][:, :, : previous.metadata["length"]]

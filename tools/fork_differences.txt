@@ -102,6 +102,7 @@ dinkster_inference/hooks.py
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
 # Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
+# An outer generation runs its patcher's model before loading or changing options.
 dinkster_inference/sd.py
 # Text generation can use a scoped placement without replacing the shared transformer.
 # Default dense Qwen forwards caller state through the shared continuation codec.
@@ -149,3 +150,9 @@ tests-unit/comfy_test/vbar_cast_failure_test.py
 # Replay fixtures supply explicit captured-input keys.
 tests-unit/comfy_test/diffusion_graph_test.py
 tests-unit/comfy_test/model_prefetch_graph_test.py
+# An outer encoder operation runs its patcher's model before loading or preprocessing.
+dinkster_inference/clip_vision.py
+dinkster_inference/bg_removal_model.py
+dinkster_inference/ldm/moge/model.py
+dinkster_inference/ldm/hunyuan_video/upsampler.py
+dinkster_inference/audio_encoders/audio_encoders.py

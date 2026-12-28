@@ -502,6 +502,7 @@ class CLIP:
     def get_key_patches(self):
         return self.patcher.get_key_patches()
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None, *, weight_split=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
         if self.cond_stage_model is not self.patcher.model:

@@ -1530,6 +1530,24 @@ def executing(patchers, *, places=()):
             _RUNS.reset(entered)
 
 
+def running_its_patcher(operation):
+    """Makes a method of an object that keeps the patcher of its model as `self.patcher`
+    a run of that model (`executing`), for the outer operations that load a model and
+    forward it themselves: an encoding, a generation, an inference. The run starts before
+    the model is loaded and ends when the operation has cleaned up, so nothing of a
+    patcher that goes meanwhile is done on the model in the middle of a forward, and a
+    second caller that would run the model at once is refused before it changes anything.
+
+    A caller that forwards a model itself, without such an operation, says so with
+    `executing`, and keeps a patcher of the model for as long as the forward lasts: a
+    forward that nothing has said is protected from nothing here."""
+    @functools.wraps(operation)
+    def run(self, *args, **kwargs):
+        with executing([self.patcher]):
+            return operation(self, *args, **kwargs)
+    return run
+
+
 @contextlib.contextmanager
 def loading(loaded_model):
     """Wraps the load of one model by `load_models_gpu`, which has unloaded for it what it
