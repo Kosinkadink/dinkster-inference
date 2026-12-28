@@ -836,14 +836,76 @@ def ensure_unheld(patchers):
 
 
 def _ensure_not_alone(patcher):
-    """Refuses to load, plan for, unload or change `patcher`'s model while a job other than
-    the calling context's has it to itself."""
+    """Refuses to load, plan for, run, unload or change `patcher`'s model while a job other
+    than the calling context's has it to itself, or another thread is taking pinned memory
+    from it (`taking_pins`)."""
     me = _CURRENT.get()
     if any(patcher.model in active.alone for active in _JOBS if active is not me):
         raise AdmissionRefused(
             f"{patcher.model.__class__.__name__} is another job's alone while that job copies or changes it; "
             "it may be loaded or changed when that is done",
             MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+    if _TAKING_PINS.get(id(patcher.model), threading.get_ident()) != threading.get_ident():
+        raise AdmissionRefused(
+            f"another thread is taking pinned memory from {patcher.model.__class__.__name__}, which nobody was using; "
+            "it may be loaded, run or changed when that is done",
+            MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+
+
+# The models a thread is taking pinned memory from, by `id`, with the thread.
+_TAKING_PINS = {}
+
+
+def _pins_in_use(me, patcher):
+    """Whether somebody other than the calling thread may be using the pinned memory of
+    `patcher`'s model: a job other than `me` that holds the model, runs it or has it to
+    itself, or a run of `me` that the calling context is not part of."""
+    model = patcher.model
+    if any(model in active.models or model in active.running or model in active.alone for active in _JOBS if active is not me):
+        return True
+    run = me.running.get(model) if me is not None else None
+    return run is not None and run not in _RUNS.get()
+
+
+@contextlib.contextmanager
+def taking_pins(patcher):
+    """Claims the pinned host memory of `patcher`'s model for the calling thread, for the
+    length of a `with` block in which the caller frees pins of it or unregisters them, and
+    yields whether it got the claim. A caller that did not get it leaves the model alone
+    and goes on to the next.
+
+    Pinned memory is one budget for the process, so a thread that needs some takes it from
+    any loaded model. The pins of a model are a stack that one thread at a time may change,
+    and the thread that runs the model adds to it. So there is no claim on a model that a
+    job other than the caller's holds, runs or has to itself, on one that another run of
+    the caller's job runs, or on one another thread has the claim on. A model nobody uses
+    is anyone's to take pins from, and a job takes them from its own.
+
+    While the claim stands, a job that would load the model, plan for it, run it, unload it
+    or change it is refused with `MODEL_IN_USE`, temporary: it would start on the stack the
+    caller is changing. Whether there is a claim is decided in one step with those, under
+    the lock, and the lock is not held inside the block.
+
+    Nothing waits here. Pins are also taken inside a load, and inside a page-out that the
+    library runs while it holds a lock of its own, so a thread that waited for the lock a
+    load holds could wait for good. Where the lock is not free at once the caller gets no
+    claim, as where the model is in use, and falls back as it does wherever no pin can be
+    had."""
+    key, taken = id(patcher.model), False
+    if LOCK.acquire(blocking=False):
+        try:
+            taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
+            if taken:
+                _TAKING_PINS[key] = threading.get_ident()
+        finally:
+            LOCK.release()
+    try:
+        yield taken
+    finally:
+        if taken:
+            # Without the lock: this ends a claim and admits nothing, and a thread that holds
+            # the lock may be waiting for this one.
+            del _TAKING_PINS[key]
 
 
 @contextlib.contextmanager

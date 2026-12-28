@@ -51,7 +51,9 @@ class Patcher:
         self.model = module if module is not None else Module()
         world.modules[self.model] = device
         self.dynamic = dynamic
-        self.model.dynamic_pins = {device: {"active": False}}
+        self.model.dynamic_pins = {device: {"active": False, "prompt_refs": 0}}
+        # Bytes of pinned host memory, and what a test does while some of it is being taken.
+        self.pinned, self.while_pins_are_taken = 0, None
         self.size = size
         self.patches = patches
         self.object_patches, self.callbacks, self.wrappers = {}, {}, {}
@@ -122,6 +124,15 @@ class Patcher:
         freed = int(min(math.ceil(memory_to_free), getattr(self.model, where)))  # at least what was asked
         setattr(self.model, where, getattr(self.model, where) - freed)
         return freed
+
+    def partially_unload_ram(self, ram_to_unload, subsets=()):
+        if self.while_pins_are_taken is not None:
+            self.while_pins_are_taken()
+        freed = min(self.pinned, ram_to_unload)
+        self.pinned -= freed
+        return freed
+
+    unregister_inactive_pins = partially_unload_ram
 
     def detach(self, unpatch_all=True):
         self.detached += 1
@@ -2003,3 +2014,121 @@ def test_a_device_named_without_its_index_is_any_of_its_kind_to_the_rule(world, 
         a.end()
         b.run(memory_reservations.use_devices, [asked])
         b.end()
+
+
+def take_pins(registrations=False):
+    """Takes all the pinned memory there is to take, as a thread short of it does."""
+    return mm.free_model_pins(100 * GIB, mm.PIN_SUBSETS, None, None, registrations=registrations)
+
+
+@pytest.mark.parametrize("registrations", [False, True])
+def test_pinned_memory_is_taken_from_no_model_that_another_job_or_another_run_uses(world, registrations):
+    a, b = Job(), Job()
+    held, mine, idle = (Patcher(world, GIB, dynamic=True) for _ in range(3))
+    a.run(mm.load_models_gpu, [held])
+    b.run(mm.load_models_gpu, [mine])
+    mm.load_models_gpu([idle])
+
+    def pinned(*amounts):
+        held.pinned, mine.pinned, idle.pinned = (amount * GIB for amount in amounts)
+
+    # A caller with no job takes from the model nobody holds, and from neither job's.
+    pinned(1, 2, 4)
+    assert take_pins(registrations) == 4 * GIB and (held.pinned, mine.pinned) == (1 * GIB, 2 * GIB)
+    # A job takes from its own model and from that one, and leaves the other job's alone.
+    pinned(1, 2, 4)
+    assert b.run(take_pins, registrations) == 6 * GIB and held.pinned == 1 * GIB
+    # With nothing to take from, it gets nothing, which is what its caller falls back on.
+    assert b.run(take_pins, registrations) == 0
+    # A run of the job itself: a context of the job that is not part of the run leaves the
+    # model alone, and the run takes from its own model, as a model does from itself.
+    beside = b.context.copy()
+    b.run(b.stack.enter_context, memory_reservations.executing([mine]))
+    pinned(1, 2, 4)
+    assert beside.run(take_pins, registrations) == 4 * GIB and mine.pinned == 2 * GIB
+    assert b.run(take_pins, registrations) == 2 * GIB
+    # A model another job only runs, and one it has to itself, are in use as well.
+    b.end()
+    b = Job()
+    for use in (memory_reservations.executing, memory_reservations.exclusive):
+        with contextlib.ExitStack() as block:
+            b.run(block.enter_context, use([idle]))
+            pinned(1, 2, 4)
+            assert take_pins(registrations) == 2 * GIB and idle.pinned == 4 * GIB
+            b.run(block.close)
+    a.end()
+    b.end()
+    # The jobs over, every model is idle.
+    pinned(1, 2, 4)
+    assert take_pins(registrations) == 7 * GIB
+
+
+def test_nobody_starts_on_a_model_while_its_pinned_memory_is_being_taken(world):
+    idle, other = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, dynamic=True)
+    mm.load_models_gpu([idle, other])
+    idle.pinned = other.pinned = GIB
+    b, seen = Job(), {}
+    theirs = b.run(memory_reservations.current)
+
+    def meanwhile():
+        def others():
+            # The lock is free while the pins are taken: another model is loaded and run.
+            b.run(mm.load_models_gpu, [other])
+            with contextvars.copy_context().run(memory_reservations.executing, [other]):
+                pass
+            # Whoever would start on the model is told, and has nothing of it.
+            for name, use in (("load", lambda: b.run(mm.load_models_gpu, [idle])),
+                              ("plan", lambda: b.run(theirs.place, weights={idle: GIB})),
+                              ("run", lambda: b.run(b.stack.enter_context, memory_reservations.executing([idle]))),
+                              ("unload", lambda: b.run(mm.unload_model_and_clones, idle)),
+                              ("change", lambda: b.run(b.stack.enter_context, memory_reservations.exclusive([idle])))):
+                try:
+                    use()
+                    seen[name] = "admitted"
+                except memory_reservations.AdmissionRefused as refused:
+                    seen[name] = (refused.reason, refused.temporary)
+            seen["held"] = idle.model in theirs.models or idle.model in theirs.running or idle.model in theirs.alone
+            # Another thread short of pinned memory takes it elsewhere, and from this model none.
+            before = idle.pinned
+            seen["another thread took"] = (b.run(take_pins), idle.pinned == before)
+
+        idle.while_pins_are_taken = None
+        thread = threading.Thread(target=others)
+        thread.start()
+        thread.join(10)
+        seen["finished"] = not thread.is_alive()
+
+    idle.while_pins_are_taken = meanwhile
+    assert take_pins() == GIB and idle.pinned == 0
+    refused = (memory_reservations.MODEL_IN_USE, True)
+    assert seen == {"load": refused, "plan": refused, "run": refused, "unload": refused, "change": refused, "held": False,
+                    "another thread took": (GIB, True), "finished": True}
+    # The pins taken, the model is anyone's again.
+    b.run(mm.load_models_gpu, [idle])
+    assert idle.model in theirs.models and memory_reservations._TAKING_PINS == {}
+    b.end()
+
+
+def test_a_thread_short_of_pinned_memory_waits_for_no_lock(world):
+    idle = Patcher(world, GIB, dynamic=True)
+    mm.load_models_gpu([idle])
+    idle.pinned = GIB
+    locked, release, taken = threading.Event(), threading.Event(), []
+
+    def loads():
+        # A load holds the lock for as long as it takes.
+        with memory_reservations.LOCK:
+            locked.set()
+            release.wait(10)
+            # Pins are taken inside a load too, by the thread that holds the lock.
+            taken.append(take_pins())
+
+    loading = threading.Thread(target=loads)
+    loading.start()
+    assert locked.wait(10)
+    # Another thread gets nothing while the lock is held, and gets that at once: it may be
+    # inside a page-out that the load is waiting for.
+    assert take_pins() == 0 and idle.pinned == GIB and loading.is_alive()
+    release.set()
+    loading.join(10)
+    assert taken == [GIB]

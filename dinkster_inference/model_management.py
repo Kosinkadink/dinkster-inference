@@ -681,10 +681,13 @@ def free_model_pins(size, subsets, current_prompt, active, registrations=False):
     for model in models_for_pin_eviction(active, current_prompt=current_prompt):
         if size <= 0:
             return freed_total
-        if registrations:
-            freed = model.unregister_inactive_pins(size, subsets=subsets)
-        else:
-            freed = model.partially_unload_ram(size, subsets=subsets)
+        with dinkster_inference.memory_reservations.taking_pins(model) as taken:
+            if not taken:
+                freed = 0
+            elif registrations:
+                freed = model.unregister_inactive_pins(size, subsets=subsets)
+            else:
+                freed = model.partially_unload_ram(size, subsets=subsets)
         if freed > 0:
             detail(
                 "Pin eviction: model=%s subsets=%s workflow=%s active=%s action=%s freed_mb=%.1f",
