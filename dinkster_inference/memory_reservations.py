@@ -55,12 +55,15 @@ owner meanwhile would attach a model of its own, or have its values replaced und
 
 Code that opens no job reserves nothing and is protected from nothing but that, and still
 leaves alone what jobs reserved. With no job open, loads and frees are sized as without
-this module.
+this module. `exclusive` and `executing` open a job for the length of their block where
+the caller has none.
 
 A caller that runs a model says so with `executing`, from before it prepares the run
 until it has cleaned up, and sampling does. A run keeps state on the model, so a second
-job that would run the same model meanwhile is refused, loaded or not, while a job that
-only loads it still joins the loaded weights.
+run of the same model meanwhile is refused, loaded or not: by another job, by a caller
+with no job, which has a job for the length of its run, and by the same job from a
+context the run did not start. A job that only loads the model still joins the loaded
+weights.
 
 This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
 two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
@@ -125,7 +128,7 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Models the job has to itself, inside an `exclusive` block.
         self.alone = weakref.WeakSet()
-        # Models the job runs, inside `executing` blocks, and how many of its blocks run each.
+        # The run of each model the job runs, inside `executing` blocks.
         self.running = weakref.WeakKeyDictionary()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
@@ -616,46 +619,64 @@ def exclusive(patchers, places=()):
                 me.alone.difference_update(taken)
 
 
+class _Run:
+    """One run of a model by a job: the blocks that are inside it."""
+    blocks = 0
+
+
+# The runs the calling context is inside: its own, and those of the context it was copied from.
+_RUNS = contextvars.ContextVar("dinkster_inference_model_runs", default=frozenset())
+
+
 @contextlib.contextmanager
 def executing(patchers):
     """Says that the calling context's job runs the models of `patchers` for the length of a
     `with` block: from before it prepares them, through their forwards, until it has
-    cleaned up. A run keeps state on the model itself, so two jobs do not run one model at
+    cleaned up. A run keeps state on the model itself, so one model is not run twice at
     once: until the block is left, a job that would run one of them, through the same
     patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
     or not. So is a job that would unload or change one, or load one the running job has
     not loaded yet.
 
+    Inside one job a run belongs to the context that started it and to every context
+    copied from that one afterwards: the thread a pool hands the run's work to, a task the
+    run starts. A block for the same model entered from one of those is part of the run,
+    which is over when the last of its blocks is left. A block entered from any other
+    context of the job is another run of the model, and is refused the same way.
+
     Loaded weights are still shared. A job that only loads a model another job runs, as
     the same patcher or a clone that leaves the model as it is, joins the loaded model
     as before, and may run it once the other run is over.
 
-    Raises `AdmissionRefused`, with none of the models taken, where another job runs one
-    of them or has it to itself: the caller asks before it changes anything for the run.
-    Blocks of one job do not refuse each other. A caller with no job is refused the same
-    way and says nothing: no job is told of its run. Nothing waits for the block, and the
-    lock is not held inside it."""
-    with LOCK:
-        me = current()
-        for patcher in patchers:
-            _ensure_not_alone(patcher)
-            if _run_elsewhere(patcher.model):
-                raise AdmissionRefused(
-                    f"{patcher.model.__class__.__name__} is run by another job, and two jobs do not run one "
-                    "model at once; it may run when that job's run is over",
-                    MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-        run = [patcher.model for patcher in patchers] if me is not None else []
-        for model in run:
-            me.running[model] = me.running.get(model, 0) + 1
-    try:
-        yield
-    finally:
+    Raises `AdmissionRefused`, with none of the models taken, where one of them is run
+    already or another job has it to itself: the caller asks before it changes anything
+    for the run. A caller with no job has one for the block, so two callers with no job
+    are told apart as two jobs are. Nothing waits for the block, and the lock is not held
+    inside it."""
+    with job() as me:
         with LOCK:
-            for model in run:
-                if me.running.get(model, 0) > 1:
-                    me.running[model] -= 1
-                else:
-                    me.running.pop(model, None)
+            inside = _RUNS.get()
+            for patcher in patchers:
+                _ensure_not_alone(patcher)
+                mine = me.running.get(patcher.model)
+                if _run_elsewhere(patcher.model) or (mine is not None and mine not in inside):
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
+                        "job, and one model is not run twice at once; it may run when that run is over",
+                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+            runs = [(patcher.model, me.running.setdefault(patcher.model, _Run())) for patcher in patchers]
+            for _, run in runs:
+                run.blocks += 1
+        entered = _RUNS.set(inside.union(run for _, run in runs))
+        try:
+            yield
+        finally:
+            _RUNS.reset(entered)
+            with LOCK:
+                for model, run in runs:
+                    run.blocks -= 1
+                    if run.blocks == 0 and me.running.get(model) is run:
+                        del me.running[model]
 
 
 def ensure_room(device, minimum):

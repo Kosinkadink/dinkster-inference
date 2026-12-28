@@ -1171,7 +1171,7 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
 
     monkeypatch.setattr(sampler_helpers, "prepare_model_patcher", preparing)
     a, b, results = Job(), Job(), []
-    holder = a.run(memory_reservations.current)
+    beside = a.context.copy()
     running = patcher.clone()
     running.add_wrapper_with_key(patcher_extension.WrappersMP.OUTER_SAMPLE, "passes on", lambda run, *arguments, **named: run(*arguments, **named))
     sampling = threading.Thread(target=lambda: results.append(a.run(sample, running, held_up)))
@@ -1208,12 +1208,16 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
         # Nor is it unloaded to be changed.
         with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
             b.run(mm.unload_model_and_clones, same)
-    # A thread of the running job is not refused, and the run is not over when it leaves.
+    # A context of the running job that the run did not start would be a second run of it.
     def runs_it_too():
-        with holder.attach(), memory_reservations.executing([same]):
+        with memory_reservations.executing([same]):
             pass
 
-    contextvars.copy_context().run(runs_it_too)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another run of this job"):
+        beside.run(runs_it_too)
+    # A context copied from the run, as a pool's thread has, is part of it, and the run is not
+    # over when that one leaves.
+    a.context.copy().run(runs_it_too)
     with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job"):
         b.run(sample, same)
     # Another model is sampled meanwhile: nothing is locked while a model runs.
@@ -1228,6 +1232,35 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
         b.run(sample, same)
     assert torch.equal(b.run(sample, running.clone()), alone) and patcher.model.current_patcher is None
     a.end()
+    b.end()
+
+
+def test_a_caller_with_no_job_samples_a_model_as_a_job_does(world):
+    patcher = sampled_model()
+    alone = sample(patcher)
+    reached, resume, results = threading.Event(), threading.Event(), []
+
+    def held_up(*arguments):
+        if not reached.is_set():
+            reached.set()
+            assert resume.wait(10)
+
+    # A caller with no job is between two steps. A job, and another caller with no job, are
+    # told as they would be beside a job; the order in which the two came does not matter.
+    sampling = threading.Thread(target=lambda: results.append(contextvars.Context().run(sample, patcher.clone(), held_up)))
+    sampling.start()
+    assert reached.wait(10)
+    b = Job()
+    for use in (b.run, contextvars.Context().run):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job") as refused:
+            use(sample, patcher.clone())
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    resume.set()
+    sampling.join(10)
+    assert len(results) == 1 and torch.equal(results[0], alone)
+    # Its sampling is over, and it holds nothing: the model is anyone's.
+    assert memory_reservations._JOBS == [b.run(memory_reservations.current)]
+    assert torch.equal(b.run(sample, patcher.clone()), alone) and torch.equal(sample(patcher.clone()), alone)
     b.end()
 
 
