@@ -7,7 +7,9 @@ Hardware launch requires separate clearance. The ordinary race replays both
 owners; it does not qualify disposal of cancelled or refused work. The no-trim
 controls in fresh processes capture one owner on a worker, then either
 replay once or never replay; reset/release on the main thread under either the
-target device or the original neighbor ambient device. Retain pointer/owner
+target device or the original neighbor ambient device. Each cell compares a
+retained captured output with a preallocated in-place output and capture-local
+temporaries. The latter models a storage lifetime, not Qwen execution. Retain pointer/owner
 breadcrumbs and the same Torch pin, device mapping, allocation/time bounds and
 exclusive claims. Do not import AIMDO or call reclaim, empty_cache or unload.
 Stop on first failure. This covers model_prefetch interruption after capture
@@ -46,8 +48,10 @@ UUID_5060 = "GPU-d958ae5c-6055-5992-72cf-49a022f9615a"
 MIB = 2**20
 BUDGET = 128 * MIB
 QUEUE_CYCLES = 100_000_000
-NO_TRIM_CASES = ("no-trim-replayed-target", "no-trim-never-target",
-                 "no-trim-replayed-neighbor", "no-trim-never-neighbor")
+NO_TRIM_CASES = tuple(f"no-trim-{storage}-{replay}-{reset}"
+                      for reset in ("target", "neighbor")
+                      for replay in ("replayed", "never")
+                      for storage in ("preallocated", "captured"))
 THREAD = "T-01a2bb25-1ba1-7081-b9b6-f41b492c4437"
 
 
@@ -319,6 +323,7 @@ class Diagnostic:
 
     def capture(self, device, pause=None):
         torch = self.torch
+        preallocated = self.no_trim and "-preallocated-" in self.case
         with torch.cuda.device(device):
             x = torch.arange(2**20, dtype=torch.float32, device=device)
             stream = torch.cuda.Stream(device=device)
@@ -333,16 +338,25 @@ class Diagnostic:
             with scope, torch.cuda.graph(
                 graph, stream=stream, capture_error_mode="thread_local"
             ):
-                y = (x + 1) * 2
+                if preallocated:
+                    # The arithmetic still allocates captured temporaries, but
+                    # the only retained result is the pre-capture input buffer.
+                    y = torch.add((x + 1) * 2, 0, out=x)
+                else:
+                    y = (x + 1) * 2
                 if pause is not None:
                     pause()
+            aliases = x.untyped_storage().data_ptr() == y.untyped_storage().data_ptr()
+            assert (y is x) == preallocated and aliases == preallocated
             owner = {"graph": graph, "x": x, "y": y, "expected": expected, "stream": stream,
                      "pointers": [x.data_ptr(), y.data_ptr()], "id": len(self.graphs),
-                     "device": device, "replays": 0}
+                     "device": device, "replays": 0, "output_storage": "preallocated" if preallocated else "captured",
+                     "output_is_input": y is x, "output_aliases_input": aliases}
             self.graphs.append(owner)
             self.event("owner_captured", owner=owner["id"], owning_device=str(device),
                        current_device=torch.cuda.current_device(), stream=stream.cuda_stream,
-                       pointers=owner["pointers"], replays=0)
+                       pointers=owner["pointers"], replays=0, output_storage=owner["output_storage"],
+                       output_is_input=owner["output_is_input"], output_aliases_input=aliases)
             return owner
 
     def replay(self, owner, device, pause=None):
@@ -371,7 +385,9 @@ class Diagnostic:
     def teardown(self):
         for owner in self.graphs:
             values = dict(owner=owner["id"], owning_device=str(owner["device"]),
-                          pointers=owner["pointers"], replays=owner["replays"])
+                          pointers=owner["pointers"], replays=owner["replays"],
+                          output_storage=owner["output_storage"], output_is_input=owner["output_is_input"],
+                          output_aliases_input=owner["output_aliases_input"])
             self.event("owner_sync_before", current_device=self.torch.cuda.current_device(), **values)
             owner["stream"].synchronize()
             self.event("owner_reset_before", current_device=self.torch.cuda.current_device(), **values)

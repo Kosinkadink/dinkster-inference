@@ -35,7 +35,7 @@ def diagnostic(tmp_path):
                            max_memory_allocated=lambda _: 4 * harness.MIB,
                            graph=lambda *_, **__: contextlib.nullcontext(), _sleep=state.cycles.append)
     item = harness.Diagnostic("race", tmp_path / "report.json")
-    item.torch = SimpleNamespace(cuda=cuda, float32=torch.float32, equal=torch.equal,
+    item.torch = SimpleNamespace(cuda=cuda, float32=torch.float32, equal=torch.equal, add=torch.add,
                                  arange=lambda size, **_: torch.arange(size, dtype=torch.float32))
     item.reservations = reservations
     item.devices = [torch.device("cuda:0"), torch.device("cuda:1")]
@@ -136,4 +136,10 @@ def test_no_trim_discard_preserves_zero_launch_and_reset_device(diagnostic, case
     assert resets[0]["replays"] == int(replayed)
     assert resets[0]["current_device"] == (1 if case.endswith("-target") else 0)
     assert resets[0]["owning_device"] == "cuda:1"
+    preallocated = "-preallocated-" in case
+    assert resets[0]["output_storage"] == ("preallocated" if preallocated else "captured")
+    assert resets[0]["output_is_input"] is preallocated
+    assert resets[0]["output_aliases_input"] is preallocated
+    first, second = resets[0]["pointers"]
+    assert (first == second) == preallocated
     assert not torch.cuda.is_initialized()
