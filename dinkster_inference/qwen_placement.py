@@ -10,6 +10,7 @@ import contextvars
 import copy
 import functools
 import math
+import sys
 import time
 
 import torch
@@ -17,6 +18,38 @@ import torch
 from dinkster_inference import memory_reservations, model_management, model_patcher
 from dinkster_inference.block_placement import PlacementRefused, plan_spans
 from dinkster_inference.text_encoders import llama
+
+
+def _release_frames_below(error, capture):
+    """Drop the locals of the finished frames below the frame `capture`.
+
+    They are the frames of a forward that failed inside a CUDA graph capture,
+    kept alive by the traceback of `error` or of an error it was raised from.
+    A tensor allocated during a capture must be freed before the capture ends:
+    freed later, it is a free outside a graph that never ran.
+
+    A frame is below `capture` where it follows `capture`, or a frame already
+    found below it, in one of those tracebacks. Every other frame is left as it
+    is, and the tracebacks keep each frame's file and line.
+    """
+    errors, below = [error], []
+    for error in errors:  # An error, then the errors it was raised from.
+        for earlier in (error.__cause__, error.__context__):
+            if earlier is not None and all(earlier is not known for known in errors):
+                errors.append(earlier)
+        inside, entry = False, error.__traceback__
+        while entry is not None:
+            frame = entry.tb_frame
+            known = any(frame is other for other in below)
+            if inside and not known:
+                below.append(frame)
+            inside = inside or known or frame is capture
+            entry = entry.tb_next
+    for frame in below:
+        try:
+            frame.clear()
+        except RuntimeError:
+            pass  # Still running or suspended: not a finished forward's.
 
 
 class _StepReplay:
@@ -176,14 +209,19 @@ class _RangeReplay:
                         memory_reservations.cuda_graph_capture(self.device),
                         torch.cuda.graph(self.graph, stream=stream),
                     ):
-                        # RoPE reads the device-side length BEFORE the existing
-                        # forward prepares its shared position/seqlen counters.
-                        self.output = self.view(
-                            None,
-                            embeds=self.input,
-                            past_key_values=caches,
-                            position_ids=caches[0].seqlen.view(1, 1),
-                        )[0]
+                        try:
+                            # RoPE reads the device-side length BEFORE the existing
+                            # forward prepares its shared position/seqlen counters.
+                            self.output = self.view(
+                                None,
+                                embeds=self.input,
+                                past_key_values=caches,
+                                position_ids=caches[0].seqlen.view(1, 1),
+                            )[0]
+                        except BaseException as error:
+                            # Before the capture ends, whatever becomes of the error.
+                            _release_frames_below(error, sys._getframe())
+                            raise
                     stream.synchronize()
                     placement.replay_stats["capture_seconds"] += (
                         time.perf_counter() - started
