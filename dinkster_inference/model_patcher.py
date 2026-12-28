@@ -2284,21 +2284,22 @@ class ModelPatcherDynamic(ModelPatcher):
             hostbuf, stack, stack_split, pinned_size, *_ = pin_state[subset]
             while len(stack) > 0:
                 module, offset = stack[-1]
-                module_pin = module._pins[subset]
-                dinkster_inference.offloader_writeback.release_pin(module, subset)
-                dinkster_inference.pinned_memory.flush_pin(module, module_pin)
-                stack.pop()
-                pin = module_pin["pin"]
-                size = pin.numel() * pin.element_size()
-                module_pin["balancer_entry"][-1] = None
-                del module_pin["balancer_entry"]
-                del module_pin["pin"]
-                registered = module_pin["registered"]
-                hostbuf.truncate(offset, do_unregister=registered)
-                stack_split[0] = min(stack_split[0], len(stack) - 1)
-                if registered:
-                    dinkster_inference.model_management.TOTAL_PINNED_MEMORY = max(0, dinkster_inference.model_management.TOTAL_PINNED_MEMORY - size)
-                    pinned_size[0] = max(0, pinned_size[0] - size)
+                with dinkster_inference.offloader_writeback.lock(module):
+                    module_pin = module._pins[subset]
+                    dinkster_inference.offloader_writeback.release_pin(module, subset)
+                    dinkster_inference.pinned_memory.flush_pin(module, module_pin)
+                    stack.pop()
+                    pin = module_pin["pin"]
+                    size = pin.numel() * pin.element_size()
+                    module_pin["balancer_entry"][-1] = None
+                    del module_pin["balancer_entry"]
+                    del module_pin["pin"]
+                    registered = module_pin["registered"]
+                    hostbuf.truncate(offset, do_unregister=registered)
+                    stack_split[0] = min(stack_split[0], len(stack) - 1)
+                    if registered:
+                        dinkster_inference.model_management.TOTAL_PINNED_MEMORY = max(0, dinkster_inference.model_management.TOTAL_PINNED_MEMORY - size)
+                        pinned_size[0] = max(0, pinned_size[0] - size)
                 freed += size
                 ram_to_unload -= size
                 if ram_to_unload <= 0:
