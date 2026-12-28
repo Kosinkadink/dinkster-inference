@@ -239,7 +239,7 @@ def test_private_storage_and_completion_must_both_release_capacity(monkeypatch):
     monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
     device = torch.device("cuda", 0)
     completed = [False, False]
-    producer, consumer = [SimpleNamespace(device=device, record_event=lambda i=i: SimpleNamespace(
+    producer, consumer = [SimpleNamespace(device=device, wait_stream=lambda stream: None, record_event=lambda i=i: SimpleNamespace(
         query=lambda: completed[i])) for i in range(2)]
     monkeypatch.setattr(mm, "current_stream", lambda device: consumer)
     monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
@@ -267,6 +267,42 @@ def test_private_storage_and_completion_must_both_release_capacity(monkeypatch):
     assert foreign.run(reservations.reserved, device) == 4097
     del alias
     assert foreign.run(reservations.reserved, device) == 0
+
+
+def test_a_private_cast_is_written_only_after_what_the_stream_that_allocated_it_has_queued(monkeypatch):
+    """A private block is allocated on the calling thread's stream, and may be one that
+    stream has just given back with a read of it still queued, by this thread or by
+    another that casts on the device. The stream that writes the block is made to wait for
+    the calling thread's stream once the block is allocated and before the caller gets it.
+    A cast the calling thread's own stream writes waits for nothing."""
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 8192)
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
+    device = torch.device("cuda", 0)
+    done = []
+    writer, computes = [SimpleNamespace(device=device, wait_stream=lambda stream, name=name: done.append((name, "waits for", stream)))
+                        for name in ("the writer", "the stream that computes")]
+    monkeypatch.setattr(mm, "current_stream", lambda device: computes)
+    empty = torch.empty
+
+    def allocated(size, dtype, device):
+        done.append("allocated")
+        return empty(size, dtype=dtype)
+
+    monkeypatch.setattr(torch, "empty", allocated)
+    with reservations.job() as job:
+        job.place(working={device: 4096})
+        prefetch = {}
+        on_another_stream = mm.allocate_private_cast(1024, device, prefetch, writer)
+        assert done == ["allocated", ("the writer", "waits for", computes)]
+        on_its_own_stream = mm.allocate_private_cast(1024, device, prefetch)
+        assert done[2:] == ["allocated"]
+        for allocation in prefetch["private_allocations"]:
+            allocation.retire()
+        del on_another_stream, on_its_own_stream
 
 
 def test_apparent_working_headroom_is_not_allocation_coverage(monkeypatch):

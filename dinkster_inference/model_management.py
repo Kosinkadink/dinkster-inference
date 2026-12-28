@@ -1725,6 +1725,14 @@ def allocate_private_cast(size, device, prefetch, stream=None):
     tensor, allocation = dinkster_inference.memory_reservations.allocate_private(size, device)
     allocation.stream = stream
     prefetch.setdefault("private_allocations", []).append(allocation)
+    if stream is not None:
+        # The block is allocated on the calling thread's stream, which may have just
+        # given it back with a read of it still queued there, by this thread or by
+        # another that casts on the device. `stream` writes it next and is ordered
+        # only after what that stream had queued when `stream` last waited for it.
+        current = current_stream(device)
+        if current is not None:
+            stream.wait_stream(current)
     return tensor
 
 def retire_private_casts(allocations):
