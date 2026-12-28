@@ -1,0 +1,3 @@
+2026-12-28T15:23:15.2505921-08:00 START candidate --plan evaluations --cfg 2 --no-chains --node-loader --pairs crossed-alternating
+2026-12-28T15:36:28.3167862-08:00 END exit 0
+2026-12-28T15:36:28.3667868-08:00 CHAIN DONE

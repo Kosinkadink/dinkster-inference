@@ -22,6 +22,7 @@ after that change, with the harness of the earlier passes.
 | cedff0ea8eee1adec29b8ff5692db2ac647b9c65 (parent of 5a9d68b5; same storage code as the prototype 165990ac) | `HookAdapters.device_weights`, keyed by the adapter object of one hook on one layer. Filled at the layer's first forward with that hook, kept across hook switches, cleared by `release()` from `ModelPatcherDynamic.clean_hooks()`. |
 | 5a9d68b534090743f3321bf3a585eb2e460e66ff (`serialized-adapter-matrices-2374`, one commit on cedff0ea) | Keyed by (matrix tensor identity, device, dtype) with the tensor's version counter; alpha and strength are not stored. One store per model, cleared by `release()`. The revision has no memory jobs. |
 | 0cc9d6798f3c5743adc4a472f1f0b7b431028197 (`compose/controls-output-slices-2374`, the newest commit on the remote that changes `hook_bypass.py`) | The same key. The copies belong to the memory job of the calling context and go when that job is released; a caller in no job uses a store that `release()` clears. |
+| 6b2324d45bcf5e0add55c71737528b6ad9c1342d (`execution-local-matrices-2374`; contains 5a9d68b5) | The same key and the job ownership of 0cc9d679. A layer gets one registered forward hook that stays; which adapters run is chosen per invoking execution, and each call fills and clears its own copy of the adapter object. See "The combined pin" below. |
 
 ## Result
 
@@ -241,6 +242,48 @@ passes (6 of 6), and a scratch copy with `matrix.add_(0)` passes (6 of 6): that 
 raises the version counter and changes no value. The test file is the nodes owner's;
 nothing was changed there.
 
+## The combined pin 6b2324d4 with the nodes pin 3ed1332e
+
+The same node-loader runs on dinkster-inference
+6b2324d45bcf5e0add55c71737528b6ad9c1342d (`execution-local-matrices-2374`: execution-local
+selection 5577f06d, matrix sharing 5a9d68b5, per-call temporary adapter weights b8dcad3e),
+with the models pack and helper library of dinkster-nodes 3ed1332e. One process and one
+sampling call at a time. run58 and run60 sample outside a memory job, run59 and run61
+with every run inside a memory job of its own (`--job`), as a managed caller does: 144 of
+144 and 96 of 96 model calls ran inside a job.
+
+| Run on 6b2324d4 | Hooked pairs | Checks | Conversions per model call | Copies held | Torch allocated after a call | Torch peak against reference | Seconds per step against reference, after step 1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| run58, small | crossed-alternating | 12 pass | 500, 500, then 0 | 289.9 then 579.7 MiB | 647, then 937 MiB | 2304 MiB, equal | +0.01 |
+| run58, small | A-two-strengths | | 500, then 0 | 289.9 MiB | 647 to 648 MiB | 2014 MiB, equal | 0.00 |
+| run59, small, memory jobs | on-off | 14 pass | 500, then 0 | 289.9 MiB | 647 to 648 MiB | 2014 MiB, equal | 0.00 |
+| run59, small, memory jobs | crossed-alternating | | 500, 500, then 0 | 289.9 then 579.7 MiB | 647, then 937 MiB | 2304 MiB, equal | 0.00 |
+| run59, small, memory jobs | A-two-strengths | | 500, then 0 | 289.9 MiB | 647 to 648 MiB | 2014 MiB, equal | 0.00 |
+| run60, full | crossed-alternating | 10 pass | 500, 500, then 0 | 289.9 then 579.7 MiB | 658, then 951 to 953 MiB | 3131 MiB, equal | -0.02 (16.78 s against 16.79 s) |
+| run61, full, memory jobs | crossed-alternating | 10 pass | 500, 500, then 0 | 289.9 then 579.7 MiB | 658, then 951 to 953 MiB | 3131 MiB, equal | 0.00 (16.82 s against 16.81 s) |
+
+In every run 0 of 500 source matrices per LoRA are inference tensors, all 500 are on the
+AIMDO file mapping, each LoRA has one source dict over all node calls, and the node
+reports 579.7 MiB per LoRA to the resident registry. Process RSS at the model calls of
+the hooked runs is 1235 to 1781 MiB at the small size and 1787 to 2088 MiB at full size.
+At full size the model has 19457 MiB loaded at every step of the hooked run and
+19425 MiB in its reference. After every run no job holds copies and none are held
+outside a job; in the memory-job runs that is after the job ended. No hook patches are
+left. `node_loader_steps_local_matrices.txt` has every model call.
+
+The numbers are those of 5a9d68b5 with the same nodes pin (run56, run57), and so are the
+results: run58 equals run56 and run59 equals run56 and run46 (0cc9d679, memory jobs) at
+every model call of the runs they share (10, 10 and 12), run60 and run61 equal run57 at
+every model call of their 8 runs, and every hooked run equals its reference bit for bit.
+
+`tests-unit/hook_bypass_test.py` at 6b2324d4 on Windows with the device hidden: 46 passed.
+
+What these runs do not touch: two executions selecting adapters on one model at once, a
+copied worker context, an adapter that raises, a retry on the same cache, removal of a
+selection while another execution runs, and graph capture or replay after removal. The
+harness never has two calls in flight, so it exercises the registered forward hook only
+with the selection of the one caller.
+
 ## How the harness builds the hooks
 
 `hooks_exact_gpu.py --plan evaluations` builds one hook group per conditioning with
@@ -286,6 +329,9 @@ and runs `hooks_exact_gpu.py candidate` with the checkout under test first on
 - run54 to run56: `--size small --node-loader --pairs crossed-alternating,A-two-strengths`, with
   `-Venv venv-nodes-gpu -Nodes <dinkster-nodes checkout>` on the chain script
 - run57: `--node-loader --pairs crossed-alternating`, the same way
+- run58: as run56, on 6b2324d4
+- run59: `--size small --node-loader --job --pairs on-off,crossed-alternating,A-two-strengths`, on 6b2324d4
+- run60: as run57, on 6b2324d4; run61: the same with `--job`
 
 The harness gained `--pairs` (a subset of the hooked pairs), the A-two-strengths pair,
 `--job`, `--loader-path` with the cast counters, and reads the adapters on the model from either revision's `HookAdapters`.
