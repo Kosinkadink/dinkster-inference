@@ -130,11 +130,29 @@ gate and up halves; splitting them changes the quantizer.
 
 ## Read bounded tiles and resume
 
-`PackedCheckpoint(path)` validates the version, complete source inventory,
-relative paths, ranges, every component's header/dtype/shape, and all file
-checksums before allocating tensors. Verification reads all packed bytes but
-retains metadata only. It does not authenticate a manifest from an untrusted
-publisher; obtain manifests and expected digests through a trusted channel.
+`PackedCheckpoint(path)` defaults to `verification="full"`: it validates the
+version, complete source inventory, relative paths, ranges, checksum syntax,
+every component's header/dtype/shape and file size, then all file checksums.
+Use this for conversion checks and explicit integrity checks.
+
+Ordinary inference uses `PackedCheckpoint(path, verification="on_read")`.
+Construction reads only the manifest and part headers, not part payloads.
+The first access to each part streams its whole file through SHA256 before
+any tensor is yielded, including through `iter_expert_parts`. Later accesses
+reuse that verification within this reader only, provided the manifest and
+accessed part still have the same device, inode, size, mtime and ctime.
+Identities are checked before verification and before and after tensor copies.
+A replacement or detected change raises an error requiring the checkpoint to
+be reopened; a new reader verifies its contents before use. Untouched parts
+are verified when first used. No verified state persists across reader opens.
+
+`validate_unchanged()` checks the manifest and every part's identity without
+reading payloads. `verify_all()` explicitly rescans all part contents, even
+previously verified parts. Verification uses bounded buffers and retains no
+tensors. These checks detect local corruption and ordinary file replacement;
+they do not authenticate an untrusted manifest or defend against a hostile
+filesystem that forges file identities. Obtain manifests and expected digests
+through a trusted channel, and do not mutate files while using the reader.
 
 `logical_shapes` exposes original key-to-shape tuples for packed detection;
 physical NVFP4 dimensions never replace the logical source dimensions.

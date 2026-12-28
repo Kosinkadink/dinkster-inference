@@ -10,7 +10,7 @@ import math
 import os
 from pathlib import Path
 import struct
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 
 import torch
 from safetensors import safe_open
@@ -69,6 +69,11 @@ def _digest(path):
         while data := stream.read(8 << 20):
             digest.update(data)
     return digest.hexdigest()
+
+
+def _identity(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def _atomic_json(path, value):
@@ -343,6 +348,11 @@ def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_p
 class _CheckpointReader:
     """Metadata-only bounded reads shared by released and packed checkpoints."""
 
+    @contextmanager
+    def _open_part(self, name):
+        with safe_open(_path(self.root, name), framework="pt", device="cpu") as stream:
+            yield stream
+
     @property
     def tensors(self):
         """Validated metadata for all keys; routed banks are not dense tensors.
@@ -383,7 +393,7 @@ class _CheckpointReader:
                 continue
             origin = part.get("tensor_start", part["start"])
             offset, end = lo - origin, hi - origin
-            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
+            with self._open_part(part["file"]) as stream:
                 packed = {name: stream.get_slice(component)[offset:end].clone()
                           for name, component in part["keys"].items()}
             yield lo, hi, packed
@@ -412,7 +422,7 @@ class _CheckpointReader:
         if tensor["encoding"] != "raw" or _routed(key):
             raise ValueError("Expected a preserved dense tensor; use bounded expert reads for routed banks")
         for part in tensor["parts"]:
-            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
+            with self._open_part(part["file"]) as stream:
                 if tensor["shape"]:
                     origin = part.get("tensor_start", part["start"])
                     value = stream.get_slice(part["keys"]["weight"])[part["start"] - origin:part["end"] - origin].clone()
@@ -452,14 +462,22 @@ class IndexedCheckpoint(_CheckpointReader):
 class PackedCheckpoint(_CheckpointReader):
     """Validated local manifest with bounded raw-part and individual-expert reads.
 
-    Construction checks every header, range and checksum before tensor reads.
-    It retains metadata only. The caller owns decoded tensors and residency.
+    Full verification is the default. Runtime verification="on_read" checks
+    headers and sizes at open, then hashes each part once before consumption.
+    File identities invalidate verified parts if their local snapshot changes.
+    No tensor cache is retained. The caller owns decoded tensors and residency.
     """
 
-    def __init__(self, manifest_path):
-        path = Path(manifest_path).resolve()
+    def __init__(self, manifest_path, *, verification="full"):
+        if verification not in ("full", "on_read"):
+            raise ValueError("Expected full or on_read packed verification")
+        self._manifest_path = Path(manifest_path).absolute()
+        self._manifest_identity = _identity(self._manifest_path)
+        path = self._manifest_path.resolve()
         self.root = path.parent
         self.manifest = _json(path.read_bytes())
+        self._files = {}
+        self._verified = set()
         manifest = self.manifest
         if (manifest.get("format") != FORMAT or manifest.get("quantizer") != QUANTIZER
                 or manifest.get("layout") != "row-major-low-nibble-first"):
@@ -490,7 +508,14 @@ class PackedCheckpoint(_CheckpointReader):
                     raise ValueError("Part file reused")
                 used.add(name)
                 file = _path(self.root, name)
+                identity = _identity(file)
                 header, _, _ = _header(file)
+                for field in ("sha256", "source_sha256"):
+                    digest = part.get(field)
+                    if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                        raise ValueError(f"Invalid packed {field}: {name}")
+                self._files[name] = (identity, part["sha256"])
+                self._check_file(name)
                 count = end - part["start"]
                 tile = [count, *shape[1:]] if shape else []
                 if encoding == "nvfp4" and shape[2] % 16:
@@ -502,7 +527,60 @@ class PackedCheckpoint(_CheckpointReader):
                     desc = header[part["keys"][component]]
                     if desc["dtype"] != dtype or desc["shape"] != dims:
                         raise ValueError(f"Packed component dtype/shape mismatch: {key}")
-                if _digest(file) != part["sha256"]:
-                    raise ValueError(f"Packed shard checksum mismatch: {name}")
             if end != (shape[0] if shape else 1):
                 raise ValueError(f"Incomplete logical tensor: {key}")
+        self.validate_unchanged()
+        if verification == "full":
+            self.verify_all()
+
+    def _check_manifest(self):
+        try:
+            unchanged = _identity(self._manifest_path) == self._manifest_identity
+        except OSError as error:
+            raise ValueError("Packed manifest disappeared; reopen the checkpoint") from error
+        if not unchanged:
+            raise ValueError("Packed manifest changed; reopen the checkpoint")
+
+    def _check_file(self, name):
+        try:
+            file = _path(self.root, name)
+            unchanged = _identity(file) == self._files[name][0]
+        except OSError as error:
+            raise ValueError(f"Packed shard disappeared; reopen the checkpoint: {name}") from error
+        if not unchanged:
+            raise ValueError(f"Packed shard changed; reopen the checkpoint: {name}")
+        return file
+
+    def validate_unchanged(self):
+        """Check manifest and all part identities without scanning payloads."""
+        self._check_manifest()
+        for name in self._files:
+            self._check_file(name)
+
+    def _verify_part(self, name):
+        self._check_manifest()
+        file = self._check_file(name)
+        if name not in self._verified:
+            digest = _digest(file)
+            self._check_file(name)
+            self._check_manifest()
+            if digest != self._files[name][1]:
+                raise ValueError(f"Packed shard checksum mismatch: {name}")
+            self._verified.add(name)
+        return file
+
+    def verify_all(self):
+        """Explicitly rescan all part contents, even previously verified parts."""
+        self.validate_unchanged()
+        self._verified.clear()
+        for name in self._files:
+            self._verify_part(name)
+        self.validate_unchanged()
+
+    @contextmanager
+    def _open_part(self, name):
+        file = self._verify_part(name)
+        with safe_open(file, framework="pt", device="cpu") as stream:
+            yield stream
+        self._check_file(name)
+        self._check_manifest()

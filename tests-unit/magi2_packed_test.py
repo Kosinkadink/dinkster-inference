@@ -1,6 +1,10 @@
 """Observable packed checkpoint conversion, restart, and bounded expert reads."""
 
+import builtins
 import json
+import os
+from pathlib import Path
+import struct
 
 import pytest
 from safetensors.torch import save_file
@@ -104,6 +108,115 @@ def test_conversion_restart_and_nonzero_expert_reads(tmp_path, monkeypatch, enco
     source.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(ValueError, match="Source payload changed"):
         packed.convert_checkpoint(index, output, **options)
+
+
+@pytest.mark.parametrize("encoding", ["int8-row", "nvfp4"])
+def test_runtime_integrity_before_dense_and_cross_part_expert_reads(tmp_path, monkeypatch, encoding):
+    generator = torch.Generator().manual_seed(316)
+    tensors = {GATE: torch.randn(33, 8, 32, generator=generator).bfloat16(),
+               ROUTER: torch.arange(24, dtype=torch.float32).reshape(3, 8)}
+    source = tmp_path / "source.safetensors"
+    save_file(tensors, str(source))
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"weight_map": dict.fromkeys(tensors, source.name)}))
+    manifest = packed.convert_checkpoint(index, tmp_path / "packed", encoding=encoding,
+                                         experts_per_part=16, max_part_bytes=16384, max_working_bytes=32768)
+    metadata = json.loads(manifest.read_bytes())
+    files = {manifest.parent / part["file"] for tensor in metadata["tensors"].values() for part in tensor["parts"]}
+    header_bytes = {}
+    for file in files:
+        with file.open("rb") as stream:
+            header_bytes[file] = 8 + struct.unpack("<Q", stream.read(8))[0]
+    reads = dict.fromkeys(files, 0)
+
+    class CountedFile:
+        def __init__(self, file, *args, **kwargs):
+            self.path = Path(file)
+            self.stream = builtins.open(file, *args, **kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.stream.close()
+
+        def read(self, size):
+            value = self.stream.read(size)
+            reads[self.path] += len(value)
+            return value
+
+    monkeypatch.setattr(packed, "open", CountedFile, raising=False)
+    reader = packed.PackedCheckpoint(manifest, verification="on_read")
+    assert reads == header_bytes
+    for _ in range(2):
+        parts = list(reader.iter_expert_parts(GATE, 15, 17))
+        assert [(lo, hi) for lo, hi, _ in parts] == [(15, 16), (16, 17)]
+        for component, expected in packed.quantize_experts(tensors[GATE][15:17], encoding).items():
+            actual = torch.cat([part[component].view(torch.uint8) for _, _, part in parts])
+            assert torch.equal(actual, expected.view(torch.uint8))
+        assert torch.equal(next(reader.iter_raw_parts(ROUTER))[2], tensors[ROUTER])
+    used = {manifest.parent / part["file"] for key in (GATE, ROUTER)
+            for part in metadata["tensors"][key]["parts"] if key == ROUTER or part["start"] < 17}
+    assert reads == {file: size + (file.stat().st_size if file in used else 0) for file, size in header_bytes.items()}
+    before = reads.copy()
+    reader.verify_all()
+    assert reads == {file: before[file] + file.stat().st_size for file in files}
+    # Cache reuse must not bypass checks after replacement, even of valid bytes.
+    expert_file = manifest.parent / metadata["tensors"][GATE]["parts"][0]["file"]
+    replacement = expert_file.with_suffix(".replacement")
+    replacement.write_bytes(expert_file.read_bytes())
+    os.replace(replacement, expert_file)
+    with pytest.raises(ValueError, match="shard changed"):
+        next(reader.iter_expert_parts(GATE, 15, 17))
+    with pytest.raises(ValueError, match="shard changed"):
+        reader.read_expert(GATE, 0)
+    # A pre-existing corrupt payload passes metadata checks but never yields.
+    data = expert_file.read_bytes()
+    expert_file.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    reader = packed.PackedCheckpoint(manifest, verification="on_read")
+    with pytest.raises(ValueError, match="checksum"):
+        next(reader.iter_expert_parts(GATE, 0, 1))
+    with pytest.raises(ValueError, match="checksum"):
+        packed.PackedCheckpoint(manifest)
+    expert_file.write_bytes(data)
+    reader = packed.PackedCheckpoint(manifest, verification="on_read")
+    next(reader.iter_raw_parts(ROUTER))
+    dense_file = manifest.parent / metadata["tensors"][ROUTER]["parts"][0]["file"]
+    before = dense_file.stat()
+    with dense_file.open("r+b") as stream:
+        stream.seek(-1, 2)
+        value = stream.read(1)
+        stream.seek(-1, 2)
+        stream.write(bytes([value[0] ^ 1]))
+    os.utime(dense_file, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="shard changed"):
+        next(reader.iter_raw_parts(ROUTER))
+    reader = packed.PackedCheckpoint(manifest, verification="on_read")
+    with pytest.raises(ValueError, match="checksum"):
+        next(reader.iter_raw_parts(ROUTER))
+    # Rewriting the manifest invalidates the entire reader snapshot too.
+    manifest.write_bytes(manifest.read_bytes())
+    with pytest.raises(ValueError, match="manifest changed"):
+        next(reader.iter_expert_parts(GATE, 0, 1))
+    # A change after the copy must fail before the public iterator yields.
+    reader = packed.PackedCheckpoint(manifest, verification="on_read")
+    safe_open = packed.safe_open
+
+    class ChangedDuringRead:
+        def __init__(self, file, **kwargs):
+            self.file = file
+            self.context = safe_open(file, **kwargs)
+
+        def __enter__(self):
+            return self.context.__enter__()
+
+        def __exit__(self, *args):
+            self.context.__exit__(*args)
+            self.file.write_bytes(self.file.read_bytes())
+
+    monkeypatch.setattr(packed, "safe_open", ChangedDuringRead)
+    with pytest.raises(ValueError, match="shard changed"):
+        next(reader.iter_expert_parts(GATE, 0, 1))
 
 
 def test_dispatch_rejects_invalid_metadata_without_fallback(tmp_path):
