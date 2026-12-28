@@ -326,11 +326,16 @@ def trace_summary(path):
 def worker(options):
     if os.environ.get("DINKSTER_ACCELERATOR") == "cpu" or not os.environ.get("CUDA_VISIBLE_DEVICES", ""):
         raise RuntimeError("The outer machine worker must expose its exclusively claimed CUDA device")
-    limits = subprocess.check_output([
-        "nvidia-smi", "--query-gpu=index,enforced.power.limit", "--format=csv,noheader,nounits",
-    ], text=True)
-    watts = [float(row.split(",")[1]) for row in limits.splitlines() if row.strip()]
-    if len(watts) != 2 or any(value > 350 for value in watts):
+    try:
+        limits = subprocess.check_output([
+            "nvidia-smi", "--query-gpu=index,enforced.power.limit", "--format=csv,noheader,nounits",
+        ], text=True)
+        rows = [row.split(",") for row in limits.splitlines() if row.strip()]
+        indices = [int(index) for index, _ in rows]
+        watts = [float(value) for _, value in rows]
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise RuntimeError("X570 both-card power limits unreadable; do not change the limits") from error
+    if sorted(indices) != [0, 1] or any(not 0 < value <= 350 for value in watts):
         raise RuntimeError("X570 both-card 350 W power-cap gate failed; do not change the limits")
     os.environ["PYTORCH_ALLOC_CONF"] = "backend:cudaMallocAsync"
     import comfy_aimdo.control as aimdo
