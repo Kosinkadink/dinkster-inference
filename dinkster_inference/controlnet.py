@@ -142,9 +142,10 @@ class ControlBase:
         return out
 
     def get_models_only_self(self):
-        'Calls get_models, but temporarily sets previous_controlnet to None.'
-        with ControlIsolation(self):
-            return self.get_models()
+        'Enumerates this control without changing the chain another sampling may use.'
+        control = copy.copy(self)
+        control.previous_controlnet = None
+        return control.get_models()
 
     def get_instance_for_device(self, device):
         'Returns instance of this Control object intended for selected device.'

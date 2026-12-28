@@ -19,8 +19,10 @@ dinkster_inference/utils.py
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # Batches on several devices are sized without the memory other jobs reserved there.
-# A sampling is refused, before it changes anything, while another job samples the same model.
+# A sampling claims its denoiser and conditioning control models through error cleanup.
 dinkster_inference/samplers.py
+# Enumerating control models leaves shared chains unchanged before execution admission.
+dinkster_inference/controlnet.py
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.

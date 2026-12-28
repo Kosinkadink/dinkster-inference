@@ -1111,9 +1111,10 @@ def sampled_model():
     return model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
 
 
-def sample(patcher, after_step=None):
+def sample(patcher, after_step=None, control=None):
     guider = samplers.CFGGuider(patcher)
-    guider.set_conds([[torch.zeros(1, 4, 8), {}]], [[torch.zeros(1, 4, 8), {}]])
+    options = {} if control is None else {"control": control}
+    guider.set_conds([[torch.zeros(1, 4, 8), options]], [[torch.zeros(1, 4, 8), options]])
     guider.set_cfg(2.0)
     noise = torch.randn(1, 4, 8, 8, generator=torch.Generator().manual_seed(2))
     return guider.sample(noise, torch.zeros(1, 4, 8, 8), samplers.sampler_object("euler"), torch.tensor([5.0, 2.0, 0.5, 0.0]),
@@ -1229,3 +1230,77 @@ def test_of_jobs_that_sample_one_model_at_the_same_moment_one_is_admitted(world)
     assert [(refused.reason, refused.temporary) for refused in refusals] == [(memory_reservations.MODEL_IN_USE, True)] * 5
     for job in jobs:
         job.end()
+
+
+@pytest.mark.parametrize("held_at", ["preparation", "step", "cleanup"])
+def test_different_denoisers_share_a_control_only_after_sampling_and_error_cleanup(world, monkeypatch, held_at):
+    from dinkster_inference.cldm.cldm import ControlNet
+
+    def control():
+        model = ControlNet(image_size=8, in_channels=4, model_channels=32, hint_channels=3,
+                           num_res_blocks=1, channel_mult=[1, 2], num_heads=1, num_head_channels=-1,
+                           use_spatial_transformer=True, context_dim=8, transformer_depth=[0, 0],
+                           transformer_depth_middle=0, dtype=torch.float32)
+        values = torch.Generator().manual_seed(3)
+        for parameter in model.parameters():
+            parameter.data.normal_(0, 0.05, generator=values)
+        return dinkster_inference.controlnet.ControlNet(model, load_device=torch.device("cpu")).set_cond_hint(
+            torch.ones(1, 3, 64, 64), 0.7)
+
+    first, second = sampled_model(), sampled_model()
+    shared, independent = control(), control()
+    expected = sample(first, control=shared)
+    assert not torch.equal(expected, sample(first))
+    a, b = Job(), Job()
+    reached, resume = threading.Event(), threading.Event()
+    errors = []
+
+    def pause():
+        reached.set()
+        assert resume.wait(10)
+
+    prepare, cleanup = sampler_helpers.prepare_model_patcher, sampler_helpers.cleanup_models
+    holder = a.run(memory_reservations.current)
+
+    def preparing(*arguments):
+        if held_at == "preparation" and memory_reservations.current() is holder:
+            pause()
+        return prepare(*arguments)
+
+    def cleaning(*arguments):
+        if held_at == "cleanup" and memory_reservations.current() is holder:
+            pause()
+        return cleanup(*arguments)
+
+    monkeypatch.setattr(sampler_helpers, "prepare_model_patcher", preparing)
+    monkeypatch.setattr(sampler_helpers, "cleanup_models", cleaning)
+
+    def fail_after_step(*arguments):
+        if held_at == "step":
+            pause()
+        raise RuntimeError("sampling interrupted")
+
+    def run():
+        try:
+            a.run(sample, first, fail_after_step, shared)
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert reached.wait(10)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job"):
+            b.run(sample, second, control=shared.copy())
+        assert (shared.cond_hint is not None) == (held_at != "preparation")
+        assert (shared.model_sampling_current is not None) == (held_at != "preparation")
+        assert torch.equal(b.run(sample, second, control=independent), expected)
+    finally:
+        resume.set()
+        thread.join(10)
+        a.end()
+        b.end()
+    assert len(errors) == 1 and str(errors[0]) == "sampling interrupted"
+    assert shared.cond_hint is None and shared.model_sampling_current is None and shared.timestep_range is None
+    with memory_reservations.job():
+        assert torch.equal(sample(second, control=shared.copy()), expected)
