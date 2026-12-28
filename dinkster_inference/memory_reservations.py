@@ -397,6 +397,24 @@ def unreserved(device, unloadable=False):
         return max(0, _room(device, me, _kept(device, [me] if me is not None else []), unloadable))
 
 
+def spendable(device, free, gives_way=0):
+    """What the calling context's job can spend on `device` when it decides how much to
+    run at once: of `free` bytes, and of `gives_way` bytes of weights there that are
+    evicted when an allocation needs their place. What other jobs reserved is not its to
+    spend, nor are the weights of models they hold. Where no other job has a claim on
+    the device, that is all of both."""
+    me = _CURRENT.get()
+    with LOCK:
+        others = [active for active in _JOBS if active is not me]
+        if not any(device in active.working for active in others):
+            return free + gives_way
+        theirs = sum(patcher.loaded_size() - patcher.model.model_loaded_weight_memory
+                     for patcher in _patchers(device).values()
+                     if patcher.is_dynamic() and any(patcher.model in active.models for active in others))
+        reserved = _reserved(device, me, _kept(device, [me] if me is not None else []))
+        return max(0, free + max(0, gives_way - theirs) - reserved)
+
+
 def weights_to_load(loaded_model):
     """Bytes a load brings to the device of `loaded_model`: what is not there of the
     model, or of the part the calling context's job keeps there."""

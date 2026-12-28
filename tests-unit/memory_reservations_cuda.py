@@ -32,7 +32,7 @@ if DYNAMIC:
 
     assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops
+from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops, samplers
 
 memory_management.aimdo_enabled = DYNAMIC
 
@@ -341,6 +341,64 @@ def keeping(report):
     settle(a, b)
 
 
+def batching(report):
+    """Sampling runs two conds at once where one and a half times what they need is there
+    for the job: not in what another job reserved, and not in place of weights it holds."""
+    first, second = patcher_of(2 * GIB), patcher_of(1.5 * GIB)
+    a, b = Thread(), Thread()
+    a.do(mm.load_models_gpu, [first], memory_required=1 * GIB)
+    a.do(forward, first)
+    free = mm.get_free_memory(device)
+    model, ran = first.model, []
+    model.current_patcher = first
+    model.memory_required = lambda input_shape, cond_shapes={}: input_shape[0] * free / 4
+    model.apply_model = lambda x, timestep, **conds: ran.append(x.shape[0]) or x
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    ones = torch.ones(1, device=device)
+
+    def step():
+        """One sampling step on one device and one as on several: the batches each ran, the
+        memory they were sized from, and what that was without this module, in GiB."""
+        seen = {}
+        there = mm.get_free_memory(device)
+        evicted = comfy_aimdo.model_vbar.vbars_analyze(device.index) if DYNAMIC else 0
+        for name, options, sized_from, without in (
+                ("one_device", {}, first.get_free_memory(device), there + evicted),
+                ("several_devices", {"multigpu_clones": {device: first}, "transformer_options": {"sample_sigmas": ones}},
+                 memory_reservations.spendable(device, there), there)):
+            ran.clear()
+            samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=device), ones, options)
+            seen[name] = {"batches": list(ran), "sized_from_gib": sized_from / GIB, "without_reservations_gib": without / GIB}
+        return seen
+
+    needs = 2 * free / 4 * 1.5 / GIB
+    report["batching"] = seen = {"two_at_once_need_gib": needs, "alone": a.do(step)}
+    # Another job brings 1.5 GiB of weights and reserves working memory: so much that two
+    # at once fit neither beside it nor, where weights are evicted, in place of its weights.
+    working = int(free / 4 + 1.25 * GIB)
+    b.do(mm.load_models_gpu, [second], memory_required=working)
+    b.do(forward, second)
+    seen["beside_a_job_that_has_not_allocated"] = a.do(step)
+    held = [b.do(scratch, working)]
+    seen["beside_that_job_once_it_allocated"] = a.do(step)
+    held.clear()
+    b.end()
+    seen["after_that_job"] = a.do(step)
+    for when, batches in (("alone", [2]), ("beside_a_job_that_has_not_allocated", [1, 1]),
+                          ("beside_that_job_once_it_allocated", [1, 1]), ("after_that_job", [2])):
+        for path in seen[when].values():
+            assert path["batches"] == batches, seen
+            # A job alone, before another or after it, sizes its batches as without this module.
+            assert batches == [1, 1] or path["sized_from_gib"] == path["without_reservations_gib"], seen
+    for name in ("one_device", "several_devices"):
+        waiting = seen["beside_a_job_that_has_not_allocated"][name]
+        # Without this module the step ran two at once in the memory the other job was about to allocate.
+        assert waiting["without_reservations_gib"] > needs, seen
+        # And had the weights the other job runs counted as giving way, in place of those.
+        assert not DYNAMIC or name != "one_device" or waiting["sized_from_gib"] + second.loaded_size() / GIB > needs, seen
+    settle(a, b)
+
+
 def main():
     free = mm.get_free_memory(device)
     assert free > 8 * GIB, "this needs a device with 8 GiB free"
@@ -349,6 +407,7 @@ def main():
         dynamic(free, report)
         beside_a_running_model(report)
         keeping(report)
+        batching(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return
 
@@ -415,6 +474,9 @@ def main():
 
     # 5. What a job allocated stays reserved until the job ends.
     standing(mm.get_free_memory(device), report)
+
+    # 6. Sampling sizes its batches without what another job reserved.
+    batching(report)
 
     # 6. The end of a job waits for the job's own device work.
     release(report)

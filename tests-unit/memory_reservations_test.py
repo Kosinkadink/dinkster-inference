@@ -21,12 +21,15 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True  # no test here touches a device; a hidden GPU must not fail the import
 
+import comfy_aimdo.model_vbar  # noqa: E402
+import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
-from dinkster_inference import memory_reservations  # noqa: E402
+from dinkster_inference import memory_reservations, model_patcher, samplers  # noqa: E402
 
 GIB = 2 ** 30
 DEVICE = torch.device("cuda", 0)
 OTHER = torch.device("cuda", 1)
+SAMPLED = torch.device("meta")  # tensors go to it without a GPU, so sampling runs there
 
 
 class Module:
@@ -127,6 +130,28 @@ class Mark:
 
     def query(self):
         return False
+
+
+class Sampled:
+    """A model as sampling runs it, which needs `each` bytes for every cond it runs at once."""
+
+    get_free_memory = model_patcher.ModelPatcher.get_free_memory
+
+    def __init__(self, each):
+        self.current_patcher, self.model, self.each, self.ran = self, self, each, []
+
+    def prepare_state(self, timestep, model_options):
+        pass
+
+    def apply_hooks(self, hooks):
+        return {}
+
+    def memory_required(self, input_shape, cond_shapes={}):
+        return input_shape[0] * self.each
+
+    def apply_model(self, x, timestep, **conds):
+        self.ran.append(x.shape[0])
+        return x
 
 
 class World:
@@ -585,3 +610,53 @@ def test_a_job_waits_for_every_block_that_left_on_a_stream_they_share(world, mon
     early.join()
     # The mark that came to the job last is the earlier one, and the job waited for the later one too.
     assert waits == [[0, 1, 2]]
+
+
+def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(world, monkeypatch):
+    # Dynamic weights are evicted when an allocation needs their place, and a model
+    # counts those of its device as memory for its batches.
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: sum(
+        module.staged for module, on in world.modules.items() if on == SAMPLED))
+    mine, theirs = (Patcher(world, size, device=SAMPLED, dynamic=True) for size in (4 * GIB, 2 * GIB))
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    ones = torch.ones(1, device=SAMPLED)
+    # Sampling runs two conds at once where half as much again as they need is there:
+    # 6 GiB for the model on one device, 3 GiB for the one that runs on several.
+    one_device, several_devices = Sampled(2 * GIB), Sampled(1 * GIB)
+
+    def batches():
+        ran = []
+        for model, options in ((one_device, {}), (several_devices, {
+                "multigpu_clones": {SAMPLED: several_devices}, "transformer_options": {"sample_sigmas": ones}})):
+            model.ran.clear()
+            samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=SAMPLED), ones, options)
+            ran.append(list(model.ran))
+        return ran
+
+    a, b = Job(), Job()
+    a.run(mm.load_models_gpu, [mine], memory_required=1 * GIB)
+    mine.model.staged = 4 * GIB
+    # A job alone has what it had without jobs: all that is free, and the weights that give way.
+    assert a.run(one_device.get_free_memory, SAMPLED) == 6 * GIB + 4 * GIB
+    assert a.run(batches) == [[2], [2]]
+
+    # Another job holds 2 GiB of weights and has 3 GiB reserved that it has not allocated.
+    b.run(mm.load_models_gpu, [theirs], memory_required=3 * GIB)
+    theirs.model.staged = 2 * GIB
+    assert world.free(SAMPLED) == 4 * GIB
+    assert a.run(one_device.get_free_memory, SAMPLED) == 4 * GIB + 4 * GIB - 3 * GIB
+    assert a.run(batches) == [[1, 1], [1, 1]]
+    # A caller with no job leaves alone what both hold and reserved.
+    assert one_device.get_free_memory(SAMPLED) == 0
+
+    # What the other job allocates is no longer free, and what it reserved stands beside it.
+    scratch = Scratch(world, 3 * GIB, device=SAMPLED)
+    assert a.run(one_device.get_free_memory, SAMPLED) == 1 * GIB + 4 * GIB - 3 * GIB
+    assert a.run(batches) == [[1, 1], [1, 1]]
+
+    del scratch
+    b.end()
+    assert a.run(one_device.get_free_memory, SAMPLED) == 4 * GIB + 6 * GIB
+    assert a.run(batches) == [[2], [2]]
+    a.end()
