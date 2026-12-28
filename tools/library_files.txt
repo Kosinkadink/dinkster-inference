@@ -19,6 +19,7 @@ library dinkster_inference/audio_encoders/whisper.py
 library dinkster_inference/background_removal/birefnet.py
 library dinkster_inference/background_removal/birefnet_v2.py
 library dinkster_inference/bg_removal_model.py
+library dinkster_inference/block_placement.py
 library dinkster_inference/checkpoint_convert.py
 library dinkster_inference/cldm/cldm.py
 library dinkster_inference/cldm/control_types.py
@@ -413,6 +414,7 @@ documentation docs/quantization.md
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
+tests tests-unit/block_placement_test.py
 tests tests-unit/checkpoint_metadata_test.py
 tests tests-unit/comfy_quant/test_mixed_precision.py
 tests tests-unit/comfy_test/ace_music_flash_test.py
