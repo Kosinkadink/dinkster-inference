@@ -52,7 +52,7 @@ the sampler was given, continues from there. That holds for ordinary noise. For 
 taken by batch index, `prepare_noise` draws one sample per index up to the largest
 index and keeps the requested ones, so the stream stands after `max(index) + 1`
 single-sample draws (`position_main_65e50087.txt`: replaying that many draws reproduces
-main's next draw in all eight cases). The sampler does not receive the indices, so it
+main's next draw in all six indexed cases). The sampler does not receive the indices, so it
 cannot tell where the stream stood; the fix then uses a stream with its own seed
 offset. Index `[0, 1]` keeps its values in these cases only because two single-sample
 draws of 256 elements equal one draw of 512; with 84 elements per sample they do not.
