@@ -4,11 +4,13 @@ The device is a stand-in with a stated capacity. `memory_reservations_cuda.py` r
 same rules on a real one.
 """
 
+import asyncio
 import contextlib
 import contextvars
 import math
 import threading
 import time
+import weakref
 
 import pytest
 import torch
@@ -107,21 +109,36 @@ class Patcher:
         return self.model
 
 
+class Scratch:
+    """A tensor on a device: allocated until nothing refers to it."""
+
+    def __init__(self, world, size, device=DEVICE):
+        self.size, self.device = size, device
+        world.tensors.add(self)
+
+    def untyped_storage(self):
+        return self
+
+    def data_ptr(self):
+        return id(self)
+
+    def nbytes(self):
+        return self.size
+
+
 class World:
-    """Devices of 10 GiB: the free memory of one is what weights and scratch leave. Scratch
-    is on the first device."""
+    """Devices of 10 GiB: the free memory of one is what weights and tensors leave."""
 
     capacity = 10 * GIB
 
     def __init__(self):
         self.modules = {}
-        self.scratch = 0
+        self.tensors = weakref.WeakSet()
 
     def free(self, device=DEVICE, torch_free_too=False):
         free = self.capacity - sum(module.model_loaded_weight_memory + module.staged
                                    for module, on in self.modules.items() if on == device)
-        if device == DEVICE:
-            free -= self.scratch
+        free -= sum(tensor.size for tensor in self.tensors if tensor.device == device)
         return (free, 0) if torch_free_too else free
 
 
@@ -151,7 +168,6 @@ def world(monkeypatch):
     monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
-    monkeypatch.setattr(memory_reservations, "allocated_scratch", lambda device: world.scratch if device == DEVICE else 0)
     yield world
     left = list(memory_reservations._JOBS)
     memory_reservations._JOBS.clear()
@@ -179,15 +195,53 @@ def test_a_second_job_loads_beside_what_the_first_reserved_and_has_not_allocated
     assert 0 < second.loaded_size() < 6 * GIB
     assert world.free() >= 4 * GIB + 1 * GIB, "both jobs can still allocate what they asked for"
 
-    # What the first job has allocated since is not free any more and is not taken out twice.
-    world.scratch = 4 * GIB
+    # What the first job says it has allocated is not free any more and is not taken out twice.
+    allocated = Scratch(world, 4 * GIB)
+    a.run(memory_reservations.current).owns(allocated)
     assert memory_reservations.reserved(DEVICE) == 1 * GIB
-    # The second job cannot tell whose scratch it is and takes its own share to be allocated first.
-    assert b.run(memory_reservations.reserved, DEVICE) == 1 * GIB
+    assert (a.run(memory_reservations.reserved, DEVICE), b.run(memory_reservations.reserved, DEVICE)) == (1 * GIB, 0)
     assert world.free() >= 1 * GIB
-    world.scratch = 5 * GIB
-    assert b.run(memory_reservations.reserved, DEVICE) == 0
     a.end()
+    b.end()
+
+
+def test_only_scratch_a_job_says_is_its_own_is_taken_out_of_what_it_reserved(world):
+    first, second, third = (Patcher(world, 1 * GIB) for _ in range(3))
+    a, b = Job(), Job()
+    a.run(mm.load_models_gpu, [first], memory_required=4 * GIB)
+    b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
+
+    # The second job allocates three times what it reserved: that uses up its own reservation only.
+    excess = Scratch(world, 3 * GIB)
+    b.run(memory_reservations.current).owns(excess)
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    # Memory nobody says is theirs uses up no reservation, whoever allocated it.
+    unowned = Scratch(world, 2 * GIB)
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+
+    # So the 3 GiB that are free are the first job's, and a third load is not let into them.
+    assert world.free() == 3 * GIB
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        mm.load_models_gpu([third], memory_required=1 * GIB)
+    refusal = refused.value
+    assert (refusal.reason, refusal.device) == (memory_reservations.WORKING_MEMORY, DEVICE)
+    assert (refusal.requested, refusal.available) == (1 * GIB + mm.extra_reserved_memory(), 0)
+    assert refusal.temporary and third.loaded_size() == 0
+    # More than the device has is not a matter of waiting.
+    with pytest.raises(memory_reservations.AdmissionRefused, match="10240 MiB in all") as refused:
+        b.run(memory_reservations.current).place(working={DEVICE: 11 * GIB})
+    assert not refused.value.temporary and refused.value.reason == memory_reservations.PLACEMENT
+
+    # A tensor that is freed gives the reservation back, and a job that fails with one alive
+    # reserves nothing more: the tensor is then what the device reports and no more.
+    del excess, unowned
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 1 * GIB
+    alive = Scratch(world, 4 * GIB)
+    a.run(memory_reservations.current).owns(alive)
+    a.end(RuntimeError("the job failed"))
+    assert memory_reservations.reserved(DEVICE) == 1 * GIB and world.free() == 4 * GIB
+    mm.load_models_gpu([third], memory_required=1 * GIB)
+    assert third.loaded_size() == 1 * GIB
     b.end()
 
 
@@ -197,7 +251,7 @@ def test_a_job_whose_minimum_does_not_fit_is_refused_until_the_first_job_ends(wo
     a.run(mm.load_models_gpu, [first], memory_required=7.5 * GIB)
     assert memory_reservations.reserved(DEVICE) == 7.5 * GIB
 
-    with pytest.raises(memory_reservations.DeviceMemoryReserved, match="working memory"):
+    with pytest.raises(memory_reservations.AdmissionRefused, match="working memory; it may fit when other jobs end"):
         b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
     assert second.loaded_size() == 0 and first.loaded_size() == 2 * GIB
 
@@ -206,6 +260,22 @@ def test_a_job_whose_minimum_does_not_fit_is_refused_until_the_first_job_ends(wo
     assert memory_reservations.reserved(DEVICE) == 0
     b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
     assert second.loaded_size() == 1 * GIB
+    b.end()
+
+
+def test_a_load_unloads_what_nobody_holds_before_it_is_refused(world):
+    bystander, small = Patcher(world, 8 * GIB), Patcher(world, GIB // 8)
+    mm.load_models_gpu([bystander])
+    a, b = Job(), Job()
+    a.run(memory_reservations.current).place(working={DEVICE: 1 * GIB})
+
+    b.run(mm.load_models_gpu, [small], minimum_memory_required=1.5 * GIB)
+    assert world.free() - 1 * GIB >= 1.5 * GIB and 7 * GIB < bystander.loaded_size() < 8 * GIB
+    # And as far as the whole of a model needs, beside what is reserved.
+    large = Patcher(world, 4 * GIB)
+    b.run(mm.load_models_gpu, [large], memory_required=1 * GIB)
+    assert large.loaded_size() == 4 * GIB and world.free() >= 1 * GIB + 1 * GIB
+    a.end()
     b.end()
 
 
@@ -238,8 +308,9 @@ def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is
     assert (patcher.loads, patcher.detached, same.loads) == (1, 0, 0)
     assert world.free() == free
 
-    with pytest.raises(memory_reservations.DeviceMemoryReserved, match="other patches"):
+    with pytest.raises(memory_reservations.AdmissionRefused, match="other patches") as refused:
         b.run(mm.load_models_gpu, [other], memory_required=1 * GIB)
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
     assert patcher.model.patched_by == ("style",) and patcher.detached == 0
 
     # The second job runs the model too: it stays when the job that loaded it ends.
@@ -256,10 +327,17 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     near = Patcher(world, 8 * GIB, dynamic=True)
     far = Patcher(world, 8 * GIB, device=OTHER, dynamic=True)
     a, b = Job(), Job()
-    a.run(memory_reservations.current).reserve(OTHER, 7 * GIB)
+    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     job = b.run(memory_reservations.current)
 
-    with pytest.raises(memory_reservations.DeviceMemoryReserved, match="cuda:1 has 3072 MiB .* needs 4096 MiB"):
+    # A load over both devices that one of them refuses loads and reserves on neither.
+    plain = [Patcher(world, 1 * GIB), Patcher(world, 1 * GIB, device=OTHER)]
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        b.run(mm.load_models_gpu, plain, memory_required=4 * GIB)
+    assert refused.value.device == OTHER and [patcher.loaded_size() for patcher in plain] == [0, 0]
+    assert memory_reservations.reserved(DEVICE) == 0
+
+    with pytest.raises(memory_reservations.AdmissionRefused, match="cuda:1 has 3072 MiB .* needs 4096 MiB"):
         job.place(working={DEVICE: 2 * GIB, OTHER: 1 * GIB}, weights={near: 3 * GIB, far: 3 * GIB})
     assert memory_reservations.reserved(DEVICE) == 0, "the device that had room is not reserved either"
 
@@ -291,11 +369,12 @@ def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(w
     assert memory_reservations.reserved(DEVICE) == 4 * GIB + 4 * GIB
     b.end()
 
-    # Of 5 GiB on the device, the 2 GiB beyond the part give way to an allocation.
+    # Of 5 GiB on the device, the 2 GiB beyond the part give way to the job's own allocations.
+    # To other jobs none of a model in use gives way.
     part.model.staged = 5 * GIB
     assert memory_reservations.reserved(DEVICE) == 2 * GIB
-    assert memory_reservations.unreserved(DEVICE) == world.free() + 2 * GIB - 2 * GIB
-    assert a.run(memory_reservations.unreserved, DEVICE) == world.free() + 2 * GIB, "its part stays for the job too"
+    assert a.run(memory_reservations.unreserved, DEVICE) == world.free() + 2 * GIB
+    assert memory_reservations.unreserved(DEVICE) == world.free() - 2 * GIB
     a.end()
     assert memory_reservations.unreserved(DEVICE) == world.free() + 5 * GIB
 
@@ -312,7 +391,7 @@ def test_jobs_that_load_at_the_same_moment_do_not_take_the_same_memory(world):
             try:
                 mm.load_models_gpu([patcher], memory_required=2 * GIB)
                 admitted.append(patcher)
-            except memory_reservations.DeviceMemoryReserved:
+            except memory_reservations.AdmissionRefused:
                 pass
             settled.release()
             done.wait()
@@ -332,19 +411,49 @@ def test_jobs_that_load_at_the_same_moment_do_not_take_the_same_memory(world):
             thread.join()
 
 
-def test_another_thread_of_a_job_joins_it(world):
+def test_a_job_lasts_until_every_block_that_joined_it_is_left(world, monkeypatch):
     seen = {}
-    with memory_reservations.job() as job:
-        job.reserve(DEVICE, 4 * GIB)
+    # Queued device work is waited for while the job still has what it reserved.
+    monkeypatch.setattr(memory_reservations, "device_work_done",
+                        lambda devices: seen.update(waited=(devices, memory_reservations.reserved(DEVICE))))
+    joined, leave = threading.Event(), threading.Event()
 
-        def rank():
-            seen["apart"] = memory_reservations.reserved(DEVICE)
-            with job.attach():
-                seen["joined"] = memory_reservations.reserved(DEVICE)
+    def rank(job):
+        seen["apart"] = memory_reservations.reserved(DEVICE)
+        with job.attach():
+            seen["joined"] = memory_reservations.reserved(DEVICE)
+            joined.set()
+            leave.wait()
 
-        thread = threading.Thread(target=rank)
-        thread.start()
-        thread.join()
-    assert seen == {"apart": 4 * GIB, "joined": 0}
+    async def stage():
+        with memory_reservations.job() as job:
+            with memory_reservations.job() as inner:
+                assert inner is job
+            job.place(working={DEVICE: 4 * GIB})
+            await asyncio.sleep(0)
+            # After an await, and in a task and a thread that run in a copy of the context.
+            assert memory_reservations.current() is job
+            assert await asyncio.create_task(asyncio.to_thread(memory_reservations.current)) is job
+            thread = threading.Thread(target=rank, args=(job,))
+            thread.start()
+            joined.wait()
+            return job, thread, contextvars.copy_context()
+
+    job, thread, context = asyncio.run(stage())
+    # The block that opened the job is left; device work that joined it is still running.
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    leave.set()
+    thread.join()
+    assert seen == {"apart": 4 * GIB, "joined": 0, "waited": ([DEVICE], 4 * GIB)}
+    assert memory_reservations.reserved(DEVICE) == 0
+
     with pytest.raises(RuntimeError, match="ended"):
-        job.reserve(DEVICE, GIB)
+        job.attach().__enter__()
+    with pytest.raises(RuntimeError, match="ended"):
+        job.place(working={DEVICE: GIB})
+
+    def later():
+        with memory_reservations.job() as mine:
+            return mine
+
+    assert context.run(memory_reservations.current) is None and context.run(later) is not job

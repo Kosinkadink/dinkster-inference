@@ -6,7 +6,7 @@ Run alone on a device nothing else is using:
     python tests-unit/memory_reservations_cuda.py --dynamic
 
 Models are stacks of linear layers sized from the device's free memory, and a job's work
-is one allocation of the working memory it asked for. `--dynamic` runs models whose
+is one allocation of the working memory it asked for, which it says is its own. `--dynamic` runs models whose
 weights AIMDO places and evicts, in a process of its own because it takes another
 allocator. Prints what it measured as JSON.
 """
@@ -95,7 +95,17 @@ class Thread:
 
 
 def scratch(size):
-    return torch.empty(int(size), dtype=torch.uint8, device=device)
+    """Allocates `size` bytes, as the calling job's own where there is one."""
+    tensor = torch.empty(int(size), dtype=torch.uint8, device=device)
+    job = memory_reservations.current()
+    if job is not None:
+        job.owns(tensor)
+    return tensor
+
+
+def described(refusal):
+    return {"reason": refusal.reason, "device": str(refusal.device), "requested_mib": refusal.requested / 2 ** 20,
+            "available_mib": refusal.available / 2 ** 20, "temporary": refusal.temporary, "message": str(refusal)}
 
 
 def settle(*threads):
@@ -121,9 +131,8 @@ def pressure(free, in_job):
         try:
             held.append(a.do(scratch, working))
             seen["first_allocated"] = True
-            # What A has allocated is no longer reserved: a caller outside sees B's GiB alone.
+            # What A says it has allocated is no longer reserved: a caller outside sees B's GiB alone.
             seen["reserved_seen_outside_gib"] = memory_reservations.reserved(device) / GIB
-            seen["reserved_seen_by_second_gib"] = b.do(memory_reservations.reserved, device) / GIB
             held.append(b.do(scratch, 1 * GIB))
         except torch.OutOfMemoryError:
             seen["first_allocated"] = False
@@ -131,6 +140,57 @@ def pressure(free, in_job):
     finally:
         held.clear()
         settle(a, b)
+
+
+def attribution(free, report):
+    """Scratch uses up a reservation only where its job says the scratch is its own."""
+    first, second, third = patcher_of(1 * GIB), patcher_of(1 * GIB), patcher_of(1 * GIB)
+    a, b = Thread(), Thread()
+    working = int(free - 8 * GIB)
+    a.do(mm.load_models_gpu, [first], memory_required=working)
+    b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
+    # B allocates three times what it reserved, and 2 GiB are allocated that nobody owns.
+    held = [b.do(scratch, 3 * GIB), torch.empty(int(2 * GIB), dtype=torch.uint8, device=device)]
+    seen = {"first_working_gib": working / GIB, "reserved_gib": memory_reservations.reserved(device) / GIB,
+            "free_gib": mm.get_free_memory(device) / GIB}
+    assert abs(seen["reserved_gib"] - seen["first_working_gib"]) < 0.01, seen
+    # What is free is A's: a third load is not let into it, and A allocates all it reserved.
+    try:
+        mm.load_models_gpu([third], memory_required=1 * GIB)
+        raise AssertionError("a load was let into memory another job reserved")
+    except memory_reservations.AdmissionRefused as refusal:
+        seen["refusal"] = described(refusal)
+    held.append(a.do(scratch, working))
+    # A fails with its tensor alive: nothing stays reserved, and the tensor is what the device reports.
+    a.end(RuntimeError("the job failed"))
+    seen["reserved_after_failure_gib"] = memory_reservations.reserved(device) / GIB
+    seen["free_while_its_tensor_lives_gib"] = mm.get_free_memory(device) / GIB
+    assert seen["reserved_after_failure_gib"] == 0, seen
+    del held[-1]
+    mm.load_models_gpu([third], memory_required=1 * GIB)
+    assert third.loaded_size() == third.model_size()
+    held.clear()
+    settle(a, b)
+
+    # What scratch nobody owns costs: a job that has allocated all it reserved without saying
+    # so is counted for all of it still, and a load that would fit is refused until it says so.
+    first, third = patcher_of(1 * GIB), patcher_of(1 * GIB)
+    a = Thread()
+    working = int(mm.get_free_memory(device) - 6.4 * GIB)
+    a.do(mm.load_models_gpu, [first], memory_required=working)
+    held.append(a.do(torch.empty, working, dtype=torch.uint8, device=device))
+    try:
+        mm.load_models_gpu([third], memory_required=1 * GIB)
+        raise AssertionError("scratch nobody owns was taken out of a reservation")
+    except memory_reservations.AdmissionRefused as refusal:
+        seen["refusal_beside_unowned_scratch"] = described(refusal)
+    seen["free_at_that_refusal_gib"] = mm.get_free_memory(device) / GIB
+    a.do(lambda: memory_reservations.current().owns(held[0]))
+    mm.load_models_gpu([third], memory_required=1 * GIB)
+    assert third.loaded_size() == third.model_size()
+    held.clear()
+    settle(a)
+    report["attribution"] = seen
 
 
 def forward(patcher):
@@ -141,32 +201,32 @@ def forward(patcher):
 
 
 def dynamic(free, report):
-    """Weights AIMDO places are evicted when an allocation needs their place, so a job's
-    working memory is reserved against other jobs' working memory and not their weights."""
-    first, second, third = patcher_of(2 * GIB), patcher_of(2 * GIB), patcher_of(1 * GIB)
-    a, b, c = Thread(), Thread(), Thread()
+    """Weights AIMDO places come to the device as they are used and are evicted when an
+    allocation needs their place. Those of a model a job runs do not give way to another
+    job; after the job they do."""
+    first, second = patcher_of(2 * GIB), patcher_of(2 * GIB)
+    a, b = Thread(), Thread()
     working = int(free - 2.5 * GIB)
     a.do(mm.load_models_gpu, [first], memory_required=working)
     a.do(forward, first)
     assert first.loaded_size() == first.model_size()
     report["torch_counts_dynamic_weights_gib"] = torch.cuda.memory_stats(device)["active_bytes.all.current"] / GIB
-    # The 2 GiB of weights leave less free than the second job's minimum beside the
-    # reservation; they give way, so it has room.
-    report["free_beside_reservation_gib"] = (mm.get_free_memory(device) - memory_reservations.reserved(device)) / GIB
-    report["room_with_weights_evictable_gib"] = memory_reservations.unreserved(device) / GIB
-    b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
-    b.do(forward, second)
-    held = [a.do(scratch, working), b.do(scratch, 1 * GIB)]
-    report["weights_left_on_device_gib"] = (first.loaded_size() + second.loaded_size()) / GIB
-    # What both allocated is theirs; a third job's working memory has nowhere to go.
-    held.append(None)
+    report["room_beside_a_running_model_gib"] = memory_reservations.unreserved(device) / GIB
     try:
-        c.do(mm.load_models_gpu, [third], memory_required=2 * GIB)
-        raise AssertionError("a third job loaded with no working memory left for it")
-    except memory_reservations.DeviceMemoryReserved as refusal:
-        report["dynamic_refusal"] = str(refusal)
+        b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
+        raise AssertionError("a job was let in where a running model's weights had to give way")
+    except memory_reservations.AdmissionRefused as refusal:
+        report["dynamic_refusal"] = described(refusal)
+    a.end()
+    assert first.loaded_size() == first.model_size()
+    report["room_after_the_job_gib"] = memory_reservations.unreserved(device) / GIB
+    b.do(mm.load_models_gpu, [second], memory_required=working)
+    b.do(forward, second)
+    held = [b.do(scratch, working)]
+    report["weights_left_on_device_gib"] = (first.loaded_size() + second.loaded_size()) / GIB
+    assert second.loaded_size() + first.loaded_size() < first.model_size() + second.model_size()
     held.clear()
-    settle(a, b, c)
+    settle(a, b)
 
 
 def keeping(report):
@@ -182,8 +242,8 @@ def keeping(report):
     try:
         b.do(lambda: memory_reservations.current().place({device: 2 * GIB}, {second: second.model_size()}))
         raise AssertionError("a job was placed where another job's weights had to give way")
-    except memory_reservations.DeviceMemoryReserved as refusal:
-        report["kept_refusal"] = str(refusal)
+    except memory_reservations.AdmissionRefused as refusal:
+        report["kept_refusal"] = described(refusal)
     assert memory_reservations.reserved(device) == working
     b.do(lambda: memory_reservations.current().place({device: 1 * GIB}, {second: second.model_size()}))
     b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
@@ -226,8 +286,8 @@ def main():
         try:
             b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
             raise AssertionError("the second job loaded beside a reservation that left it no room")
-        except memory_reservations.DeviceMemoryReserved as refusal:
-            report.setdefault("refusals", []).append(str(refusal))
+        except memory_reservations.AdmissionRefused as refusal:
+            report.setdefault("refusals", []).append(described(refusal))
         assert second.loaded_size() == 0 and first.loaded_size() == first.model_size()
         a.end(ending)
         assert a.ended_by is ending and memory_reservations.reserved(device) == 0
@@ -265,6 +325,9 @@ def main():
     assert patcher.loaded_size() == patcher.model_size(), "the second job still runs the model"
     settle(b)
     report["shared_model_gib"] = allocated / GIB
+
+    # 5. Only scratch a job says is its own is taken out of what it reserved.
+    attribution(mm.get_free_memory(device), report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 
