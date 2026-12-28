@@ -30,12 +30,23 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched", "graph_transition", "graph_to_eager"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "single_stream", "patched", "graph_transition", "graph_to_eager"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     pending = {}
     copied = []
     output = []
     computed = set()
+    completed = set()
+    completion_failures = []
+
+    class ComputeStream:
+        def synchronize(self):
+            if stop == "completion" and computed and not completion_failures:
+                completion_failures.append(True)
+                raise RuntimeError("completion failed")
+            completed.update(computed)
+
+    compute_stream = ComputeStream()
 
     class Stream:
         def wait_stream(self, other):
@@ -75,7 +86,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
     monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
     monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
-    monkeypatch.setattr(mm, "current_stream", lambda device: "compute")
+    monkeypatch.setattr(mm, "current_stream", lambda device: compute_stream)
     monkeypatch.setattr(mm, "get_offload_stream", stream)
     monkeypatch.setattr(mm, "sync_stream", lambda device, selected: selected.synchronize())
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
@@ -91,11 +102,20 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     if stop == "patched":
         options["patches_replace"] = {"dit": {("double_block", 0): object()}}
     queue = prefetch.make_prefetch_queue(modules, "device", options)
+    cleanup_cast = mm.cleanup_cast_module
+
+    def release(s):
+        if isinstance(queue, prefetch._PrefetchQueue) and s in computed:
+            assert s in completed, "host unpin preceded compute completion"
+        cleanup_cast(s)
+
+    monkeypatch.setattr(mm, "cleanup_cast_module", release)
     released = []
     if stop == "graph_to_eager":
         previous = torch.nn.Module()
         previous._v_blocks_faulted = ["previous_graph_block"]
         queue[0] = (None, (previous, []))
+        queue.consumer_stream = compute_stream
         monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def run(s):
@@ -115,6 +135,11 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         if stop in ("copy", "core"):
             with pytest.raises(RuntimeError, match="copy failed|cancelled"):
                 prefetch.prefetch_queue_pop(queue, "device", modules[0], core=lambda: run(modules[0]))
+        elif stop == "completion":
+            prefetch.prefetch_queue_pop(queue, "device", modules[0], core=lambda: run(modules[0]))
+            with pytest.raises(RuntimeError, match="completion failed"):
+                prefetch.prefetch_queue_pop(queue, "device", modules[1], core=lambda: run(modules[1]))
+            assert output == [3]
         else:
             for s in modules:
                 graph_requested = stop == "graph_transition" and s is modules[1]
