@@ -168,6 +168,11 @@ def malloc_graph_begin(device):
     if not malloc_graph_enabled(device):
         return
     _graph_state().devices.add(device)
+    job = dinkster_inference.memory_reservations.current()
+    if job is not None:
+        # A graph can record on a device with no explicit working claim. Its
+        # compute stream still participates in the job's final completion proof.
+        job.queues_on(dinkster_inference.model_management.current_stream(device))
     thread_id = threading.get_ident()
     graph = MALLOC_GRAPHS.get(thread_id)
     if graph is not None and getattr(graph, "_comfy_device", device) != device:

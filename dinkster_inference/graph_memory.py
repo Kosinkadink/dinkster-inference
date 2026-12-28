@@ -12,6 +12,9 @@ _QUARANTINE_LOCK = threading.RLock()
 
 
 def quarantine(state, devices, error, modules=()):
+    from dinkster_inference import memory_reservations
+
+    devices = tuple(devices)
     with _QUARANTINE_LOCK:
         if state.resources.completion_error is None:
             state.resources.completion_error = error
@@ -31,9 +34,17 @@ def quarantine(state, devices, error, modules=()):
                 prefetch["completion_error"] = error
         if not any(owner is state for owner, _, _, _ in _QUARANTINED):
             _QUARANTINED.append((state, frozenset(devices), error, [list(state.graphs.items()), owned]))
+    # Admission and graph reuse share the device block, while this module keeps
+    # strong ownership of jobless resources. Never nest the two owners' locks.
+    memory_reservations.quarantine(devices, error)
 
 
 def ensure_device_available(device):
+    from dinkster_inference import memory_reservations
+
+    error = memory_reservations.quarantined(device)
+    if error is not None:
+        raise RuntimeError("device has resources with unproven completion; restart the process") from error
     with _QUARANTINE_LOCK:
         for _, devices, error, _ in _QUARANTINED:
             if not devices or any(other == device or other is None or device is None or
