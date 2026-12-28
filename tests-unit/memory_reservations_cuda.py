@@ -18,6 +18,7 @@ from pathlib import Path
 import queue
 import sys
 import threading
+import time
 
 DYNAMIC = "--dynamic" in sys.argv
 if DYNAMIC:
@@ -193,6 +194,30 @@ def attribution(free, report):
     report["attribution"] = seen
 
 
+def release(report):
+    """A job that ends waits for the work it queued on the device, and not for work that
+    another stream has queued there."""
+    spin = 1_500_000_000  # cycles a kernel spins for
+    seen = {}
+    for queued_by in ("the_job", "another_stream"):
+        a = Thread()
+        a.do(mm.load_models_gpu, [patcher_of(1 * GIB)], memory_required=1 * GIB)
+        if queued_by == "the_job":
+            a.do(torch.cuda._sleep, spin)
+        else:
+            with torch.cuda.stream(torch.cuda.Stream(device)):
+                torch.cuda._sleep(spin)
+        started = time.perf_counter()
+        a.end()
+        seen[f"release_ms_with_work_of_{queued_by}"] = (time.perf_counter() - started) * 1e3
+        assert memory_reservations.reserved(device) == 0
+        torch.cuda.synchronize(device)
+        seen[f"work_ms_of_{queued_by}"] = (time.perf_counter() - started) * 1e3
+        settle()
+    assert seen["release_ms_with_work_of_another_stream"] < seen["release_ms_with_work_of_the_job"] / 4, seen
+    report["release"] = seen
+
+
 def forward(patcher):
     """Runs the model once, which brings a dynamic model's weights to the device."""
     with torch.inference_mode():
@@ -347,6 +372,9 @@ def main():
 
     # 5. Only scratch a job says is its own is taken out of what it reserved.
     attribution(mm.get_free_memory(device), report)
+
+    # 6. The end of a job waits for the job's own device work.
+    release(report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 

@@ -429,9 +429,11 @@ def test_jobs_that_load_at_the_same_moment_do_not_take_the_same_memory(world):
 
 def test_a_job_lasts_until_every_block_that_joined_it_is_left(world, monkeypatch):
     seen = {}
-    # Queued device work is waited for while the job still has what it reserved.
-    monkeypatch.setattr(memory_reservations, "device_work_done",
-                        lambda devices: seen.update(waited=(devices, memory_reservations.reserved(DEVICE))))
+    # The work each block of the job had queued when it left is waited for while the job
+    # still has what it reserved.
+    monkeypatch.setattr(memory_reservations, "queued_work", lambda devices: {threading.get_ident(): tuple(devices)})
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: seen.update(
+        waited=(sorted(marks.items()), memory_reservations.reserved(DEVICE))))
     joined, leave = threading.Event(), threading.Event()
 
     def rank(job):
@@ -456,11 +458,12 @@ def test_a_job_lasts_until_every_block_that_joined_it_is_left(world, monkeypatch
             return job, thread, contextvars.copy_context()
 
     job, thread, context = asyncio.run(stage())
+    marks = sorted({threading.get_ident(): (DEVICE,), thread.ident: (DEVICE,)}.items())
     # The block that opened the job is left; device work that joined it is still running.
     assert memory_reservations.reserved(DEVICE) == 4 * GIB
     leave.set()
     thread.join()
-    assert seen == {"apart": 4 * GIB, "joined": 0, "waited": ([DEVICE], 4 * GIB)}
+    assert seen == {"apart": 4 * GIB, "joined": 0, "waited": (marks, 4 * GIB)}
     assert memory_reservations.reserved(DEVICE) == 0
 
     with pytest.raises(RuntimeError, match="ended"):

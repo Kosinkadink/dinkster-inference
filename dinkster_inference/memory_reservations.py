@@ -19,7 +19,8 @@ middle of a forward takes nothing from the forward.
 The job is the calling context's: code after an await, and a thread or task that runs
 in a copy of the context, are in it. A job ends when the block that opened it and every
 block that joined it, with `job()` or `MemoryJob.attach`, have been left, by return,
-error or cancellation alike, and the work it queued on its devices has run. A thread
+error or cancellation alike, and the work those blocks had queued on the job's devices
+has run. Work that other streams of a device have queued is not waited for. A thread
 that works for the job after the opening block is left joins the job, which keeps what
 it reserved until the thread is done.
 
@@ -103,6 +104,8 @@ class MemoryJob:
         self.weights = {}
         self.scratch = weakref.WeakValueDictionary()
         self.users = 0
+        # The end of the work that each block that left the job had queued on its devices.
+        self.queued = {}
 
     def active(self):
         return any(self is active for active in _JOBS)
@@ -193,17 +196,22 @@ def _joined(joined, or_new=False):
     try:
         yield joined
     finally:
+        marks = {}
         try:
             _CURRENT.reset(token)
+            with LOCK:
+                devices = list(joined.working)
+            marks = queued_work(devices)
         finally:
             with LOCK:
+                joined.queued.update(marks)
                 joined.users -= 1
-                devices = list(joined.working) if joined.users == 0 else None
-            if devices is not None:
+                queued = dict(joined.queued) if joined.users == 0 else None
+            if queued is not None:
                 # Work the job queued on its devices still uses its models and memory. It
                 # is waited for outside the lock, and the job ends whatever comes of it.
                 try:
-                    device_work_done(devices)
+                    work_done(queued)
                 finally:
                     with LOCK:
                         if joined.users == 0:
@@ -212,13 +220,27 @@ def _joined(joined, or_new=False):
                             joined.models.clear()
                             joined.weights.clear()
                             joined.scratch.clear()
+                            joined.queued.clear()
 
 
-def device_work_done(devices):
-    """Returns when the work queued on `devices` has run."""
+def queued_work(devices):
+    """Marks the end of the work the calling thread has queued so far on each of
+    `devices`: an event on the thread's stream there, by device and stream. Work that
+    other streams of a device have queued is not the job's and is not marked."""
+    marks = {}
     for device in devices:
         if device.type == "cuda" and torch.cuda.is_initialized():
-            torch.cuda.synchronize(device)
+            stream = torch.cuda.current_stream(device)
+            event = torch.cuda.Event()
+            event.record(stream)
+            marks[device, stream.cuda_stream] = event
+    return marks
+
+
+def work_done(marks):
+    """Returns when the work that `marks` end has run."""
+    for event in marks.values():
+        event.synchronize()
 
 
 def job():
