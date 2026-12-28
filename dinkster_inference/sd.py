@@ -2658,6 +2658,9 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     load_device = model_options.get("load_device", model_management.get_torch_device())
     model_config = model_detection.model_config_from_unet(sd, "", metadata=metadata)
 
+    if model_config is not None and model_config.unet_config.get("image_model") == "magi2":
+        raise ValueError("Load MAGI-2 through its complete local checkpoint index, not a materialized state dict or individual shard")
+
     if model_config is not None:
         new_sd = sd
     else:
@@ -2757,7 +2760,63 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
             )
     return model_patcher
 
+def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic):
+    from dinkster_inference.magi2_packed import PackedCheckpoint
+    from dinkster_inference.supported_models import MAGI2
+
+    # Validate every file before creating even the dense model's storage.
+    reader = PackedCheckpoint(unet_path)
+    dtype = model_options.get("dtype", torch.bfloat16)
+    if dtype not in (None, torch.bfloat16) or model_options.get("fp8_optimizations", False):
+        raise ValueError("MAGI-2 requires BF16 compute and source-precision dense weights")
+    config = MAGI2({"image_model": "magi2"})
+    config.set_inference_dtype(torch.bfloat16, None)
+    if model_options.get("custom_operations") is not None:
+        config.custom_operations = model_options["custom_operations"]
+    model = config.get_model({}, device=torch.device("meta"))
+    expected = model.diffusion_model.state_dict()
+    tensors = reader.manifest["tensors"]
+    banks = {
+        f"block.layers.{layer}.mlp.moe_mlp.{name}": shape
+        for layer in range(2, 38)
+        for name, shape in (("W_gate_up", (4096, 4096, 512)), ("W_down", (4096, 512, 2048)))
+    }
+    if tensors.keys() != expected.keys() | banks.keys():
+        raise ValueError("MAGI-2 requires the complete released dense and expert tensor set")
+    for key, weight in expected.items():
+        if tuple(tensors[key]["shape"]) != tuple(weight.shape) or tensors[key]["encoding"] != "raw":
+            raise ValueError(f"Invalid MAGI-2 dense tensor: {key}")
+        source_dtype = "F32" if weight.dtype == torch.float32 else "BF16"
+        if tensors[key]["dtype"] != source_dtype:
+            raise ValueError(f"Invalid MAGI-2 dense precision: {key}")
+    for key, shape in banks.items():
+        if tuple(tensors[key]["shape"]) != shape or tensors[key]["dtype"] != "BF16":
+            raise ValueError(f"Invalid MAGI-2 expert tensor: {key}")
+    dense = {}
+    for key in expected:
+        parts = [part for _, _, part in reader.iter_raw_parts(key)]
+        dense[key] = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+    model.diffusion_model.load_state_dict(dense, strict=True, assign=True)
+    model_management.archive_model_dtypes(model.diffusion_model)
+    load_device = model_options.get("load_device", model_management.get_torch_device())
+    offload_device = model_options.get("offload_device", model_management.unet_offload_device())
+    model.device = offload_device
+    if not model_management.is_device_cpu(offload_device):
+        model.to(offload_device)
+    patcher_class = dinkster_inference.model_patcher.ModelPatcher if disable_dynamic else dinkster_inference.model_patcher.CoreModelPatcher
+    patcher = patcher_class(model, load_device=load_device, offload_device=offload_device)
+    # Metadata only. A top-level forward creates and disposes its own source.
+    patcher.attachments["magi2_checkpoint"] = reader
+    patcher.cached_patcher_init = (load_diffusion_model, (unet_path, model_options, disable_dynamic))
+    return patcher
+
+
 def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
+    if os.fspath(unet_path).lower().endswith(".json"):
+        with open(unet_path, encoding="utf-8") as manifest_file:
+            manifest = json.load(manifest_file)
+        if manifest.get("format") == "magi2-packed-v1":
+            return _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic)
     if dinkster_inference.gguf.is_gguf_file(unet_path):
         model_options = model_options.copy()
         model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps()

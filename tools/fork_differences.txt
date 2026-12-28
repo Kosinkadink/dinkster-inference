@@ -11,7 +11,11 @@ dinkster_inference/utils.py
 # Qwen-image selects the fork-owned media and generation compatibility adapter.
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
+# MAGI-2 validates indexed assets before allocating dense-only model weights.
 dinkster_inference/sd.py
+# MAGI-2 exposes the released packed AV velocity contract and model registration.
+dinkster_inference/model_base.py
+dinkster_inference/supported_models.py
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
