@@ -922,7 +922,8 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         if device is None or shift_model.device == device:
             if shift_model not in keep_loaded and not shift_model.is_dead():
                 model = shift_model.model
-                if dinkster_inference.memory_reservations.held(model.model) or dinkster_inference.memory_reservations.used_elsewhere(shift_model.device):
+                if (dinkster_inference.memory_reservations.held(model.model) or dinkster_inference.memory_reservations.finalizing(model.model)
+                        or dinkster_inference.memory_reservations.used_elsewhere(shift_model.device)):
                     continue
                 if (for_dynamic and model.is_dynamic() and model.model.dynamic_pins[model.load_device]["active"]
                         and dinkster_inference.memory_reservations.evicted_on_demand(model)):
