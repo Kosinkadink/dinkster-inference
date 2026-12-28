@@ -232,3 +232,51 @@ def test_worker_uses_final_batch_control_inputs_and_releases_failed_plans(monkey
         pool.shutdown()
         control.cleanup()
     assert control.cond_hint is None
+
+
+def test_window_dispatch_records_prepared_payload_before_consumption(monkeypatch):
+    from dinkster_inference import memory_reservations
+    from dinkster_inference.window_dispatch import ordered_device_jobs
+
+    caller = threading.get_ident()
+    streams, records = {}, []
+
+    class Stream:
+        device = torch.device('cpu')
+
+        def wait_event(self, event):
+            pass
+
+    class Event:
+        def record(self, stream):
+            pass
+
+    def current(devices):
+        return {device: streams.setdefault((device, threading.get_ident()), Stream()) for device in devices}
+
+    monkeypatch.setattr(memory_reservations, 'thread_streams', current)
+    monkeypatch.setattr(torch.cuda, 'Event', Event)
+    monkeypatch.setattr(torch.Tensor, 'record_stream', lambda tensor, stream: records.append((tensor, stream)))
+    monkeypatch.setattr(torch.cuda, 'synchronize', lambda *a: pytest.fail('device synchronization'))
+    tensors = [torch.tensor([float(i)]) for i in range(8)]
+    owner = SimpleNamespace(unrelated_model_state=torch.tensor([-100.]))
+    batch = samplers.CondBatch(None, tensors[3], {'nested': conds.CONDList([tensors[4]])}, tensors[5], [],
+                              {owner.__class__: {'hint': tensors[6], 'effect': tensors[7]}})
+    plan = samplers.PreparedCondBatch(tensors[0], tensors[1], {'nested': [tensors[2]], 'owner': owner}, 1, [batch])
+
+    def evaluate(device, prepared):
+        worker = streams[(device, threading.get_ident())]
+        assert threading.get_ident() != caller
+        assert all(any(recorded is tensor and stream is worker for recorded, stream in records) for tensor in tensors)
+        assert not any(recorded is owner.unrelated_model_state for recorded, stream in records)
+        prepared.batches.clear()
+        prepared.batches = prepared.x_in = prepared.timestep = prepared.model_options = None
+        return tensors[6] + tensors[7]
+
+    pool = MultiGPUThreadPool([torch.device('cpu')])
+    try:
+        output, = ordered_device_jobs(pool, pool.devices, [plan], evaluate)
+    finally:
+        pool.shutdown()
+    torch.testing.assert_close(output, torch.tensor([13.]), rtol=0, atol=0)
+    assert plan.batches is plan.x_in is plan.timestep is plan.model_options is None

@@ -102,6 +102,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
     actual streams; allocator records keep tensors alive on consuming streams.
     """
     from dinkster_inference.conds import CONDRegular
+    from dinkster_inference.samplers import PreparedCondBatch
 
     devices = tuple(devices)
     if not devices or len(set(devices)) != len(devices) or not set(devices).issubset(pool.devices):
@@ -116,6 +117,8 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
                 value.record_stream(stream)
         elif isinstance(value, CONDRegular):
             record_tensors(value.cond, stream)
+        elif isinstance(value, PreparedCondBatch):
+            record_tensors((value.x_in, value.timestep, value.model_options, value.batches), stream)
         elif isinstance(value, dict):
             for item in value.values():
                 record_tensors(item, stream)
