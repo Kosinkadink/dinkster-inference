@@ -1,0 +1,498 @@
+{
+ "sigmas": [
+  14.600001,
+  6.092634,
+  2.243979,
+  0.699628,
+  0.172693,
+  0.03,
+  0.0
+ ],
+ "keyframe_starts": [
+  999999999.9,
+  4.168306350708008,
+  1.4718036651611328
+ ],
+ "guarantees": [
+  1,
+  2,
+  1
+ ],
+ "samplers": {
+  "euler": {
+   "model_calls": 6,
+   "calls_that_advance_the_hold": 6,
+   "calls_above_job_max_sigma": 0,
+   "steps_holding_B": [
+    2,
+    3
+   ],
+   "per_call": [
+    [
+     0,
+     14.600001,
+     0,
+     false
+    ],
+    [
+     1,
+     6.092634,
+     0,
+     false
+    ],
+    [
+     2,
+     2.243979,
+     1,
+     true
+    ],
+    [
+     3,
+     0.699628,
+     1,
+     false
+    ],
+    [
+     4,
+     0.172693,
+     2,
+     true
+    ],
+    [
+     5,
+     0.03,
+     2,
+     false
+    ]
+   ]
+  },
+  "euler_churn": {
+   "model_calls": 6,
+   "calls_that_advance_the_hold": 6,
+   "calls_above_job_max_sigma": 1,
+   "steps_holding_B": [
+    1.5,
+    2.5
+   ],
+   "per_call": [
+    [
+     0,
+     20.64752,
+     0,
+     false
+    ],
+    [
+     0.5,
+     8.616285,
+     0,
+     false
+    ],
+    [
+     1.5,
+     3.173466,
+     1,
+     true
+    ],
+    [
+     2.5,
+     0.989423,
+     1,
+     false
+    ],
+    [
+     3.5,
+     0.244224,
+     2,
+     true
+    ],
+    [
+     4.5,
+     0.042426,
+     2,
+     false
+    ]
+   ]
+  },
+  "heun": {
+   "model_calls": 11,
+   "calls_that_advance_the_hold": 6,
+   "calls_above_job_max_sigma": 0,
+   "steps_holding_B": [
+    2,
+    3
+   ],
+   "per_call": [
+    [
+     0,
+     14.600001,
+     0,
+     false
+    ],
+    [
+     1,
+     6.092634,
+     0,
+     false
+    ],
+    [
+     1,
+     6.092634,
+     0,
+     false
+    ],
+    [
+     2,
+     2.243979,
+     1,
+     true
+    ],
+    [
+     2,
+     2.243979,
+     1,
+     false
+    ],
+    [
+     3,
+     0.699628,
+     1,
+     false
+    ],
+    [
+     3,
+     0.699628,
+     1,
+     false
+    ],
+    [
+     4,
+     0.172693,
+     2,
+     true
+    ],
+    [
+     4,
+     0.172693,
+     2,
+     false
+    ],
+    [
+     5,
+     0.03,
+     2,
+     false
+    ],
+    [
+     5,
+     0.03,
+     2,
+     false
+    ]
+   ]
+  },
+  "dpm_2": {
+   "model_calls": 11,
+   "calls_that_advance_the_hold": 11,
+   "calls_above_job_max_sigma": 0,
+   "steps_holding_B": [
+    1.5,
+    2
+   ],
+   "per_call": [
+    [
+     0,
+     14.600001,
+     0,
+     false
+    ],
+    [
+     0.5,
+     9.43146,
+     0,
+     false
+    ],
+    [
+     1,
+     6.092634,
+     0,
+     false
+    ],
+    [
+     1.5,
+     3.697532,
+     1,
+     true
+    ],
+    [
+     2,
+     2.243979,
+     1,
+     false
+    ],
+    [
+     2.5,
+     1.252977,
+     2,
+     true
+    ],
+    [
+     3,
+     0.699628,
+     2,
+     false
+    ],
+    [
+     3.5,
+     0.347593,
+     2,
+     false
+    ],
+    [
+     4,
+     0.172693,
+     2,
+     false
+    ],
+    [
+     4.5,
+     0.071978,
+     2,
+     false
+    ],
+    [
+     5,
+     0.03,
+     2,
+     false
+    ]
+   ]
+  },
+  "dpmpp_2m": {
+   "model_calls": 6,
+   "calls_that_advance_the_hold": 6,
+   "calls_above_job_max_sigma": 0,
+   "steps_holding_B": [
+    2,
+    3
+   ],
+   "per_call": [
+    [
+     0,
+     14.600001,
+     0,
+     false
+    ],
+    [
+     1,
+     6.092634,
+     0,
+     false
+    ],
+    [
+     2,
+     2.243979,
+     1,
+     true
+    ],
+    [
+     3,
+     0.699628,
+     1,
+     false
+    ],
+    [
+     4,
+     0.172693,
+     2,
+     true
+    ],
+    [
+     5,
+     0.03,
+     2,
+     false
+    ]
+   ]
+  },
+  "dpmpp_2s_ancestral": {
+   "model_calls": 11,
+   "calls_that_advance_the_hold": 10,
+   "calls_above_job_max_sigma": 0,
+   "steps_holding_B": [
+    2,
+    2.5
+   ],
+   "per_call": [
+    [
+     0,
+     14.600001,
+     0,
+     false
+    ],
+    [
+     1.5,
+     6.092633,
+     0,
+     false
+    ],
+    [
+     1,
+     6.092634,
+     0,
+     false
+    ],
+    [
+     2.5,
+     2.243979,
+     1,
+     true
+    ],
+    [
+     2,
+     2.243979,
+     1,
+     false
+    ],
+    [
+     3,
+     0.699628,
+     2,
+     true
+    ],
+    [
+     3,
+     0.699628,
+     2,
+     false
+    ],
+    [
+     4.5,
+     0.172693,
+     2,
+     false
+    ],
+    [
+     4,
+     0.172693,
+     2,
+     false
+    ],
+    [
+     5.5,
+     0.03,
+     2,
+     false
+    ],
+    [
+     5,
+     0.03,
+     2,
+     false
+    ]
+   ]
+  },
+  "dpmpp_sde": {
+   "error": "AttributeError: 'NoneType' object has no attribute 'get_model_object'"
+  },
+  "dpmpp_3m_sde": {
+   "error": "AttributeError: 'NoneType' object has no attribute 'get_model_object'"
+  },
+  "res_multistep": {
+   "error": "AttributeError: 'NoneType' object has no attribute 'get_model_object'"
+  },
+  "lcm": {
+   "error": "AttributeError: 'NoneType' object has no attribute 'get_model_object'"
+  }
+ },
+ "split_at_step_2": {
+  "uninterrupted_steps_2_on": [
+   1,
+   1,
+   2,
+   2
+  ],
+  "resumed": [
+   1,
+   2,
+   2,
+   2
+  ]
+ },
+ "two_starts_in_one_step": {
+  "uninterrupted_steps_2_on": [
+   1,
+   2,
+   2,
+   2
+  ],
+  "resumed_at_step_2": [
+   2,
+   2,
+   2,
+   2
+  ]
+ },
+ "first_keyframe_at_job_start": [
+  0,
+  1,
+  1,
+  1,
+  1,
+  1
+ ],
+ "first_keyframe_before_job_start": [
+  1,
+  1,
+  1,
+  1,
+  1,
+  1
+ ],
+ "repeats": {
+  "A_A_B": [
+   1,
+   1,
+   1
+  ],
+  "A_B_A_B": [
+   1,
+   1,
+   1,
+   2
+  ]
+ },
+ "rising_sigmas": [
+  1,
+  1,
+  2,
+  2,
+  2,
+  2
+ ],
+ "same_strength_transition_changed": [
+  [
+   0,
+   false
+  ],
+  [
+   0,
+   false
+  ],
+  [
+   1,
+   false
+  ],
+  [
+   2,
+   true
+  ],
+  [
+   2,
+   false
+  ],
+  [
+   2,
+   false
+  ]
+ ]
+}
