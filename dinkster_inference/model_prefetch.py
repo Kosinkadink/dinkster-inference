@@ -286,6 +286,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             if malloc_graph.iterate(malloc_scope if module is not None else None):
                 _malloc_graph_break()
         if core is not None:
+            dinkster_inference.model_management.throw_exception_if_processing_interrupted()
             core()
         return
 
@@ -297,6 +298,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             # Keep PyTorch's persistent BLAS workspaces outside the allocation graph.
             malloc_graph.pause()
             with torch.cuda.stream(capture_stream):
+                dinkster_inference.model_management.throw_exception_if_processing_interrupted()
                 _warmup_blas(device)
             malloc_graph.resume()
             GRAPH_CAPTURE_STREAMS[device] = capture_stream
@@ -348,6 +350,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         queue[0] = (offload_stream, (module, comfy_modules))
 
     if core is not None:
+        dinkster_inference.model_management.throw_exception_if_processing_interrupted()
         if enable_graph and fully_faulted and module in GRAPH_WARMED_MODULES:
             if signatures is None:
                 signatures = fault_graph_blocks(module, blocks)
@@ -356,6 +359,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 malloc_graph.pause()
                 if graph is not None:
                     with torch.cuda.stream(capture_stream):
+                        dinkster_inference.model_management.throw_exception_if_processing_interrupted()
                         _warmup_blas(device)
                 graph = torch.cuda.CUDAGraph()
                 if generator is not None:
@@ -399,6 +403,15 @@ def make_prefetch_queue(queue, device, transformer_options):
     return queue
 
 
+def diffusion_graph_layout_compatible(blocks):
+    return bool(blocks) and all(
+        getattr(block, "_comfy_diffusion_layout", None) is not None
+        and getattr(block, "_v_block", None) is not None
+        and block._comfy_diffusion_layout == id(block._v_block[0])
+        for block in blocks
+    )
+
+
 def diffusion_graph_group_size(blocks, device, transformer_options, enabled=True):
     """Opt in only when replay cannot skip a caller's Python execution boundary."""
     size = transformer_options.get("diffusion_graph_group_size", 0)
@@ -407,6 +420,8 @@ def diffusion_graph_group_size(blocks, device, transformer_options, enabled=True
     if "flux_sequence_split" in transformer_options:
         return 0
     if not size or not enabled or dinkster_inference.model_management.in_training or torch.is_grad_enabled():
+        return 0
+    if not diffusion_graph_layout_compatible(blocks):
         return 0
     if (not dinkster_inference.model_management.is_device_cuda(device)
         or not malloc_graph_enabled(device) or args.disable_cuda_graphs or not diffusion_graphs_enabled()):

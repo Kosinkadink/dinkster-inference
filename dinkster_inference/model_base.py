@@ -1011,7 +1011,7 @@ class Flux(BaseModel):
         super().__init__(model_config, model_type, device=device, unet_model=unet_model)
         self.memory_usage_factor_conds = ("ref_latents",)
 
-    def get_dynamic_vram__units(self):
+    def get_dynamic_vram__graph_units(self):
         if type(self) is not Flux or not dinkster_inference.model_prefetch.diffusion_graphs_enabled():
             return [], []
         return list(self.diffusion_model.double_blocks) + list(self.diffusion_model.single_blocks), []
@@ -2276,7 +2276,7 @@ class MiniMaxH3(BaseModel):
     def __init__(self, model_config, model_type=ModelType.FLOW_AV, device=None, unet_model=dinkster_inference.ldm.minimax.model.MiniMaxH3Model):
         super().__init__(model_config, model_type, device=device, unet_model=unet_model)
 
-    def get_dynamic_vram__units(self):
+    def get_dynamic_vram__graph_units(self):
         if type(self) is not MiniMaxH3 or not dinkster_inference.model_prefetch.diffusion_graphs_enabled():
             return [], []
         return list(self.diffusion_model.blocks), []
