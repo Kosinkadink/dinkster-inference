@@ -4335,6 +4335,60 @@ def test_the_work_that_waited_for_a_staging_reader_is_done_after_the_cleanup_of_
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
 
 
+def test_a_staging_reader_whose_cast_the_device_does_not_give_back_stays(world, monkeypatch, caplog):
+    """The device fails to give back the cast a staging reader read for, so nothing says
+    it is done with the cast. The reader stays, and the work of the only patcher of the
+    model, which has gone, keeps waiting for it, whoever looks."""
+    pinned = Pinned(monkeypatch)
+    staging = StagingReaders(monkeypatch, pinned)
+    top = pinned.model[3]
+    assert staging.start(top)
+    mm.PREFETCHED_CASTS[top]["signature"] = b"faulted"
+    monkeypatch.setattr(top, "_v", None, raising=False)
+
+    def unpin(allocation):
+        raise RuntimeError("VBAR unpin failed")
+
+    monkeypatch.setattr(mm.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
+    pinned.patchers.clear()
+    gc.collect()
+    with pytest.raises(RuntimeError, match="VBAR unpin failed"):
+        staging.end(top)
+    memory_reservations.settle()
+    kept = (pinned.pins(), len(memory_reservations._LEFT), top._pins["weights"]["staging_readers"],
+            pinned.model.dynamic_pins[DEVICE]["staging_readers"])
+    # The work is left to no later test.
+    pinned.model.dynamic_pins[DEVICE]["staging_readers"] = 0
+    memory_reservations.settle()
+    assert kept == ((4, 4, 0), 1, 1, 1) and finalizers_that_failed(caplog) == []
+
+
+def test_the_cleanup_of_a_cast_that_staging_did_not_make_waits_for_no_load(world, monkeypatch):
+    """A load holds the lock of the reservations for as long as it takes. A forward
+    beside it gives back the casts it prefetched without staging, which have no reader:
+    it does not wait for the load."""
+    pinned = Pinned(monkeypatch)
+    layer = pinned.model[0]
+    mm.PREFETCHED_CASTS[layer] = {"signature": None, "resident": False, "allocation": None}
+    loading, given_back, gave_up = threading.Event(), threading.Event(), threading.Event()
+
+    def load():
+        with memory_reservations.LOCK:
+            loading.set()
+            if not given_back.wait(5):
+                gave_up.set()
+
+    loader = threading.Thread(target=load)
+    loader.start()
+    try:
+        assert loading.wait(10)
+        mm.cleanup_cast_module(layer)
+    finally:
+        given_back.set()
+        loader.join(10)
+    assert not gave_up.is_set() and layer not in mm.PREFETCHED_CASTS
+
+
 def test_a_staging_reader_that_goes_inside_a_run_of_a_job_leaves_the_work_to_the_run(world, monkeypatch, caplog):
     """A job runs a model, staging reads a pin of it inside the run, and a clone goes
     meanwhile. The reader is let in as ever. Taking it off does not do the work of the

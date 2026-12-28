@@ -1763,22 +1763,25 @@ def cleanup_cast_module(s):
                     lowvram_fn.clear_prepared()
         finally:
             source = prefetch.get("packed_source")
+            pins = prefetch.get("staging_pin_state")
+            if prefetch["signature"] is not None:
+                # Where this fails, nothing says the device is done with the cast: its
+                # staging readers stay, and the work of a patcher that has gone keeps
+                # waiting for them.
+                dinkster_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
             last_of_the_model = False
-            try:
-                if prefetch["signature"] is not None:
-                    dinkster_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
-            finally:
+            # A cast that staging did not make has no reader and takes no lock here.
+            if source is not None or pins is not None:
                 with dinkster_inference.memory_reservations.LOCK:
                     if source is not None:
                         source[1]["staging_readers"] -= 1
                         if not source[1]["staging_readers"]:
                             last_of_the_model = dinkster_inference.memory_reservations.staging_reader_gone(source[1].pop("staging_pin_state"))
-                    pins = prefetch.get("staging_pin_state")
                     if pins is not None:
                         last_of_the_model = dinkster_inference.memory_reservations.staging_reader_gone(pins) or last_of_the_model
-                if last_of_the_model:
-                    # The work of a patcher that has gone waited for the readers.
-                    dinkster_inference.memory_reservations.settle_after_cleanup()
+            if last_of_the_model:
+                # The work of a patcher that has gone waited for the readers.
+                dinkster_inference.memory_reservations.settle_after_cleanup()
     except BaseException:
         if first_error is None:
             raise
