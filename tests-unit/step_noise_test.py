@@ -54,6 +54,7 @@ class Model(torch.nn.Module):
         self.current_patcher = CurrentPatcher()
         self.latent_format = LatentFormat()
         self.model_sampling = SamplingSpace()
+        self.seeds = []
 
     def get_dtype(self):
         return torch.float32
@@ -80,6 +81,7 @@ class Model(torch.nn.Module):
         return {}
 
     def apply_model(self, samples, sigma, **kwargs):
+        self.seeds.append(kwargs["transformer_options"].get("sample_seed"))
         return samples * 0.5
 
 
@@ -91,8 +93,8 @@ def euler_with_churn(x, draw):
     return x
 
 
-def sampled(noise, latent, seed, noise_generator):
-    patcher = ModelPatcher(Model(), torch.device("cpu"), torch.device("cpu"))
+def sampled(noise, latent, seed, noise_generator, model=None):
+    patcher = ModelPatcher(model or Model(), torch.device("cpu"), torch.device("cpu"))
     sampler = samplers.ksampler("euler", {"s_churn": 3.0})
     conditioning = [[torch.zeros(1, 1, 1), {}]]
     return sample.sample_custom(patcher, noise, 1.0, sampler, SIGMAS, conditioning, conditioning, latent,
@@ -151,3 +153,11 @@ def test_step_noise_of_interleaved_calls_stays_separate():
     serial, interleaved = draws([1, 1, 1, 2, 2, 2]), draws([1, 2, 2, 1, 2, 1])
     for seed in (1, 2):
         assert all(torch.equal(a, b) for a, b in zip(serial[seed], interleaved[seed]))
+
+
+def test_model_calls_see_the_seed_of_their_sampling_call_beside_its_sigmas():
+    latent = torch.zeros(2, 4, 8, 8)
+    for seed in (0, 2 ** 64 - 1):
+        model = Model()
+        sampled(sample.prepare_noise(latent, seed), latent, seed, None, model)
+        assert model.seeds == [seed] * 3

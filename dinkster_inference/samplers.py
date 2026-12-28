@@ -1241,6 +1241,8 @@ class CFGGuider:
 
         extra_model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
         extra_model_options.setdefault("transformer_options", {})["sample_sigmas"] = sigmas
+        # The seed of this sampling call, for model patches that draw during model calls.
+        extra_model_options["transformer_options"]["sample_seed"] = seed
         extra_args = {"model_options": extra_model_options, "seed": seed}
 
         executor = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
