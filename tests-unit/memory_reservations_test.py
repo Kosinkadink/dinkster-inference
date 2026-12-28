@@ -1819,7 +1819,10 @@ def test_a_model_is_run_by_no_other_job_until_the_work_its_last_run_queued_is_sh
     caller.start()
     assert waiting.wait(5), "the job of a run ended without a wait for the device it ran on"
     assert sorted(awaited) == [(DEVICE, "default"), (DEVICE, "library")]
+    # Until the wait is over, whatever the marks say: a device without streams has none.
+    has_run()
     refused(b)
+    b.run(run, other)
     proceed.set()
     caller.join()
     b.run(run, model)
