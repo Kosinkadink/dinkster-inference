@@ -836,7 +836,9 @@ class IndexListContextHandler(ContextHandlerABC):
             batch_plan = None
             if device is not None:
                 from dinkster_inference.samplers import prepare_cond_batch_inputs
-                batch_plan = prepare_cond_batch_inputs(model, sub_conds, sub_x, sub_timestep, model_options)
+                plan = prepare_cond_batch_inputs(model, sub_conds, sub_x, sub_timestep, model_options)
+                # Evaluation clears the plan; stream transport keeps an immutable tensor snapshot.
+                batch_plan = (plan, (plan.x_in, plan.timestep, plan.model_options, tuple(plan.batches)))
             prepared.append((window_idx, window, sub_x, sub_conds, sub_timestep, model_options,
                              sub_shapes, guide_frame_counts_per_modality, anchor_applied, batch_plan))
         return prepared
@@ -859,7 +861,7 @@ class IndexListContextHandler(ContextHandlerABC):
                 sub_conds_out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
             else:
                 from dinkster_inference.samplers import calc_cond_batch_prepared
-                sub_conds_out = calc_cond_batch_prepared(model, batch_plan)
+                sub_conds_out = calc_cond_batch_prepared(model, batch_plan[0])
 
             # unpack outputs
             out_per_modality = [dinkster_inference.utils.unpack_latents(sub_conds_out[i], sub_shapes) for i in range(len(sub_conds_out))]
