@@ -1731,28 +1731,14 @@ def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that
 
     observed = {}
     a, b = Job(), Job()
-    first = a.run(sample, clone("a"))
+    # A loaded model names its patcher weakly and its parent once the patcher is gone, so the
+    # clones are kept for as long as the case runs.
+    holders, second, third = clone("a"), clone("b", loads=2), clone("c", loads=2)
+    first = a.run(sample, holders)
     observed["the holder samples"] = events()
     # The holder has sampled and holds the loaded model. A second job samples a clone with
     # other callables of the same kinds under the same keys, and two where the holder has one.
-    second, using = clone("b", loads=2), mm.current_loaded_models[0].model
-    observed["what the load compares"] = {
-        name: (left, right) for name, left, right in (
-            ("kinds of callbacks", sorted(using.callbacks), sorted(second.callbacks)),
-            ("kinds of wrappers", sorted(using.wrappers), sorted(second.wrappers)),
-            ("keys of callbacks", {kind: sorted(map(str, keys)) for kind, keys in using.callbacks.items()},
-             {kind: sorted(map(str, keys)) for kind, keys in second.callbacks.items()}),
-            ("keys of wrappers", {kind: sorted(map(str, keys)) for kind, keys in using.wrappers.items()},
-             {kind: sorted(map(str, keys)) for kind, keys in second.wrappers.items()}),
-            ("hooks", (using.current_hooks, using.forced_hooks, sorted(map(str, using.hook_patches))),
-             (second.current_hooks, second.forced_hooks, sorted(map(str, second.hook_patches)))),
-            ("attachments", sorted(using.attachments), sorted(second.attachments)),
-            ("additional models", sorted(using.additional_models), sorted(second.additional_models)),
-            ("injections", sorted(using.injections), sorted(second.injections)),
-            ("patches", (len(using.patches), using.patches_uuid), (len(second.patches), second.patches_uuid)),
-            ("object patches", sorted(using.object_patches), sorted(second.object_patches)),
-            ("same weights", bool(using.clone_has_same_weights(second)), True),
-        ) if left != right}
+    assert mm.current_loaded_models[0].model is holders
     try:
         joined = b.run(sample, second)
         observed["a clone joins the held model"] = events()
@@ -1763,11 +1749,11 @@ def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that
         a.end()
         b.end()
     # With no job on the model the same clone takes the model over from the holder's patcher.
-    taken = contextvars.Context().run(sample, clone("b", loads=2))
+    taken = contextvars.Context().run(sample, second)
     observed["the clone takes the model over with no job on it"] = events()
     mm.free_memory(1e30, torch.device("cpu"))
     observed["the model is unloaded"] = events()
-    again = contextvars.Context().run(sample, clone("c", loads=2))
+    again = contextvars.Context().run(sample, third)
     observed["a clone loads the weights again"] = events()
 
     def run_of(name, load):
@@ -1775,7 +1761,6 @@ def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that
                 f"prepare_state {name}"]
 
     assert observed == {
-        "what the load compares": {},
         # A patcher that has injections takes them off and makes them again around its cleanup.
         "the holder samples": sorted(run_of("a", "a") + ["load a", "inject a", "on_inject a", "eject a", "on_eject a"]),
         "a clone joins the held model": sorted(run_of("b", "a")),
@@ -1786,3 +1771,50 @@ def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that
             run_of("c", "c") + ["load c", "load 2 c", "inject c", "on_inject c", "eject c", "on_eject c"]),
     }
     assert all(torch.equal(result, first) for result in (joined, taken, again))
+
+
+def test_a_job_that_joins_a_held_model_samples_the_weights_a_dropped_clone_left_on_it(world):
+    """A job samples a clone with a weight patch and drops the clone, as a node does that
+    patches a model for its own sampling, and goes on holding the model. The loaded model
+    then names the clone's parent, and the weights are still the clone's. What a second job
+    gets that samples a plain clone, and what a caller gets once no job holds the model."""
+    base = sampled_model()
+    key = "diffusion_model.input_blocks.0.0.weight"
+
+    def patched():
+        clone = base.clone()
+        assert clone.add_patches({key: ("diff", (torch.full_like(base.model_state_dict()[key], 0.5),))}) == [key]
+        return clone
+
+    def alone(patcher):
+        result = contextvars.Context().run(sample, patcher)
+        mm.free_memory(1e30, torch.device("cpu"))
+        return result
+
+    plain, with_patch = alone(base.clone()), alone(patched())
+    assert not torch.equal(plain, with_patch)
+
+    def which(result):
+        return "the plain result" if torch.equal(result, plain) else "the patched result" if torch.equal(result, with_patch) else "another result"
+
+    observed = {}
+    a, b = Job(), Job()
+    observed["the holder gets"] = which(a.run(sample, patched()))
+    gc.collect()
+    observed["the loaded patcher is the parent"] = mm.current_loaded_models[0].model is base
+    observed["the weights on the model are the parent's"] = base.model.current_weight_patches_uuid == base.patches_uuid
+    try:
+        observed["a second job that samples a plain clone gets"] = which(b.run(sample, base.clone()))
+    except memory_reservations.AdmissionRefused as refused:
+        observed["a second job that samples a plain clone gets"] = f"refused: {refused}"
+    finally:
+        a.end()
+        b.end()
+    observed["a caller gets with no job on the model"] = which(contextvars.Context().run(sample, base.clone()))
+    assert observed == {
+        "the holder gets": "the patched result",
+        "the loaded patcher is the parent": True,
+        "the weights on the model are the parent's": False,
+        "a second job that samples a plain clone gets": "the patched result",
+        "a caller gets with no job on the model": "the plain result",
+    }
