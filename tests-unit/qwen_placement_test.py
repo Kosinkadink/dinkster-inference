@@ -203,6 +203,123 @@ def test_range_snapshots_continue_save_reopen_and_survive_failed_generation(
         assert not torch.cuda.is_initialized()
 
 
+def test_dynamic_split_reuses_backing_without_borrowing_clone_slots(model, monkeypatch):
+    from dinkster_inference import memory_reservations, model_management, model_patcher
+
+    # Exercise dynamic loading and casts on CPU with simulated VBARs and pins.
+    bars = []
+    fail = False
+
+    class Bar:
+        closed = False
+        offset = 0
+
+        def alloc(self, size):
+            if fail and len(bars) == 3:
+                raise MemoryError("second range allocation failed")
+            self.offset += size
+            return self, self.offset - size, size
+
+        def close(self):
+            self.closed = True
+
+        def prioritize(self):
+            pass
+
+        def loaded_size(self):
+            return 0
+
+    class DynamicCPU(model_patcher.ModelPatcherDynamic):
+        def __new__(cls, *args, **kwargs):
+            return object.__new__(cls)
+
+        def _vbar_get(self, create=False):
+            if create and not self.model.dynamic_vbars:
+                bars.append(Bar())
+                self.model.dynamic_vbars[self.load_device] = bars[-1]
+            return self.model.dynamic_vbars.get(self.load_device)
+
+        def partially_unload(self, *args, **kwargs):
+            return self.restore_loaded_backups()
+
+    monkeypatch.setattr(model_patcher, "ModelPatcherDynamic", DynamicCPU)
+    monkeypatch.setattr(
+        "dinkster_aimdo.host_buffer.HostBuffer", lambda *args: SimpleNamespace(size=0)
+    )
+    cpu = torch.device("cpu")
+    source = DynamicCPU(model, cpu, cpu)
+    clone = source.clone()
+    prompt = torch.tensor([[3, 11, 5, 23]])
+
+    def generate(wrapper):
+        return wrapper.generate(
+            embeds=wrapper.get_input_embeddings()(prompt),
+            do_sample=False,
+            max_length=4,
+            stop_tokens=[],
+            execution_dtype=model.dtype,
+        )
+
+    with torch.inference_mode(), memory_reservations.job() as job:
+        expected = generate(model)
+        model_management.load_models_gpu([source])
+        before = [
+            (m, m._v, m.weight, m._pin_state)
+            for m in model.modules()
+            if hasattr(m, "_v")
+        ]
+        assert before
+        with model.model.norm.register_forward_hook(lambda *_: None):
+            with pytest.raises(PlacementRefused, match="without hooks"):
+                with place_qwen_ranges(model, [A], 16, source_patcher=clone):
+                    pytest.fail("hook cannot be discarded")
+        fail = True
+        with pytest.raises(MemoryError, match="second range"):
+            with place_qwen_ranges(
+                model, [A, B], 16, counts=[1, 2], source_patcher=clone
+            ):
+                pytest.fail("a partial load cannot run")
+        assert all(bar.closed for bar in bars[1:]) and not bars[0].closed
+        assert not any(
+            isinstance(p, DynamicCPU) for p in model_management.loaded_models()
+        )
+        assert not any(job.weights[cpu].values())
+        del bars[1:]
+        fail = False
+        for owner, counts in ((clone, [1, 2]), (source, [2, 1])):
+            with place_qwen_ranges(
+                model, [A, B], 16, counts=counts, source_patcher=owner
+            ) as (placed, placement):
+                with pytest.raises(memory_reservations.AdmissionRefused):
+                    contextvars.Context().run(model_management.load_models_gpu, [clone])
+                assert len(bars) == 3
+                for patcher in placement.patchers:
+                    slots = [m for m in patcher.model.modules() if hasattr(m, "_v")]
+                    assert slots and all(
+                        m._v[0] is patcher.model.dynamic_vbars[cpu] for m in slots
+                    )
+                    assert all(
+                        any(m.weight is weight for _, _, weight, _ in before)
+                        for m in slots
+                    )
+                assert generate(placed) == expected
+            assert all(bar.closed for bar in bars[1:]) and not bars[0].closed
+            assert not any(
+                p in model_management.loaded_models() for p in placement.patchers
+            )
+            assert all(
+                m._v is slot and m.weight is weight and m._pin_state is pins
+                for m, slot, weight, pins in before
+            )
+            del bars[1:]
+        model_management.load_models_gpu([clone])
+        try:
+            assert generate(clone.model) == expected
+            assert all(m._v is slot for m, slot, _, _ in before)
+        finally:
+            model_management.unload_model_and_clones(clone, all_devices=True)
+
+
 @pytest.mark.parametrize("tied", [False, True])
 def test_checkpoint_generation_has_one_weight_owner_and_detaches(tied):
     torch.set_num_threads(1)

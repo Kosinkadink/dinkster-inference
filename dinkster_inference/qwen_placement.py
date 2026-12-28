@@ -12,10 +12,16 @@ import functools
 import inspect
 import math
 import time
+from types import SimpleNamespace
 
 import torch
 
-from dinkster_inference import memory_reservations, model_management, model_patcher
+from dinkster_inference import (
+    memory_management,
+    memory_reservations,
+    model_management,
+    model_patcher,
+)
 from dinkster_inference.block_placement import PlacementRefused, plan_spans
 from dinkster_inference.model_state import ModelState
 from dinkster_inference.text_encoders import llama
@@ -316,6 +322,84 @@ class _RangeReplay:
             return self.output, None, list(caches)
 
 
+def _check_source(model, source):
+    if not any(module is model for module in source.model.modules()):
+        raise PlacementRefused("source patcher does not own the Qwen model")
+    if (
+        source.patches
+        or source.weight_wrapper_patches
+        or source.hook_patches
+        or source.forced_hooks
+        or source.current_hooks
+        or source.injections
+        or source.additional_models
+        or getattr(source.model, "comfy_writable", False)
+        or source.attachments
+        or source.hook_patches_backup
+        or source.hook_backup
+        or any(source.callbacks.values())
+        or any(source.wrappers.values())
+        or any(
+            k != "manual_cast_dtype" or v != torch.float32
+            for k, v in source.object_patches.items()
+        )
+        or source.model_options != {"transformer_options": {}}
+    ):
+        raise PlacementRefused("Qwen ranges require an unpatched read-only source")
+
+
+def _dynamic_core(model):
+    # Slots, pin stacks and CombinedLinear groups belong to modules, not to
+    # their backing tensors. Build only the structure, never another checkpoint.
+    core = model.model
+    operations = SimpleNamespace(
+        Linear=type(core.layers[0].self_attn.o_proj), Embedding=type(core.embed_tokens)
+    )
+    private = llama.Llama2_(
+        core.config, device="meta", dtype=model.dtype, ops=operations
+    )
+    for name, original in core.named_modules():
+        target = private.get_submodule(name)
+        if (
+            type(target) is not type(original)
+            or original._forward_hooks
+            or original._forward_pre_hooks
+            or original._backward_hooks
+            or original._buffers
+            or "forward" in vars(original)
+            or getattr(original, "weight_function", None)
+            or getattr(original, "bias_function", None)
+            or getattr(original, "weight_lowvram_function", None)
+            or getattr(original, "bias_lowvram_function", None)
+        ):
+            raise PlacementRefused(
+                "dynamic ranges require ordinary dense Qwen modules without hooks"
+            )
+        target.training = original.training
+        for key, parameter in original.named_parameters(recurse=False):
+            if (
+                type(parameter) is not torch.nn.Parameter
+                or not parameter.is_floating_point()
+            ):
+                raise PlacementRefused("dynamic ranges require dense floating weights")
+            setattr(target, key, parameter)
+            dtype = key + "_comfy_model_dtype"
+            setattr(target, dtype, getattr(original, dtype, parameter.dtype))
+    return private
+
+
+def _dynamic_bytes(root):
+    # The slot may be wider than its checkpoint. Cover either a forced load
+    # or an aligned cast without duplicating the patcher's staging policy.
+    total = 0
+    for module in root.modules():
+        for name, weight in module.named_parameters(recurse=False):
+            dtype = getattr(module, name + "_comfy_model_dtype", None) or weight.dtype
+            geometry = memory_management.TensorGeometry(weight.shape, dtype)
+            total += max(weight.nbytes, memory_management.vram_aligned_size(geometry))
+    return total
+
+
 class QwenRanges(torch.nn.Module):
     """Orchestrates shallow views; each view runs Llama2_.forward unchanged.
 
@@ -337,6 +421,7 @@ class QwenRanges(torch.nn.Module):
         fixed_kv=False,
         replay=False,
         workspace=None,
+        source_patcher=None,
     ):
         super().__init__()
         if type(model) not in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
@@ -357,7 +442,14 @@ class QwenRanges(torch.nn.Module):
             raise PlacementRefused(
                 "supply an unloaded CPU model; ModelPatcher loads each range"
             )
-        if any(getattr(module, "_v", None) is not None for module in model.modules()):
+        dynamic = source_patcher is not None and source_patcher.is_dynamic()
+        if dynamic:
+            if replay:
+                raise PlacementRefused(
+                    "graph replay is unavailable for dynamic Qwen ranges"
+                )
+            core = _dynamic_core(model)
+        elif any(getattr(module, "_v", None) is not None for module in model.modules()):
             raise PlacementRefused(
                 "detach existing dynamic placement before assigning Qwen ranges"
             )
@@ -423,9 +515,8 @@ class QwenRanges(torch.nn.Module):
         }
         self.config = copy.copy(core.config)
         self.graph_dynamic_vbar_blocks = False
-        self.layer_bytes = [
-            model_management.module_size(layer) for layer in core.layers
-        ]
+        weight_bytes = _dynamic_bytes if dynamic else model_management.module_size
+        self.layer_bytes = [weight_bytes(layer) for layer in core.layers]
         self.kv_layer_bytes = (
             2
             * batch
@@ -435,16 +526,12 @@ class QwenRanges(torch.nn.Module):
             * self.dtype.itemsize
         )
         outside = [0] * len(self.devices)
-        outside[self.devices.index(self.embedding_device)] += (
-            model_management.module_size(core.embed_tokens)
+        outside[self.devices.index(self.embedding_device)] += weight_bytes(
+            core.embed_tokens
         )
-        outside[self.devices.index(self.head_device)] += model_management.module_size(
-            core.norm
-        )
+        outside[self.devices.index(self.head_device)] += weight_bytes(core.norm)
         if not tied:
-            outside[self.devices.index(self.head_device)] += (
-                model_management.module_size(core.lm_head)
-            )
+            outside[self.devices.index(self.head_device)] += weight_bytes(core.lm_head)
         floor = math.ceil(model_management.minimum_inference_memory())
         if workspace is None:
             workspace = [floor] * len(self.devices)
@@ -544,13 +631,19 @@ class QwenRanges(torch.nn.Module):
         self.groups[self.devices.index(self.head_device)].norm = core.norm
         if not tied:
             self.groups[self.devices.index(self.head_device)].lm_head = core.lm_head
+        patcher_type = (
+            model_patcher.ModelPatcherDynamic if dynamic else model_patcher.ModelPatcher
+        )
+        self.weight_bytes = [weight_bytes(group) for group in self.groups]
         self.patchers = [
-            model_patcher.ModelPatcher(
+            patcher_type(
                 group,
                 torch.device("cpu") if device.type == "cpu" else device,
                 torch.device("cpu"),
+                size=size,
+                fast_disk=source_patcher.fast_disk if dynamic else False,
             )
-            for device, group in zip(self.devices, self.groups)
+            for device, group, size in zip(self.devices, self.groups, self.weight_bytes)
             if len(group._modules)
         ]
         self.transfers = {}
@@ -588,15 +681,15 @@ class QwenRanges(torch.nn.Module):
             "memory": [
                 {
                     "device": str(device),
-                    "weight_bytes": model_management.module_size(group),
+                    "weight_bytes": weight,
                     "kv_bytes": kv,
                     "counter_bytes": counter,
                     "workspace_bytes": workspace,
                     "working_bytes": working,
                 }
-                for device, group, kv, counter, workspace, working in zip(
+                for device, weight, kv, counter, workspace, working in zip(
                     self.devices,
-                    self.groups,
+                    self.weight_bytes,
                     self.kv_bytes,
                     self.counter_bytes,
                     self.workspace_bytes,
@@ -813,8 +906,10 @@ class QwenRanges(torch.nn.Module):
 def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs):
     """An exclusive execution scope returning (ordinary Qwen wrapper, placement).
 
-    Supply an unpatched CPU model. ModelPatcher owns all weight movement and
-    unloads to CPU on exit. KV belongs to each generation, never this adapter.
+    Supply an unpatched CPU model or pass its source_patcher to unload all
+    clones under the source claim. Dynamic ranges own private slots over the
+    same backing.
+    KV belongs to each generation, never this adapter.
     The original wrapper, block list and state-dict keys remain unchanged.
     A supplied source_patcher is unloaded under the same exclusive source claim
     before placement, so an ordinary loaded CLIP needs no separate source claim.
@@ -842,7 +937,7 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
     if source_patcher is not None and not any(module is model for module in source_patcher.model.modules()):
         raise PlacementRefused("source patcher does not own the Qwen model")
     with memory_reservations.job() as job, contextlib.ExitStack() as ownership:
-        # Shard wrappers are new objects, but their layers are the source's.
+        # Shard wrappers are new objects, but their backing is the source's.
         # Protect those identities before even preparing a second placement.
         sources = list(model.model.modules())
         with memory_reservations.LOCK:
@@ -855,12 +950,16 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
                     0,
                     True,
                 )
-            ownership.enter_context(memory_reservations.exclusive(
-                [] if source_patcher is None else [source_patcher], places=sources
-            ))
+            owners = [] if source_patcher is None else [source_patcher]
+            ownership.enter_context(
+                memory_reservations.exclusive(owners, places=sources)
+            )
         if source_patcher is not None:
+            _check_source(model, source_patcher)
             model_management.unload_model_and_clones(source_patcher, all_devices=True)
-        placement = QwenRanges(model, devices, capacity, **kwargs)
+        placement = QwenRanges(
+            model, devices, capacity, source_patcher=source_patcher, **kwargs
+        )
         ownership.enter_context(memory_reservations.executing(placement.patchers))
         working = {}
         for device, amount in zip(placement.devices, placement.working_bytes):
@@ -940,6 +1039,14 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
         with contextlib.ExitStack() as cleanup:
 
             def detach(patcher):
+                if patcher.is_dynamic():
+                    # The outer job may continue. Finish this range's reads
+                    # before releasing its private address space and host pins.
+                    devices = [patcher.load_device]
+                    streams = memory_reservations.thread_streams(devices)
+                    streams.update(memory_reservations.shared_streams(devices))
+                    for stream in streams.values():
+                        stream.synchronize()
                 if patcher in model_management.loaded_models():
                     model_management.unload_model_and_clones(
                         patcher, unload_additional_models=False, all_devices=True
@@ -947,6 +1054,10 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
                 else:
                     # A load may fail before registering its partial placement.
                     patcher.detach()
+                if patcher.is_dynamic():
+                    vbar = patcher.model.dynamic_vbars.pop(patcher.load_device, None)
+                    if vbar is not None:
+                        vbar.close()
                 # Fresh wrappers of these same source layers may be admitted
                 # again in an outer job. Detached weights are no longer held
                 # as a pending load of the old wrapper.
@@ -956,16 +1067,29 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
                 cleanup.callback(detach, patcher)
             try:
                 model_management.load_models_gpu(
-                    placement.patchers, force_full_load=True
+                    placement.patchers,
+                    force_full_load=not any(p.is_dynamic() for p in placement.patchers),
                 )
-                for device, group in zip(placement.devices, placement.groups):
-                    expected = torch.device("cpu") if device.type == "cpu" else device
-                    if any(
-                        parameter.device != expected for parameter in group.parameters()
-                    ):
-                        raise PlacementRefused(
-                            "ModelPatcher did not load a fully resident Qwen range"
-                        )
+                for patcher in placement.patchers:
+                    group, device = patcher.model, patcher.load_device
+                    vbar = (
+                        group.dynamic_vbars.get(device)
+                        if patcher.is_dynamic()
+                        else None
+                    )
+                    for module in group.modules():
+                        slot = getattr(module, "_v", None)
+                        if slot is not None:
+                            if vbar is None or slot[0] is not vbar:
+                                raise PlacementRefused(
+                                    "Qwen slot belongs to another range"
+                                )
+                        elif any(
+                            p.device != device for p in module.parameters(recurse=False)
+                        ):
+                            raise PlacementRefused(
+                                "ModelPatcher did not load a fully resident Qwen range"
+                            )
                 placement.active = True
                 yield placed, placement
             finally:
