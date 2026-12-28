@@ -909,14 +909,24 @@ def extra_reserved_memory():
 def minimum_inference_memory():
     return (1024 * 1024 * 1024) * 0.8 + extra_reserved_memory()
 
-def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=False, cached_before=None):
+# Qualification gate only. No caller option enables unqualified device-wide reclaim.
+_GRAPH_POOL_RECLAIM_ENABLED = False
+
+
+def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=False, cached_before=None, full_unload=False, graph_reclaim=True):
     # Use only the allocator selected by memory_management. Importing another
     # namespace here could initialize an independent allocator beside it.
     allocator = getattr(dinkster_inference.memory_management, "dinkster_aimdo", None)
     trim_pool = getattr(getattr(allocator, "control", None), "trim_pool", None)
-    if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
-            and is_device_cuda(device) and device.index is not None and not torch.version.hip
-            and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"):
+    trim_graph_pool = getattr(getattr(allocator, "control", None), "trim_graph_pool", None)
+    pool_supported = (dinkster_inference.memory_management.aimdo_enabled
+                      and is_device_cuda(device) and device.index is not None and not torch.version.hip
+                      and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync")
+    graph_supported = (graph_reclaim and pool_supported and _GRAPH_POOL_RECLAIM_ENABLED and trim_graph_pool is not None
+                       and dinkster_inference.memory_reservations.managed_cuda_device(device))
+    if full_unload and not graph_supported and is_device_cuda(device):
+        logging.warning("Graph pool cleanup on %s unsupported: no qualified managed CUDA context", device)
+    if memory_required > 0 and pool_supported:
         if cached_before is not None and get_free_memory(device, torch_free_too=True)[1] <= cached_before:
             return
         if for_dynamic:
@@ -936,7 +946,10 @@ def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=
             if admitted:
                 # No eviction candidates survive this wait. The caller rebuilds
                 # its plan after the target exclusion ends and LOCK is reacquired.
+                waited = False
                 def reclaim():
+                    nonlocal waited
+                    waited = True
                     with cuda_device_context(device):
                         if not torch.cuda.is_current_stream_capturing():
                             free_total, cached = get_free_memory(device, torch_free_too=True)
@@ -946,11 +959,41 @@ def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=
                                 # Only that new cache justifies a second reclaim.
                                 shortfall = min(shortfall, max(0, cached - cached_before))
                             if shortfall > 0:
-                                trim_pool(device.index, int(shortfall))
+                                try:
+                                    result = trim_pool(device.index, int(shortfall))
+                                    if graph_supported and result.status == "failed":
+                                        raise RuntimeError(f"CUDA default pool reclaim failed on {device}")
+                                except BaseException as error:
+                                    if graph_supported:
+                                        dinkster_inference.memory_reservations.quarantine([device], error)
+                                    raise
                                 driver_free, _ = torch.cuda.mem_get_info(device)
                                 logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
+                            # A post-eviction phase reclaims only newly cached ordinary
+                            # weights. Graph backing gets one attempt per operation.
+                            if graph_supported and cached_before is None:
+                                driver_free, _ = torch.cuda.mem_get_info(device)
+                                if full_unload or driver_free < memory_required:
+                                    try:
+                                        status = trim_graph_pool(device.index)
+                                        if status == "failed":
+                                            raise RuntimeError(f"CUDA graph pool reclaim failed on {device}")
+                                    except BaseException as error:
+                                        dinkster_inference.memory_reservations.quarantine([device], error)
+                                        raise
+                                    if full_unload and status != "trimmed":
+                                        logging.warning("Graph pool cleanup on %s incomplete: %s", device, status)
+                                    # Status and graph counters are not admission credit.
+                                    driver_free, _ = torch.cuda.mem_get_info(device)
+                                    logging.debug("Graph pool reclaim on %s: %s, %s driver bytes free", device, status, driver_free)
+                        elif full_unload:
+                            logging.warning("Graph pool cleanup on %s incomplete: capturing", device)
                 yield reclaim
+                if full_unload and not waited:
+                    logging.warning("Graph pool cleanup on %s incomplete: caller holds admission lock", device)
                 return get_free_memory(device, torch_free_too=True)[1]
+            elif full_unload:
+                logging.warning("Graph pool cleanup on %s incomplete: device busy or unproven", device)
 
 
 def _evict_models(memory_required, device, keep_loaded=(), for_dynamic=False, pins_required=0, ram_required=0):
@@ -1005,7 +1048,11 @@ def _evict_models(memory_required, device, keep_loaded=(), for_dynamic=False, pi
 
 @dinkster_inference.memory_reservations.serialized
 def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins_required=0, ram_required=0):
-    cached_before = yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic)
+    return (yield from _free_memory(memory_required, device, keep_loaded, for_dynamic, pins_required, ram_required))
+
+
+def _free_memory(memory_required, device, keep_loaded, for_dynamic=False, pins_required=0, ram_required=0, graph_reclaim=True):
+    cached_before = yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic, graph_reclaim=graph_reclaim)
     unloaded = _evict_models(memory_required, device, keep_loaded, for_dynamic, pins_required, ram_required)
     if cached_before is not None:
         yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic, cached_before)
@@ -2882,9 +2929,14 @@ def soft_empty_cache(force=False):
         torch.cuda.empty_cache()
         torch.cuda.ipc_collect()
 
+@dinkster_inference.memory_reservations.serialized
 def unload_all_models():
     for device in get_all_torch_devices():
-        free_memory(1e30, device)
+        # Full cleanup has an explicit intent and runs after eligible teardown,
+        # even when no models or ordinary cached bytes remain. It is not a
+        # generation boundary and never resets reusable graph owners.
+        _evict_models(1e30, device)
+        yield from _reclaim_cached_memory(1e30, device, full_unload=True)
 
 @dinkster_inference.memory_reservations.serialized
 def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, all_devices=False):
@@ -2907,7 +2959,8 @@ def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, 
         dinkster_inference.memory_reservations.ensure_unheld(
             [model, *additional_models, *(x.model for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded))])
         dinkster_inference.memory_reservations.use_devices([x.device for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
-        yield from free_memory.__wrapped__(1e30, device, keep_loaded)
+        # Partial model unload is not a device-wide graph cleanup request.
+        yield from _free_memory(1e30, device, keep_loaded, graph_reclaim=False)
 
 def debug_memory_summary():
     if is_amd() or is_nvidia():

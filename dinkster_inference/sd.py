@@ -1,11 +1,13 @@
+import copy
 import json
 from contextlib import contextmanager
 import functools
+import numbers
 import torch
 from enum import Enum
 import logging
 
-from dinkster_inference import model_management
+from dinkster_inference import model_management, clip_execution
 from dinkster_inference.utils import ProgressBar
 from .ldm.models.autoencoder import AutoencoderKL, AutoencodingEngine
 from .ldm.cascade.stage_a import StageA
@@ -335,7 +337,11 @@ class CLIP:
         n.tokenizer_options = self.tokenizer_options.copy()
         n.use_clip_schedule = self.use_clip_schedule
         n.apply_hooks_to_conds = self.apply_hooks_to_conds
+        n._clip_execution = getattr(self, "_clip_execution", None)
         return n
+
+    def with_execution_preferences(self, *, devices=None, counts=None, max_gpus=None, strategy="auto"):
+        return clip_execution.preferences(self, devices=devices, counts=counts, max_gpus=max_gpus, strategy=strategy)
 
     def add_patches(self, patches, strength_patch=1.0, strength_model=1.0):
         return self.patcher.add_patches(patches, strength_patch, strength_model)
@@ -359,7 +365,7 @@ class CLIP:
             pooled_dict["hooks"] = self.apply_hooks_to_conds
         return pooled_dict
 
-    @dinkster_inference.memory_reservations.running_its_patcher
+    @clip_execution.encoding
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens_scheduled(self, tokens, unprojected=False, add_dict: dict[str]={}, show_pbar=True):
         all_cond_pooled: list[tuple[torch.Tensor, dict[str]]] = []
@@ -424,7 +430,7 @@ class CLIP:
             all_hooks.reset()
         return all_cond_pooled
 
-    @dinkster_inference.memory_reservations.running_its_patcher
+    @clip_execution.encoding
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens(self, tokens, return_pooled=False, return_dict=False):
         self.cond_stage_model.reset_clip_options()
@@ -500,8 +506,76 @@ class CLIP:
         return self.patcher.get_key_patches()
 
     @dinkster_inference.memory_reservations.running_its_patcher
-    def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None):
+    def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None, *, weight_split=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
+        if self.cond_stage_model is not self.patcher.model:
+            self = copy.copy(self)
+            self.cond_stage_model = self.patcher.model
+        preference = getattr(self, "_clip_execution", None) if weight_split is None else None
+        if weight_split is not None or preference is not None:
+            from dinkster_inference.block_placement import PlacementRefused
+            from dinkster_inference.qwen_placement import place_qwen_ranges, validate_qwen_source
+
+            forced = preference is None or preference[1] or preference[2] is not None
+            try:
+                if preference is not None:
+                    method, required, exact, limit, devices, counts = preference
+                    if method != "layer_ranges":
+                        raise PlacementRefused(f"generation strategy {method!r} has no adapter; sequential placement requires 'layer_ranges'")
+                    if devices is None or counts is None:
+                        raise PlacementRefused("layer_ranges generation requires explicit devices and layer counts")
+                    if exact is not None and len(devices) != exact:
+                        raise PlacementRefused("layer_ranges devices do not match the exact device count")
+                    if limit is not None and len(devices) > limit:
+                        raise PlacementRefused("layer_ranges devices exceed the device count limit")
+                    weight_split = {"devices": devices, "counts": counts}
+                if not isinstance(weight_split, dict) or set(weight_split) != {"devices", "counts"}:
+                    raise PlacementRefused("weight_split requires only explicit devices and layer counts")
+                if any(not isinstance(weight_split[key], (list, tuple)) or not weight_split[key] for key in ("devices", "counts")):
+                    raise PlacementRefused("weight_split requires explicit device and layer-count sequences")
+                patcher = self.patcher
+                outer = patcher.model
+                if not isinstance(outer, sd1_clip.SD1ClipModel):
+                    raise PlacementRefused("weight-split generation requires a dense text Qwen CLIP")
+                encoder = getattr(outer, outer.clip)
+                if not isinstance(encoder, sd1_clip.SDClipModel):
+                    raise PlacementRefused("weight-split generation requires a dense text Qwen encoder")
+                batches = next(iter(tokens.values()), []) if isinstance(tokens, dict) else tokens
+                if (not batches or any(not batch for batch in batches)
+                        or any(not isinstance(token[0], numbers.Integral) for batch in batches for token in batch)):
+                    raise PlacementRefused("weight-split generation requires nonempty text token batches")
+                if state is not None and len(batches) != 1:
+                    raise PlacementRefused("managed Qwen ranges require a single token sequence")
+                if type(max_length) is not int or max_length < 1:
+                    raise PlacementRefused("weight-split generation requires a positive output length")
+                model = encoder.transformer
+                validate_qwen_source(model, patcher)
+                metadata = {} if state is None else state.metadata
+                capacity = metadata.get("length", 0) + len(metadata.get("pending", [])) + max(len(batch) for batch in batches) + max_length
+            except PlacementRefused as error:
+                if forced:
+                    raise
+                logging.warning("CLIP generation preference unavailable: %s. Keeping ordinary generation on %s.", error, self.patcher.load_device)
+                weight_split = None
+        if weight_split is not None:
+            with place_qwen_ranges(
+                    model, weight_split["devices"], capacity,
+                    counts=weight_split["counts"], batch=len(batches), replay=False,
+                    source_patcher=patcher, head_device=weight_split["devices"][0],
+                ) as (placed, placement):
+                encoder = copy.copy(encoder)
+                encoder._modules = dict(encoder._modules)
+                encoder.transformer = placed
+                with model_management.cuda_device_context(placement.embedding_device):
+                    output = encoder.generate(
+                        tokens, do_sample=do_sample, max_length=max_length,
+                        temperature=temperature, top_k=top_k, top_p=top_p,
+                        min_p=min_p, repetition_penalty=repetition_penalty,
+                        seed=seed, presence_penalty=presence_penalty, mtp=mtp,
+                        generation_model=placed, execution_device=placement.embedding_device,
+                        model_state=state,
+                    )
+            return output
         self.cond_stage_model.reset_clip_options()
         self.cond_stage_model.set_clip_options({"mtp": mtp})
 

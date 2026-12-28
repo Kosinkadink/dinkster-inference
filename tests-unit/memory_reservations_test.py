@@ -5776,3 +5776,246 @@ def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_
     assert meanwhile == [((("flipped", 1), []), False)]
     assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
     assert not memory_reservations._LEFT
+
+
+@pytest.fixture
+def graph_pool(async_pool, monkeypatch):
+    state = async_pool
+    state.cached[OTHER] = 0
+    state.graph_calls, state.graph_bytes, state.graph_status = [], 96, "trimmed"
+    state.graph_error, state.during_graph_trim = None, None
+    monkeypatch.setattr(mm, "_GRAPH_POOL_RECLAIM_ENABLED", True)
+    monkeypatch.setattr(mm, "get_all_torch_devices", lambda: [OTHER])
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+
+    def trim(index):
+        assert not memory_reservations.LOCK._is_owned()
+        state.graph_calls.append(index)
+        if state.during_graph_trim is not None:
+            state.during_graph_trim()
+        if state.graph_error is not None:
+            raise state.graph_error
+        state.driver[OTHER] += state.graph_bytes
+        return state.graph_status
+
+    state.allocator.control.trim_graph_pool = trim
+    return state
+
+
+@pytest.mark.parametrize("case", ["graph-only", "default-sufficient", "partial-default", "zero", "enough", "explicit-idle",
+                                 "unknown", "job-only", "expired", "disabled", "unsupported", "one-attempt", "partial-unload"])
+def test_graph_reclaim_requires_explicit_containment_and_physical_pressure(graph_pool, monkeypatch, caplog, world, case):
+    state = graph_pool
+    required = 95
+    managed = case not in ("unknown", "job-only", "expired")
+    if case in ("default-sufficient", "partial-default"):
+        state.cached[OTHER] = 200
+        if case == "partial-default":
+            state.limit = 10
+    elif case == "zero":
+        required = 0
+    elif case == "enough":
+        required = 20
+    elif case == "disabled":
+        monkeypatch.setattr(mm, "_GRAPH_POOL_RECLAIM_ENABLED", False)
+    elif case == "unsupported":
+        state.graph_status, state.graph_bytes = "unsupported", 0
+    elif case == "one-attempt":
+        # Eviction creates ordinary cache for a second phase, not a second graph trim.
+        state.graph_bytes = 0
+        model = Patcher(world, 16, device=OTHER)
+        loaded = mm.LoadedModel(model)
+        loaded.model_load()
+        mm.current_loaded_models.append(loaded)
+        unload = model.partially_unload
+        def unload_to_cache(*args):
+            result = unload(*args)
+            state.cached[OTHER] += 16
+            return result
+        monkeypatch.setattr(model, "partially_unload", unload_to_cache)
+    if case == "expired":
+        with memory_reservations.managed_cuda_context([OTHER]):
+            expired = contextvars.copy_context()
+        expired.run(mm.free_memory, required, OTHER)
+    else:
+        with memory_reservations.managed_cuda_context([OTHER]) if managed else contextlib.nullcontext():
+            with memory_reservations.job() if case == "job-only" else contextlib.nullcontext():
+                if case == "explicit-idle":
+                    assert not mm.current_loaded_models
+                    assert mm.unload_all_models() is None
+                elif case == "partial-unload":
+                    monkeypatch.setattr(mm, "get_torch_device", lambda: OTHER)
+                    mm.unload_model_and_clones(Patcher(world, 16, device=OTHER))
+                else:
+                    mm.free_memory(required, OTHER)
+    expected = case in ("graph-only", "partial-default", "explicit-idle", "unsupported", "one-attempt")
+    assert state.graph_calls == ([1] if expected else [])
+    assert state.driver[DEVICE] == 900
+    if case == "graph-only":
+        assert state.driver[OTHER] == 116 and not state.calls
+    elif case == "partial-default":
+        assert state.driver[OTHER] == 126
+    elif case == "default-sufficient":
+        assert state.driver[OTHER] == 95
+    elif case in ("unknown", "job-only", "expired", "disabled"):
+        mm.unload_all_models()
+        assert "unsupported" in caplog.text and not state.graph_calls
+    elif case == "unsupported":
+        assert state.driver[OTHER] == 20
+
+
+@pytest.mark.parametrize("failure", ["status", "exception", "cancel", "unsupported", "default-status", "default-cancel"])
+def test_graph_reclaim_preserves_unproven_resources_and_releases_exclusion(graph_pool, failure):
+    state = graph_pool
+    state.graph_bytes = 0
+    if failure in ("exception", "cancel"):
+        state.graph_error = RuntimeError("native fence failed") if failure == "exception" else asyncio.CancelledError()
+    elif failure.startswith("default-"):
+        state.cached[OTHER], state.limit = 200, 0
+        if failure == "default-status":
+            state.status = "failed"
+        else:
+            state.error = asyncio.CancelledError()
+    else:
+        state.graph_status = "failed" if failure == "status" else "unsupported"
+    with memory_reservations.managed_cuda_context([OTHER]):
+        if failure == "unsupported":
+            mm.free_memory(95, OTHER)
+            assert memory_reservations.quarantined(OTHER) is None
+            with memory_reservations.cuda_graph_replay(OTHER):
+                pass
+        else:
+            with pytest.raises(asyncio.CancelledError if "cancel" in failure else RuntimeError) as caught:
+                mm.free_memory(95, OTHER)
+            assert memory_reservations.quarantined(OTHER) is caught.value
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                with memory_reservations.cuda_graph_replay(OTHER):
+                    pytest.fail("unproven device admitted replay")
+            assert refused.value.reason == memory_reservations.DEVICE_UNPROVEN
+    assert not memory_reservations._TRIMMING and state.driver[OTHER] == 20
+    if failure.startswith("default-"):
+        assert not state.graph_calls
+    assert memory_reservations.quarantined(DEVICE) is None
+
+
+@pytest.mark.parametrize("submission", ["capture", "replay"])
+@pytest.mark.parametrize("first", ["submission", "trim"])
+def test_graph_reclaim_and_submission_exclude_each_other_without_blocking_other_devices(graph_pool, submission, first):
+    state = graph_pool
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+    scope = memory_reservations.cuda_graph_capture if submission == "capture" else memory_reservations.cuda_graph_replay
+
+    def run_submission():
+        try:
+            with scope(OTHER):
+                entered.set()
+                assert release.wait(5)
+        except BaseException as error:
+            errors.append(error)
+
+    def during_trim():
+        entered.set()
+        assert release.wait(5)
+
+    def trim():
+        try:
+            mm.free_memory(95, OTHER)
+        except BaseException as error:
+            errors.append(error)
+
+    with memory_reservations.managed_cuda_context([OTHER]):
+        context = contextvars.copy_context()
+        if first == "trim":
+            state.during_graph_trim = during_trim
+        thread = threading.Thread(target=lambda: context.run(run_submission if first == "submission" else trim))
+        thread.start()
+        try:
+            assert entered.wait(5)
+            if first == "submission":
+                mm.unload_all_models()  # busy cleanup must not wait on the open host scope
+                assert not state.graph_calls
+            else:
+                with pytest.raises(memory_reservations.AdmissionRefused):
+                    with scope(OTHER):
+                        pytest.fail("trim admitted a new submission")
+            # Both managed and unrelated contexts can progress on a different device.
+            for context in (contextvars.copy_context(), contextvars.Context()):
+                with contextlib.ExitStack() as stack:
+                    context.run(stack.enter_context, scope(DEVICE))
+        finally:
+            release.set()
+            thread.join(5)
+        assert not thread.is_alive() and not errors
+        state.during_graph_trim = None
+        mm.unload_all_models()  # also valid jobless, after the host scope has closed
+        assert state.driver[OTHER] >= 116
+
+
+def test_managed_context_rejects_unrelated_submissions_and_expires_copied_claims(graph_pool):
+    with memory_reservations.managed_cuda_context([OTHER]):
+        inherited = contextvars.copy_context()
+        for operation in (lambda: memory_reservations.use_devices([OTHER]),
+                          lambda: memory_reservations.cuda_graph_capture(OTHER).__enter__(),
+                          lambda: memory_reservations.cuda_graph_replay(OTHER).__enter__()):
+            with pytest.raises(memory_reservations.AdmissionRefused):
+                contextvars.Context().run(operation)
+        assert inherited.run(memory_reservations.managed_cuda_device, OTHER)
+    assert not inherited.run(memory_reservations.managed_cuda_device, OTHER)
+
+
+@pytest.mark.parametrize("recovered", [0, 64])
+def test_graph_trim_success_is_not_credit_for_a_load(graph_pool, world, monkeypatch, recovered):
+    state = graph_pool
+    state.graph_bytes = recovered
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 40)
+    monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
+    model = Patcher(world, 16, device=OTHER)
+    with memory_reservations.managed_cuda_context([OTHER]):
+        job = Job()
+        try:
+            if recovered:
+                job.run(mm.load_models_gpu, [model], memory_required=40)
+                assert model.loaded_size() == 16
+            else:
+                # An unshared device keeps existing adaptive low-VRAM loading;
+                # successful trim without physical recovery buys no weights.
+                job.run(mm.load_models_gpu, [model], memory_required=40)
+                assert model.loaded_size() == 0
+            assert state.graph_calls == [1]
+            assert state.driver[OTHER] == 20 + recovered
+        finally:
+            job.end()
+
+
+@pytest.mark.parametrize("module, owner, operation, arguments", [
+    ("sd", "CLIP", "encode_from_tokens_scheduled", (None,)),
+    ("sd", "CLIP", "encode_from_tokens", (None,)),
+    ("sd", "CLIP", "generate", (None,)),
+    ("clip_vision", "ClipVisionModel", "encode_image", (None,)),
+    ("bg_removal_model", "BackgroundRemovalModel", "encode_image", (None,)),
+    ("ldm.moge.model", "MoGeModel", "infer", (None,)),
+    ("ldm.hunyuan_video.upsampler", "HunyuanVideo15SRModel", "resample_latent", (None,)),
+    ("audio_encoders.audio_encoders", "AudioEncoderModel", "encode_audio", (None, 16000)),
+    ("audio_encoders.audio_encoders", "SheetSage2AudioEncoder", "generate_abc", (None, 16000)),
+])
+def test_outer_encoder_operation_refuses_a_competing_clone_before_preparation(monkeypatch, module, owner, operation, arguments):
+    method = getattr(getattr(importlib.import_module("dinkster_inference." + module), owner), operation)
+    cpu = torch.device("cpu")
+    patcher = model_patcher.ModelPatcher(torch.nn.Linear(2, 3), cpu, cpu)
+    # Loading compatible resident weights can be a no-op. It cannot stand in
+    # for a run covering the preprocessing and forward of the outer method.
+    monkeypatch.setattr(mm, "load_model_gpu", lambda patcher: None)
+    # Accessing anything but the patcher would prepare an operation that must
+    # refuse before options, preprocessing, loading or forwards can change.
+    caller = types.SimpleNamespace(patcher=patcher)
+    competitor = contextvars.Context()
+    held = contextlib.ExitStack()
+    try:
+        competitor.run(held.enter_context, memory_reservations.executing([patcher.clone()]))
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            method(caller, *arguments)
+        assert refused.value.reason == memory_reservations.MODEL_IN_USE
+        assert refused.value.temporary
+    finally:
+        competitor.run(held.close)

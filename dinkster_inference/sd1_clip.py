@@ -1,3 +1,5 @@
+import contextlib
+import math
 import os
 
 from .text_encoders.tokenizer import CLIPTokenizer, FastTokenizer
@@ -5,7 +7,7 @@ import dinkster_inference.ops
 import torch
 import traceback
 import zipfile
-from . import model_management
+from . import memory_reservations, model_management
 import dinkster_inference.clip_model
 import json
 import logging
@@ -311,14 +313,42 @@ class SDClipModel(torch.nn.Module, ClipTokenWeightEncoder):
     def load_sd(self, sd):
         return self.transformer.load_state_dict(sd, strict=False, assign=getattr(self, "can_assign_sd", False))
 
-    def generate(self, tokens, do_sample, max_length, temperature, top_k, top_p, min_p, repetition_penalty, seed, presence_penalty=0.0, mtp=True):
+    def generate(self, tokens, do_sample, max_length, temperature, top_k, top_p, min_p, repetition_penalty, seed, presence_penalty=0.0, mtp=True, *, generation_model=None, execution_device=None, model_state=None):
+        from .text_encoders import llama
+
+        default_dense = generation_model is None and type(self.transformer) in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B)
+        if default_dense:
+            if model_state is None:
+                model_state = self.model_state
+            self.model_state = None
         if isinstance(tokens, dict):
             tokens_only = next(iter(tokens.values())) # todo: get this better?
         else:
             tokens_only = tokens
         tokens_only = [[t[0] for t in b] for b in tokens_only]
-        embeds = self.process_tokens(tokens_only, device=self.execution_device)[0]
-        return self.transformer.generate(embeds, do_sample, max_length, temperature, top_k, top_p, min_p, repetition_penalty, seed, presence_penalty=presence_penalty)
+        if model_state is not None:
+            pending = model_state.metadata.get("pending", [])
+            tokens_only = [pending + batch for batch in tokens_only]
+        device = self.execution_device if execution_device is None else execution_device
+        embeds = self.process_tokens(tokens_only, device=device)[0]
+        model = self.transformer if generation_model is None else generation_model
+        options = {} if generation_model is None else {"execution_dtype": model.dtype, "model_state": model_state}
+        generate = model.generate
+        with contextlib.ExitStack() as execution:
+            if default_dense:
+                job = execution.enter_context(memory_reservations.job())
+                config = model.model.config
+                length = 0 if model_state is None else model_state.metadata.get("length", 0)
+                capacity = length + embeds.shape[1] + max(0, max_length)
+                kv_bytes = 2 * embeds.shape[0] * capacity * config.num_hidden_layers * config.num_key_value_heads * config.head_dim * llama.generate_dtype(embeds.device).itemsize
+                working = {embeds.device: math.ceil(model_management.minimum_inference_memory()) + kv_bytes}
+                if model_state is not None:
+                    cpu = torch.device("cpu")
+                    working[cpu] = working.get(cpu, 0) + kv_bytes
+                job.place(working=working)
+                generate = llama.DenseGenerate(model).generate
+                options = {"model_state": model_state}
+            return generate(embeds, do_sample, max_length, temperature, top_k, top_p, min_p, repetition_penalty, seed, presence_penalty=presence_penalty, **options)
 
 def parse_parentheses(string):
     result = []

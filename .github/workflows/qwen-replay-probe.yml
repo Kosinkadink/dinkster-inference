@@ -1,0 +1,29 @@
+name: Qwen replay probe CPU checks
+
+on:
+  push:
+    branches: [qwen32-replay-entry-check-2374]
+  pull_request:
+    paths:
+      - tools/qwen_replay_probe.py
+      - tests-unit/qwen_replay_probe_test.py
+      - .github/workflows/qwen-replay-probe.yml
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-contract:
+    runs-on: ubuntu-latest
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      DINKSTER_ACCELERATOR: cpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install pytest ruff
+      - run: python -m ruff check tools/qwen_replay_probe.py tests-unit/qwen_replay_probe_test.py
+      - run: python -m pytest -q tests-unit/qwen_replay_probe_test.py

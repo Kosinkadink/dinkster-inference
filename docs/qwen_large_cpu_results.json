@@ -1,0 +1,106 @@
+{
+  "smoke": {
+    "status": "cpu_smoke_pass",
+    "fixture": "reduced deterministic synthetic weights, not Qwen3-32B evidence",
+    "torch": "2.16.0+cu132",
+    "cuda_initialized": false,
+    "checks": [
+      {
+        "prompt": [
+          3,
+          11,
+          5,
+          23
+        ],
+        "tokens": [
+          55,
+          55,
+          55
+        ],
+        "repeat_tokens": [
+          [
+            55,
+            55,
+            55
+          ],
+          [
+            55,
+            55,
+            55
+          ]
+        ],
+        "callbacks_match": true,
+        "cache_positions": [
+          6,
+          6,
+          6
+        ],
+        "cached_full_prefix_max_abs": 9.313225746154785e-08,
+        "device": "cpu"
+      },
+      {
+        "prompt": [
+          3
+        ],
+        "tokens": [
+          28,
+          10,
+          10
+        ],
+        "repeat_tokens": [
+          [
+            28,
+            10,
+            10
+          ],
+          [
+            28,
+            10,
+            10
+          ]
+        ],
+        "callbacks_match": true,
+        "cache_positions": [
+          3,
+          3,
+          3
+        ],
+        "cached_full_prefix_max_abs": 9.872019290924072e-08,
+        "device": "cpu"
+      },
+      {
+        "prompt": [
+          3,
+          12,
+          5,
+          23
+        ],
+        "tokens": [
+          39,
+          55,
+          55
+        ],
+        "repeat_tokens": [
+          [
+            39,
+            55,
+            55
+          ],
+          [
+            39,
+            55,
+            55
+          ]
+        ],
+        "callbacks_match": true,
+        "cache_positions": [
+          6,
+          6,
+          6
+        ],
+        "cached_full_prefix_max_abs": 1.1175870895385742e-07,
+        "device": "cpu"
+      }
+    ]
+  }
+}

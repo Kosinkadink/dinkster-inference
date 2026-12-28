@@ -1144,3 +1144,52 @@ def test_job_release_attempts_all_resources_before_removing_claim(graph_backend,
     assert reservations.reserved(device) == 0
     with pytest.raises(RuntimeError, match="ended"):
         job.on_release(next_release)
+
+
+def test_both_prefetch_replay_sites_exclude_reclaim_without_resetting_reusable_graphs(graph_backend, monkeypatch):
+    from dinkster_inference import memory_management
+
+    device = torch.device("cuda", 1)
+    graph_backend.stream.device = device
+    module = torch.nn.Linear(1, 1)
+    module._v_block = "weights"
+    native_trims, replayed = [], []
+    make_graph = torch.cuda.CUDAGraph
+
+    def trim(*args):
+        native_trims.append(args)
+        return SimpleNamespace(status="unsupported")
+
+    def capture():
+        graph = make_graph()
+        replay = graph.replay
+        def enqueue():
+            assert management.free_memory(95, device) == []
+            assert not native_trims, "a replay enqueue allowed a device-wide fence"
+            replayed.append(graph)
+            replay()
+        graph.replay = enqueue
+        return graph
+
+    monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(memory_management, "dinkster_aimdo", SimpleNamespace(control=SimpleNamespace(trim_pool=trim)))
+    monkeypatch.setattr(management, "current_loaded_models", [])
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", capture)
+
+    with prefetch.graph_execution():
+        for _ in range(3):  # warmup, immediate post-capture replay, cached replay
+            with prefetch.malloc_graph_scope(device):
+                queue = [None, module, None]
+                prefetch.PREFETCH_QUEUES.append(queue)
+                prefetch.prefetch_queue_pop(queue, device, module, core=lambda: None, enable_graph=True, graph_key=())
+                prefetch.prefetch_queue_pop(queue, device, None)
+        assert len(replayed) == 2 and replayed[0] is replayed[1]
+        assert replayed[0].resets == 0
+    assert replayed[0].resets == 1
+    management.free_memory(95, device)
+    assert len(native_trims) == 1

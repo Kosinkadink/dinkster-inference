@@ -23,6 +23,7 @@
 # A cast whose native unpin fails keeps its staging readers, and one that staging did not make takes no reservations lock.
 # Ambiguous staged native release quarantines its cast and owner before removal or retry.
 # Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
+# Graph backing reclaim requires qualified managed submissions and pressure or explicit full unload.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
@@ -50,6 +51,7 @@ dinkster_inference/controlnet.py
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
 # Torch captures exclude device-local pressure waits even outside allocation recording.
 # A cleanup of a staged unit or of the queues does the work of patchers that have gone once, at its end.
+# Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -108,6 +110,7 @@ dinkster_inference/utils.py
 dinkster_inference/ldm/minimax/vae.py
 # Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
 dinkster_inference/hooks.py
+# Ordinary Qwen generation admits explicit weight ranges before whole-model loading.
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
@@ -123,7 +126,12 @@ dinkster_inference/hooks.py
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
 # An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+# Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
+# An outer generation runs its patcher's model before loading or changing options.
 dinkster_inference/sd.py
+# Text generation can use a scoped placement without replacing the shared transformer.
+# Default dense Qwen forwards caller state through the shared continuation codec.
+dinkster_inference/sd1_clip.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
 # Failed bypass activation unwinds only wrappers installed by that patcher.
 dinkster_inference/weight_adapter/bypass.py
@@ -147,6 +155,10 @@ dinkster_inference/sampler_helpers.py
 # H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
 dinkster_inference/ldm/minimax/model.py
 dinkster_inference/ldm/flux/model.py
+# Shared RoPE uses FP32 broadcast multiplication so singleton-position CUDA capture avoids matmul dispatch.
+# Dense Qwen generation shares request-local snapshots between ordinary and range execution.
+# Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
+dinkster_inference/text_encoders/llama.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.

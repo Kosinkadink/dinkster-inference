@@ -3,6 +3,7 @@ import torch.nn as nn
 from dataclasses import dataclass, field
 from typing import Optional, Any, Tuple
 import contextlib
+import inspect
 import math
 from tqdm import tqdm
 import dinkster_inference.utils
@@ -764,7 +765,9 @@ def precompute_freqs_cis(head_dim, position_ids, theta, rope_scale=None, rope_di
 
         inv_freq_expanded = inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1)
         position_ids_expanded = position_ids[:, None, :].float()
-        freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(1, 2)
+        # The reduction dimension is one; multiply keeps FP32 under autocast
+        # and avoids the singleton-position matmul dispatch during CUDA capture.
+        freqs = (inv_freq_expanded * position_ids_expanded).transpose(1, 2)
         if rope_dims is not None and position_ids.shape[0] > 1 and interleaved_mrope:
             # Qwen3-VL interleaved MRoPE: T-freqs by default, H/W replace every 3rd dim.
             freqs_inter = freqs[0].clone()
@@ -922,18 +925,21 @@ class Attention(nn.Module):
                 return self.o_proj(output.view(batch_size, seq_length, self.inner_size)), fixed_cache
 
             if attention_mask is None or attention_mask.ndim < 4:
-                fixed_cache.key[:, :seq_length].copy_(xk)
-                fixed_cache.value[:, :seq_length].copy_(xv)
+                fixed_cache.key[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xk)
+                fixed_cache.value[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xv)
             else:
                 valid = attention_mask[:, 0, -1, -seq_length:] == 0
                 indices = torch.arange(seq_length, device=xk.device).expand(batch_size, -1)
                 indices = indices.masked_fill(~valid, seq_length).sort(dim=1).values.clamp_max_(seq_length - 1)
                 indices = indices.view(batch_size, seq_length, 1, 1).expand_as(xk)
-                fixed_cache.key[:, :seq_length].copy_(xk.gather(1, indices))
-                fixed_cache.value[:, :seq_length].copy_(xv.gather(1, indices))
-                fixed_cache.seqlen.copy_(valid.sum(dim=1))
+                fixed_cache.key[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xk.gather(1, indices))
+                fixed_cache.value[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xv.gather(1, indices))
+                fixed_cache.seqlen.copy_(valid.sum(dim=1) + fixed_cache.index)
 
             xq = xq.transpose(1, 2)
+            if fixed_cache.index > 0:
+                xk = fixed_cache.key[:, :fixed_cache.index + seq_length]
+                xv = fixed_cache.value[:, :fixed_cache.index + seq_length]
             xk = xk.transpose(1, 2)
             xv = xv.transpose(1, 2)
 
@@ -1211,6 +1217,7 @@ class Llama2_(nn.Module):
         spec_decode = fixed_kv and any(isinstance(kv, FixedKVState) for kv in past_key_values) and 2 <= seq_len <= SPEC_ROWS and past_len > 0 and attention_mask is None
         if seq_len > 1 and not spec_decode:  # spec verify: the staircase decode bias is causal
             causal_mask = torch.empty(past_len + seq_len, past_len + seq_len, dtype=x.dtype, device=x.device).fill_(torch.finfo(x.dtype).min / 4).triu_(1)
+            causal_mask = causal_mask[-seq_len:]
             if mask is not None:
                 mask += causal_mask
             else:
@@ -1414,7 +1421,16 @@ class BaseGenerate:
         if generator is not None and "rng" in state:
             generator.set_state(torch.tensor(state["rng"], dtype=torch.uint8))
 
+    def load_generation_cache(self, cache, model_state, device, generator):
+        if isinstance(cache, KVCacheModel):
+            cache = cache.load(model_state, device)
+            self.restore_generation_state(model_state.metadata, cache, generator)
+            return cache, cache.caches
+        return cache, cache
+
     def save_generation_state(self, state, cache, ids, generator, capacity, position):
+        if not isinstance(cache, KVCacheModel):
+            return
         # pending is the last sampled token, fed at position on the next turn
         state.update(length=cache.caches[0].index, capacity=capacity, pending=ids[-1:], position=position, caches=cache.checkpoint_state(),
                      penalty_tokens=sorted(set(state.get("penalty_tokens", []) + ids)))
@@ -1438,11 +1454,8 @@ class BaseGenerate:
         max_cache_len = self.cache_capacity(state.get("length", 0) + embeds.shape[1] + max_length, state)
         initial_tokens = state.get("penalty_tokens", initial_tokens)
         generator = torch.Generator(device=device).manual_seed(seed) if do_sample else None
-        cache = past_key_values = self.init_kv_cache(embeds.shape[0], max_cache_len, device, execution_dtype)
-        if isinstance(cache, KVCacheModel):
-            cache = cache.load(model_state, device)
-            self.restore_generation_state(state, cache, generator)
-            past_key_values = cache.caches
+        cache = self.init_kv_cache(embeds.shape[0], max_cache_len, device, execution_dtype)
+        cache, past_key_values = self.load_generation_cache(cache, model_state, device, generator)
 
         generated_token_ids = []
         pbar = dinkster_inference.utils.ProgressBar(max_length)
@@ -1526,8 +1539,10 @@ class BaseGenerate:
         finally:
             dinkster_inference.model_prefetch.cleanup_prefetch_queues()
 
-        if isinstance(cache, KVCacheModel):
-            self.save_generation_state(state, cache, generated_token_ids, generator, max_cache_len, cache.caches[0].index if next_pos is None else next_pos)
+        if generated_token_ids:
+            if not isinstance(cache, KVCacheModel):
+                cache = past_key_values
+            self.save_generation_state(state, cache, generated_token_ids, generator, max_cache_len, self.model.get_past_len(past_key_values) if next_pos is None else next_pos)
         return generated_token_ids
 
     def processed_probs(self, logits, temperature, top_k, top_p, min_p):
@@ -1576,6 +1591,102 @@ class BaseGenerate:
         if top_indices is not None:
             return top_indices.gather(1, next_token)
         return next_token
+
+class DenseGenerate(BaseGenerate):
+    """One dense Qwen request with portable, immutable CPU KV snapshots.
+
+    The caller admits live KV and snapshot readback. This adapter never loads
+    weights or retains KV on the source model. Ordinary and range execution
+    share the same consumed-prefix layout and continuation metadata.
+    """
+
+    def __init__(self, model):
+        self.model = model.model
+        self.logits = model.logits
+        self.state = None
+
+    def generate(self, *args, **kwargs):
+        arguments = inspect.signature(BaseGenerate.generate).bind(self, *args, **kwargs).arguments
+        arguments.pop("self")
+        # Dense blocks reuse their hidden input as an output buffer. The
+        # initial embeddings belong to the caller, including on failure.
+        if arguments.get("embeds") is not None:
+            arguments["embeds"] = arguments["embeds"].clone()
+        state = arguments.get("model_state")
+        if arguments.get("max_length", 256) <= 0:
+            return []
+        if state is None:
+            return super().generate(**arguments)
+        embeds = arguments.get("embeds")
+        if embeds is not None and embeds.ndim == 3 and embeds.shape[0] != 1:
+            raise ValueError("Qwen generation snapshots support one sequence")
+        if state.patcher is not None:
+            raise ValueError("Dense Qwen generation needs a CPU-backed snapshot")
+        self.state = state.copy()
+        try:
+            if "penalty_tokens" not in self.state.metadata:
+                self.state.metadata["penalty_tokens"] = list(arguments.get("initial_tokens", []))
+            arguments["model_state"] = self.state
+            result = super().generate(**arguments)
+            # Commit only a complete generation. Failed forwards, callbacks or
+            # readbacks leave the caller's snapshot and saved versions intact.
+            state._values = self.state._values
+            return result
+        finally:
+            self.state = None
+
+    def load_generation_cache(self, caches, model_state, device, generator):
+        if model_state is None:
+            return caches, caches
+        state, tensors = model_state.metadata, model_state.tensors
+        if not tensors and "qwen_ranges" not in state and "length" not in state:
+            return caches, caches
+        length = state.get("length")
+        if state.get("qwen_ranges") != 1 or type(length) is not int or length < 1:
+            raise ValueError("Not a dense Qwen range generation snapshot")
+        expected = {}
+        for index, cache in enumerate(caches):
+            key = cache.key.transpose(1, 2) if isinstance(cache, FixedKV) else cache[0]
+            for name in ("key", "value"):
+                expected[f"layers.{index}.{name}"] = ((key.shape[0], key.shape[1], length, key.shape[3]), key.dtype)
+        if tensors.keys() != expected.keys() or any(
+            (tensor.shape, tensor.dtype) != expected[name] for name, tensor in tensors.items()
+        ):
+            raise ValueError("Qwen snapshot KV geometry or dtype does not match this generation")
+        for index, cache in enumerate(caches):
+            fixed = isinstance(cache, FixedKV)
+            key, value = (cache.key.transpose(1, 2), cache.value.transpose(1, 2)) if fixed else cache[:2]
+            key[:, :, :length].copy_(tensors[f"layers.{index}.key"])
+            value[:, :, :length].copy_(tensors[f"layers.{index}.value"])
+            if fixed:
+                cache.index = length
+                cache.position.fill_(length)
+                cache.seqlen.fill_(length)
+            else:
+                caches[index] = (key, value, length)
+        if generator is not None and "rng" in state:
+            generator.set_state(torch.tensor(state["rng"], dtype=torch.uint8))
+        return caches, caches
+
+    def save_generation_state(self, state, caches, ids, generator, capacity, position):
+        if self.state is None:
+            return
+        from dinkster_inference.model_state import ModelState
+
+        length = self.model.get_past_len(caches)
+        tensors = {}
+        for index, cache in enumerate(caches):
+            key, value = (cache.key.transpose(1, 2), cache.value.transpose(1, 2)) if isinstance(cache, FixedKV) else cache[:2]
+            for name, tensor in (("key", key), ("value", value)):
+                tensors[f"layers.{index}.{name}"] = tensor[:, :, :length].detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
+        state.update(qwen_ranges=1, length=length, capacity=capacity, pending=ids[-1:], position=position,
+                     penalty_tokens=sorted(set(state.get("penalty_tokens", []) + ids)))
+        if generator is not None:
+            state["rng"] = generator.get_state().tolist()
+        else:
+            state.pop("rng", None)
+        self.state._values = ModelState(tensors, state)._values
+
 
 class BaseQwen3:
     def logits(self, x):

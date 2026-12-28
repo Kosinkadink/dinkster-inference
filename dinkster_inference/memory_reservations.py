@@ -1847,6 +1847,50 @@ def used_elsewhere(device):
 
 _TRIMMING = set()
 _CAPTURING = {}
+_REPLAYING = {}
+_MANAGED_CUDA = contextvars.ContextVar("dinkster_inference_managed_cuda", default=None)
+_MANAGED_CUDA_DEVICES = {}
+
+
+def managed_cuda_device(device):
+    """Whether this context has an explicit, still-live submission containment claim."""
+    claim = _MANAGED_CUDA.get()
+    with LOCK:
+        return claim is not None and _MANAGED_CUDA_DEVICES.get(device) is claim
+
+
+@contextlib.contextmanager
+def managed_cuda_context(devices):
+    """Attest exclusive control of all CUDA submissions on indexed `devices`.
+
+    Only an isolated executor that controls raw, plugin and jobless submissions may
+    open this scope, after previous external work has completed. Every capture/replay
+    uses the shared submission scopes, and workers inherit this context and finish
+    before it closes. A MemoryJob or a device reservation alone proves none of this.
+    Unsupported external consumers must not open it. This does not enable reclaim.
+    No graph owner is destroyed when the scope closes.
+    """
+    devices = set(devices)
+    if not devices or any(device.type != "cuda" or device.index is None for device in devices):
+        raise ValueError("managed CUDA devices must have explicit indices")
+    claim = object()
+    with LOCK:
+        for device in devices:
+            if device in _MANAGED_CUDA_DEVICES or not idle_for_pool_trim(device):
+                raise AdmissionRefused("CUDA submission context is busy", DEVICE_IN_USE, device, 0, 0, True)
+        for device in devices:
+            _MANAGED_CUDA_DEVICES[device] = claim
+    token = _MANAGED_CUDA.set(claim)
+    try:
+        yield
+    finally:
+        with LOCK:
+            for device in devices:
+                if (_trimming(device) or _CAPTURING.get(device) or _REPLAYING.get(device)
+                        or any(_may_be(device, handed) for handed in _HANDED)):
+                    quarantine([device], RuntimeError("managed CUDA context closed with unfinished submissions"))
+                del _MANAGED_CUDA_DEVICES[device]
+        _MANAGED_CUDA.reset(token)
 
 
 def _trimming(device):
@@ -1857,6 +1901,10 @@ def _ensure_not_trimming(device):
     if _trimming(device):
         raise AdmissionRefused(
             f"{device} is reclaiming cached memory; it may be used when that finishes",
+            DEVICE_IN_USE, device, 0, 0, True)
+    if any(_may_be(device, target) and not managed_cuda_device(target) for target in _MANAGED_CUDA_DEVICES):
+        raise AdmissionRefused(
+            f"{device} has an exclusively managed CUDA submission context",
             DEVICE_IN_USE, device, 0, 0, True)
 
 
@@ -1876,10 +1924,12 @@ def idle_for_pool_trim(device):
     with LOCK:
         return (ONE_JOB_PER_AIMDO_DEVICE
                 and not _trimming(device)
+                and not any(_may_be(device, target) and not managed_cuda_device(target) for target in _MANAGED_CUDA_DEVICES)
                 and not any(_may_be(device, closed) for closed in _QUARANTINED)
                 and not _used_by_another(me, device)
                 and not any(_may_be(device, handed) for handed in _HANDED)
                 and not any(_may_be(device, captured) for captured in _CAPTURING)
+                and not any(_may_be(device, replayed) for replayed in _REPLAYING)
                 and not any(_may_be(device, there) for _, there, _ in _TAKING_PINS.values())
                 and not any(left.claim.locked() and _may_be(device, left.device) for left in list(_LEFT)))
 
@@ -1892,17 +1942,36 @@ def cuda_graph_capture(device):
     No lock is held while the capture runs. Raw caller captures must use this
     scope too: a current-stream query cannot see another thread's capture.
     """
+    with _cuda_graph_submission(device, _CAPTURING):
+        yield
+
+
+@contextlib.contextmanager
+def cuda_graph_replay(device):
+    """Exclude reclaim from before replay enqueue until enqueue returns or raises.
+
+    After enqueue the native reclaim fence drains scheduled work. All replay sites,
+    including immediate replay after capture, use this scope. It neither destroys
+    graphs nor synchronizes after ordinary replay.
+    """
+    with _cuda_graph_submission(device, _REPLAYING):
+        yield
+
+
+@contextlib.contextmanager
+def _cuda_graph_submission(device, active):
     device = _resolved(device)
     with LOCK:
+        _ensure_proven(device, 0)
         _ensure_not_trimming(device)
-        _CAPTURING[device] = _CAPTURING.get(device, 0) + 1
+        active[device] = active.get(device, 0) + 1
     try:
         yield
     finally:
         with LOCK:
-            _CAPTURING[device] -= 1
-            if not _CAPTURING[device]:
-                del _CAPTURING[device]
+            active[device] -= 1
+            if not active[device]:
+                del active[device]
 
 
 @contextlib.contextmanager
