@@ -477,10 +477,49 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
         cond_or_uncond: Any
         error: Exception = None
 
+    def _batch_options(device: torch.device, transformer_options: dict, patches, cond_or_uncond: list, uuids: list):
+        """The transformer options of a batch on `device`, over those its hooks gave."""
+        if 'transformer_options' in model_options:
+            transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
+                                                                            model_options['transformer_options'],
+                                                                            copy_dict1=False)
+
+        if patches is not None:
+            transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
+                transformer_options.get("patches", {}),
+                patches
+            )
+
+        transformer_options["cond_or_uncond"] = cond_or_uncond[:]
+        transformer_options["uuids"] = uuids[:]
+        transformer_options["sigmas"] = timestep.to(device)
+        transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
+        transformer_options["multigpu_thread_device"] = device
+        return transformer_options
+
     def _batch_inputs(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple]):
-        """The latents and the conds of each batch of `batch_tuple`, concatenated and on `device`."""
-        return [(torch.cat([x[0].input_x for x in to_batch]).to(device), cond_cat([x[0].conditioning for x in to_batch], device=device))
-                for _, to_batch in batch_tuple]
+        """The latents, the conds and the timesteps of each batch of `batch_tuple`, concatenated
+        and on `device`, and what the controls of the batch prepared from them
+        (`ControlBase.prepare_inputs`): by each control of the chain, or None for a batch without
+        controls. The controls are those of `device`, and are given the batch as its thread
+        gives it to `get_control`, but for the patches of the options, which are not on the
+        device yet. The hooks of the batch are not applied to the model for it: that is its
+        thread's to do, in the order of the batches."""
+        inputs = []
+        for hooks, to_batch in batch_tuple:
+            input_x = torch.cat([x[0].input_x for x in to_batch]).to(device)
+            c = cond_cat([x[0].conditioning for x in to_batch], device=device)
+            timestep_ = torch.cat([timestep.to(device)] * len(to_batch))
+            control, prepared = to_batch[-1][0].control, None
+            if control is not None:
+                transformer_options = _batch_options(
+                    device, dinkster_inference.hooks.create_transformer_options_from_hooks(
+                        model_options["multigpu_clones"][device].model.current_patcher, hooks),
+                    to_batch[-1][0].patches, [x[1] for x in to_batch], [x[0].uuid for x in to_batch])
+                prepared = control.get_instance_for_device(device).prepare_inputs(
+                    input_x, timestep_, {**c, 'transformer_options': transformer_options}, len(to_batch), transformer_options)
+            inputs.append((input_x, c, timestep_, prepared))
+        return inputs
 
     def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result], inputs: list):
         try:
@@ -506,31 +545,17 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                         patches = p.patches
 
                     batch_chunks = len(cond_or_uncond)
-                    input_x, c = inputs.pop(0)
-                    timestep_ = torch.cat([timestep.to(device)] * batch_chunks)
+                    input_x, c, timestep_, control_inputs = inputs.pop(0)
 
-                    transformer_options = model_current.current_patcher.apply_hooks(hooks=hooks)
-                    if 'transformer_options' in model_options:
-                        transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
-                                                                                        model_options['transformer_options'],
-                                                                                        copy_dict1=False)
-
-                    if patches is not None:
-                        transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
-                            transformer_options.get("patches", {}),
-                            patches
-                        )
-
-                    transformer_options["cond_or_uncond"] = cond_or_uncond[:]
-                    transformer_options["uuids"] = uuids[:]
-                    transformer_options["sigmas"] = timestep.to(device)
-                    transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
-                    transformer_options["multigpu_thread_device"] = device
+                    transformer_options = _batch_options(device, model_current.current_patcher.apply_hooks(hooks=hooks), patches, cond_or_uncond, uuids)
 
                     cast_transformer_options(transformer_options, device=device)
                     c['transformer_options'] = transformer_options
 
                     if control is not None:
+                        # What the caller prepared for this batch, by control: the controls take
+                        # their inputs from it and run their models here.
+                        transformer_options['control_inputs'] = control_inputs
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 

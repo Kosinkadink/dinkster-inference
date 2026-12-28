@@ -1792,6 +1792,77 @@ def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch
     assert copies == [(there, here, caller)]
 
 
+def test_the_controls_of_a_batch_prepare_their_inputs_on_the_calling_thread(world):
+    here, there = torch.device("cpu"), SAMPLED
+    caller, steps = threading.current_thread(), []
+
+    class Control:
+        """A control as conds carry it, with the copy of it that each device runs."""
+
+        def __init__(self, copies=()):
+            self.copies, self.fails = dict(copies), None
+
+        def get_instance_for_device(self, device):
+            return self.copies[device]
+
+        def prepare_inputs(self, x_noisy, t, cond, batched_number, transformer_options):
+            steps.append(("prepared", self, threading.current_thread()))
+            if control.fails is not None:
+                raise control.fails
+            assert x_noisy.device == t.device == transformer_options["multigpu_thread_device"] == transformer_options["sigmas"].device
+            assert self is control.copies[x_noisy.device], "the control of the device the batch runs on prepares it"
+            assert (x_noisy.shape[0], t.shape[0], batched_number, transformer_options["uuids"]) == (1, 1, 1, [1])
+            assert cond["transformer_options"] is transformer_options and "asked" in transformer_options
+            return {self: "the hint for " + str(x_noisy.device)}
+
+        def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+            steps.append(("controlled", self, threading.current_thread(), transformer_options["control_inputs"]))
+
+    class Output(torch.Tensor):
+        def to(self, device, *arguments, **named):
+            return self if device == self.device else torch.zeros(self.shape, device=device)
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            steps.append(("ran", conds["transformer_options"].get("control_inputs", "none prepared"), threading.current_thread()))
+            return torch.zeros(x.shape, device=x.device).as_subclass(Output)
+
+    control = Control({here: Control(), there: Control()})
+    model = Model(0)
+    ones = torch.ones(1, device=here)
+
+    def sample():
+        pool = MultiGPUThreadPool([here, there])
+        options = {"multigpu_clones": {here: model, there: model}, "multigpu_thread_pool": pool,
+                   "transformer_options": {"sample_sigmas": ones, "asked": True}}
+        # One cond has the control, and the other runs beside it on the other device without one.
+        conds = [[{"model_conds": {}, "uuid": 1, "control": control}], [{"model_conds": {}, "uuid": 2}]]
+        try:
+            return samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=here), ones, options)
+        finally:
+            pool.shutdown()
+
+    sample()
+    # The control prepared its batch on the thread that called, before a pool thread had anything
+    # to run: what it loads and allocates for a hint, it does while no thread runs a model.
+    (_, prepared_by, thread), rest = steps[0], steps[1:]
+    assert thread is caller and prepared_by in control.copies.values()
+    # The thread of its device runs the control with what was prepared for that batch, and the
+    # batch without a control is given nothing.
+    (controlled,) = [step for step in rest if step[0] == "controlled"]
+    assert controlled[1] is prepared_by and controlled[2] is not caller and controlled[3] == {prepared_by: "the hint for " + str(
+        next(device for device, copy in control.copies.items() if copy is prepared_by))}
+    assert sorted(str(step[1]) for step in rest if step[0] == "ran") == sorted([str(controlled[3]), "none prepared"])
+    assert len(rest) == 3
+
+    # A control that cannot prepare its batch fails the step before any thread is given work.
+    steps.clear()
+    control.fails = RuntimeError("the hint could not be encoded")
+    with pytest.raises(RuntimeError, match="the hint could not be encoded"):
+        sample()
+    assert [step[0] for step in steps] == ["prepared"]
+
+
 def sampled_model():
     """A UNet of two levels on the CPU, with its patcher: a real model for a real sampling."""
     unet = {"image_size": 8, "in_channels": 4, "out_channels": 4, "model_channels": 32, "num_res_blocks": 1, "channel_mult": [1, 2],
