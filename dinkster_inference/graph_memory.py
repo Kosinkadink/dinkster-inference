@@ -83,6 +83,7 @@ class GraphState:
         self.graphs = self.resources.graphs
         self.queues = []
         self.casts = {}
+        self.private_casts = {}
         self.prefetches = {}
         self.patches = {}
         self.block_pins = {}

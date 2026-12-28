@@ -339,7 +339,7 @@ def test_prefetch_queue_keeps_ownership_of_prefetched_cast(vbar, direct_cast):
 
 
 @pytest.mark.parametrize("signature", [None, "new"])
-def test_direct_cast_miss_tracks_only_successful_fault(vbar, direct_cast, monkeypatch, signature):
+def test_direct_cast_miss_releases_pin_or_private_buffer(vbar, direct_cast, monkeypatch, signature):
     s = _resident_module()
     vbar.fault = lambda v: signature
     gathered = torch.empty(dinkster_inference.memory_management.vram_aligned_size(s.weight), dtype=torch.uint8)
@@ -352,7 +352,7 @@ def test_direct_cast_miss_tracks_only_successful_fault(vbar, direct_cast, monkey
     torch.testing.assert_close(result[0], torch.zeros((2, 2)), rtol=0, atol=0)
     assert s._v_signature == signature
     assert vbar.pinned == ([s._v] if signature is not None else [])
-    assert len(dinkster_inference.model_management.PENDING_VBAR_CASTS) == int(signature is not None)
+    assert len(dinkster_inference.model_management.PENDING_VBAR_CASTS) == 1
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
     assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     dinkster_inference.ops.uncast_bias_weight(s, *result)

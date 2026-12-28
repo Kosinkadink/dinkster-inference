@@ -201,7 +201,8 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             return None
 
         if offload_stream is None:
-            return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
+            return dinkster_inference.model_management.allocate_private_cast(
+                buffer_size, device, dinkster_inference.model_management.PREFETCHED_CASTS[s])
 
         if fixed_stream and (hold is None or hold.stream is not offload_stream):
             raise RuntimeError("Prefetch requires its admitted scratch hold")
@@ -212,7 +213,8 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             if hold is None:
                 # Other bytes are live in the scratch of this stream, or the caller keeps
                 # the weight for as long as it likes.
-                return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
+                return dinkster_inference.model_management.allocate_private_cast(
+                    buffer_size, device, dinkster_inference.model_management.PREFETCHED_CASTS[s], offload_stream)
         if hold is not None:
             hold.add(s)
             hold.submitted = True
@@ -393,7 +395,8 @@ def resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, w
     else:
         xfer_dest = prefetch["xfer_dest"]
         if prefetch["needs_cast"]:
-            cast_dest = prefetch["cast_dest"] if prefetch["cast_dest"] is not None else torch.empty((dinkster_inference.memory_management.vram_aligned_size(prefetch["cast_geometry"]),), dtype=torch.uint8, device=device)
+            cast_dest = prefetch["cast_dest"] if prefetch["cast_dest"] is not None else dinkster_inference.model_management.allocate_private_cast(
+                dinkster_inference.memory_management.vram_aligned_size(prefetch["cast_geometry"]), device, prefetch)
             for pre_cast, post_cast in zip(dinkster_inference.memory_management.interpret_gathered_like([s.weight, s.bias ], xfer_dest),
                                            dinkster_inference.memory_management.interpret_gathered_like(prefetch["cast_geometry"], cast_dest)):
                 if post_cast is not None:
@@ -509,7 +512,8 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                 if (prefetch.get("scratch") is not None and not prefetch["resident"]
                         and prefetch["signature"] is None and not prefetch["needs_cast"]):
                     shared = prefetch["xfer_dest"]
-                    prefetch["xfer_dest"] = shared.clone()
+                    prefetch["xfer_dest"] = dinkster_inference.model_management.allocate_private_cast(shared.numel(), device, prefetch)
+                    prefetch["xfer_dest"].copy_(shared)
                     prefetch["private_dest"] = prefetch["xfer_dest"]
             try:
                 weight, bias = resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant)
@@ -524,11 +528,14 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                     if lowvram_fn is not None:
                         lowvram_fn.clear_prepared()
                 hold = prefetch.get("scratch")
-                if prefetch["signature"] is not None or hold is not None:
+                private = prefetch.get("private_allocations", ())
+                if prefetch["signature"] is not None or hold is not None or private:
                     # The token is the cast's pin, its scratch, or both, until it is given back.
                     offload_state = (offload_stream, device, object())
                     dinkster_inference.model_management.PENDING_VBAR_CASTS[offload_state[2]] = (
                         prefetch.get("allocation", allocation) if prefetch["signature"] is not None else None, offload_state)
+                    if private:
+                        dinkster_inference.graph_memory.graph_state().private_casts[offload_state[2]] = private
                     if hold is not None:
                         hold.add(offload_state[2])
                         dinkster_inference.model_management.release_scratch(hold, s)

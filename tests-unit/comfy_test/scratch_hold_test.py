@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 
 from dinkster_inference.cli_args import args
 
@@ -130,6 +131,167 @@ def failing_wait(monkeypatch, proven):
 
 def cast(layer):
     return ops.cast_bias_weight(layer, dtype=torch.float32, device=DEVICE, bias_dtype=torch.float32, offloadable=True)
+
+
+@pytest.mark.parametrize("pressure", ["same job", "foreign job"])
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+def test_private_casts_admit_live_bytes_without_spending_working_twice(monkeypatch, pressure, failure):
+    streams.__wrapped__(monkeypatch, SimpleNamespace(param=1))
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [], raising=False)
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    allocated, external, attempts = [], [0], []
+    empty = torch.empty
+
+    def tracked_empty(*args, **kwargs):
+        if kwargs.get("dtype") == torch.uint8 and kwargs.get("device") == DEVICE:
+            attempts.append(1)
+            tensor = empty(*args, **kwargs)
+            allocated.append((StorageWeakRef(tensor.untyped_storage()), tensor.untyped_storage().nbytes()))
+            return tensor
+        return empty(*args, **kwargs)
+
+    def free(device):
+        native = sum(buffer.bytes.numel() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values())
+        return 18432 - external[0] - native - sum(size for storage, size in allocated if not storage.expired())
+
+    monkeypatch.setattr(torch, "empty", tracked_empty)
+    monkeypatch.setattr(mm, "get_free_memory", free)
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 18432)
+    peer = contextvars.Context()
+    peer_scope = reservations.job()
+    peer.run(peer_scope.__enter__)
+    try:
+        if pressure == "foreign job":
+            peer.run(reservations.current).place(working={DEVICE: 1024})
+        with reservations.job() as job:
+            job.place(working={DEVICE: 6144})
+            holder = Missed(1)
+            shared = cast(holder)
+            live = [cast(Missed(value)) for value in (2, 3, 4)]
+            assert len({place(weight) for weight, _, _ in live}) == 3
+            for value, (weight, bias, _) in enumerate(live, 2):
+                assert torch.equal(weight, torch.full((4, 4), float(value)))
+                assert torch.equal(bias, torch.full((4,), float(value)))
+            del weight, bias
+            # The full 6144 private bytes are admitted beside working. Physical
+            # memory cannot prove that any of that estimate is unused coverage.
+            assert peer.run(reservations.reserved, DEVICE) == 12288
+            assert job.working == {DEVICE: 6144}
+            if pressure == "same job":
+                external[0] = 1024
+            before = len(attempts)
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                cast(Missed(5))
+            assert refused.value.temporary and refused.value.available == 1024
+            assert len(attempts) == before  # admission failed before torch.empty
+            refused = None
+
+            # Giving back a reader does not free its still-live dtype alias.
+            returned = live.pop(0)
+            alias = returned[0].view(torch.uint8)
+            ops.uncast_bias_weight(None, *returned)
+            del returned
+            assert peer.run(reservations.reserved, DEVICE) == 12288
+            with pytest.raises(reservations.AdmissionRefused):
+                cast(Missed(5))
+            del alias
+            assert peer.run(reservations.reserved, DEVICE) == 10240
+            retried = cast(Missed(5))
+            assert torch.equal(retried[0], torch.full((4, 4), 5.0))
+            ops.uncast_bias_weight(None, *retried)
+            del retried
+
+            # A failed allocation rolls its admission back, including cancellation.
+            before = peer.run(reservations.reserved, DEVICE)
+            with monkeypatch.context() as patch:
+                def fails(*args, **kwargs):
+                    raise failure("private allocation failed")
+                patch.setattr(torch, "empty", fails)
+                with pytest.raises(failure, match="private allocation failed"):
+                    cast(Missed(6))
+            assert peer.run(reservations.reserved, DEVICE) == before
+            retry = cast(Missed(6))
+            assert torch.equal(retry[0], torch.full((4, 4), 6.0))
+            ops.uncast_bias_weight(None, *retry)
+            del retry
+            for result in live:
+                ops.uncast_bias_weight(None, *result)
+            del result, live
+            ops.uncast_bias_weight(holder, *shared)
+            del shared
+        assert peer.run(reservations.reserved, DEVICE) == 0
+    finally:
+        peer.run(peer_scope.__exit__, None, None, None)
+
+
+def test_private_storage_and_completion_must_both_release_capacity(monkeypatch):
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 8192)
+    # This backend reports storage free before queued readers have completed.
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
+    device = torch.device("cuda", 0)
+    completed = [False, False]
+    producer, consumer = [SimpleNamespace(device=device, record_event=lambda i=i: SimpleNamespace(
+        query=lambda: completed[i])) for i in range(2)]
+    monkeypatch.setattr(mm, "current_stream", lambda device: consumer)
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
+    empty = torch.empty
+    monkeypatch.setattr(torch, "empty", lambda size, dtype, device: empty(size, dtype=dtype))
+    foreign = contextvars.Context()
+    with reservations.job() as job:
+        job.place(working={device: 2048})
+        prefetch = {}
+        tensor = mm.allocate_private_cast(2048, device, prefetch, producer)
+        mm.retire_private_casts(prefetch["private_allocations"])
+        del tensor
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(4097, device)
+        assert refused.value.available == 4096 and refused.value.temporary
+        completed[0] = True
+        with pytest.raises(reservations.AdmissionRefused):
+            reservations.allocate_private(4097, device)
+        completed[1] = True
+        tensor, allocation = reservations.allocate_private(4097, device)
+        alias = tensor[:1].view(torch.int8)
+        del tensor
+        # Job completion proves the read, but its surviving alias still owns all
+        # 4097 bytes after the working claim ends.
+    assert foreign.run(reservations.reserved, device) == 4097
+    del alias
+    assert foreign.run(reservations.reserved, device) == 0
+
+
+def test_apparent_working_headroom_is_not_allocation_coverage(monkeypatch):
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 16384)
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
+    # Two logical resident weights can alias storage. Their sizes cannot identify
+    # which of the physical bytes are activations, pooled memory or weights.
+    loaded = [SimpleNamespace(device=DEVICE, model=SimpleNamespace(
+        model=object(), loaded_size=lambda: 6144, is_dynamic=lambda: False)) for _ in range(2)]
+    monkeypatch.setattr(mm, "current_loaded_models", loaded)
+    with reservations.job() as job:
+        job.place(working={DEVICE: 6144})
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", lambda *a, **k: pytest.fail("allocation preceded admission"))
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(4096, DEVICE)
+        assert refused.value.available == 2048 and refused.value.temporary
+        assert job.working == {DEVICE: 6144}
+    tensor, allocation = reservations.allocate_private(4096, DEVICE)
+    assert tensor.numel() == 4096
+    allocation.retire()
+    del tensor
+    assert reservations.reserved(DEVICE) == 0
 
 
 def used(layer):

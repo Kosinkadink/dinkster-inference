@@ -10,6 +10,7 @@ from dinkster_inference import graph_memory
 @pytest.fixture(autouse=True)
 def graph_resource_containers(monkeypatch):
     monkeypatch.setattr(graph_memory._THREAD, "graphs", graph_memory.GraphState(), raising=False)
+    monkeypatch.setattr(graph_memory.memory_reservations, "_PRIVATE_ALLOCATIONS", [], raising=False)
     prefetch = sys.modules.get("dinkster_inference.model_prefetch")
     if prefetch is not None:
         for name, resource in (("PREFETCH_QUEUES", "queues"), ("GRAPH_WARMED_MODULES", "warmed"),
