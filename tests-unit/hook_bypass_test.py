@@ -210,6 +210,8 @@ def hook_group(patcher, patches, strength_patch, keyframe_strength):
 
 @pytest.mark.parametrize("reverse", [False, True])
 def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(monkeypatch, reverse):
+    assert samplers.CFGGuider.supports_model_hooks is True
+
     class Model(torch.nn.Module):
         def __init__(self):
             super().__init__()

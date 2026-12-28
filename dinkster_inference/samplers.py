@@ -1255,6 +1255,8 @@ def _runs_its_model(sample):
 
 
 class CFGGuider:
+    supports_model_hooks = True
+
     def __init__(self, model_patcher: ModelPatcher):
         self._source_model_patcher = model_patcher
         self.model_patcher = model_patcher
