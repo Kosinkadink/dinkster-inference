@@ -150,6 +150,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
 
     batch = deque()
     results = deque()
+    submitted = []
     job = None
     try:
         while True:
@@ -164,6 +165,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
             while batch:
                 device, job = batch.popleft()
                 ready = memory_reservations.marked(memory_reservations.thread_streams([device]))
+                submitted.append(job)
                 pool.submit(device, evaluate_ready, device, job, ready)
                 pending.append(device)
                 job = None
@@ -179,6 +181,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
                     record_tensors(result, stream)
                 results.append(result)
                 del completed, result
+            submitted.clear()
             while results:
                 yield results.popleft()
     finally:
@@ -190,6 +193,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
             close_plans(job)
             batch.clear()
             results.clear()
+            submitted.clear()
             job = completed = result = None
 
 
