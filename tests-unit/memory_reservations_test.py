@@ -462,9 +462,18 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     near = Patcher(world, 8 * GIB, dynamic=True)
     far = Patcher(world, 8 * GIB, device=OTHER, dynamic=True)
     a, b = Job(), Job()
-    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     job = b.run(memory_reservations.current)
 
+    # A share that does not fit a device on which no other job has a claim is refused for all
+    # devices, and not as something to wait for: the caller plans again.
+    scratch = Scratch(world, 4 * GIB, device=OTHER)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="no other job has a claim") as refused:
+        job.place(working={DEVICE: 2 * GIB, OTHER: 7 * GIB})
+    assert (refused.value.device, refused.value.available, refused.value.temporary) == (OTHER, 6 * GIB, False)
+    assert memory_reservations.reserved(DEVICE) == 0
+    del scratch
+
+    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     # A load over both devices that one of them refuses loads and reserves on neither.
     plain = [Patcher(world, 1 * GIB), Patcher(world, 1 * GIB, device=OTHER)]
     with pytest.raises(memory_reservations.AdmissionRefused) as refused:
