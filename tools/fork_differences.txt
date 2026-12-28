@@ -96,6 +96,7 @@ dinkster_inference/hooks.py
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 # VAE decode atomically admits prepared replicas before shared ordered dispatch.
 # VAE encode and decode keep their model exclusive to the executing job through cleanup.
+# Branch-local VAE preferences dispatch checked image batches without treating spatial tiles as temporal chunks.
 # Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.

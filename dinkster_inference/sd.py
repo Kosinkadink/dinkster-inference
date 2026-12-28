@@ -528,6 +528,19 @@ def _runs_vae(operation):
     def run(self, *args, **kwargs):
         self.throw_exception_if_invalid()
         with dinkster_inference.memory_reservations.executing([self.patcher]):
+            if getattr(self, "_execution_preferences", None) is not None:
+                from dinkster_inference.vae_execution import execute
+                if not args:
+                    key = "pixel_samples" if operation.__name__.startswith("encode") else "samples_in" if operation.__name__ == "decode" else "samples"
+                    kwargs = kwargs.copy()
+                    args = (kwargs.pop(key),)
+                try:
+                    return execute(self, operation, *args, **kwargs)
+                except model_management.OOM_EXCEPTION as error:
+                    if self._execution_preferences[1]:
+                        # Node callers must not turn Require into tiled/untiled recovery.
+                        raise RuntimeError("Required VAE batch execution ran out of memory; execution recovery is disabled") from error
+                    raise
             return operation(self, *args, **kwargs)
     return run
 
@@ -1233,6 +1246,14 @@ class VAE:
             self.encode_independent_images = not encoder_config.get("conv3d", False)
         self.first_stage_model = self.first_stage_model.eval()
 
+        # Only checked spatial decoders may distribute image batch entries.
+        decoder = getattr(self.first_stage_model, "decoder", None)
+        self.decode_independent_images = (
+            type(self.first_stage_model) in (dinkster_inference.taesd.taesd.TAESD, StageA, StageC_coder)
+            or (type(decoder) is dinkster_inference.ldm.modules.diffusionmodules.model.Decoder
+                and isinstance(decoder.conv_in, torch.nn.Conv2d))
+        )
+
         if device is None:
             device = model_management.vae_device()
         self.device = device
@@ -1282,6 +1303,8 @@ class VAE:
         n.disable_offload = self.disable_offload
         n.not_video = self.not_video
         n.encode_independent_images = self.encode_independent_images
+        n.decode_independent_images = getattr(self, "decode_independent_images", False)
+        n._execution_preferences = getattr(self, "_execution_preferences", None)
         n.size = self.size
         n.downscale_index_formula = self.downscale_index_formula
         n.upscale_index_formula = self.upscale_index_formula
@@ -1303,6 +1326,21 @@ class VAE:
         if "_tile_bounded_shape" in self.__dict__:
             n._tile_bounded_shape = self._tile_bounded_shape
         return n
+
+    def with_execution_preferences(self, *, max_gpus=None, strategy="auto"):
+        from dinkster_inference.vae_execution import preferences
+        request = preferences(max_gpus, strategy)
+        n = self.clone()
+        n._execution_preferences = request
+        return n
+
+    @property
+    def encode_image_batch_size(self):
+        request = getattr(self, "_execution_preferences", None)
+        if request is None or request[0] != "batch" or not self.encode_independent_images:
+            return 1
+        devices = {self.device, *model_management.get_all_torch_devices()}
+        return min(len(devices), request[2] or len(devices))
 
     def model_size(self):
         if self.size is not None:
@@ -1527,6 +1565,8 @@ class VAE:
                         del out
                     self.process_output(pixel_samples[x:x+batch_number])
             except Exception as e:
+                if getattr(self, "_execution_no_fallback", False):
+                    raise
                 model_management.raise_non_oom(e)
                 logging.warning("Warning: Ran out of memory when regular VAE decoding, retrying with tiled VAE decoding.")
                 #NOTE: We don't know what tensors were allocated to stack variables at the time of the
@@ -1698,6 +1738,8 @@ class VAE:
                     samples[x:x + batch_number] = out
 
             except Exception as e:
+                if getattr(self, "_execution_no_fallback", False):
+                    raise
                 model_management.raise_non_oom(e)
                 if on_tiled_fallback is None:
                     logging.warning("Warning: Ran out of memory when regular VAE encoding, retrying with tiled VAE encoding.")

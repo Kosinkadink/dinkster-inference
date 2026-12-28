@@ -97,6 +97,48 @@ No local inference-mode or freeze policy is added to library code. Pool,
 reservation and execution-context implementations remain unchanged from that
 producer; the ordered dispatcher is reused from `d1ecd3ae`.
 
+## Independent image batch preferences
+
+`VAE.with_execution_preferences(max_gpus=None, strategy="auto")` returns a
+branch-local clone. Automatic clears a prior split preference and preserves
+ordinary execution. `batch` distributes checked independent image encode or
+decode calls; `chunks` requests temporal chunk execution. Prefix a method with
+`require:` to refuse unsupported execution, or `exact:N:require:` to require N
+devices. An explicit limit must be between 2 and 8 and match an exact count.
+These preferences need no native runtime. Explicit device placement remains
+the Select VAE Device caller's existing patcher-routing path.
+
+Ordinary encode/decode and their tiled entry points consume the preference.
+Batch execution requires a 4-D image batch, checked picture independence,
+enough device work and independent reloadable weights (or prepared replicas).
+The call claims all selected models and working memory before loading, uses
+the existing ordered worker dispatcher, and drains and shuts down its pool on
+success or failure. Default callers retain their existing behavior. Prefer
+logs why a request cannot run before using ordinary execution. Require fails
+instead, and a required ordinary batch cannot switch to tiled recovery on OOM.
+Admission and dispatched-worker failures always propagate.
+
+Checked encoders expose `encode_image_batch_size` so the ordinary node helper
+can materialize bounded groups rather than hiding every batch behind one-image
+calls. Each worker still runs the canonical one-image kernel. The helper's
+existing fixed-part operation pads and trims a partial final group; it never
+materializes the complete edited-image sequence just to select a split.
+
+There is no independent temporal chunk adapter on this Python VAE entry.
+Require chunks refuses; Prefer chunks explains the fallback. Spatial tiling
+does not satisfy chunks. The existing explicit `tile_pool` decode API remains
+available separately, and a batch preference cannot replace a caller's tile
+pool. Encode has no equivalent spatial replica-pool adapter. Video rolling
+state, overlap blending and stochastic decode need their own verified adapter
+before they can claim temporal chunk support.
+
+CPU checks use real loader-backed TAESD models with synthetic weights, two CPU
+worker identities and an execution-host capture hook. They check ordered
+ordinary encode/decode results, unchanged sibling/default branches, required
+count and method refusal, explained fallback, OOM propagation, reservation
+release and subsequent reuse. CPU worker identities do not represent physical
+GPUs and establish no GPU speed, transfer or memory-headroom claim.
+
 ## Temporal rolling and spatial tiling are separate measurements
 
 `tools/measure_minimax_vae_context.py --output <path>` measures a real small

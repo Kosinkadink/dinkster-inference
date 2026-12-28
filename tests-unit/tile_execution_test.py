@@ -687,3 +687,64 @@ def test_minimax_vae_caller_preserves_rolling_row_batches_and_output_order(frame
             assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
             with torch.inference_mode():
                 torch.testing.assert_close(decode(), serial, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("method", ["encode", "decode"])
+def test_vae_preferences_reach_ordinary_calls_without_changing_other_branches(method, pool, tmp_path, monkeypatch, caplog):
+    from dinkster_inference.taesd.taesd import TAESD
+
+    original = TAESD()
+    rng = torch.Generator().manual_seed(2374)
+    weights = {key: torch.randn(value.shape, generator=rng) * 0.01
+               for key, value in original.state_dict().items()}
+    weights["vae_scale"].fill_(1)
+    checkpoint = tmp_path / "vae.pt"
+    torch.save(weights, checkpoint)
+    vae = sd.VAE(sd=weights, device=pool.devices[0], dtype=torch.float32)
+    vae.patcher.cached_patcher_init = (sd.load_vae_patcher, (str(checkpoint), None, pool.devices[0]))
+    monkeypatch.setattr(sd.model_management, "get_all_torch_devices", lambda **kwargs: pool.devices)
+    # The execution host owns Torch thread-local state, outside the library.
+    monkeypatch.setattr(sd.model_management, "capture_worker_call", lambda fn: torch.inference_mode()(fn))
+    samples = (torch.arange(3 * 24 * 32 * 3).reshape(3, 24, 32, 3).float() / 10000
+               if method == "encode" else torch.arange(3 * 4 * 3 * 4).reshape(3, 4, 3, 4).float() / 100)
+    parameter = "pixel_samples" if method == "encode" else "samples_in"
+    with torch.inference_mode():
+        expected = torch.cat([getattr(vae, method)(item.unsqueeze(0)) for item in samples])
+        ordinary = getattr(vae, method)(samples)
+        branch = vae.with_execution_preferences(max_gpus=2, strategy="exact:2:require:batch")
+        reset = branch.with_execution_preferences(strategy="auto")
+        seen = []
+        evaluate = getattr(TAESD, method)
+        caller = threading.get_ident()
+
+        def recorded(model, values):
+            seen.append((id(model), threading.get_ident(), values.shape[0]))
+            return evaluate(model, values)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TAESD, method, recorded)
+            actual = getattr(branch, method)(**{parameter: samples})
+        torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+        assert len({model for model, _, _ in seen}) == 2
+        assert all(thread != caller and batch == 1 for _, thread, batch in seen)
+        torch.testing.assert_close(getattr(vae, method)(samples), ordinary, rtol=0, atol=0)
+        torch.testing.assert_close(getattr(reset, method)(samples), ordinary, rtol=0, atol=0)
+        assert vae.patcher.get_additional_models_with_key("multigpu") == []
+        with pytest.raises(ValueError, match="not enough devices"):
+            getattr(branch, method)(samples[:1])
+        required_chunks = vae.with_execution_preferences(strategy="require:chunks")
+        with pytest.raises(ValueError, match="temporal chunk.*spatial tiles"):
+            getattr(required_chunks, method)(samples)
+        prefer_chunks = vae.with_execution_preferences(strategy="chunks")
+        torch.testing.assert_close(getattr(prefer_chunks, method)(samples), ordinary, rtol=0, atol=0)
+        assert "Keeping ordinary VAE execution" in caplog.text
+
+        def oom(model, values):
+            raise sd.model_management.OOM_EXCEPTION("required batch failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TAESD, method, oom)
+            with pytest.raises(RuntimeError, match="Required VAE batch execution.*recovery is disabled"):
+                getattr(branch, method)(samples)
+        assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
+        torch.testing.assert_close(getattr(branch, method)(samples), expected, rtol=1e-5, atol=1e-6)
