@@ -9,6 +9,7 @@ import contextlib
 import ctypes
 import contextvars
 import gc
+import importlib
 import itertools
 import json
 import math
@@ -4452,6 +4453,41 @@ def test_a_staging_reader_that_goes_inside_a_run_of_a_job_leaves_the_work_to_the
     assert inside == (True, []) and detached == [1]
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
     assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
+
+
+@pytest.mark.parametrize("module, owner, operation", [
+    ("sd", "CLIP", "encode_from_tokens_scheduled"),
+    ("sd", "CLIP", "encode_from_tokens"),
+    ("sd", "CLIP", "generate"),
+    ("clip_vision", "ClipVisionModel", "encode_image"),
+    ("bg_removal_model", "BackgroundRemovalModel", "encode_image"),
+    ("ldm.moge.model", "MoGeModel", "infer"),
+    ("ldm.hunyuan_video.upsampler", "HunyuanVideo15SRModel", "resample_latent"),
+    ("audio_encoders.audio_encoders", "AudioEncoderModel", "encode_audio"),
+    ("audio_encoders.audio_encoders", "SheetSage2AudioEncoder", "generate_abc"),
+])
+def test_an_operation_that_loads_its_model_and_forwards_it_is_a_run_of_the_model(monkeypatch, module, owner, operation):
+    """An encoding, a generation or an inference loads the model of its owner's patcher
+    and forwards it. It asks for the run of that model before it does anything else, so
+    a refusal leaves everything as it was and nothing of a patcher that goes is done on
+    the model in the middle of the forward."""
+    class Asked(Exception):
+        pass
+
+    asked = []
+
+    @contextlib.contextmanager
+    def executing(patchers, **options):
+        asked.append((patchers, options))
+        raise Asked()
+        yield
+
+    monkeypatch.setattr(memory_reservations, "executing", executing)
+    # Anything else the operation touched would fail on an owner with nothing but a patcher.
+    me = types.SimpleNamespace(patcher=object())
+    with pytest.raises(Asked):
+        getattr(getattr(importlib.import_module("dinkster_inference." + module), owner), operation)(me)
+    assert asked == [([me.patcher], {})]
 
 
 import pin_claims_beside_finalizer_cuda as pin_probe  # noqa: E402

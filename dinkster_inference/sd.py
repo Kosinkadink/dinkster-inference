@@ -359,6 +359,7 @@ class CLIP:
             pooled_dict["hooks"] = self.apply_hooks_to_conds
         return pooled_dict
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens_scheduled(self, tokens, unprojected=False, add_dict: dict[str]={}, show_pbar=True):
         all_cond_pooled: list[tuple[torch.Tensor, dict[str]]] = []
@@ -423,6 +424,7 @@ class CLIP:
             all_hooks.reset()
         return all_cond_pooled
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_from_tokens(self, tokens, return_pooled=False, return_dict=False):
         self.cond_stage_model.reset_clip_options()
@@ -497,6 +499,7 @@ class CLIP:
     def get_key_patches(self):
         return self.patcher.get_key_patches()
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
         self.cond_stage_model.reset_clip_options()

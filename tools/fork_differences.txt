@@ -121,6 +121,7 @@ dinkster_inference/hooks.py
 # Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
 dinkster_inference/sd.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
 # Failed bypass activation unwinds only wrappers installed by that patcher.
@@ -161,3 +162,13 @@ tests-unit/comfy_test/vbar_cast_failure_test.py
 # Replay fixtures supply explicit captured-input keys.
 tests-unit/comfy_test/diffusion_graph_test.py
 tests-unit/comfy_test/model_prefetch_graph_test.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/clip_vision.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/bg_removal_model.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/ldm/moge/model.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/ldm/hunyuan_video/upsampler.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/audio_encoders/audio_encoders.py

@@ -352,6 +352,7 @@ class MoGeModel:
         nt = getattr(self.model, "num_tokens_range", (1200, 2500 if self.version == "v1" else 3600))
         self.num_tokens_range = (int(nt[0]), int(nt[1]))
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def infer(self, image: torch.Tensor, num_tokens: Optional[int] = None,
               resolution_level: int = 9, fov_x: Optional[Union[Number, torch.Tensor]] = None,
               force_projection: bool = True, apply_mask: bool = True,
