@@ -2,7 +2,7 @@
 
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
-    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N]
+    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
@@ -12,15 +12,30 @@ well under a minute; a watchdog ends the process after ten minutes with every th
 stack.
 
 Three models whose weights AIMDO places, each with weights of its own. Two jobs have one
-each, on a thread each, and the third is loaded and nobody's. What is checked:
+each, on a thread each, and the third is loaded and nobody's. Before every forward the
+weights leave the device, as when an allocation needs their place. That also takes away
+the model's leave to have them there, which only a load gives back, so what the forward
+then does is one of two things, and a run of this script checks one of them:
 
-  overlap    Both jobs run their models in the same seconds. Before every forward the
-             weights leave the device, so every forward brings them again through pinned
-             host memory, of which there is less than the models need; and every third
-             forward the job takes all the pinned memory it can get, as a thread short of
-             it does (`free_pins`, `free_registrations`, so `free_model_pins` picks from
-             whom). Every output must equal the model's output alone, exactly, and no
-             thread but a job's own may have taken pinned memory from that job's model.
+  as run     The job loads its model again before the forward, as it does at the start
+             of every run. The forward brings each weight back to the model's own place
+             on the device (its VBAR). This is the default.
+  --streaming
+             The job does not load again, as in a run whose weights an allocation took
+             part-way. Every layer of both jobs is then copied to the scratch of an
+             offload stream of the device, used and dropped, and both jobs share those
+             streams. A job that finds a stream's scratch held by the other takes memory
+             of its own for the layer (`model_management.claim_scratch`).
+
+What is checked:
+
+  overlap    Both jobs run their models in the same seconds. Every forward brings the
+             weights again through pinned host memory, of which there is less than the
+             models need; and every third forward the job takes all the pinned memory it
+             can get, as a thread short of it does (`free_pins`, `free_registrations`, so
+             `free_model_pins` picks from whom). Every output must equal the model's
+             output alone, exactly, and no thread but a job's own may have taken pinned
+             memory from that job's model.
   held       With both jobs holding their models and running nothing, one job takes all it
              can get: the other job's model keeps every pin as it was, the model nobody
              holds gives its pins up. A caller with no job gets nothing from either job.
@@ -34,14 +49,17 @@ each, on a thread each, and the third is loaded and nobody's. What is checked:
              forwards, and the next one runs the model again.
   same model One model is still not run by two jobs at once: refused, temporary.
 
-Prints what it measured as JSON, then DISTINCT_MODELS_ONE_DEVICE_PASS, or
-DISTINCT_MODELS_ONE_DEVICE_INCONCLUSIVE with the reasons where nothing was wrong and
-something was not shown: no overlap was measured, or a forward pinned nothing. A wrong
-output, a pin taken from a held model, or a refusal that did not come is an error.
+Prints what it measured as JSON, then DISTINCT_MODELS_ONE_DEVICE_AS_RUN_PASS or
+DISTINCT_MODELS_ONE_DEVICE_STREAMING_PASS, or the same with INCONCLUSIVE and the reasons
+where nothing was wrong and something was not shown: no overlap was measured, or a
+forward pinned nothing; as run, a forward left none of its weights on the device or
+streamed a layer; streaming, no job found a stream's scratch held by the other or no
+scratch grew while both ran. A wrong output, a pin taken from a held model, or a refusal
+that did not come is an error. A pass of one way says nothing about the other.
 
 Where containment stays on, whatever this prints:
-  - The rule itself, in every process but this one, until this has passed on the devices
-    it is to be relied on and the rule is taken out by a change of its own.
+  - The rule itself, in every process but this one, until this has passed both ways on
+    the devices it is to be relied on and the rule is taken out by a change of its own.
   - One model in two jobs, or in two runs of one job (`executing`): this checks that the
     refusal still comes, not that such runs are safe.
   - Any dinkster-aimdo but the pinned one. Without its lock for each device, a VBAR call on
@@ -52,8 +70,13 @@ Where containment stays on, whatever this prints:
     (`tests-unit/comfy_test/offloader_writeback_threads_cuda.py`) is the check of what
     happens when an eviction reaches a weight in use. Every model here is read-only, and
     what is checked is that the eviction does not reach one.
-  - `reset_cast_buffers`, which frees patch pins of every loaded model without asking
-    whose they are, and models run by a caller that says so to nobody.
+  - Memory a layer takes for itself where it finds a stream's scratch held: no
+    reservation counts it. The streaming way says how often that happened, not what it
+    cost.
+  - Weights staged ahead of a forward (`model_prefetch`), which take a stream's scratch
+    before the forward that reads it: not run here.
+  - `reset_cast_buffers` beside a run, and models run by a caller that says so to nobody:
+    not run here.
 """
 
 import faulthandler
@@ -68,6 +91,7 @@ import threading
 import time
 
 ON_DEVICE = __name__ == "__main__"
+STREAMING = "--streaming" in sys.argv
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
 ROOT = Path(__file__).resolve().parents[1]
 if ON_DEVICE:
@@ -165,9 +189,20 @@ class Device:
 
     working = 256 * MIB
 
-    def __init__(self, index):
-        self.device, self.cpu = torch.device("cuda", index), torch.device("cpu")
+    def __init__(self, index, streaming=False):
+        self.device, self.cpu, self.streaming = torch.device("cuda", index), torch.device("cpu"), streaming
         self.input = torch.randn(1, WIDTH, generator=torch.Generator().manual_seed(7)).to(torch.float16)
+        # Every time a layer asked for the scratch of an offload stream: when, and whether
+        # the scratch was held, so that the layer got memory of its own.
+        self.asked, claim = [], mm.claim_scratch
+
+        def claimed(offload_stream, device, reader):
+            hold = claim(offload_stream, device, reader)
+            if offload_stream is not None:
+                self.asked.append((time.perf_counter(), hold is None))
+            return hold
+
+        mm.claim_scratch = claimed
 
     def model(self, seed):
         memory_management.aimdo_enabled = False
@@ -196,8 +231,22 @@ class Device:
 
     def evict(self, patcher):
         """Takes the model's weights off the device, as an allocation that needs their place
-        does: the next forward brings them again, through pinned host memory."""
+        does, and with them the model's leave to have them there until it is loaded again."""
         patcher.partially_unload(self.cpu, 2 ** 62)
+
+    def resident(self, patcher):
+        """The bytes of the model's weights that are in its own place on the device."""
+        return patcher.loaded_size()
+
+    def scratch(self):
+        """The bytes of scratch the offload streams have."""
+        return sum(buffer.size() for buffer in list(mm.STREAM_AIMDO_CAST_BUFFERS.values()))
+
+    def claims(self, since, until):
+        """How many layers asked for a stream's scratch between two times, and how many of
+        them found it held."""
+        during = [held for when, held in list(self.asked) if since <= when <= until]
+        return len(during), sum(during)
 
     def pins(self, patcher):
         """The bytes of host memory the model has pins in, and each of its pin stacks: the
@@ -225,24 +274,33 @@ def demand():
     return freed
 
 
+def depart(bench, patcher):
+    """The model's weights leave the device. Unless the bench streams, the caller then loads
+    the model again, as at the start of a run, so the forward may bring them back to it."""
+    bench.evict(patcher)
+    if not bench.streaming:
+        mm.load_models_gpu([patcher], memory_required=bench.working)
+
+
 def again(bench, patcher):
     """A forward that brings the model's weights to the device again."""
-    bench.evict(patcher)
+    depart(bench, patcher)
     return bench.forward(patcher)
 
 
 def run(bench, patcher, rounds, spans, start=None, fails_at=None):
     """A job's run of its model: `rounds` forwards, each after the weights left the device,
-    and every third followed by a demand for pinned memory. Returns every output."""
+    and every third followed by a demand for pinned memory. Returns every output. `spans`
+    gets when each round began and ended, and what the forward left on the device."""
     outputs = []
     with memory_reservations.executing([patcher]):
         if start is not None:
             start.wait(LIMIT)
         for index in range(rounds):
             began = time.perf_counter()
-            bench.evict(patcher)
+            depart(bench, patcher)
             outputs.append(bench.forward(patcher, fails=index == fails_at))
-            spans.append((began, time.perf_counter()))
+            spans.append((began, time.perf_counter(), bench.resident(patcher)))
             if index % 3 == 2:
                 demand()
     return outputs
@@ -250,7 +308,7 @@ def run(bench, patcher, rounds, spans, start=None, fails_at=None):
 
 def overlapping(mine, theirs):
     """How many of the rounds `mine` began while one of `theirs` was in flight."""
-    return sum(any(began <= start < ended for began, ended in theirs) for start, _ in mine)
+    return sum(any(began <= start < ended for began, ended, _ in theirs) for start, *_ in mine)
 
 
 def described(refusal, seconds):
@@ -316,7 +374,7 @@ def checks(bench, rounds, jobs, proceed, leave):
     a, b = Job(), Job()
     a.do(load, first)
     b.do(load, second)
-    held_since = time.perf_counter()
+    held_since, scratch = time.perf_counter(), bench.scratch()
     start, spans = threading.Barrier(2), ([], [])
     a.start(run, bench, first, rounds, spans[0], start)
     b.start(run, bench, second, rounds, spans[1], start)
@@ -337,6 +395,22 @@ def checks(bench, rounds, jobs, proceed, leave):
         "pin_bytes_taken_from_the_model_nobody_holds": sum(call[3] for call in during if call[0] is idle)}
     if not all(inside):
         doubts.append("no round of one job began while a round of the other was in flight")
+    asked, found_held = bench.claims(held_since, ended)
+    left = [resident for mine in spans for *_, resident in mine]
+    report["overlap"].update({
+        "weights_a_forward_left_on_the_device_mib": [min(left) / MIB, max(left) / MIB],
+        "layers_that_asked_for_a_streams_scratch": asked, "of_them_found_it_held_by_another": found_held,
+        "scratch_grown_mib": (bench.scratch() - scratch) / MIB})
+    if bench.streaming:
+        if not found_held:
+            doubts.append("no layer found a stream's scratch held, so the hold was not shown to keep two jobs' weights apart")
+        if bench.scratch() <= scratch:
+            doubts.append("no stream's scratch grew while both jobs ran")
+    else:
+        if not all(left):
+            doubts.append("a forward left none of its model's weights on the device, so it streamed them and brought none back")
+        if asked:
+            doubts.append(f"{asked} layer(s) asked for a stream's scratch, so not every weight came back to its model's own place")
 
     # Held and idle: one job takes all it can get while the other holds its model and runs nothing.
     a.do(again, bench, first)
@@ -435,15 +509,16 @@ def main():
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
-    bench = Device(INDEX)
+    bench = Device(INDEX, streaming=STREAMING)
     free = mm.get_free_memory(bench.device)
     assert free > 3 * 2 ** 30, "this needs a device with 3 GiB free"
-    report = {"device": torch.cuda.get_device_name(bench.device), "free_gib": free / 2 ** 30, "torch": torch.__version__,
+    way = "STREAMING" if STREAMING else "AS_RUN"
+    report = {"way": way.lower(), "device": torch.cuda.get_device_name(bench.device), "free_gib": free / 2 ** 30, "torch": torch.__version__,
               "dinkster_aimdo": version, "allocator": torch.cuda.get_allocator_backend()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     report.update(qualify(bench, rounds))
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
-    sys.stdout.write("DISTINCT_MODELS_ONE_DEVICE_" + ("INCONCLUSIVE " + "; ".join(report["doubts"]) if report["doubts"] else "PASS") + "\n")
+    sys.stdout.write(f"DISTINCT_MODELS_ONE_DEVICE_{way}_" + ("INCONCLUSIVE " + "; ".join(report["doubts"]) if report["doubts"] else "PASS") + "\n")
     faulthandler.cancel_dump_traceback_later()
 
 
