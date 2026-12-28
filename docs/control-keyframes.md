@@ -21,9 +21,11 @@ strength winning. Before the first start, strength and weights are one.
 
 Keyframe strength multiplies the ordinary apply strength, including its existing
 `LINEAR_UP` progression. Weights name `input`, `middle`, or `output` residual
-streams. Each supplied sequence must match the actual stream length, including
-`None` slots, in the order returned by the control model. No architecture-specific
-weight ordering is inferred. Missing streams retain earlier weights unless
+streams. Each supplied sequence must match the actual emitted list length,
+including `None` slots, in the order returned by the control model. Index zero
+means emitted slot zero, not the first consumed slot: `openaimodel` consumes
+these lists from the end with `pop()`. No architecture-specific weight ordering
+is inferred. Missing streams retain earlier weights unless
 `inherit_missing=False`, which first resets all streams to unit weights.
 Strength never inherits. Each slot is scaled independently, even when slots
 share a tensor, before adding the previous control's residuals.

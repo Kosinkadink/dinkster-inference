@@ -30,6 +30,7 @@ def test_scheduled_residual_composition_and_lifecycle(adapter):
     else:
         control = ControlNet(compression_ratio=1)
         control.control_model = ResidualModel()
+        control.control_model_wrapped = None
     control.set_cond_hint(hint, strength=2, timestep_percent_range=(0.1, 0.9))
     weights = {'input': [3, 7], 'output': [0.5, 4]}
     control.set_keyframes([
@@ -39,7 +40,7 @@ def test_scheduled_residual_composition_and_lifecycle(adapter):
         ControlKeyframe(0.9, strength=1, inherit_missing=False),
     ])
     weights['output'][0] = 999  # Callers cannot mutate an installed schedule.
-    sampling = SimpleNamespace(timestep=lambda t: t, calculate_input=lambda t, x: x)
+    sampling = SimpleNamespace(timestep=lambda t: t * 7 + 3, calculate_input=lambda t, x: x)
     model = SimpleNamespace(model_sampling=sampling)
     control.pre_run(model, lambda percent: 100 * (1 - percent))
     noisy = torch.zeros_like(hint)
@@ -75,11 +76,15 @@ def test_scheduled_residual_composition_and_lifecycle(adapter):
     torch.testing.assert_close(run(50.)['output'][0], torch.tensor([21., 49.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
     torch.testing.assert_close(run(95.)['middle'][0], torch.tensor([3.25, 7.25]).reshape(2, 1, 1, 1), rtol=0, atol=0)
 
-    copied = ControlBase()
-    control.copy_to(copied)
+    copied = control.copy()
     with pytest.raises(RuntimeError, match='pre_run'):
         copied.control_merge({'output': [torch.ones(1), torch.ones(1)], 'input': [None, None]}, None, None, torch.tensor([50.]))
+    copied.pre_run(model, lambda percent: 200 * (1 - percent))
+    copied_output = copied.get_control(noisy, torch.tensor([100.]), cond, 1, {})
+    torch.testing.assert_close(copied_output['output'][0], torch.tensor([18., 42.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
     control.cleanup()
+    with pytest.raises(RuntimeError, match='pre_run'):
+        control.control_merge({}, None, None, torch.tensor([50.]))
     control.pre_run(model, lambda percent: 200 * (1 - percent))
     torch.testing.assert_close(run(100.)['output'][0], torch.tensor([21., 49.]).reshape(2, 1, 1, 1), rtol=0, atol=0)
 
@@ -95,12 +100,14 @@ def test_unscheduled_shared_residuals_remain_unchanged(strength_type, expected):
     out = control.control_merge({'output': [shared, shared]}, None, torch.float64)
     assert [x.item() for x in out['output']] == expected
     assert all(x.dtype == torch.float64 for x in out['output'])
-    control.set_keyframes([ControlKeyframe(0, weights={'output': (1, 3)})])
+    control.set_keyframes([ControlKeyframe(0, strength=0.5, weights={'output': (1, 3)})])
     control.pre_run(None, lambda p: 1 - p)
     shared = torch.tensor([2.])
-    out = control.control_merge({'output': [shared, shared]}, None, torch.float64, torch.tensor([1.]))
-    assert [x.item() for x in out['output']] == ([4., 12.] if strength_type == StrengthType.CONSTANT else [8., 12.])
+    previous = {'input': [], 'middle': [], 'output': [torch.tensor([7.]), torch.tensor([11.])]}
+    out = control.control_merge({'output': [shared, shared]}, previous, torch.float64, torch.tensor([1.]))
+    assert [x.item() for x in out['output']] == ([9., 17.] if strength_type == StrengthType.CONSTANT else [11., 17.])
     assert shared.item() == 2
+    assert [x.item() for x in previous['output']] == [7., 11.]
 
 
 def test_keyframe_defaults_duplicates_and_invalid_weights():
