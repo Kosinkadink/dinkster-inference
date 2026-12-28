@@ -947,6 +947,7 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
 @dinkster_inference.memory_reservations.serialized
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
     cleanup_models_gc()
+    dinkster_inference.memory_reservations.settle()
     global vram_state
 
     inference_memory = minimum_inference_memory()
@@ -1055,10 +1056,11 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         current_loaded_models.insert(0, loaded_model)
     # A patcher that joins a loaded model is not loaded. What its own options bring to a
     # forward goes to the device and the dtype all the same, as a load takes it there.
+    # Also the loaded patcher's own: a clone that went since took the patches they share
+    # off the device.
     for patcher, loaded_model in zip(joining, joined_models):
-        if patcher is not loaded_model.model:
-            patcher.model_patches_to(loaded_model.device)
-            patcher.model_patches_to(patcher.model_dtype())
+        patcher.model_patches_to(loaded_model.device)
+        patcher.model_patches_to(patcher.model_dtype())
     dinkster_inference.memory_reservations.reserve_loaded(total_memory_required, extra_mem - extra_reserved_memory(), models_to_load + joined_models,
                                                           minimum_memory_required - extra_reserved_memory())
     return

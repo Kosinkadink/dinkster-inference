@@ -1837,6 +1837,15 @@ class ModelPatcher:
         return self.model.state_dict_for_saving(unet_state_dict, clip_state_dict=clip_state_dict, vae_state_dict=vae_state_dict, clip_vision_state_dict=clip_vision_state_dict)
 
     def __del__(self):
+        dinkster_inference.memory_reservations.leaving(self, self._leave_model)
+
+    def _leave_model(self):
+        """What a patcher that goes does on its model, which its clones share. While a job
+        runs the model this waits for the run to end (`memory_reservations.leaving`)."""
+        if not dinkster_inference.memory_reservations.loaded_by(self):
+            # The injections on the model are those of the patcher that loaded it, and are
+            # that patcher's to take off.
+            self.is_injected = False
         self.unpin_all_weights()
         self.detach(unpatch_all=False)
 
@@ -1974,8 +1983,14 @@ class ModelPatcherDynamic(ModelPatcher):
         if dynamic_patchers is None or id(self) not in dynamic_patchers:
             return
         dynamic_patchers.discard(id(self))
+        dinkster_inference.memory_reservations.leaving(self, self._leave_model)
+
+    def _leave_model(self):
+        if not dinkster_inference.memory_reservations.loaded_by(self):
+            self.is_injected = False
         try:
-            if not dynamic_patchers:
+            # When the work has waited for a run, patchers made meanwhile keep the pins.
+            if not self.model.dynamic_patchers:
                 self.unpin_all_weights()
         finally:
             self.detach(unpatch_all=False)
