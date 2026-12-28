@@ -244,6 +244,21 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
     group_faults = set()
     dropped_groups = []
+
+    def fault(module):
+        allocation = module._v
+        signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
+        if (signature is None
+                and any(record.get("retired_prefetch", False) and record.get("signature") is not None
+                        for record in dinkster_inference.graph_memory.graph_state().prefetches.values())
+                and not vbar_above_watermark(module)):
+            # Retired readers can be holding the pages this fault needs. Prove
+            # their completion before retrying, never drop a live reader's pin.
+            from dinkster_inference.model_prefetch import _reap_retired_prefetches
+            _reap_retired_prefetches(wait=True)
+            signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
+        return signature
+
     try:
         for s in comfy_modules:
             group = s._combined_linear
@@ -263,7 +278,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                         dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
             elif group is None or group._v_weight is None:
                 allocation = s._v
-                signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
+                signature = fault(s)
                 dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
                     "signature": signature,
                     "resident": dinkster_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature),
@@ -278,7 +293,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                 if s not in group_faults:
                     for m in group.linears:
                         allocation = m._v
-                        signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
+                        signature = fault(m)
                         dinkster_inference.model_management.PREFETCHED_CASTS[m] = {
                             "signature": signature,
                             "resident": dinkster_aimdo.model_vbar.vbar_signature_compare(signature, m._v_signature),
@@ -487,6 +502,11 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
     # NOTE: offloadable=False is a legacy mode and if you are a custom node author reading this please pass
     # offloadable=True and call uncast_bias_weight() after your last usage of the weight/bias. This
     # will add async-offload support to your cast and improve performance.
+    if dinkster_inference.model_management.PREFETCHED_CASTS.get(s, {}).get("retired_prefetch", False):
+        # A call outside the queue is a new use, not a reader covered by the old
+        # event. Retire the old use before resolving this module again.
+        from dinkster_inference.model_prefetch import _reap_retired_prefetches
+        _reap_retired_prefetches(wait=True)
     if input is not None:
         if dtype is None:
             dtype = input.dtype

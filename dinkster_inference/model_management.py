@@ -1751,7 +1751,7 @@ def cleanup_cast_module(s):
     first_error = None
     try:
         # An unsuccessful reader wait must keep the record, prepared views and pin.
-        release_scratch(prefetch.get("scratch"), s)
+        release_scratch(prefetch.get("scratch"), s, ordered=prefetch.get("reader_complete", False))
     except BaseException as error:
         if graph_state().resources.completion_error is not None or prefetch["scratch"].error is not None:
             raise
@@ -1767,7 +1767,11 @@ def cleanup_cast_module(s):
             raise
         prefetch["signature"] = None
     try:
-        retire_private_casts(prefetch.get("private_allocations", ()))
+        if prefetch.get("reader_complete", False):
+            for allocation in prefetch.get("private_allocations", ()):
+                allocation.retire()
+        else:
+            retire_private_casts(prefetch.get("private_allocations", ()))
         PREFETCHED_CASTS.pop(s)
         try:
             for param_key in ("weight", "bias"):

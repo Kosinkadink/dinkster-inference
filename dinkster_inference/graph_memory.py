@@ -87,6 +87,7 @@ class GraphState:
         self.prefetches = {}
         self.patches = {}
         self.block_pins = {}
+        self.retired_prefetches = []
         self.dirty_mmaps = set()
         self.cross_step = weakref.WeakSet()
         self.cast_events = {}
