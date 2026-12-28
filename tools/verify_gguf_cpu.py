@@ -24,11 +24,13 @@ from dinkster_inference.gguf import (
     GGUFWeightTensor,
     decode_gguf_rows,
     decode_gguf_tensor,
+    is_encoded_gguf_tensor,
+    load_gguf_state_dict,
 )
 from dinkster_inference.gguf_ops import GGUFOps
 
 
-def verify_file(path):
+def verify_file(path, *, load_as=None):
     reader = gguf.GGUFReader(path)
     counts = collections.Counter(t.tensor_type.name for t in reader.tensors)
     digest = hashlib.sha256()
@@ -43,6 +45,14 @@ def verify_file(path):
         "max_decode_error": 0.0,
         "scope": "sampled CPU decode, row lookup, Linear and Embedding; no model inference",
     }
+    if load_as is not None:
+        state, info = load_gguf_state_dict(path, text_model=load_as == "text")
+        result["loaded_tensors"] = len(state)
+        result["loaded_packed_types"] = dict(collections.Counter(
+            weight.ggml_type.name for weight in state.values() if is_encoded_gguf_tensor(weight)
+        ))
+        result["loaded_metadata"] = info.metadata
+        result["mapped_keys_sha256"] = hashlib.sha256("\n".join(sorted(state)).encode()).hexdigest()
     for tensor in reader.tensors:
         name = tensor.tensor_type.name
         if name in ("F32", "F16", "BF16"):
@@ -102,10 +112,11 @@ def verify_file(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+")
+    parser.add_argument("--load-as", choices=("diffusion", "text"), help="Also run the ordinary state-dict loader")
     options = parser.parse_args()
     torch.set_num_threads(1)
     with torch.inference_mode():
-        results = [verify_file(path) for path in options.paths]
+        results = [verify_file(path, load_as=options.load_as) for path in options.paths]
     sys.stdout.write(json.dumps(results, indent=2) + "\n")
     if any(result["unsupported"] for result in results):
         raise SystemExit(1)
