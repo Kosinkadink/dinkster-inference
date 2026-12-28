@@ -767,6 +767,37 @@ def free_registrations(shortfall, evict_active=True):
 def ensure_pin_registerable(size, evict_active=True):
     return free_registrations(TOTAL_PINNED_MEMORY + size - MAX_PINNED_MEMORY, evict_active=evict_active)
 
+_external_cuda_governor = None
+
+def register_external_cuda_governor(get_free_fn, free_memory_fn, streamer_attach_fn):
+    """Lets a memory manager outside this library take part in CUDA memory decisions.
+
+    The functions apply to devices whose type is "cuda", which covers the NVIDIA and the AMD
+    ROCm builds of PyTorch. Any of them may be None. Passing None for all three removes the
+    governor.
+
+    get_free_fn(device, mem_free_total, mem_free_torch) returns the pair get_free_memory
+    should report instead of the one it measured.
+
+    free_memory_fn(memory_short, device) is called by free_memory when the device still has
+    memory_short bytes too few after this library has unloaded what it may, so that the
+    manager can ask other holders of the device for them.
+
+    streamer_attach_fn(loaded_model, lowvram_model_memory) is called by LoadedModel.model_load
+    after the model's weights are placed, so that the manager can supply the weights that were
+    left off the device.
+    """
+    global _external_cuda_governor
+    if get_free_fn is None and free_memory_fn is None and streamer_attach_fn is None:
+        _external_cuda_governor = None
+    else:
+        _external_cuda_governor = (get_free_fn, free_memory_fn, streamer_attach_fn)
+
+def _external_cuda_governor_fn(index, device):
+    if _external_cuda_governor is None or getattr(device, "type", None) != "cuda":
+        return None
+    return _external_cuda_governor[index]
+
 class LoadedModel:
     def __init__(self, model: ModelPatcher):
         self._set_model(model)
@@ -817,6 +848,10 @@ class LoadedModel:
         if use_more_vram == 0:
             use_more_vram = 1e32
         self.model_use_more_vram(use_more_vram, force_patch_weights=force_patch_weights)
+
+        streamer_attach_fn = _external_cuda_governor_fn(2, self.device)
+        if streamer_attach_fn is not None:
+            streamer_attach_fn(self, lowvram_model_memory)
 
         real_model = self.model.model
 
@@ -937,6 +972,12 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
             mem_free_total, mem_free_torch = get_free_memory(device, torch_free_too=True)
             if mem_free_torch > mem_free_total * 0.25:
                 soft_empty_cache()
+
+    external_free_memory_fn = _external_cuda_governor_fn(1, device)
+    if external_free_memory_fn is not None:
+        memory_short = memory_required - get_free_memory(device)
+        if memory_short > 0:
+            external_free_memory_fn(memory_short, device)
     return unloaded_models
 
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
@@ -1964,6 +2005,9 @@ def get_free_memory(dev=None, torch_free_too=False):
             mem_free_cuda, _ = torch.cuda.mem_get_info(dev)
             mem_free_torch = mem_reserved - mem_active
             mem_free_total = mem_free_cuda + mem_free_torch
+            external_get_free_fn = _external_cuda_governor_fn(0, dev)
+            if external_get_free_fn is not None:
+                mem_free_total, mem_free_torch = external_get_free_fn(dev, mem_free_total, mem_free_torch)
 
     if torch_free_too:
         return (mem_free_total, mem_free_torch)
