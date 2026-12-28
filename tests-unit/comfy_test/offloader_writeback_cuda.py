@@ -24,6 +24,9 @@ is unloaded.
             the displaced weights went to still reach the file
   refused   one weight cannot be registered: the allocation fails instead of taking the
             model's pages, and the callback still saves everything in a VBAR call
+  raced     weights changed since the last flush are saved to their pins during pin
+            release, between the look at a weight and its registration to the file;
+            the pins reach the file and allocations still take the remaining pages
 """
 import gc
 import os
@@ -33,7 +36,7 @@ import sys
 import threading
 
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
-CASES = ("pin", "file", "pin-poll", "file-poll", "pin-due", "file-due", "released", "flushed", "discarded", "reloaded", "refused")
+CASES = ("pin", "file", "pin-poll", "file-poll", "pin-due", "file-due", "released", "flushed", "discarded", "reloaded", "refused", "raced")
 LIMIT = 180
 
 if len(sys.argv) == 1:
@@ -65,7 +68,7 @@ M = 1024 ** 2
 PAGE = 32 * M
 
 # Without a fast disk a weight gets its pin when it is first loaded; with one it gets none.
-pinned = case.startswith("pin") or case in ("released", "reloaded")
+pinned = case.startswith("pin") or case in ("released", "reloaded", "raced")
 model = torch.nn.ModuleList([ops.WritableWeight((100 * M + 123 * i + 7,), torch.uint8) for i in range(5)])
 model.comfy_writable = True
 state, file = utils.create_safetensors(model.state_dict())
@@ -138,6 +141,13 @@ if case == "flushed":
     patcher.flush_writes()
     assert all(pin_of(layer) is not None for layer in model)
     expected = [write(layer) for layer in model]
+if case == "raced":
+    patcher.flush_writes()
+    previous = expected
+    expected = [write(layer) for layer in model]
+    assert all(not torch.equal(old, new) for old, new in zip(previous, expected))
+    assert all(torch.equal(in_file(layer), old) for layer, old in zip(model, previous))
+    assert all(not layer._pins[layer._pin_subset]["dirty"] for layer in model)
 if case == "discarded":
     patcher.discard_writes()
     expected = [torch.zeros_like(value) for value in expected]
@@ -169,8 +179,32 @@ if case == "refused":
     else:
         raise AssertionError("the allocation took pages only the callback can save")
     assert vbar.loaded_size() == loaded and not writebacks
+    assert not vbar.evicted_by_allocations()
     assert vbar.free_memory(loaded) == loaded
     assert len(writebacks) == len(model)
+elif case == "raced":
+    taken = []
+    set_writeback = vbar.set_writeback
+
+    def allocate_first(*args, **kwargs):
+        vbar.set_writeback = set_writeback
+        taken.append(torch.empty([640 * M], dtype=torch.uint8, device=device))
+        set_writeback(*args, **kwargs)
+
+    vbar.set_writeback = allocate_first
+    patcher.partially_unload_ram(1e32)
+    assert taken and vbar.loaded_size() < loaded, "the allocation did not need the model's pages"
+    assert not writebacks, "the page-out callback ran inside the allocation"
+    assert patcher.loaded_ram_size() == 0
+    residency = vbar.get_residency()
+    displaced = [layer for layer in model
+                 if not all(residency[page] & 1 for page in range((layer._v[1] - vbar.base_addr) // PAGE,
+                                                                (layer._v[1] - vbar.base_addr + layer._v[2] - 1) // PAGE + 1))]
+    assert len(displaced) >= 3
+    for layer in displaced:
+        assert torch.equal(in_file(layer), expected[list(model).index(layer)]), "a pin freed during the race lost changes since the last flush"
+    assert vbar.evicted_by_allocations(), "a completed save must not protect the model's remaining pages"
+    del taken
 else:
     # With a collection due, the list is the allocation that schedules it; no Python runs before the hook.
     taken = torch.empty([640 * M], dtype=torch.uint8, device=device)

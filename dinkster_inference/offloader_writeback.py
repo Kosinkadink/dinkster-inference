@@ -51,7 +51,7 @@ def _register(module, without=None):
                 raise ValueError("The weight has no exact file backing")
             vbar.set_writeback(address, length, size, file_obj=info.file_ref, file_offset=info.offset)
     except (ValueError, RuntimeError) as error:
-        if registered is not None and _collect(module) is None:
+        if module.__dict__.get("_v_writeback") is not None and _collect(module) is None:
             # A CUDA allocation took the weight's pages since it was last looked at, and the
             # offloader saved it where it was registered: there is no device copy to register.
             return
