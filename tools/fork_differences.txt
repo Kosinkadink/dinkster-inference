@@ -21,6 +21,7 @@
 # A cleanup of several casts does that work once, after the last of them.
 # A cast whose native unpin fails keeps its staging readers, and one that staging did not make takes no reservations lock.
 # Ambiguous staged native release quarantines its cast and owner before removal or retry.
+# Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
