@@ -1,3 +1,4 @@
+import pytest
 import torch
 
 from dinkster_inference.cli_args import args
@@ -28,10 +29,12 @@ def euler_with_churn(x, draw):
     return x
 
 
-def test_churn_keeps_its_serial_seeded_values_without_touching_the_global_stream():
-    # Serially the churn draws used to continue the stream that produced the initial noise.
+@pytest.mark.parametrize("kept", [torch.float32, torch.float16, torch.bfloat16])
+def test_churn_keeps_its_serial_seeded_values_without_touching_the_global_stream(kept):
+    # Serially the churn draws used to continue the stream that produced the initial noise,
+    # which is drawn in float32, kept in the latent's dtype and sampled in float32.
     stream = torch.Generator().manual_seed(123)
-    noise = torch.randn(2, 4, 8, 8, generator=stream)
+    noise = torch.randn(2, 4, 8, 8, generator=stream).to(kept).to(torch.float32)
     expected = euler_with_churn(noise * 4.0, lambda x: torch.randn(x.shape, generator=stream))
 
     torch.manual_seed(7)
