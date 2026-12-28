@@ -304,6 +304,7 @@ class _PrefetchQueue(list):
     staged = None
     staged_key = None
     consumer_stream = None
+    block_streaming = False
 
 def _staging_key(roots, device):
     # Only weight/bias supply the copied bytes. Direct-loaded norms and separate
@@ -873,7 +874,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             resolve_pinned_modules(staged_modules, device, dtype, offload_stream, fully_faulted)
         queue[0] = (offload_stream, (module, comfy_modules))
 
-    if prefetch is not None and lookahead:
+    if prefetch is not None and lookahead and getattr(queue, "block_streaming", False):
         _stage_next(queue, device)
 
     if core is not None:
@@ -938,6 +939,8 @@ def make_prefetch_queue(queue, device, transformer_options):
     # Keep their demand-time semantics rather than staging across that boundary.
     queue_type = list if any(transformer_options.get(key) for key in ("patches", "patches_replace", "wrappers", "callbacks", "hooks")) else _PrefetchQueue
     queue = queue_type([None] + queue + [None])
+    if isinstance(queue, _PrefetchQueue):
+        queue.block_streaming = transformer_options.get("block_streaming") is True
     PREFETCH_QUEUES.append(queue)
     return queue
 

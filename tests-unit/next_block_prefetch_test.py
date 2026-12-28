@@ -47,7 +47,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "resident_inference_scales", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
+@pytest.mark.parametrize("stop", [None, "default", "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "resident_inference_scales", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -167,6 +167,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
 
     options = {"prefetch_dynamic_vbars": True}
+    if stop != "default":
+        options["block_streaming"] = True
     if stop == "patched":
         options["patches_replace"] = {"dit": {("double_block", 0): object()}}
     queued_modules = [modules[0]] + modules if stop == "repeated_layer" else modules
@@ -211,7 +213,9 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                     modules[1].q_norm.weight.fill_(4)
             elif s is modules[1]:
                 assert torch.equal(s.q_norm.weight, torch.full((7,), 4.0))
-        if s is modules[0] and stop == "repeated_layer" and copied.count(s) == 1:
+        if stop == "default":
+            assert copied == modules[:len(output)]
+        elif s is modules[0] and stop == "repeated_layer" and copied.count(s) == 1:
             assert modules[1] not in copied
         elif s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched"):
             # Lookahead is submitted before compute, but compute does not wait for it.
@@ -388,7 +392,7 @@ def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, cha
         assert (prefetch._graph_weights((layer,)) != graph_before) == (changed is not None)
 
     with prefetch.graph_execution(), torch.inference_mode():
-        queue = prefetch.make_prefetch_queue([head, layer], device, {"prefetch_dynamic_vbars": True})
+        queue = prefetch.make_prefetch_queue([head, layer], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
         prefetch.prefetch_queue_pop(queue, device, head, core=change_after_staging)
         after = expected()
         outputs = []
@@ -490,7 +494,7 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
     with reservations.job() if jobbed else nullcontext() as job:
         with pytest.raises(failure) if failure else nullcontext():
             with prefetch.graph_execution():
-                queue = prefetch.make_prefetch_queue(modules, device, {"prefetch_dynamic_vbars": True})
+                queue = prefetch.make_prefetch_queue(modules, device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
                 mm.PENDING_VBAR_CASTS[37] = ("pending", (None, device, 37))
                 prefetch.prefetch_queue_pop(queue, device, modules[0], core=core)
                 assert queue.staged is not None
@@ -714,7 +718,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         with prefetch.graph_execution():
             if boundary == "scratch_busy":
                 mm.claim_scratch(staging, device, other_reader)
-            queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
+            queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
             prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
             if boundary in (None, "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
                 # The current pin retires before demand casting after a discard.
@@ -1002,7 +1006,7 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
         expected_error = asyncio.CancelledError if mode == "cancel" and pass_index == 1 else RuntimeError if mode in ("copy_error", "late_unproven") and pass_index == 1 else None
         with pytest.raises(expected_error) if expected_error else nullcontext():
             with prefetch.graph_execution():
-                queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
+                queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
 
                 def run_current():
                     nonlocal eviction

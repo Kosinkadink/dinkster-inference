@@ -141,8 +141,7 @@ def worker(options):
     # This standalone process has no server startup to select the VBAR patcher.
     # Both sides must load through the same dynamic path before staging differs.
     model_patcher.CoreModelPatcher = model_patcher.ModelPatcherDynamic
-    if options.mode == "normal":
-        prefetch._stage_next = lambda *args: None
+    transformer_options = {"prefetch_dynamic_vbars": True, "block_streaming": options.mode == "candidate"}
     torch.manual_seed(options.seed)
     torch.use_deterministic_algorithms(True)
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -166,14 +165,14 @@ def worker(options):
         inputs = [noise((1, 24, options.h3_frames, options.height, options.width)), noise((1, 32, 2, options.audio_tokens))]
         context = noise((1, options.text_tokens, model.condition_proj.in_features))
         units = list(model.blocks)
-        call = lambda: model(inputs, timestep, context, transformer_options={"prefetch_dynamic_vbars": True}, minimax_payload={"audio_scale": 1.0})
+        call = lambda: model(inputs, timestep, context, transformer_options=transformer_options.copy(), minimax_payload={"audio_scale": 1.0})
     else:
         inputs = noise((1, 16, options.height, options.width))
         context = noise((1, options.text_tokens, model.params.context_in_dim))
         y = noise((1, model.params.vec_in_dim))
         guidance = torch.full((1,), 3.5, device=device, dtype=dtype)
         units = list(model.double_blocks) + list(model.single_blocks)
-        call = lambda: model(inputs, timestep, context, y=y, guidance=guidance, transformer_options={"prefetch_dynamic_vbars": True})
+        call = lambda: model(inputs, timestep, context, y=y, guidance=guidance, transformer_options=transformer_options.copy())
 
     staged = [0]
     stage_admission = Counter()
