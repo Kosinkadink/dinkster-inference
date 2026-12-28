@@ -1890,3 +1890,140 @@ def test_the_device_scripts_torch_only_way_compares_with_a_forward_of_resident_w
     # A forward through scratch that went wrong does not make the thread's forwards wrong, nor hide one that is.
     assert [each["round"] for each in report["overlap"]["forwards_that_differ_from_the_model_alone"][0]] == ([0] if wrong == "a thread's forward" else [])
     assert [(each["thread"], each["round"], each["layers_that_differ"]) for each in report["trace"]["layers"]] == ([("first", 0, [0, 1, 2, 3])] if wrong == "a thread's forward" else [])
+
+
+def streams_of_threads():
+    """Stand-ins for the streams of a device: the one a thread is in where it has entered
+    none, a way to enter another for as long as a block lasts, and the one the calling
+    thread is in."""
+    local, default = threading.local(), Stream(DEVICE)
+
+    @contextlib.contextmanager
+    def within(stream):
+        before, local.stream = getattr(local, "stream", default), stream
+        try:
+            yield
+        finally:
+            local.stream = before
+
+    return default, within, lambda: getattr(local, "stream", default)
+
+
+class Ordered(Ticks):
+    """Ticks for threads that mark at once: no two marks are one."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = threading.Lock()
+
+    def mark(self, stream):
+        with self.lock:
+            return super().mark(stream)
+
+
+@pytest.mark.parametrize("by", ["products", "sleep"])
+@pytest.mark.parametrize("way", ["shared", "own", "default"])
+def test_the_device_scripts_delays_alone_puts_two_threads_in_the_streams_asked_for(monkeypatch, way, by):
+    script = device_script()
+    clock, made, slept, entered = Ordered(), [], [], []
+    lag = script.Lag(clock, "all", milliseconds=2, size=4)
+    if by == "sleep":
+        lag.by, lag.cycles, lag.repeats = "sleep", 1000, 1
+        monkeypatch.setattr(torch.cuda, "_sleep", lambda cycles: slept.append(current()))
+    default, within, current = streams_of_threads()
+    clock.compute = clock.key(default)
+    empty = torch.empty_like
+
+    def new():
+        made.append(Stream(DEVICE))
+        return made[-1]
+
+    def like(*given, **named):
+        entered.append(threading.current_thread() is threading.main_thread())
+        return empty(*given, **named)
+
+    monkeypatch.setattr(torch, "empty_like", like)
+    report = script.delays_alone(DEVICE, script.Trace(clock, lag), way, 3, {}, layers=4, new=new, within=within, current=current, settle=lambda: None)
+
+    assert json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
+    ids, usual = [str(id(stream)) for stream in made], str(id(default))
+    assert len(made) == {"shared": 1, "own": 2, "default": 0}[way]
+    assert report["streams"] == {"default": usual, "made": ids, "ran_in": {"shared": [ids, ids], "own": [ids[:1], ids[1:]], "default": [[usual], [usual]]}[way]}
+    assert report["overlap"]["delays_each_thread_handed_over"] == [12, 12] and report["overlap"]["errors_the_threads_ended_by"] == []
+    assert report["delays"]["by"] == by and all(0 < each["least"] <= each["median"] <= each["most"] for each in report["delays"]["ms"])
+    if by == "sleep":
+        # A sleep each delay, in the stream of its thread, and nothing to look at.
+        assert report["products"] is None and len(slept) == 24 and {str(id(stream)) for stream in slept} == set(ids or [usual]) and entered == []
+        return
+    # Every product went to an output made before the threads started, and is the size of the matrices everywhere.
+    assert entered == [True] * (2 * lag.repeats) and lag.repeats > 1
+    assert report["products"] == {"want": 4.0, "checked": [12 * lag.repeats] * 2, "with_another_value": [0, 0], "the_first_of_them": [[], []],
+                                  "outputs_right_at_the_end": [True, True]}
+
+
+@pytest.mark.parametrize("wrong", ["a value", "never looked at", "another stream", "a delay short"])
+def test_the_device_scripts_delays_alone_tells_what_was_not_as_asked(monkeypatch, wrong):
+    script = device_script()
+    clock, lock, products = Ordered(), threading.Lock(), []
+    lag = script.Lag(clock, "all", milliseconds=2, size=4)
+    default, within, current = streams_of_threads()
+    clock.compute = clock.key(default)
+    mm, amax, first, seen = torch.mm, torch.amax, [], []
+
+    # The second product of the third delay of the thread that is first to make one is
+    # not a product of ones in one value; or its greatest value is never taken.
+    def product(one, other, out):
+        with lock:
+            first.append(threading.get_ident())
+            products.append(threading.get_ident() == first[0])
+            mine = sum(products)
+        mm(one, other, out=out)
+        if wrong == "a value" and threading.get_ident() == first[0] and mine == 2 * lag.repeats + 2:
+            out[1, 2] = 3.5
+
+    def greatest(given, dims, out):
+        with lock:
+            mine = threading.get_ident() == first[0]
+            seen.append(mine)
+            skip = wrong == "never looked at" and mine and sum(seen) == 2 * lag.repeats + 2
+        return out if skip else amax(given, dims, out=out)
+
+    monkeypatch.setattr(torch, "mm", product)
+    monkeypatch.setattr(torch, "amax", greatest)
+    # Or the second thread is in the stream the first is in, where each was to have its own; or a thread leaves a delay out.
+    made = []
+
+    def new():
+        made.append(Stream(DEVICE))
+        return made[0] if wrong == "another stream" else made[-1]
+
+    if wrong == "a delay short":
+        begins, begun = script.Trace.begins, []
+
+        def once(self, layer):
+            begun.append(None)
+            if len(begun) == 5:
+                raise RuntimeError("CUDA error: unspecified launch failure")
+            begins(self, layer)
+
+        monkeypatch.setattr(script.Trace, "begins", once)
+    report = {}
+    with pytest.raises((AssertionError, RuntimeError), match={
+            "a value": r"1 products of the (first|second) thread have another value than 4\.0",
+            "never looked at": r"1 products of the (first|second) thread have another value than 4\.0",
+            "another stream": "the threads were in the streams .*, and own was asked for of",
+            "a delay short": "CUDA error: unspecified launch failure"}[wrong]):
+        script.delays_alone(DEVICE, script.Trace(clock, lag), "own", 3, report, layers=4, new=new, within=within, current=current, settle=lambda: None)
+
+    assert json.loads(json.dumps(report)) == report
+    told = report["products"]
+    if wrong in ("a value", "never looked at"):
+        assert sorted(told["with_another_value"]) == [0, 1] and sorted(told["checked"]) == [12 * lag.repeats - (wrong != "a value"), 12 * lag.repeats]
+        (found,) = [each for mine in told["the_first_of_them"] for each in mine]
+        assert found == {"round": 0, "layer": 2, "product": 1, "least": 3.5 if wrong == "a value" else 4.0, "greatest": 4.0 if wrong == "a value" else None}
+        assert sorted(told["outputs_right_at_the_end"]) == [True, True]
+    elif wrong == "another stream":
+        assert report["streams"]["ran_in"] == [[str(id(made[0]))]] * 2 and told["with_another_value"] == [0, 0]
+    else:
+        assert min(report["overlap"]["delays_each_thread_handed_over"]) < 12 == max(report["overlap"]["delays_each_thread_handed_over"])
+        assert report["overlap"]["errors_the_threads_ended_by"] == ["RuntimeError: CUDA error: unspecified launch failure"]

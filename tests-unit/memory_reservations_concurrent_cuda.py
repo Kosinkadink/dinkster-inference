@@ -7,6 +7,7 @@ Run alone on a device nothing else is using, with the dinkster-aimdo this branch
                                                              [--watchdog SECONDS] [--library TREE]
     python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--one-thread] [--allocator native] [--device N] [--rounds N]
                                                              [--own-memory] [--drop] [--wait] [--read-back [--no-written]]
+                                                             [--products shared|own|default]
                                                              [--lag-by products|sleep] [--lag-ms N] [--markers FILE] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
@@ -155,6 +156,14 @@ report also says what the process ran (`identity`).
              With --no-written the reading behind the copy is left out, and so are
              the rows it would go to: the offload streams are handed the copies and
              nothing else.
+             With --products the two threads hand the device the delay and nothing
+             else (`delays_alone`): no weight, no copy from the host, no offload
+             stream. Both threads are in one stream made for it (shared), each in a
+             stream made for it (own), or both in the default stream (default). It
+             prints the device's own ids of the streams the threads were in and what
+             the products gave, then TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS, or the same
+             with FAILED and the error. It says whether a device that stops behind a
+             layer's delay under two threads also stops where the delay is all there is.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -179,6 +188,7 @@ Where containment stays on, whatever this prints:
     not run here.
 """
 
+import contextlib
 import faulthandler
 import hashlib
 import importlib.metadata
@@ -207,6 +217,7 @@ ONE_JOB = "--one-job" in sys.argv
 SCRATCH_HELD = "--scratch-held" in sys.argv
 OWN_MEMORY, DROP, WAIT, READ_BACK, NO_WRITTEN = ("--" + name in sys.argv for name in ("own-memory", "drop", "wait", "read-back", "no-written"))
 LIBRARY = sys.argv[sys.argv.index("--library") + 1] if "--library" in sys.argv else None
+PRODUCTS = sys.argv[sys.argv.index("--products") + 1] if "--products" in sys.argv else None
 WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
 ROOT = Path(LIBRARY).resolve() if LIBRARY else Path(__file__).resolve().parents[1]
@@ -397,10 +408,12 @@ class Lag:
         self.clock.settle()
         return (self.clock.at(done) - self.clock.at(begun)) / 4
 
-    def work(self, repeats):
+    def work(self, repeats, into=None):
+        """The delay, `repeats` times, in the stream the calling thread is in. A product
+        goes to `into`, or to the one output of this."""
         for _ in range(repeats):
             if self.cycles is None:
-                torch.mm(self.one, self.other, out=self.into)
+                torch.mm(self.one, self.other, out=self.into if into is None else into)
             else:
                 torch.cuda._sleep(self.cycles)
 
@@ -1470,6 +1483,111 @@ def apart(bench, rounds, report, count=2):
     return report
 
 
+def delays_alone(device, trace, way, rounds, report, layers=LAYERS, new=None, within=None, current=None, settle=None):
+    """Two threads hand the device the delay of `trace.lag` and nothing else: `rounds` of
+    `layers` delays each, a mark ahead of every delay and one behind it, and at the end of
+    a round the thread waits for the device, as a forward does. By `way` both threads are
+    in one stream made for it (shared), each in a stream made for it (own), or both in the
+    stream a thread is in where it enters none (default).
+
+    Each product of a delay goes to an output of its own, of the thread's own, so that
+    two streams never write one output and no product is written over before it is
+    looked at. Behind each delay the least and the greatest value of each of its outputs
+    are taken on the device, into vectors made before the threads start: nothing is
+    allocated while they run, and nothing is waited for. A product of ones is the size of
+    the matrices everywhere; a product with another value, or with none taken, is told.
+
+    Each thread writes down the device's own id of the stream it is in at every delay.
+    Puts what it measured in `report` before anything about it is asserted. Raises the
+    error a thread ended by, that the threads were not in the streams asked for or did
+    not hand over every delay, or that a product had another value."""
+    clock, lag = trace.clock, trace.lag
+    new = new or (lambda: torch.cuda.Stream(device=device))
+    within = within or torch.cuda.stream
+    current = current or (lambda: torch.cuda.current_stream(device))
+    settle = settle or (lambda: torch.cuda.synchronize(device))
+    assert way in ("shared", "own", "default"), "--products is shared, own or default"
+    made = [new() for _ in range({"shared": 1, "own": 2, "default": 0}[way])]
+    streams = [made[index % len(made)] if made else None for index in range(2)]
+    checked, each = lag.cycles is None, rounds * layers
+    want = float(lag.one.shape[0]) if checked else None
+    outputs = [[torch.empty_like(lag.into) for _ in range(lag.repeats)] if checked else [] for _ in range(2)]
+    least, most = ([torch.full((each * lag.repeats,), float("nan"), device=device) if checked else None for _ in range(2)] for _ in range(2))
+    settle()
+    come_to(f"the streams are made: {[clock.key(stream) for stream in made]}")
+    go, start, gave = threading.Event(), threading.Barrier(2), [(0, None)] * 2
+
+    def job(index):
+        done = 0
+        try:
+            assert go.wait(LIMIT)
+            with contextlib.nullcontext() if streams[index] is None else within(streams[index]):
+                start.wait(LIMIT)
+                for _ in range(rounds):
+                    trace.forward(None)
+                    for layer in range(layers):
+                        trace.begins(layer)
+                        ran, ahead = clock.key(current()), trace.mark(None)
+                        if checked:
+                            for output in outputs[index]:
+                                lag.work(1, output)
+                        else:
+                            lag.work(lag.repeats)
+                        behind = trace.mark(None)
+                        for product, output in enumerate(outputs[index]):
+                            torch.amin(output, (0, 1), out=least[index][done * lag.repeats + product])
+                            torch.amax(output, (0, 1), out=most[index][done * lag.repeats + product])
+                        trace.note("delay", lambda: {"stream": ran, "ahead": ahead, "behind": behind})
+                        done += 1
+                    settle()
+            gave[index] = (done, None)
+        except BaseException as error:
+            gave[index] = (done, error)
+
+    threads = [threading.Thread(target=job, args=(index,), daemon=True) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    trace.wrote("jobs", *(thread.ident for thread in threads))
+    since = time.perf_counter()
+    come_to("the overlap begins")
+    go.set()
+    for thread in threads:
+        thread.join()
+    ended = time.perf_counter()
+    come_to(f"the overlap is over, the threads handed over {[done for done, _ in gave]} delays")
+    settle()
+    mine = [[record for record in trace.records if record["kind"] == "delay" and record["thread"] == thread.ident] for thread in threads]
+    errors = [error for _, error in gave if error is not None]
+    report["streams"] = {"default": str(clock.compute), "made": [str(clock.key(stream)) for stream in made],
+                         "ran_in": [sorted({str(record["stream"]) for record in records}) for records in mine]}
+    report["overlap"] = {"rounds": rounds, "layers": layers, "seconds": ended - since, "delays_each_thread_handed_over": [done for done, _ in gave],
+                         "errors_the_threads_ended_by": [f"{type(error).__name__}: {error}" for error in errors]}
+    took = [sorted(clock.at(record["behind"]) - clock.at(record["ahead"]) for record in records) for records in mine]
+    report["delays"] = {"by": lag.by, "cycles": lag.cycles, "asked_ms": lag.milliseconds, "one_ms": round(lag.unit, 4), "repeats": lag.repeats,
+                        "ms": [{"least": times[0], "median": times[len(times) // 2], "most": times[-1]} if times else None for times in took]}
+    report["products"] = None
+    if checked:
+        said = lambda value: None if value != value else value
+        read = [(least[index].cpu().tolist(), most[index].cpu().tolist()) for index in range(2)]
+        other = [[{"round": place // lag.repeats // layers, "layer": place // lag.repeats % layers, "product": place % lag.repeats, "least": said(low), "greatest": said(high)}
+                  for place, (low, high) in enumerate(zip(*values)) if not low == high == want] for values in read]
+        report["products"] = {"want": want, "checked": [sum(low == low and high == high for low, high in zip(*values)) for values in read], "with_another_value": [len(found) for found in other],
+                              "the_first_of_them": [found[:8] for found in other],
+                              "outputs_right_at_the_end": [all(bool((output == want).all()) for output in mine) for mine in outputs]}
+    report["trace"] = {"records": len(trace.records), "marks": len(trace.marks), "errors": trace.errors}
+    if errors:
+        raise errors[0]
+    ran_in, ids = report["streams"]["ran_in"], report["streams"]["made"]
+    assert ran_in == {"shared": [ids, ids], "own": [ids[:1], ids[1:]], "default": [[report["streams"]["default"]]] * 2}[way] \
+        and len(set(ids)) == len(ids) and report["streams"]["default"] not in ids, f"the threads were in the streams {ran_in}, and {way} was asked for of {ids}"
+    assert report["overlap"]["delays_each_thread_handed_over"] == [each, each], "a thread did not hand over every delay"
+    if checked:
+        for found, whose in zip(report["products"]["with_another_value"], ("first", "second")):
+            assert not found, f"{found} products of the {whose} thread have another value than {want}"
+        assert all(report["products"]["outputs_right_at_the_end"]), "an output is not the product once the device has been waited for"
+    return report
+
+
 def demand():
     """What a thread short of pinned host memory does: it takes all it can get, pins and
     registrations. Returns the bytes of the pins it took."""
@@ -1862,6 +1980,41 @@ def torch_only():
     faulthandler.cancel_dump_traceback_later()
 
 
+def products():
+    assert TORCH_ONLY, "--products is PyTorch alone, and needs --torch-only"
+    assert not {"--one-thread", "--own-memory", "--drop", "--wait", "--read-back", "--no-written"} & set(sys.argv), "--products hands the device delays, and takes none of the layers' flags"
+
+    def library():
+        return sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
+
+    assert not library(), f"--products is to run with nothing of the library in the process, and has {library()[:4]}"
+    assert torch.cuda.get_allocator_backend() == ALLOCATOR, f"the allocator is {torch.cuda.get_allocator_backend()}, and {ALLOCATOR} was asked for"
+    device = torch.device("cuda", INDEX)
+    assert torch.cuda.mem_get_info(device)[0] > 3 * 2 ** 30, "this needs a device with 3 GiB free"
+    rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
+    clock = Clock(device)
+    trace = Trace(clock, Lag(clock, "all", LAG_BY, LAG_MS), open(MARKERS, "w", buffering=1) if MARKERS else None)
+    come_to(f"the delay is made, and one {'product' if LAG_BY == 'products' else 'sleep'} of it takes {trace.lag.unit:.3f} ms")
+    asks_before_the_watchdog(trace)
+    report = {"way": "delays_alone", "arrangement": PRODUCTS, "by": LAG_BY, "threads": 2, "device": torch.cuda.get_device_name(device), "torch": torch.__version__,
+              "allocator": torch.cuda.get_allocator_backend(), "identity": identity()}
+    try:
+        try:
+            delays_alone(device, trace, PRODUCTS, rounds, report)
+        finally:
+            report["library_modules_in_the_process"] = library()
+        assert not report["library_modules_in_the_process"], "the library came into the process"
+    except BaseException as error:
+        report["error"] = f"{type(error).__name__}: {error}"
+        sys.stdout.write(json.dumps(report, indent=1, default=str) + "\n")
+        sys.stdout.write("TWO_THREADS_ONE_DEVICE_PRODUCTS_FAILED " + " ".join(report["error"].split()) + "\n")
+        sys.stdout.flush()
+        raise
+    sys.stdout.write(json.dumps(report, indent=1) + "\n")
+    sys.stdout.write("TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS\n")
+    faulthandler.cancel_dump_traceback_later()
+
+
 def main():
     pinned = re.search(r'"dinkster-aimdo==([^"]+)"', (ROOT / "pyproject.toml").read_text()).group(1)
     version = importlib.metadata.version("dinkster-aimdo")
@@ -1869,8 +2022,8 @@ def main():
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
     assert LAG is not None or not {"--lag-by", "--lag-ms"} & set(sys.argv), "--lag-by and --lag-ms say what --lag does, and need --lag"
-    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back", "--no-written"} & set(sys.argv), \
-        "--one-thread, --allocator, --own-memory, --drop, --wait, --read-back and --no-written are of --torch-only"
+    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back", "--no-written", "--products"} & set(sys.argv), \
+        "--one-thread, --allocator, --own-memory, --drop, --wait, --read-back, --no-written and --products are of --torch-only"
     assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
     assert not SCRATCH_HELD or ONE_JOB, "--scratch-held is of the one job, and needs --one-job"
     memory_management.aimdo_enabled = True
@@ -1903,4 +2056,4 @@ def main():
 
 
 if __name__ == "__main__":
-    torch_only() if TORCH_ONLY else main()
+    products() if PRODUCTS else torch_only() if TORCH_ONLY else main()
