@@ -15,6 +15,7 @@ dinkster_inference/controlnet.py
 # Calls without explicit input identity run eagerly rather than replay captured inputs.
 # Diffusion block callers opt in to shared resident-group replay.
 # Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
+# Recorder diagnostics survive peer cleanup and remain with their job and worker.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -79,6 +80,7 @@ tests-unit/comfy_test/test_muse_glimmer.py
 tests-unit/comfy_test/ltx_graph_test.py
 # Cast fixtures use invocation-owned transfers instead of layer attributes.
 tests-unit/comfy_test/combined_linear_test.py
+# Graph scope tests read diagnostics from the recorder's owner rather than process globals.
 tests-unit/comfy_test/model_prefetch_cleanup_test.py
 tests-unit/comfy_test/vbar_cast_failure_test.py
 # Replay fixtures supply explicit captured-input keys.

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import contextvars
+import logging
 import threading
 from types import SimpleNamespace
 
@@ -164,6 +165,62 @@ def graph_backend(monkeypatch):
     monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
     return SimpleNamespace(captured=captured, recorders=recorders, device=device,
                            residency=residency, stream=stream)
+
+
+@pytest.mark.parametrize("shared_job", [False, True])
+@pytest.mark.parametrize("peer_failure", [False, True])
+def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_backend, monkeypatch, caplog, shared_job, peer_failure):
+    role = threading.local()
+    errors = []
+    record = prefetch.comfy_aimdo.malloc_graph.record
+
+    def recorder(*args):
+        graph = record(*args)
+        graph.rogue_count = getattr(role, "rogues", 3)
+        pop = graph.pop
+
+        def broken_pop():
+            pop()
+            return True
+
+        graph.pop = broken_pop
+        return graph
+
+    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", recorder)
+
+    def step():
+        with prefetch.malloc_graph_scope(graph_backend.device):
+            pass
+
+    def peer(job):
+        try:
+            role.rogues = 7
+            with job.attach() if shared_job else reservations.job():
+                with prefetch.graph_execution():
+                    step()
+                    step()
+                    if peer_failure:
+                        raise ValueError("peer failed")
+        except BaseException as error:
+            errors.append(error)
+
+    with caplog.at_level(logging.INFO):
+        with reservations.job() as job:
+            with prefetch.graph_execution():
+                step()
+                worker = threading.Thread(target=peer, args=(job,))
+                worker.start()
+                worker.join(timeout=5)
+                assert not worker.is_alive()
+            with prefetch.graph_execution():
+                step()
+        # Repeated cleanup must not log an already-released recorder twice.
+        prefetch.cleanup_prefetch_queues()
+    assert [str(error) for error in errors] == (["peer failed"] if peer_failure else [])
+    summaries = sorted(record.getMessage() for record in caplog.records
+                       if record.getMessage().startswith("Comfy model compiler graph breaks:"))
+    assert summaries == ["Comfy model compiler graph breaks: 2, rogues: 3",
+                         "Comfy model compiler graph breaks: 2, rogues: 7"]
 
 
 def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_backend):

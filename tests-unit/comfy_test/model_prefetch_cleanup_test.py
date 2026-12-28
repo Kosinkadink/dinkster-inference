@@ -13,14 +13,15 @@ import dinkster_inference.model_prefetch as model_prefetch  # noqa: E402
 
 def test_prefetch_scope_without_graph(monkeypatch):
     monkeypatch.setattr(model_prefetch, "MALLOC_GRAPHS", {})
-    monkeypatch.setattr(model_prefetch, "MALLOC_GRAPH_BREAKS", 0)
+    diagnostics = model_prefetch._graph_state().resources
+    monkeypatch.setattr(diagnostics, "malloc_graph_breaks", 0)
 
     model_prefetch.prefetch_queue_pop(
         None, torch.device("cpu"), torch.nn.Module(), malloc_scope="block_42", malloc_close_scope=True,
     )
     model_prefetch.prefetch_queue_pop(None, torch.device("cpu"), None, malloc_scope="block")
 
-    assert model_prefetch.MALLOC_GRAPH_BREAKS == 0
+    assert diagnostics.malloc_graph_breaks == 0
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -31,7 +32,8 @@ def test_prefetch_closes_scope_before_opening_next(monkeypatch, queued, active, 
     graph = Mock(_comfy_active=active)
     graph.iterate.return_value = broken
     monkeypatch.setattr(model_prefetch, "MALLOC_GRAPHS", {model_prefetch.threading.get_ident(): graph})
-    monkeypatch.setattr(model_prefetch, "MALLOC_GRAPH_BREAKS", 0)
+    diagnostics = model_prefetch._graph_state().resources
+    monkeypatch.setattr(diagnostics, "malloc_graph_breaks", 0)
     monkeypatch.setattr(model_prefetch, "pin_modules", lambda *args: (None, False))
     module = torch.nn.Module()
     queue = [None, module, None] if queued else None
@@ -44,7 +46,7 @@ def test_prefetch_closes_scope_before_opening_next(monkeypatch, queued, active, 
 
     expected = ([call(None)] if close_scope else []) + [call("block_42")] if active else []
     assert graph.iterate.call_args_list == expected
-    assert model_prefetch.MALLOC_GRAPH_BREAKS == len(expected) * int(broken)
+    assert diagnostics.malloc_graph_breaks == len(expected) * int(broken)
     core.assert_called_once_with()
     if queued:
         assert len(queue) == 2
