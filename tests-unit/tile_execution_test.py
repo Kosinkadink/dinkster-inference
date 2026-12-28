@@ -196,6 +196,14 @@ def test_loader_backed_replica_preserves_source_and_requires_a_reload_factory(po
     source_model = source.model
     before = {key: value.clone() for key, value in source.model.state_dict().items()}
     monkeypatch.setattr(sd.model_management, "get_all_torch_devices", lambda **kwargs: pool.devices)
+    with memory_reservations.job() as holder:
+        holder.place(weights={source: source.model_size()})
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            Context().run(create_multigpu_deepclones, source, len(pool.devices))
+        assert refused.value.reason == memory_reservations.MODEL_IN_USE
+        assert refused.value.temporary
+        assert source.model is source_model
+        assert source.get_additional_models_with_key("multigpu") == []
     prepared = create_multigpu_deepclones(source, len(pool.devices))
     replica, = prepared.get_additional_models_with_key("multigpu")
     assert source is not prepared and replica is not prepared

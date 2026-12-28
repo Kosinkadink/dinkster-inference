@@ -51,11 +51,12 @@ Prepare replicas outside decode with the shared loader-backed path, after the
 execution owner selects the devices and before it submits decode work:
 
 ```python
+from copy import copy
 from dinkster_inference.multigpu import create_multigpu_deepclones, MultiGPUThreadPool
 
 # The source loader must register patcher.cached_patcher_init. Core disk-backed
 # VAE loaders register sd.load_vae_patcher or the checkpoint VAE reload factory.
-prepared = vae.clone()
+prepared = copy(vae)
 prepared.patcher = create_multigpu_deepclones(vae.patcher, max_gpus=2)
 devices = [prepared.patcher.load_device]
 devices.extend(p.load_device for p in prepared.patcher.get_additional_models_with_key("multigpu"))
@@ -71,7 +72,12 @@ patcher's load device, reloads independent models through `deepclone_multigpu`
 and attaches them to a cloned patcher. It does not need a denoiser `BaseModel`.
 The execution owner must not run preparation concurrently with use of the
 source: reloading can unload the source and its clones. This is separate from
-decode's atomic memory admission. A missing reload factory raises rather than
+decode's atomic memory admission. Preparation propagates temporary `model_in_use`
+refusals when another job has placed or loaded the source; retry after that job
+ends. The wrapper copy does not reassign the shared model's current patcher.
+Any caller that changes shared patcher or module state must perform its hold
+check, change and placement inside one `memory_reservations.serialized`
+function. A missing reload factory raises rather than
 deep-copying a loaded model. Device selection and pool lifetime remain owned by
 the caller; this example adds no automatic VAE routing policy.
 
@@ -89,7 +95,7 @@ mode. A decoder with trainable parameters can fail when an inference tensor
 reaches a worker with autograd enabled. Reduced-model caller checks explicitly
 freeze their parameters; this is not evidence that ordinary loaded checkpoints
 are safe. Execution-owned worker context remains a coordinated prerequisite.
-The caller composes the joined-pool reservation producer at `0541b107`.
+The caller composes the joined-pool reservation producer at `56ca3bda`.
 No local inference-mode or freeze policy is added to library code.
 
 ## Temporal rolling and spatial tiling are separate measurements
