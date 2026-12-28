@@ -97,7 +97,7 @@ def test_native_loader_registers_loaded_tiles_as_independent_units(wrapper):
     dense_blocks, tail = model.diffusion_model.get_dynamic_vram__units()
     units, final = model.get_dynamic_vram__units()
     assert units == dense_blocks + roots and final == tail
-    assert list(model.expert_tiles) == roots
+    assert list(model.expert_tiles["2"]) == banks
     assert all(tile.weight is weight for tile, weight in zip(roots, weights))
     assert not set(roots).intersection(module for block in dense_blocks for module in block.modules())
     for dynamic in (False, True):
@@ -167,10 +167,11 @@ def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch, format):
                          "comfy_quant": torch.tensor(list(json.dumps({"format": format}).encode()), dtype=torch.uint8)}
             tile.load_state_dict(state)
     source = ExpertTileSource({2: tuple(banks)})
-    model.expert_tiles.extend(tile for bank in banks for tile in bank.tiles)
+    model.expert_tiles["2"] = torch.nn.ModuleList(banks)
     units, _ = model.get_dynamic_vram__units()
-    assert units == [model.diffusion_model.moe] + list(model.expert_tiles)
-    assert not set(model.expert_tiles).intersection(model.diffusion_model.modules())
+    roots = [tile for bank in banks for tile in bank.tiles]
+    assert units == [model.diffusion_model.moe] + roots
+    assert not set(roots).intersection(model.diffusion_model.modules())
     weights = [tile.weight for bank in banks for tile in bank.tiles]
     expand = QuantizedTensor.dequantize
 
@@ -185,6 +186,9 @@ def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch, format):
     x[0, [0, 1, 16, 17]] = torch.tensor([1., 2., 1., -2.], dtype=torch.bfloat16)
     actual = model.apply_model(x, None, c_crossattn=x, transformer_options=options,
                                coords=x, modality=torch.tensor([0]), time_features=x)
+    automatic = model.apply_model(x, None, c_crossattn=x, transformer_options={},
+                                  coords=x, modality=torch.tensor([0]), time_features=x)
+    torch.testing.assert_close(automatic, actual, rtol=0, atol=0)
     expected = []
     for first, second, up in ((4, 12, 2), (260, 268, -2)):
         hidden = torch.tensor((1 + up) / (1 + math.exp(-1.702)), dtype=torch.bfloat16)
@@ -245,6 +249,11 @@ def test_native_state_dict_loading_validates_before_model_allocation(monkeypatch
         with pytest.raises(ValueError, match="MAGI-2"):
             sd.load_diffusion_model_state_dict(state, disable_dynamic=True)
         return
+    # Repeated experts keep the fixture bounded while retaining the released
+    # geometry. Loading must preserve these views rather than materialize them.
+    for name, rows, columns in (("W_gate_up", 4096, 512), ("W_down", 512, 2048)):
+        state[f"block.layers.2.mlp.moe_mlp.{name}"] = torch.zeros(
+            1, rows, columns, dtype=torch.bfloat16).expand(4096, -1, -1)
     original = state.copy()
     patcher = sd.load_diffusion_model_state_dict(state, disable_dynamic=True)
     dense = patcher.model.diffusion_model.state_dict()
@@ -256,5 +265,12 @@ def test_native_state_dict_loading_validates_before_model_allocation(monkeypatch
         assert dense[key].data_ptr() == original[key].data_ptr()
     assert state.keys() == original.keys()
     assert all(state[key] is original[key] for key in original)
+    for bank, name in zip(patcher.model.expert_tiles["2"], ("W_gate_up", "W_down")):
+        weight = original[f"block.layers.2.mlp.moe_mlp.{name}"]
+        assert len(bank.tiles) == 256
+        for tile in bank.tiles:
+            assert tile.weight.untyped_storage().data_ptr() == weight.untyped_storage().data_ptr()
+            assert tile.weight.stride() == weight.stride()
+            assert tile.weight.shape == (16, *weight.shape[1:])
     assert not patcher.attachments
     assert not any("W_gate_up" in name or "W_down" in name for name, _ in patcher.model.named_buffers())

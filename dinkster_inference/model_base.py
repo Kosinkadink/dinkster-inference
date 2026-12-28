@@ -3328,11 +3328,12 @@ class MAGI2(BaseModel):
             model_config, ModelType.FLOW, device=device,
             unet_model=lambda image_model, **kwargs: Magi2Transformer(**kwargs),
         )
-        self.expert_tiles = torch.nn.ModuleList()
+        self.expert_tiles = torch.nn.ModuleDict()
 
     def get_dynamic_vram__units(self):
         blocks, tail = self.diffusion_model.get_dynamic_vram__units()
-        return list(blocks) + list(self.expert_tiles), tail
+        tiles = dict.fromkeys(tile for pair in self.expert_tiles.values() for bank in pair for tile in bank.tiles)
+        return list(blocks) + list(tiles), tail
 
     def _apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None,
                      transformer_options=None, **kwargs):
@@ -3343,6 +3344,10 @@ class MAGI2(BaseModel):
             self.current_patcher is not None and self.current_patcher.is_dynamic()
         )
         source = options.get("magi2_source")
+        if source is None and self.expert_tiles:
+            from dinkster_inference.expert_tiles import ExpertTileSource
+
+            source = ExpertTileSource({int(layer): tuple(pair) for layer, pair in self.expert_tiles.items()})
         if source is None:
             raise ValueError("MAGI-2 requires a per-call magi2_source")
         missing = [key for key in ("coords", "modality", "time_features") if kwargs.get(key) is None]

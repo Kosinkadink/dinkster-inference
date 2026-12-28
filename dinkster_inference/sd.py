@@ -2682,23 +2682,34 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
             if tuple(sd[key].shape) != shape or sd[key].dtype != torch.bfloat16:
                 raise ValueError(f"Invalid MAGI-2 expert shape or precision: {key}")
 
-        expert_roots = []
-        tile_layers = model_options.get("magi2_expert_tiles")
-        if tile_layers is not None:
-            from dinkster_inference.expert_tiles import ExpertTiles
+        from dinkster_inference.expert_tiles import ExpertTiles
 
-            if set(tile_layers) != set(range(2, 38)):
-                raise ValueError("MAGI-2 expert tiles must cover layers 2 through 37")
+        tile_layers = model_options.get("magi2_expert_tiles")
+        if tile_layers is None:
+            tile_layers = {}
+            expert_operations = dinkster_inference.ops.mixed_precision_ops(compute_dtype=torch.bfloat16, full_precision_mm=True)
             for layer in range(2, 38):
-                pair = tile_layers[layer]
-                if len(pair) != 2:
-                    raise ValueError("MAGI-2 requires paired gate/up and down banks")
-                for bank, inputs, outputs in zip(pair, (512, 2048), (4096, 512)):
-                    if (not isinstance(bank, ExpertTiles) or bank.num_experts != 4096 or bank.tile_size != 16
-                            or any(tile.in_features != inputs or tile.out_features != outputs or tile.weight is None
-                                   for tile in bank.tiles)):
-                        raise ValueError(f"Invalid or unloaded MAGI-2 expert tiles in layer {layer}")
-                    expert_roots.extend(bank.tiles)
+                pair = []
+                for name, inputs, outputs in (("W_gate_up", 512, 4096), ("W_down", 2048, 512)):
+                    weight = sd[f"block.layers.{layer}.mlp.moe_mlp.{name}"]
+                    bank = ExpertTiles(4096, inputs, outputs, tile_size=16, operations=expert_operations,
+                                       device=weight.device)
+                    # Slicing and same-device BF16 assignment retain the supplied
+                    # bank storage. No full-bank clone or conversion is needed.
+                    bank.load_state_dict({f"tiles.{index}.weight": weight[first:first + 16]
+                                          for index, first in enumerate(range(0, 4096, 16))}, strict=True, assign=True)
+                    pair.append(bank)
+                tile_layers[layer] = pair
+        if set(tile_layers) != set(range(2, 38)):
+            raise ValueError("MAGI-2 expert tiles must cover layers 2 through 37")
+        for layer, pair in tile_layers.items():
+            if len(pair) != 2:
+                raise ValueError("MAGI-2 requires paired gate/up and down banks")
+            for bank, inputs, outputs in zip(pair, (512, 2048), (4096, 512)):
+                if (not isinstance(bank, ExpertTiles) or bank.num_experts != 4096 or bank.tile_size != 16
+                        or any(tile.in_features != inputs or tile.out_features != outputs or tile.weight is None
+                               for tile in bank.tiles)):
+                    raise ValueError(f"Invalid or unloaded MAGI-2 expert tiles in layer {layer}")
 
         offload_device = model_options.get("offload_device", model_management.unet_offload_device())
         model_config.set_inference_dtype(torch.bfloat16, None, device=load_device)
@@ -2712,11 +2723,11 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
         if not model_management.is_device_cpu(offload_device):
             model.to(offload_device)
         # Keep loaded tile storage intact and outside every dense block root.
-        model.expert_tiles.extend(dict.fromkeys(expert_roots))
+        model.expert_tiles.update({str(layer): torch.nn.ModuleList(pair) for layer, pair in tile_layers.items()})
         model_management.archive_model_dtypes(model.expert_tiles)
         patcher_class = dinkster_inference.model_patcher.ModelPatcher if disable_dynamic else dinkster_inference.model_patcher.CoreModelPatcher
-        # Only tile children become native patcher units. The source object is
-        # neither registered nor attached; each forward supplies its own source.
+        # Only tile children become dynamic units. Their source binding is
+        # constructed per forward, never registered or attached to the patcher.
         return patcher_class(model, load_device=load_device, offload_device=offload_device,
                              fast_disk=dinkster_inference.storage.state_dict_fast_disk(dense))
 
