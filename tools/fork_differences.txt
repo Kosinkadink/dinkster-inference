@@ -5,6 +5,8 @@
 dinkster_inference/model_management.py
 # Persistent device workers must use the submitting job's execution context.
 dinkster_inference/multigpu.py
+# Preparing a job's noise must not reseed other jobs' random streams.
+dinkster_inference/sample.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
