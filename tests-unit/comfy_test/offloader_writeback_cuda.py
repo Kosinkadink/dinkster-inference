@@ -24,6 +24,10 @@ is unloaded.
             the displaced weights went to still reach the file
   refused   one weight cannot be registered: the allocation fails instead of taking the
             model's pages, and the callback still saves everything in a VBAR call
+  raced     the allocation lands while the pins are being freed, between the look at a
+            weight and its registration to the file, as one made by another thread can:
+            the weight was saved to its pin, the pin is flushed, and later allocations
+            still take the model's pages
 """
 import gc
 import os
@@ -33,7 +37,7 @@ import sys
 import threading
 
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
-CASES = ("pin", "file", "pin-poll", "file-poll", "pin-due", "file-due", "released", "flushed", "discarded", "reloaded", "refused")
+CASES = ("pin", "file", "pin-poll", "file-poll", "pin-due", "file-due", "released", "flushed", "discarded", "reloaded", "refused", "raced")
 LIMIT = 180
 
 if len(sys.argv) == 1:
@@ -65,7 +69,7 @@ M = 1024 ** 2
 PAGE = 32 * M
 
 # Without a fast disk a weight gets its pin when it is first loaded; with one it gets none.
-pinned = case.startswith("pin") or case in ("released", "reloaded")
+pinned = case.startswith("pin") or case in ("released", "reloaded", "raced")
 model = torch.nn.ModuleList([ops.WritableWeight((100 * M + 123 * i + 7,), torch.uint8) for i in range(5)])
 model.comfy_writable = True
 state, file = utils.create_safetensors(model.state_dict())
@@ -169,8 +173,29 @@ if case == "refused":
     else:
         raise AssertionError("the allocation took pages only the callback can save")
     assert vbar.loaded_size() == loaded and not writebacks
+    assert not vbar.evicted_by_allocations()
     assert vbar.free_memory(loaded) == loaded
     assert len(writebacks) == len(model)
+elif case == "raced":
+    taken = []
+    set_writeback = vbar.set_writeback
+
+    def allocate_first(*args, **kwargs):
+        vbar.set_writeback = set_writeback
+        taken.append(torch.empty([640 * M], dtype=torch.uint8, device=device))
+        set_writeback(*args, **kwargs)
+
+    vbar.set_writeback = allocate_first
+    patcher.partially_unload_ram(1e32)
+    assert taken and vbar.loaded_size() < loaded, "the allocation did not need the model's pages"
+    assert not writebacks, "the page-out callback ran inside the allocation"
+    assert vbar.evicted_by_allocations(), "a weight the offloader saved was taken for one only the callback can save"
+    assert patcher.loaded_ram_size() == 0
+    displaced = [layer for layer in model if layer._v_signature is None]
+    assert len(displaced) >= 3
+    for layer in displaced:
+        assert bool((in_file(layer) == expected[list(model).index(layer)]).all()), "a weight saved to a pin that was then freed is not in the file"
+    del taken
 else:
     # With a collection due, the list is the allocation that schedules it; no Python runs before the hook.
     taken = torch.empty([640 * M], dtype=torch.uint8, device=device)
