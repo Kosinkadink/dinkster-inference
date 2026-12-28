@@ -346,6 +346,18 @@ def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world, monkeypatch)
     a.end()
     b.run(mm.unload_model_and_clones, clone, all_devices=True)
     assert first.loaded_size() == 0
+
+    # A model a job has planned for and not loaded yet is as much in use: nothing is loaded to
+    # unload, and the caller would go on to change the model the plan was made for.
+    planned = Patcher(world, 2 * GIB)
+    c = Job()
+    c.run(memory_reservations.current).place(weights={planned: 2 * GIB})
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job") as refused:
+        b.run(mm.unload_model_and_clones, Patcher(world, 2 * GIB, module=planned.model), all_devices=True)
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    c.run(mm.unload_model_and_clones, planned, all_devices=True)
+    c.end()
+    b.run(mm.unload_model_and_clones, planned, all_devices=True)
     b.end()
 
 
@@ -462,9 +474,18 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     near = Patcher(world, 8 * GIB, dynamic=True)
     far = Patcher(world, 8 * GIB, device=OTHER, dynamic=True)
     a, b = Job(), Job()
-    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     job = b.run(memory_reservations.current)
 
+    # A share that does not fit a device on which no other job has a claim is refused for all
+    # devices, and not as something to wait for: the caller plans again.
+    scratch = Scratch(world, 4 * GIB, device=OTHER)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="no other job has a claim") as refused:
+        job.place(working={DEVICE: 2 * GIB, OTHER: 7 * GIB})
+    assert (refused.value.device, refused.value.available, refused.value.temporary) == (OTHER, 6 * GIB, False)
+    assert memory_reservations.reserved(DEVICE) == 0
+    del scratch
+
+    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     # A load over both devices that one of them refuses loads and reserves on neither.
     plain = [Patcher(world, 1 * GIB), Patcher(world, 1 * GIB, device=OTHER)]
     with pytest.raises(memory_reservations.AdmissionRefused) as refused:
@@ -531,6 +552,23 @@ def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
     del allocated, theirs
     for ended in (a, b, c):
         ended.end()
+
+
+def test_a_job_that_plans_again_states_less_of_a_model_for_a_device(world):
+    model = Patcher(world, 7 * GIB, dynamic=True)
+    a = Job()
+    job = a.run(memory_reservations.current)
+    job.place(working={DEVICE: 2 * GIB}, weights={model: 7 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 2 * GIB + 7 * GIB
+
+    # What a job states for a patcher replaces what it stated before: 4 GiB of working memory
+    # beside 6 GiB of the model fit a device of 10, where the 7 GiB it stated first would not.
+    job.place(working={DEVICE: 4 * GIB}, weights={model: 6 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 6 * GIB
+    with pytest.raises(memory_reservations.AdmissionRefused, match="has 10240 MiB .* needs 11264 MiB"):
+        job.place(weights={model: 7 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 6 * GIB
+    a.end()
 
 
 def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(world):

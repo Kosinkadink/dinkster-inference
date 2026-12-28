@@ -137,7 +137,9 @@ class MemoryJob:
         maps a patcher to the bytes of its model the job keeps on the patcher's load
         device, for a patcher that brings there a part of its model. The part is reserved
         until it is on the device, and a load of the patcher frees room for the part, not
-        for the model. Two jobs that keep bytes of one model on a device share them.
+        for the model. Two jobs that keep bytes of one model on a device share them. What
+        a job states for a patcher replaces what it stated before, so a job that plans
+        again can keep less of a model on one device and more on another.
 
         Raises `AdmissionRefused`, with nothing reserved, when a device has no room for
         its share beside what other jobs hold, after everything a load may unload is
@@ -160,7 +162,7 @@ class MemoryJob:
                 admitted, before = self.working.get(device, 0), _kept(device, [self])
                 mine = dict(before)
                 for module, amount in placed.get(device, {}).items():
-                    mine[id(module)] = max(mine.get(id(module), 0), amount)
+                    mine[id(module)] = amount
                 patchers = _patchers(device)
 
                 def to_come(kept):
@@ -177,7 +179,7 @@ class MemoryJob:
                 _reserve(self, device, working.get(device, 0), placed.get(device, ()))
                 kept = self.weights.setdefault(device, weakref.WeakKeyDictionary())
                 for module, amount in placed.get(device, {}).items():
-                    kept[module] = max(kept.get(module, 0), amount)
+                    kept[module] = amount
 
     def attach(self):
         """Joins the job for the length of a `with` block: it is the job of the calling
@@ -483,8 +485,9 @@ def join_held(models_to_load):
 
 def ensure_unheld(patchers):
     """Refuses to unload or change the models of `patchers` where another job holds one
-    of them. The caller asks before it touches any of them: whoever unloads a model for
-    good goes on to change it or to copy it, and the job runs it as it is."""
+    of them, loaded or still to load. The caller asks before it touches any of them:
+    whoever unloads a model for good goes on to change it or to copy it, and the job
+    runs it as it is, or has planned for it as it is."""
     with LOCK:
         for patcher in patchers:
             if held(patcher.model):

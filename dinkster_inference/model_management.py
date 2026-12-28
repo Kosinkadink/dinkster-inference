@@ -2301,7 +2301,8 @@ def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, 
             if skip:
                 continue
         keep_loaded.append(loaded_model)
-    dinkster_inference.memory_reservations.ensure_unheld([x.model for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
+    dinkster_inference.memory_reservations.ensure_unheld(
+        [model, *additional_models, *(x.model for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded))])
     if not all_devices:
         free_memory(1e30, get_torch_device(), keep_loaded)
     else:
