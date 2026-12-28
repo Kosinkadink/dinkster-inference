@@ -36,8 +36,10 @@
 # the earlier layer: of that memory, in the earlier copy's stream and in another, and of
 # a stream's scratch.
 #
-# A process is ended after 60 s and its output is cut at 16 MiB; none is begun with under
-# 30 s left of the 570 s all of them have. Nothing is run twice for having failed.
+# A process says how far it has come as it goes. One that has not ended after 40 s writes
+# every thread's stack and ends itself; one that is still there after 60 s is ended. Its
+# output is cut at 16 MiB. None is begun with under 60 s left of the 570 s all of them
+# have. Nothing is run twice for having failed.
 #
 # Exit 0: a forward differed and its trace is in the log named last. 2: the processes
 # all ran and none differed. 3: nothing ran. 4: stopped. 5: stopped after three
@@ -48,7 +50,7 @@ TREE=$(cd "$HERE/.." && pwd)
 PY=${1:?python} LOGS=${2:?directory for the logs} MOST=${3:-20}
 SCRIPT=$HERE/memory_reservations_concurrent_cuda.py
 START=$(date +%s)
-ALL=570 EACH=60 LEAST=30
+ALL=570 EACH=60 WATCH=40
 case $MOST in ''|*[!0-9]*) echo "STOP: the number of processes is not a number"; exit 3 ;; esac
 if [ "$MOST" -lt 1 ] || [ "$MOST" -gt 20 ]; then
     echo "STOP: from 1 to 20 processes are run"; exit 3
@@ -97,7 +99,7 @@ fi
 one() {
     name=$1 seconds=$2 lag=$3
     began=$(date +%s)
-    timeout "$seconds" "$PY" -u "$SCRIPT" --rounds 12 --streaming --trace --lag "$lag" 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
+    timeout "$seconds" "$PY" -u "$SCRIPT" --rounds 12 --streaming --trace --lag "$lag" --watchdog "$WATCH" 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
     code=${PIPESTATUS[0]}
     sleep 1
     echo "$name: exit $code, $(( $(date +%s) - began )) s, log $LOGS/$name.txt $(stat -c %s "$LOGS/$name.txt") bytes sha256 $(sha256sum "$LOGS/$name.txt" | cut -d' ' -f1), device has $(used) MiB in use ($BASE before)"
@@ -261,11 +263,11 @@ summed() {
 }
 for (( number = 1; number <= MOST; number++ )); do
     left=$(( ALL - ($(date +%s) - START) ))
-    if [ "$left" -lt "$LEAST" ]; then
+    if [ "$left" -lt "$EACH" ]; then
         summed; echo "OUT-OF-TIME $(( number - 1 )) traced processes, none differed, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 7
     fi
     lag=$( [ $(( number % 2 )) = 1 ] && echo private || echo all )
-    one "traced-$number-$lag" $(( left < EACH ? left : EACH )) "$lag"
+    one "traced-$number-$lag" "$EACH" "$lag"
     told=$?
     [ "$told" = 4 ] && { summed; exit 4; }
     set -- ${SUM[$lag]} $TALLY

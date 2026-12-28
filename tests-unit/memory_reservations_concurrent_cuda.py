@@ -2,14 +2,15 @@
 
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
-    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming] [--trace [--lag private|all]]
+    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming] [--trace [--lag private|all]] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
 device whose memory AIMDO places (`memory_reservations.ONE_JOB_PER_AIMDO_DEVICE`); nothing
 else turns it off, and no setting does. It needs about 3 GiB of the device and ends in
-well under a minute; a watchdog ends the process after ten minutes with every thread's
-stack.
+well under a minute; a watchdog ends the process after ten minutes, or the seconds of
+--watchdog, with every thread's stack. As it goes it says on standard error how far it
+has come, so a process that is ended from outside has said where it was.
 
 Three models whose weights AIMDO places, each with weights of its own. Two jobs have one
 each, on a thread each, and the third is loaded and nobody's. Before every forward the
@@ -131,8 +132,9 @@ TRACE = "--trace" in sys.argv
 LAG = sys.argv[sys.argv.index("--lag") + 1] if "--lag" in sys.argv else None
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
 ROOT = Path(__file__).resolve().parents[1]
+BEGAN = time.perf_counter()
 if ON_DEVICE:
-    faulthandler.dump_traceback_later(600, exit=True)
+    faulthandler.dump_traceback_later(int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600, exit=True)
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
     sys.path.insert(0, str(ROOT))
 
@@ -219,6 +221,13 @@ class Watch:
     def by_others(self, patcher, thread, since, until):
         """The calls that took from `patcher` on a thread other than `thread`'s, between two times."""
         return [call for call in self.calls if call[0] is patcher and call[1] != thread.thread.ident and since <= call[2] <= until]
+
+
+def come_to(where):
+    """Says on standard error how far the device script has come."""
+    if ON_DEVICE:
+        sys.stderr.write(f"{time.perf_counter() - BEGAN:.3f} s: {where}\n")
+        sys.stderr.flush()
 
 
 def place(tensor):
@@ -951,11 +960,15 @@ def checks(bench, rounds, jobs, proceed, leave, report):
 
     # Each model alone, in a job of its own: what its forward gives.
     alone = {}
+    come_to("the models are made")
     for patcher in (first, second, idle):
         job = Job()
         job.do(load, patcher)
+        come_to("a model is loaded")
         alone[id(patcher)] = job.do(bench.forward, patcher)
+        come_to("its forward alone is done")
         job.end()
+        come_to("its job has ended")
     assert not torch.equal(alone[id(first)], alone[id(second)]), "two models give one output, so outputs would tell nothing"
     report["pinned_by_a_first_forward_mib"] = [bench.pins(patcher)[0] / MIB for patcher in (first, second, idle)]
     if not all(report["pinned_by_a_first_forward_mib"]):
@@ -968,6 +981,7 @@ def checks(bench, rounds, jobs, proceed, leave, report):
     b.do(load, second)
     held_since, scratch = time.perf_counter(), bench.scratch()
     start, spans = threading.Barrier(2), ([], [])
+    come_to("the overlap begins")
     a.start(run, bench, first, rounds, spans[0], start)
     b.start(run, bench, second, rounds, spans[1], start)
     # What both jobs gave, or ended by, and everything counted, before anything is asserted.
@@ -979,6 +993,7 @@ def checks(bench, rounds, jobs, proceed, leave, report):
             outputs.append([])
             errors.append(error)
     ended = time.perf_counter()
+    come_to(f"the overlap is over, the jobs gave {[len(mine) for mine in outputs]} forwards")
     inside = [overlapping(spans[0], spans[1]), overlapping(spans[1], spans[0])]
     during = [call for call in watch.calls if held_since <= call[2] <= ended]
     foreign = [watch.by_others(patcher, thread, held_since, ended) for patcher, thread in ((first, a), (second, b))]
@@ -1012,6 +1027,7 @@ def checks(bench, rounds, jobs, proceed, leave, report):
             [(a.thread.ident, first), (b.thread.ident, second)],
             [("the first job's model", first), ("the second job's model", second), ("the model nobody holds", idle)],
             bench.input, held_since, ended, watch.calls, [[each["round"] for each in mine] for mine in wrong])
+    come_to("the overlap is counted" + (" and its trace read" if "trace" in report else ""))
     if errors:
         raise errors[0]
     exact(outputs[0], first, "the first job's")
@@ -1125,6 +1141,7 @@ def checks(bench, rounds, jobs, proceed, leave, report):
     assert not foreign, f"another thread took pinned memory from a model its job held to the end, {len(foreign)} time(s)"
     d.end()
     bench.settle()
+    come_to("every check is done")
     report["doubts"] = doubts
     return report
 
@@ -1148,7 +1165,9 @@ def main():
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
+    come_to("the library is in")
     bench = Device(INDEX, streaming=STREAMING, trace=TRACE)
+    come_to("the bench is made" + (f", and one product of the lag takes {bench.trace.lag.unit:.3f} ms" if getattr(getattr(bench, "trace", None), "lag", None) else ""))
     free = mm.get_free_memory(bench.device)
     assert free > 3 * 2 ** 30, "this needs a device with 3 GiB free"
     way = "STREAMING" if STREAMING else "AS_RUN"
