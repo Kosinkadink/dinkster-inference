@@ -950,8 +950,7 @@ def _claimed():
                 claimed.append(entry)
                 break
             entry.claim.release()
-            if _run_by_a_job(entry.model):
-                break
+            break
     return claimed
 
 
