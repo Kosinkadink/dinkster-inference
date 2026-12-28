@@ -21,6 +21,33 @@ import dinkster_inference.sd
 assert comfy.sd is dinkster_inference.sd
 ```
 
+## Python spatial windows
+
+Set a spatial context handler on the model options passed to ordinary sampling:
+
+```python
+from dinkster_inference.spatial_windows import SpatialContextHandler
+
+model_options = dict(model_options)
+model_options["context_handler"] = SpatialContextHandler(
+    tile_h=128, tile_w=128, overlap_h=16, overlap_w=16,
+    fuse_method="pyramid",
+)
+```
+
+Sizes are latent units on the last two axes of BCHW or BCTHW inputs. Zero
+disables tiling on an axis. Edge tiles shift back to retain their size;
+`wrap_h` and `wrap_w` instead continue across the seam. Flat and separable
+pyramid weights normalize overlapping predictions, with FP32 accumulation for
+low-precision inputs. Evaluation uses the existing Python model and device
+dispatch path; this handler owns no scheduler, allocator or worker pool.
+
+`CONDNoiseShape` model conditioning, masks and nonwrapped regional areas follow
+the same spatial coordinates. Text conditioning remains unchanged. ControlNet,
+packed multimodal latents and wrapped regional areas require spatial adapters
+and fail explicitly. This handler occupies the existing `context_handler` slot;
+it does not compose with temporal handlers or change their behavior.
+
 ## Development and upstream sync
 
 Runtime dependencies are declared only in `pyproject.toml`. Install test tools
