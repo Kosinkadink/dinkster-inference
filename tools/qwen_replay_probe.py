@@ -5,6 +5,7 @@ import contextlib
 import gc
 import hashlib
 import json
+import math
 from pathlib import Path
 import statistics
 import time
@@ -377,14 +378,36 @@ def main():
     )
     parser.add_argument("--max-weight-gib", type=float, default=2.0)
     parser.add_argument(
+        "--allocator-cap-gib",
+        type=float,
+        help="per-device Torch allocator cap, not physical free-room reservation",
+    )
+    parser.add_argument(
+        "--planner-room-gib",
+        type=float,
+        help="per-device placement room including resident weights and KV",
+    )
+    parser.add_argument(
         "--compare-eager-report",
         type=Path,
         help="report cross-placement eager token divergence without failing replay parity",
     )
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
+    for name in ("allocator_cap_gib", "planner_room_gib"):
+        value = getattr(args, name)
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            parser.error(f"--{name.replace('_', '-')} must be finite and positive")
     import torch
     from tools.qwen_checkpoint_probe import checkpoint_inventory, load_checkpoint
+
+    devices = [torch.device(name) for name in args.devices]
+    if (
+        not devices
+        or any(device.type != "cuda" or device.index is None for device in devices)
+        or len(set(devices)) != len(devices)
+    ):
+        parser.error("use distinct, explicitly indexed CUDA devices")
 
     try:
         prompt = json.loads(args.prompt_ids.read_text())
@@ -395,18 +418,55 @@ def main():
             load_started = time.perf_counter()
             model = load_checkpoint(inventory)
             load_seconds = time.perf_counter() - load_started
-            result = check_replay(
-                model,
-                prompt,
-                args.devices,
-                args.outputs,
-                do_sample=args.sample,
-                repeats=args.repeats,
-                diagnostics=args.diagnostics,
-                counts=args.counts,
-                embedding_device=args.embedding_device,
-                head_device=args.head_device,
+            cap_bytes = (
+                None
+                if args.allocator_cap_gib is None
+                else int(args.allocator_cap_gib * 2**30)
             )
+            room_bytes = (
+                None
+                if args.planner_room_gib is None
+                else int(args.planner_room_gib * 2**30)
+            )
+            previous_fractions = {}
+            try:
+                if cap_bytes is not None:
+                    for device in devices:
+                        total = torch.cuda.get_device_properties(device).total_memory
+                        if cap_bytes > total:
+                            raise ValueError(
+                                "allocator cap exceeds physical device memory"
+                            )
+                        previous_fractions[device] = (
+                            torch.cuda.get_per_process_memory_fraction(device)
+                        )
+                        torch.cuda.set_per_process_memory_fraction(
+                            cap_bytes / total, device
+                        )
+                result = check_replay(
+                    model,
+                    prompt,
+                    args.devices,
+                    args.outputs,
+                    do_sample=args.sample,
+                    repeats=args.repeats,
+                    diagnostics=args.diagnostics,
+                    counts=args.counts,
+                    embedding_device=args.embedding_device,
+                    head_device=args.head_device,
+                    room=None
+                    if room_bytes is None
+                    else [room_bytes] * len(args.devices),
+                )
+            finally:
+                for device, fraction in previous_fractions.items():
+                    torch.cuda.set_per_process_memory_fraction(fraction, device)
+            result["memory_limits"] = {
+                "torch_allocator_cap_bytes_per_device": cap_bytes,
+                "planner_room_bytes_per_device": room_bytes,
+                "physical_free_room_reservation": False,
+                "scope": "Torch allocator and placement limits only; not a physical memory cap",
+            }
         result["checkpoint"] = str(args.checkpoint)
         result["checkpoint_load_seconds"] = load_seconds
         result["inventory"] = inventory
