@@ -388,40 +388,15 @@ class BlockPlacement:
         self.streamed, self._marks = streamed, marks
         self.streamed_outside_at_most = _streamed(run.models[run.home]) - mine
 
-    def _standins(self, patcher):
-        """Each block's object patch key in `patcher`, with its stand-in, or None for a
-        block the patcher's device keeps."""
+    def patch(self, patcher):
+        """`patcher`'s model keeps its device's blocks; the others are stand-ins."""
         for name, _, length in self.lists:
             for index in range(length):
                 key = f"diffusion_model.{name}.{index}"
-                kept = self.keeper(name, index) == patcher.load_device
-                yield key, None if kept else self.standins.setdefault(key, PlacedBlock(name, index))
-
-    def patch(self, patcher):
-        """`patcher`'s model keeps its device's blocks; the others are stand-ins."""
-        for key, standin in self._standins(patcher):
-            if standin is None:
-                patcher.object_patches.pop(key, None)
-            else:
-                patcher.add_object_patch(key, standin)
-
-    def _runs_as_held(self, patchers):
-        """Whether a sampling of `patchers` runs the model as a job that holds it does: the
-        model was last prepared with this placement, the patchers carry the stand-ins of
-        its cut, and a loaded patcher of the model has the same weights and object patches,
-        as a load that joins a model in use asks."""
-        prepared = _PREPARED.get(patchers[0].model)
-        if prepared is None or prepared() is not self:
-            return False
-        for patcher in patchers:
-            if any(patcher.object_patches.get(key) is not standin for key, standin in self._standins(patcher)):
-                return False
-            for loaded in dinkster_inference.model_management.current_loaded_models:
-                using = loaded.model
-                if using is not None and using.model is patcher.model and using is not patcher and not (
-                        using.clone_has_same_weights(patcher) and using.object_patches == patcher.object_patches):
-                    return False
-        return True
+                if self.keeper(name, index) == patcher.load_device:
+                    patcher.object_patches.pop(key, None)
+                else:
+                    patcher.add_object_patch(key, self.standins.setdefault(key, PlacedBlock(name, index)))
 
     def match(self, model, clone):
         # A copy is cloned from the first device's patcher and takes its stand-ins with it.
@@ -439,13 +414,23 @@ class BlockPlacement:
         the cut on all its devices before anything is unloaded or patched, so a refusal
         leaves the cut, the stand-ins, the loaded model and every job's share as they were.
 
-        While another job holds the model, a sampling runs it as that job does or not at
-        all: it joins on the cut in use, with nothing of the placement or the patchers
-        changed, or is refused with `MODEL_IN_USE` and may run when that job ends."""
+        A model another job holds, loaded or only planned for, is not sampled beside that
+        job: the sampling is refused with `MODEL_IN_USE` before it plans or states
+        anything, and may run when that job ends. A sampling keeps state on the model
+        itself, its current patcher and the staged weights of its layers, so a second one
+        beside the first fails one of them or changes what they return."""
         import dinkster_inference.sampler_helpers
 
         reservations = dinkster_inference.memory_reservations
         job = reservations.current()
+        try:
+            # Also a copy or another model it brings along: the question an unload asks.
+            reservations.ensure_unheld([model, *model.get_nested_additional_models()])
+        except reservations.AdmissionRefused as held:
+            raise reservations.AdmissionRefused(
+                f"{model.model.__class__.__name__} is in use by another job, and a placed model is sampled by one "
+                "job at a time; it may run when that job ends",
+                reservations.MODEL_IN_USE, held.device, held.requested, held.available, True) from held
         # The working memory of a forward of one condition, which any device needs for the
         # blocks it runs. The sampler batches conditions only into memory left over.
         _, working = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
@@ -462,16 +447,8 @@ class BlockPlacement:
             have.append(int(reservations.unreserved(patcher.load_device, unloadable=True) + min(kept, patcher.loaded_size())))
         room = [max(0, free - working - beside) for free, beside in zip(have, outside)]
         by_device = dict(zip(devices, room))
-        # Whether another job holds the model, a copy or another model it brings along,
-        # loaded or only planned for: the question an unload asks, asked before anything
-        # is stated or changed.
-        try:
-            reservations.ensure_unheld([model, *model.get_nested_additional_models()])
-            held = None
-        except reservations.AdmissionRefused as refused:
-            held = refused
         spans = self.spans
-        if held is None and self.sizes is not None:
+        if self.sizes is not None:
             planned = plan_spans(self.sizes, devices, room=room)
 
             def short(spans):
@@ -484,37 +461,24 @@ class BlockPlacement:
         ranges = {}
         for span in spans:
             ranges[span.device] = ranges.get(span.device, 0) + span.bytes
-        try:
-            if held is not None and not self._runs_as_held(patchers):
-                raise PlacementRefused("it is cut or patched otherwise than this sampling would run it")
-            if job is None:
-                # A device stages the weights of its range that it has no room for, and
-                # needs the working memory of a forward whatever it keeps.
-                for at, (device, free) in enumerate(zip(devices, have)):
-                    if (at == 0 or device in ranges) and free < working:
-                        raise PlacementRefused(f"{device} has {free // 2 ** 20} MiB for the {working // 2 ** 20} MiB "
-                                               "of working memory a forward needs there")
-            else:
-                # A device keeps of its range what it has room for and stages the rest, so its
-                # weights never ask for more than is there. Its working memory is stated
-                # whole: a device without it is refused here, before anything runs.
-                job.place(
-                    working={device: working for at, device in enumerate(devices) if at == 0 or device in ranges},
-                    weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - working))
-                             for patcher, device, free, beside in zip(patchers, devices, have, outside)},
-                    # A copy on a device that keeps no block runs nothing there, and the load of
-                    # the copies takes no working memory on that device.
-                    idle=[patcher for patcher, device in zip(patchers[1:], devices[1:]) if device not in ranges])
-        except (PlacementRefused, reservations.AdmissionRefused) as refused:
-            if held is None:
-                raise
-            raise reservations.AdmissionRefused(
-                f"{model.model.__class__.__name__} is in use by another job, and this sampling does not run beside "
-                f"it as the model is placed ({refused}); it may run when that job ends",
-                reservations.MODEL_IN_USE, getattr(refused, "device", held.device),
-                getattr(refused, "requested", held.requested), getattr(refused, "available", held.available), True) from refused
-        if held is not None:
-            return
+        if job is None:
+            # A device stages the weights of its range that it has no room for, and needs
+            # the working memory of a forward whatever it keeps.
+            for at, (device, free) in enumerate(zip(devices, have)):
+                if (at == 0 or device in ranges) and free < working:
+                    raise PlacementRefused(f"{device} has {free // 2 ** 20} MiB for the {working // 2 ** 20} MiB "
+                                           "of working memory a forward needs there")
+        else:
+            # A device keeps of its range what it has room for and stages the rest, so its
+            # weights never ask for more than is there. Its working memory is stated
+            # whole: a device without it is refused here, before anything runs.
+            job.place(
+                working={device: working for at, device in enumerate(devices) if at == 0 or device in ranges},
+                weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - working))
+                         for patcher, device, free, beside in zip(patchers, devices, have, outside)},
+                # A copy on a device that keeps no block runs nothing there, and the load of
+                # the copies takes no working memory on that device.
+                idle=[patcher for patcher, device in zip(patchers[1:], devices[1:]) if device not in ranges])
         last = _PREPARED.get(model.model)
         _PREPARED[model.model] = weakref.ref(self)
         if self.sizes is not None:

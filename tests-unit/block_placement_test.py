@@ -219,7 +219,6 @@ def placed(counts=None):
         patcher.model_size = lambda: 7 * GIB
         patcher.loaded_size = lambda: 0
         patcher.is_dynamic = lambda: True
-        patcher.clone_has_same_weights = lambda other: True
         patcher.get_additional_models_with_key = lambda key: list(others)
         patcher.get_nested_additional_models = lambda: list(others)
         return patcher
@@ -235,11 +234,11 @@ def placed(counts=None):
     return placement, model
 
 
-def clone_of(model, **patches):
+def clone_of(model):
     """A clone, as a node makes one of the model it is handed: its own object patches, and
     clones of the copies."""
     clone = Patcher(model.load_device, None)
-    vars(clone).update({**vars(model), "object_patches": {**model.object_patches, **patches}})
+    vars(clone).update({**vars(model), "object_patches": dict(model.object_patches)})
     if model.get_additional_models_with_key("multigpu"):
         copies = [clone_of(copy) for copy in model.get_additional_models_with_key("multigpu")]
         clone.get_additional_models_with_key = clone.get_nested_additional_models = lambda *key: list(copies)
@@ -390,68 +389,7 @@ def test_a_job_refused_a_new_cut_keeps_its_first_cut_and_share_and_is_admitted_o
 
 
 @LOADED
-def test_a_cut_another_job_runs_stays_until_that_job_ends(world, loaded):
-    world.free[A] = 16 * GIB
-    placement, model = placed()
-    with another_job({A: 5 * GIB}) as third:
-        with memory_reservations.job() as running:
-            # The first job cuts while the first device has room and keeps the whole model
-            # there: with the third job's 5 GiB, 14 of its 16 GiB are reserved.
-            assert prepared(placement, model, running)[0] == [(A, 0, 6)]
-            if loaded:
-                load(world, placement, model)
-            room = list(placement.room)
-            # A second sampling finds 2 GiB there. By room its blocks would all go to the
-            # second device, but the first job runs the model as it is cut: the sampling
-            # runs that cut too, with nothing of it changed, and stages the weights the
-            # first device runs.
-            assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 0, B: 0}, {B})
-            assert (placement.room, world.unloads) == (room, [])
-        # The first job has ended and the third takes what it had reserved: the same
-        # sampling now moves the blocks.
-        third.place(working={A: 14 * GIB})
-        assert in_a_job_of_its_own(placement, model) == ([(B, 0, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 0, B: 6 * GIB}, set())
-        assert world.unloads == [model]
-
-
-@LOADED
-def test_a_sampling_the_held_cut_has_no_room_for_keeps_what_it_has_and_runs_when_the_holder_ends(world, loaded):
-    world.free[A] = 12 * GIB
-    placement, model = placed()
-    with a_job_in_its_own_context() as (joiner, run):
-        with memory_reservations.job() as holder:
-            # The holder keeps the model on the first device: 9 of its 12 GiB.
-            assert prepared(placement, model, holder)[0] == [(A, 0, 6)]
-            if loaded:
-                load(world, placement, model)
-            held = shares(holder), list(placement.room), dict(model.object_patches)
-            # A second job runs the holder's cut with the 3 GiB left there.
-            joined = run(prepared, placement, model, joiner)
-            assert joined == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 1 * GIB, B: 0}, {B})
-            # Its next forward takes 4 GiB. On the holder's cut the first device has 3 GiB
-            # for it, and no other cut is made under the holder: the sampling is told the
-            # model is in use, and the job keeps what it had.
-            model.model.memory_required = lambda shape, cond_shapes: 4 * GIB
-            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
-                run(prepared, placement, model, joiner)
-            assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, A, True)
-            assert (refused.value.requested, refused.value.available) == (4 * GIB, 3 * GIB)
-            assert shares(joiner) == joined[1:3]
-            # A job that has nothing there is told the same, and holds nothing.
-            refused, working, weights, models = in_a_job_of_its_own(placement, model)
-            assert (refused.reason, refused.device, refused.temporary) == (memory_reservations.MODEL_IN_USE, A, True)
-            assert (refused.requested, refused.available) == (4 * GIB, 1 * GIB)
-            assert (working, weights, models) == ({}, {}, 0)
-            # The holder's share, the cut, the room it was made by and the stand-ins are as they were.
-            assert (shares(holder), placement.room, model.object_patches) == held
-            assert (ranges(placement.spans), world.unloads) == ([(A, 0, 6)], [])
-        # The same request once the holder has ended.
-        assert run(prepared, placement, model, joiner) == ([(A, 0, 6)], {A: 4 * GIB, B: 0}, {A: 7 * GIB, B: 0}, {B})
-    assert world.unloads == []
-
-
-@LOADED
-def test_another_cut_or_other_patches_wait_for_the_job_that_holds_the_model(world, loaded):
+def test_a_model_another_job_holds_is_not_sampled_until_that_job_ends(world, loaded):
     placement, model = placed()
     stale = clone_of(model)
     with memory_reservations.job() as holder:
@@ -463,26 +401,26 @@ def test_another_cut_or_other_patches_wait_for_the_job_that_holds_the_model(worl
         world.free[A] = 16 * GIB
         if loaded:
             load(world, placement, model)
-        unloads, patches = list(world.unloads), dict(model.object_patches)
+        room, unloads, patches = list(placement.room), list(world.unloads), dict(model.object_patches)
 
         def in_use(placement, model):
             refused, working, weights, models = in_a_job_of_its_own(placement, model)
             assert (refused.reason, refused.device, refused.available, refused.temporary) == (memory_reservations.MODEL_IN_USE, A, 0, True)
             assert (working, weights, models) == ({}, {}, 0)
 
-        # A clone made before the holder's cut has the stand-ins of the cut before it.
+        # A second job is not run on the holder's cut, though it has room there and would
+        # change nothing: the model keeps the state of one sampling.
+        in_use(placement, model)
+        # Nor a clone made before the holder's cut, which has the stand-ins of the cut before it,
         in_use(placement, stale)
-        # A second placement of the same model, with a cut of its own on a clone.
+        # nor a second placement of the same model, with a cut of its own on a clone.
         forced = BlockPlacement(placement.family, [2, 4], plan_spans([GIB] * 6, [A, B], counts=(3, 3)))
         other = clone_of(model)
         for patcher in (other, *other.get_additional_models_with_key("multigpu")):
             forced.patch(patcher)
         in_use(forced, other)
-        if loaded:
-            # A clone with another object patch would be patched into the loaded model.
-            in_use(placement, clone_of(model, **{"diffusion_model.norm": object()}))
-        assert (ranges(placement.spans), *shares(holder), world.unloads, model.object_patches) == (*cut[:3], unloads, patches)
-        assert stale.object_patches == {}
+        assert (ranges(placement.spans), *shares(holder), placement.room) == (*cut[:3], room)
+        assert (world.unloads, model.object_patches, stale.object_patches) == (unloads, patches, {})
     # Once the holder has ended the other cut is made, and the devices give up what they
     # loaded for the cut before it.
     assert in_a_job_of_its_own(forced, other) == ([(A, 0, 3), (B, 3, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 4 * GIB, B: 3 * GIB}, set())
