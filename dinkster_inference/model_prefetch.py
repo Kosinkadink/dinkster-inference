@@ -881,7 +881,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                         dinkster_inference.model_management.throw_exception_if_processing_interrupted()
                         _warmup_blas(device)
                 graph = torch.cuda.CUDAGraph()
-                # Own the graph before capture: a failing core must still reset it.
+                # Own the graph before capture; a partial capture must stay alive.
                 entry = {"graph": graph, "signatures": signatures,
                          "owner": _graph_state().resources, "device": device, "ready": False}
                 _graph_state().graphs[module] = entry
@@ -894,16 +894,31 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 capture_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
                 malloc_graph.pause(sync=True)
                 dinkster_inference.model_management.throw_exception_if_processing_interrupted()
-                with dinkster_inference.memory_reservations.cuda_graph_capture(device), malloc_graph.use_stream(capture_stream):
-                    with torch.cuda.graph(graph, stream=capture_stream, capture_error_mode="thread_local"):
-                        malloc_graph.resume()
-                        core()
-                        malloc_graph.pause()
-                malloc_graph.resume(sync=True)
-                dinkster_inference.model_management.current_stream(device).wait_stream(capture_stream)
-                dinkster_inference.model_management.throw_exception_if_processing_interrupted()
-                with dinkster_inference.memory_reservations.cuda_graph_replay(device):
-                    graph.replay()
+                capture_attempted = False
+                try:
+                    with dinkster_inference.memory_reservations.cuda_graph_capture(device), malloc_graph.use_stream(capture_stream):
+                        # Admission refusal is clean; even capture entry failure
+                        # after this point may have allocated capture storage.
+                        capture_attempted = True
+                        with torch.cuda.graph(graph, stream=capture_stream, capture_error_mode="thread_local"):
+                            with dinkster_inference.ops.defer_processing_interruptions():
+                                malloc_graph.resume()
+                                core()
+                                malloc_graph.pause()
+                    malloc_graph.resume(sync=True)
+                    dinkster_inference.model_management.current_stream(device).wait_stream(capture_stream)
+                    dinkster_inference.model_management.throw_exception_if_processing_interrupted()
+                    with dinkster_inference.memory_reservations.cuda_graph_replay(device):
+                        graph.replay()
+                except BaseException as error:
+                    if capture_attempted:
+                        # Synchronization alone does not make never-replayed
+                        # captured outputs safe to release. Retain the callback,
+                        # traceback aliases, recorder and pins before any unwind.
+                        entry["failure_owners"] = (core, error.__traceback__)
+                        dinkster_inference.graph_memory.quarantine(
+                            _graph_state(), [device], error)
+                    raise
                 entry["weights"] = _graph_weights(prefetch_modules)
                 entry["weight_signatures"] = tuple(s._v_signature for s in comfy_modules)
                 entry["key"] = graph_key

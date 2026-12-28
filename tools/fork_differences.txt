@@ -41,6 +41,7 @@ dinkster_inference/controlnet.py
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
 # Torch captures exclude device-local pressure waits even outside allocation recording.
 # Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
+# Failed or cancelled captures retain their worker's owners and quarantine only the target device before cleanup.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -49,6 +50,7 @@ dinkster_inference/model_prefetch.py
 # Legacy retained weights use private storage even when a prefetch used shared scratch.
 # Private transfer and conversion buffers admit their uncovered live bytes before allocation.
 # Planned transfers consume their retained source without registering or packing replacements.
+# Cooperative per-op cancellation waits until Torch capture exits, before first replay.
 dinkster_inference/ops.py
 # Speculative admission inspects host pins without registering unused storage.
 # Live staged sources cannot be stolen while their invocation owns a transfer.

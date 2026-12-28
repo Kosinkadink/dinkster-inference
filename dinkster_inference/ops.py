@@ -19,6 +19,7 @@
 import torch
 import logging
 import contextlib
+import contextvars
 import dataclasses
 import inspect
 import dinkster_inference.model_management
@@ -34,11 +35,26 @@ import dinkster_inference.utils
 import dinkster_aimdo.model_vbar
 import dinkster_aimdo.torch
 
+_DEFER_INTERRUPTION = contextvars.ContextVar("capture_defer_interruption", default=False)
+
+
+@contextlib.contextmanager
+def defer_processing_interruptions():
+    # A partial capture can leave fresh allocation aliases in exception frames.
+    # The capture caller checks cancellation again before submitting any replay.
+    token = _DEFER_INTERRUPTION.set(True)
+    try:
+        yield
+    finally:
+        _DEFER_INTERRUPTION.reset(token)
+
+
 def run_every_op():
     if torch.compiler.is_compiling():
         return
 
-    dinkster_inference.model_management.throw_exception_if_processing_interrupted()
+    if not _DEFER_INTERRUPTION.get():
+        dinkster_inference.model_management.throw_exception_if_processing_interrupted()
 
 def gqa_repeat_factor(query_heads, key_heads, value_heads):
     if key_heads != value_heads:

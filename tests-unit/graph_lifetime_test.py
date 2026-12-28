@@ -686,9 +686,14 @@ def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(
         assert not errors
     else:
         assert errors == [failure]
-    # Successful completion, exceptions and cancellation all release the fence.
-    management.free_memory(95, device)
-    assert trims == ([75, 75] if order == "trim-first" else [75])
+    # The fence ends on every exit, but a partial capture quarantines its device.
+    if order in ("capture-error", "capture-cancel"):
+        assert reservations.quarantined(device) is failure
+        assert management.free_memory(95, device) == []
+        assert trims == []
+    else:
+        management.free_memory(95, device)
+        assert trims == ([75, 75] if order == "trim-first" else [75])
 
 
 def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_backend):
@@ -749,8 +754,180 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
             run()
             fail = True
             run()
-    assert captured[-1].resets == 1
+    assert captured[-1].resets == 0
+    assert captured[-1].replays == 0
+    assert recorders[-1].aborts == 0
     assert not hasattr(module, "_comfy_graph")
+
+
+@pytest.mark.parametrize("failure_at", ["eager", "cancel", "core", "entry", "exit", "replay", "admission"])
+def test_h3_capture_cancellation_retains_unreplayed_owners(graph_backend, monkeypatch, failure_at):
+    from dinkster_inference import graph_memory
+    from dinkster_inference.ldm.minimax.model import DiTBlock
+
+    target, peer = torch.device("cuda:0"), torch.device("cuda:1")
+    graph_backend.stream.device = target
+    block = DiTBlock(8, 2, 4, 16, 4, 1e-6, 1e-6, operations=ops.disable_weight_init)
+    with torch.no_grad():
+        for parameter in block.parameters():
+            parameter.fill_(0.1)
+    block._v_block = "weights"
+    requested, inside, complete, calls = [False], [False], [], [0]
+    cancellation = management.InterruptProcessingException()
+    failure = cancellation if failure_at in ("eager", "cancel") else RuntimeError(failure_at)
+    run_every_op = ops.run_every_op
+
+    def interrupt():
+        if requested[0]:
+            raise cancellation
+
+    def every_op():
+        if inside[0]:
+            calls[0] += 1
+            if calls[0] == 3:
+                if failure_at in ("eager", "cancel"):
+                    requested[0] = True
+                elif failure_at == "core":
+                    raise failure
+        run_every_op()
+
+    def core():
+        inside[0] = True
+        try:
+            block(torch.ones(3, 8), torch.ones(1, 4), [(0, 3, 0)], None)
+            complete.append(True)
+        finally:
+            inside[0] = False
+
+    @contextlib.contextmanager
+    def capture(*args, **kwargs):
+        if failure_at == "entry":
+            raise failure
+        yield
+        if failure_at == "exit":
+            raise failure
+
+    @contextlib.contextmanager
+    def refused(device):
+        raise failure
+        yield
+
+    monkeypatch.setattr(management, "throw_exception_if_processing_interrupted", interrupt)
+    monkeypatch.setattr(ops, "run_every_op", every_op)
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    if failure_at == "admission":
+        monkeypatch.setattr(reservations, "cuda_graph_capture", refused)
+    if failure_at == "replay":
+        create = torch.cuda.CUDAGraph
+
+        def graph():
+            result = create()
+            def replay():
+                raise failure
+            result.replay = replay
+            return result
+        monkeypatch.setattr(torch.cuda, "CUDAGraph", graph)
+
+    def run(callback):
+        with prefetch.malloc_graph_scope(target):
+            queue = [None, block, None]
+            prefetch.prefetch_queue_pop(queue, target, block, core=callback, enable_graph=True, graph_key=())
+            prefetch.prefetch_queue_pop(queue, target, None)
+
+    with pytest.raises(type(failure)) as caught:
+        with prefetch.graph_execution():
+            owner = prefetch._graph_state()
+            if failure_at != "eager":
+                run(lambda: None)  # Warm without consuming the real H3 operation counter.
+            run(core)
+    assert caught.value is failure
+    assert complete == ([True] if failure_at in ("cancel", "exit", "replay") else [])
+    if failure_at == "cancel":
+        assert calls[0] > 3
+    unsafe = failure_at not in ("eager", "admission")
+    assert reservations.quarantined(target) is (failure if unsafe else None)
+    assert reservations.quarantined(peer) is None
+    assert graph_backend.recorders[0].aborts == (0 if unsafe else 1)
+    if failure_at != "eager":
+        assert graph_backend.captured[0].replays == 0
+        assert graph_backend.captured[0].resets == (0 if unsafe else 1)
+    if unsafe:
+        assert owner.closed and owner.resources.completion_error is failure
+        retained = graph_memory._QUARANTINED[0]
+        assert retained[0] is owner and retained[1] == frozenset([target])
+        assert block in owner.graphs and block in owner.block_pins
+        fresh = None
+        if failure_at == "core":
+            traceback = failure.__traceback__
+            while traceback is not None:
+                if traceback.tb_frame.f_code is DiTBlock.forward.__code__:
+                    fresh = weakref.ref(traceback.tb_frame.f_locals["h"])
+                traceback = traceback.tb_next
+            assert fresh is not None and fresh() is not None
+        # Even dropping the caller's traceback cannot release the stored owners.
+        failure.__traceback__ = None
+        gc.collect()
+        assert block in owner.graphs and owner.allocations
+        if fresh is not None:
+            assert fresh() is not None
+        with pytest.raises(RuntimeError, match="unproven completion"):
+            prefetch._release_graph_resources(owner.resources, owner.job)
+    # Deferral never leaks into eager operations after any capture exit.
+    requested[0] = True
+    with pytest.raises(management.InterruptProcessingException):
+        ops.run_every_op()
+
+
+@pytest.mark.parametrize("shared_job", [False, True])
+def test_failed_capture_keeps_target_owners_while_peer_worker_cleans(graph_backend, monkeypatch, shared_job):
+    from dinkster_inference import graph_memory
+
+    devices = [torch.device("cuda:0"), torch.device("cuda:1")]
+    streams = {device: SimpleNamespace(device=device, cuda_stream=index + 71,
+               wait_stream=lambda other: None, synchronize=lambda: None)
+               for index, device in enumerate(devices)}
+    monkeypatch.setattr(management, "current_stream", streams.__getitem__)
+    monkeypatch.setattr(torch.cuda, "Stream", lambda device: streams[device])
+    failure = RuntimeError("partial target capture")
+    owners, graphs, recorders, modules = {}, {}, {}, {}
+
+    def forward(device):
+        module = modules[device] = torch.nn.Module()
+        module._v_block = "weights"
+        with prefetch.graph_execution():
+            owners[device] = prefetch._graph_state()
+            for index in range(2):
+                with prefetch.malloc_graph_scope(device):
+                    queue = [None, module, None]
+                    def core():
+                        if device == devices[0] and index == 1:
+                            raise failure
+                    try:
+                        prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+                    finally:
+                        recorders[device] = prefetch.MALLOC_GRAPHS[threading.get_ident()]
+                        if module in owners[device].graphs:
+                            graphs[device] = owners[device].graphs[module]["graph"]
+                    prefetch.prefetch_queue_pop(queue, device, None)
+
+    pool = MultiGPUThreadPool(devices)
+    try:
+        with pytest.raises(RuntimeError, match="unproven completion") if shared_job else contextlib.nullcontext():
+            with reservations.job() if shared_job else contextlib.nullcontext():
+                pool.submit(devices[0], forward, devices[0])
+                assert pool.get_result(devices[0]) == (None, failure)
+                pool.submit(devices[1], forward, devices[1])
+                assert pool.get_result(devices[1]) == (None, None)
+    finally:
+        pool.shutdown()
+    assert owners[devices[0]].closed and owners[devices[1]].closed
+    assert graph_memory._QUARANTINED[0][0] is owners[devices[0]]
+    assert reservations.quarantined(devices[0]) is failure
+    assert reservations.quarantined(devices[1]) is None
+    assert graphs[devices[0]].replays == graphs[devices[0]].resets == recorders[devices[0]].aborts == 0
+    assert graphs[devices[1]].replays == graphs[devices[1]].resets == 1
+    assert not owners[devices[1]].graphs and not owners[devices[1]].allocations
+    assert owners[devices[0]].graphs and owners[devices[0]].allocations
 
 
 @pytest.mark.parametrize("keyed", [False, True])
