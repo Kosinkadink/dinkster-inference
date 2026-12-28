@@ -1,3 +1,4 @@
+import copy
 import json
 import numbers
 import torch
@@ -503,6 +504,9 @@ class CLIP:
 
     def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None, *, weight_split=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
+        if self.cond_stage_model is not self.patcher.model:
+            self = copy.copy(self)
+            self.cond_stage_model = self.patcher.model
         preference = getattr(self, "_clip_execution", None) if weight_split is None else None
         if weight_split is not None or preference is not None:
             from dinkster_inference.block_placement import PlacementRefused
