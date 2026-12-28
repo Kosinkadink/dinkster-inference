@@ -431,6 +431,53 @@ Replay therefore pays back at these two measured lengths on each placement,
 including setup, but this does not locate the exact crossover length or
 establish general throughput. Single-card and split results remain separate.
 
+## Eager divergence starts in heterogeneous BF16 projections
+
+A non-timing diagnostic on code head
+`72732fe6fd7ad26450f1339927390a81dce39719` replayed the same 283-token
+prompt and first 51 generated tokens through public `generate`, with eager
+execution and fixed KV capacity 411. Native greedy choices agreed with the
+forced prefix in all three controls. The next output reproduced token 825
+on the 3090 and token 6193 on the heterogeneous 10/26 split. No graphs were
+captured and no timing sweep was repeated.
+
+The same-device control cut the already resident 3090 model into shallow
+0:10 and 10:36 views, sharing its existing parameters and using independent
+range-local KV counters. This diagnostic-only cut avoids changing the public
+planner's distinct-device contract. It was bitwise identical to the single
+3090 range across all 36 layer outputs at all 52 steps, every logit vector,
+and all active final KV keys/values. Both controls selected token 825.
+
+The heterogeneous run first diverged in layer zero during prefill, before any
+inter-device boundary. Its embedding and input-normalization output matched
+exactly. The first Q projection differed in 334 of 1,159,168 BF16 elements,
+maximum absolute difference 0.00048828125. K/V projection maximum differences
+were 0.00390625/0.0009765625. The layer-zero residual output maximum difference
+was 0.03125. Isolated `torch.nn.functional.linear` calls on both GPUs, with
+byte-identical normalized inputs and official projection weights, reproduced
+these Q/K/V differences exactly and matched each GPU's generation trace.
+An isolated complete layer-zero prefill also matched each local range output
+exactly. This locates the observed divergence in device/backend BF16 math,
+independent of the split coordinator; it does not identify which GPU is closer
+to a higher-precision reference.
+
+All 52 actual host-staged boundary copies preserved their source bitwise and
+ran outside capture. Every layer's KV index, position and sequence length
+matched the expected step. At the mismatching prediction they were
+index/sequence length 334 and position 333 on both ranges. All three controls
+returned their parameters to CPU and left zero allocated CUDA bytes on detach.
+
+| Prediction | Single 3090 and same-device cut | Heterogeneous split |
+| --- | --- | --- |
+| Output 51 | token 315: 33.0; runner-up 504: 27.0; margin 6.0 | token 315: 33.0; runner-up 504: 26.875; margin 6.125 |
+| Output 52 | token 825: 33.75; runner-up 6193: 33.5; margin 0.25 | token 6193: 33.5; runner-up 825: 33.25; margin 0.25 |
+
+The output-52 logit vectors differed by at most 0.5. Token 825 moved down by
+0.5 while token 6193 stayed at 33.5, reversing the winner. These controls
+explain this eager mismatch without transfer corruption, KV-position drift
+or a same-device partition discrepancy. They do not promise bitwise output
+equivalence between heterogeneous GPUs or validate every other split.
+
 ## CPU-only preparation commands
 
 From this checkout with its dependencies installed:
