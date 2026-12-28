@@ -570,13 +570,14 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
     if thread_pool is not None:
         pool_inputs = {device: _batch_inputs(device, batch_tuple) for device, batch_tuple in device_batched_hooked_to_run.items()}
 
-    # Submit all GPU work to pool threads
+    # Submit all GPU work to pool threads: to every device's or to none.
     pool_devices = []
-    for device, batch_tuple in device_batched_hooked_to_run.items():
-        if thread_pool is not None:
-            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
-            pool_devices.append(device)
-        else:
+    if thread_pool is not None:
+        thread_pool.submit_each({device: (_handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
+                                 for device, batch_tuple in device_batched_hooked_to_run.items()})
+        pool_devices = list(device_batched_hooked_to_run)
+    else:
+        for device, batch_tuple in device_batched_hooked_to_run.items():
             # Fallback: no pool, run everything on main thread
             _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
 

@@ -1744,6 +1744,43 @@ def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world
         pool.shutdown()
 
 
+def test_a_step_is_handed_to_every_device_or_to_none(world, monkeypatch):
+    here, there = torch.device("cpu"), SAMPLED
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+
+    class Output(torch.Tensor):
+        def to(self, device, *arguments, **named):
+            return self if device == self.device else torch.zeros(self.shape, device=device)
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            self.ran.append(x.device)
+            return torch.zeros(x.shape, device=x.device).as_subclass(Output)
+
+    model = Model(0)
+    pool = MultiGPUThreadPool([here, there])
+    ones = torch.ones(1)
+    options = {"multigpu_clones": {here: model, there: model}, "multigpu_thread_pool": pool,
+               "transformer_options": {"sample_sigmas": ones}}
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    a, b = Job(), Job()
+    try:
+        # Another job uses the second device of the step. The step is refused for it, and the
+        # first device, which is free, is given none of it: nothing runs that nobody waits for.
+        b.run(memory_reservations.use_devices, [there])
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            a.run(samplers.calc_cond_batch, model, conds, torch.zeros(1, 4, 8, 8), ones, options)
+        assert (refused.value.reason, refused.value.device) == (memory_reservations.DEVICE_IN_USE, there)
+        b.end()
+        # The step that follows gets its own results, one from each device.
+        out = a.run(samplers.calc_cond_batch, model, conds, torch.zeros(1, 4, 8, 8), ones, options)
+        assert [output.shape for output in out] == [(1, 4, 8, 8)] * 2
+    finally:
+        pool.shutdown()
+        a.end()
+    assert sorted(map(str, model.ran)) == sorted(map(str, [here, there]))
+
+
 def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch):
     here, there = torch.device("cpu"), SAMPLED
     caller, made, copies = threading.current_thread(), [], []
