@@ -1227,7 +1227,7 @@ def _runs_its_model(sample):
                 controls.append(control.previous_controlnet)
             controls.extend(control.multigpu_clones.values())
         with dinkster_inference.memory_reservations.exclusive((), places=identities):
-            with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models))):
+            with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models)), places=identities):
                 return sample(self, *args, **kwargs)
     return sampled
 

@@ -1469,12 +1469,30 @@ def test_bare_controls_refuse_overlap_before_shared_state_changes(bare_controls)
     expected = sample(first, control=shared)
     assert not torch.equal(expected, sample(first))
     a, b = Job(), Job()
+    holder = a.run(memory_reservations.current)
     reached, resume = threading.Event(), threading.Event()
     results, errors = [], []
+    sibling_refused = False
 
     def pause(*arguments):
-        reached.set()
-        assert resume.wait(10)
+        if threading.current_thread() is thread:
+            nested_done = []
+            places = [shared]
+            if hasattr(shared, "t2i_model"):
+                places.append(shared.t2i_model)
+
+            def nested():
+                with holder.attach(), memory_reservations.exclusive((), places=places):
+                    with memory_reservations.executing([first], places=places):
+                        nested_done.append(True)
+
+            inherited = contextvars.copy_context()
+            worker = threading.Thread(target=lambda: inherited.run(nested))
+            worker.start()
+            worker.join(10)
+            assert not worker.is_alive() and nested_done == [True]
+            reached.set()
+            assert resume.wait(10)
 
     hook = shared.t2i_model.register_forward_pre_hook(pause) if hasattr(shared, "t2i_model") else None
 
@@ -1492,6 +1510,13 @@ def test_bare_controls_refuse_overlap_before_shared_state_changes(bare_controls)
             b.run(sample, second, control=competing)
         with pytest.raises(memory_reservations.AdmissionRefused, match="another"):
             sample(second, control=competing)
+        with holder.attach():
+            try:
+                sample(second, control=competing)
+            except memory_reservations.AdmissionRefused as refused:
+                assert (refused.reason, refused.temporary) == (memory_reservations.MODEL_IN_USE, True)
+                sibling_refused = True
+            assert torch.equal(sample(second, control=independent), expected)
         assert torch.equal(b.run(sample, second, control=independent), expected)
     finally:
         resume.set()
@@ -1501,6 +1526,8 @@ def test_bare_controls_refuse_overlap_before_shared_state_changes(bare_controls)
         a.end()
         b.end()
     assert not errors and len(results) == 1 and torch.equal(results[0], expected)
+    assert sibling_refused, "a distinct sample of the same job entered the shared bare control"
+    assert torch.equal(sample(first, control=shared), expected)
     assert torch.equal(sample(second, control=competing), expected)
 
 
