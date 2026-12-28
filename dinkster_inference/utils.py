@@ -40,7 +40,7 @@ import time
 import threading
 import warnings
 from contextlib import closing
-from dinkster_inference.tile_execution import ordered_tiles
+from dinkster_inference.window_dispatch import ordered_device_jobs
 
 MMAP_TORCH_FILES = args.mmap_torch_files
 DISABLE_MMAP = args.disable_mmap
@@ -1205,11 +1205,25 @@ def get_tiled_scale_steps(width, height, tile_x, tile_y, overlap):
     return rows * cols
 
 @torch.inference_mode()
-def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_amount=4, out_channels=3, output_device="cpu", downscale=False, index_formulas=None, pbar=None, tile_workers=None):
+def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_amount=4, out_channels=3, output_device="cpu", downscale=False, index_formulas=None, pbar=None, tile_workers=None, tile_pool=None):
     dims = len(tile)
-    workers = (function,) if tile_workers is None else tuple(tile_workers)
-    if not workers:
-        raise ValueError("Tile execution requires at least one worker")
+    if (tile_workers is None) != (tile_pool is None):
+        raise ValueError("Tile workers and their existing device pool must be supplied together")
+    if tile_workers is not None:
+        devices = tuple(tile_workers)
+        if not devices or not set(devices).issubset(tile_pool.devices):
+            raise ValueError("Tile execution requires eligible pool devices")
+
+    def decode_tile(device, item):
+        return tile_workers[device](item[0]), item[1]
+
+    def decode_tiles(items):
+        if tile_workers is None:
+            for sample, position in items:
+                yield function(sample), position
+        else:
+            with closing(ordered_device_jobs(tile_pool, devices, items, decode_tile)) as results:
+                yield from results
 
     if not (isinstance(upscale_amount, (tuple, list))):
         upscale_amount = [upscale_amount] * dims
@@ -1271,7 +1285,9 @@ def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_am
 
         # handle entire input fitting in a single tile
         if all(s.shape[d+2] <= tile[d] for d in range(dims)):
-            output[b:b+1] = workers[0](s).to(output_device)
+            with closing(decode_tiles([(s, None)])) as decoded:
+                ps, _ = next(decoded)
+                output[b:b+1] = ps.to(output_device)
             if pbar is not None:
                 pbar.update(1)
             continue
@@ -1292,8 +1308,7 @@ def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_am
                     upscaled.append(round(get_pos(d, pos)))
                 yield s_in, upscaled
 
-        callbacks = [lambda item, worker=worker: (worker(item[0]), item[1]) for worker in workers]
-        with closing(ordered_tiles(inputs(), callbacks)) as decoded:
+        with closing(decode_tiles(inputs())) as decoded:
             for ps, upscaled in decoded:
                 ps = ps.to(output_device)
                 mask = torch.ones([1, 1] + list(ps.shape[2:]), device=output_device)
@@ -1328,8 +1343,8 @@ def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_am
         out.div_(out_div)
     return output
 
-def tiled_scale(samples, function, tile_x=64, tile_y=64, overlap = 8, upscale_amount = 4, out_channels = 3, output_device="cpu", pbar = None, tile_workers=None):
-    return tiled_scale_multidim(samples, function, (tile_y, tile_x), overlap=overlap, upscale_amount=upscale_amount, out_channels=out_channels, output_device=output_device, pbar=pbar, tile_workers=tile_workers)
+def tiled_scale(samples, function, tile_x=64, tile_y=64, overlap = 8, upscale_amount = 4, out_channels = 3, output_device="cpu", pbar = None, tile_workers=None, tile_pool=None):
+    return tiled_scale_multidim(samples, function, (tile_y, tile_x), overlap=overlap, upscale_amount=upscale_amount, out_channels=out_channels, output_device=output_device, pbar=pbar, tile_workers=tile_workers, tile_pool=tile_pool)
 
 def model_trange(*args, **kwargs):
     if not dinkster_inference.memory_management.aimdo_enabled:

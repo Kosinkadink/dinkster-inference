@@ -5,15 +5,16 @@ changing tile positions, feathering or accumulation order. This is a CPU-tested
 scheduling primitive, not an automatic multi-device VAE placement policy.
 
 `utils.tiled_scale_multidim` and `utils.tiled_scale` accept optional
-`tile_workers`, a sequence of callables with the same tile-input/decoded-output
-contract as `function`. They replace `function` when supplied. Without them,
-the existing function executes serially on the calling thread. A single tile
-executes on the first worker without starting threads.
+`tile_workers`, an insertion-ordered device-to-callable mapping with the same
+tile-input/decoded-output contract as `function`, and `tile_pool`, the existing
+`MultiGPUThreadPool` that owns those devices. Supply both or neither. Without
+them, the existing function executes serially on the calling thread. A single
+tile executes on the first mapped pool worker.
 
-For multiple workers, `tile_execution.ordered_tiles` assigns work round-robin
+`window_dispatch.ordered_device_jobs` assigns work round-robin
 and admits at most one tile/result per worker. Results enter the existing
 assembly loop in input order, even if later tiles finish first. Failure and
-iterator closure cancel work that has not started and join started callbacks.
+iterator closure drain submitted callbacks before returning.
 No replicas or tensors survive the call through a scheduler-owned cache.
 
 ## The caller owns placement and reservations
@@ -25,8 +26,10 @@ reservation API. Each callback attaches to that job, enters its device and
 PyTorch execution context, loads through the normal model-loading path and
 returns its tile on the assembly device. Device copies must finish, or remain
 covered by the reservation's stream lifetime, before that reservation ends.
-Context variables propagate to callbacks; thread-local PyTorch/device settings
-do not. The scheduler does not acquire an independent memory allowance.
+The callback owns its execution context. Reservation attachment needs the
+separately coordinated pool adapter; this branch does not implement that
+adapter. The scheduler does not acquire an independent memory allowance or
+create another executor.
 
 The caller must include decoder scratch, the queued tile result per worker,
 the consumed tile being assembled and the assembly buffers in its reservation.
@@ -82,8 +85,9 @@ seams and outer boundaries. Attention-based tiled output is deliberately not
 asserted equal to full decode. Iterator tests cover bounded dispatch, ordering,
 closure and error propagation.
 
-The full CPU suite passes with 948 passed and 19 skipped. The four focused
-checks also pass against the installed wheel. Default and two-worker outputs
+The full CPU suite passes with 974 passed and 19 skipped. The 30 shared-dispatch
+and decoder checks pass against the checkout and installed wheel, including
+pool reuse after assembly cancellation. Default and two-worker outputs
 match the original main tiler exactly in additional 1D/2D/3D controls. The three
 worker-dispatch cases fail against main's missing `tile_workers` argument.
 

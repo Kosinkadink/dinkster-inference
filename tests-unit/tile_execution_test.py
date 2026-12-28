@@ -1,9 +1,6 @@
 """Replica scheduling preserves the shared tiler's numeric and lifetime contract."""
 
-from contextlib import closing
-from contextvars import ContextVar
 from copy import deepcopy
-from threading import Event, Lock, Thread
 
 import pytest
 import torch
@@ -16,11 +13,20 @@ args.disable_xformers = True
 
 from dinkster_inference import utils
 from dinkster_inference.ldm.minimax.vae import ViT3DDecoder
-from dinkster_inference.tile_execution import ordered_tiles
+from dinkster_inference.multigpu import MultiGPUThreadPool
+
+
+@pytest.fixture
+def pool():
+    workers = MultiGPUThreadPool([torch.device("cpu", 0), torch.device("cpu", 1)])
+    try:
+        yield workers
+    finally:
+        workers.shutdown()
 
 
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
-def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape):
+def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape, pool):
     decoder = ViT3DDecoder(
         patch_size=2,
         patch_size_t=4,
@@ -51,11 +57,11 @@ def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape):
 
         return decode
 
-    workers = (callback(decoder, 0), callback(replica, 1))
+    workers = dict(zip(pool.devices, (callback(decoder, 0), callback(replica, 1))))
     with torch.inference_mode():
         expected = utils.tiled_scale_multidim(samples, decoder, **settings)
         actual = utils.tiled_scale_multidim(
-            samples, decoder, tile_workers=workers, **settings
+            samples, decoder, tile_workers=workers, tile_pool=pool, **settings
         )
         full = decoder(samples)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
@@ -71,7 +77,7 @@ def test_real_cpu_decoder_replicas_preserve_serial_tiles_and_frame_order(shape):
         assert (actual - full).abs().max() > 1e-4
 
 
-def test_shared_2d_tiles_equal_full_pointwise_decoder_at_seams_and_boundaries():
+def test_shared_2d_tiles_equal_full_pointwise_decoder_at_seams_and_boundaries(pool):
     decoder = torch.nn.Conv2d(2, 3, 1)
     with torch.no_grad():
         decoder.weight.copy_(
@@ -81,11 +87,23 @@ def test_shared_2d_tiles_equal_full_pointwise_decoder_at_seams_and_boundaries():
     samples = (
         torch.arange(2 * 2 * 9 * 13, dtype=torch.float32).reshape(2, 2, 9, 13) / 100
     )
-    workers = [
+    workers = dict(zip(pool.devices, [
         torch.inference_mode()(replica) for replica in (decoder, deepcopy(decoder))
-    ]
+    ]))
+
+    class CancelAssembly:
+        def update(self, count):
+            raise RuntimeError("assembly cancelled")
+
     with torch.inference_mode():
         full = decoder(samples)
+        with pytest.raises(RuntimeError, match="assembly cancelled"):
+            utils.tiled_scale(
+                samples + 10, decoder, tile_x=6, tile_y=5, overlap=2,
+                upscale_amount=1, out_channels=3, tile_workers=workers,
+                tile_pool=pool, pbar=CancelAssembly(),
+            )
+        # Reuse must not consume results left by the cancelled assembly.
         tiled = utils.tiled_scale(
             samples,
             decoder,
@@ -95,84 +113,6 @@ def test_shared_2d_tiles_equal_full_pointwise_decoder_at_seams_and_boundaries():
             upscale_amount=1,
             out_channels=3,
             tile_workers=workers,
+            tile_pool=pool,
         )
     torch.testing.assert_close(tiled, full, rtol=1e-6, atol=1e-6)
-
-
-def test_ordered_tiles_bounds_dispatch_and_joins_on_close_and_error():
-    execution = ContextVar("tile_execution_context", default=None)
-    identity = object()
-    token = execution.set(identity)
-    second_done = Event()
-    release = Event()
-    lock = Lock()
-    started = []
-    completed = []
-    consumed = []
-
-    def inputs():
-        for value in range(100):
-            consumed.append(value)
-            yield value
-
-    def first(value):
-        assert execution.get() is identity
-        assert second_done.wait(5)
-        with lock:
-            started.append(value)
-            completed.append(value)
-        return value * 3
-
-    def second(value):
-        assert execution.get() is identity
-        with lock:
-            started.append(value)
-        second_done.set()
-        assert release.wait(5)
-        with lock:
-            completed.append(value)
-        return value * 3
-
-    stream = ordered_tiles(inputs(), (first, second))
-    assert next(stream) == 0
-    assert sorted(started) == [0, 1]
-    assert consumed == [0, 1]
-    closing_started = Event()
-    closed = Event()
-
-    def close_stream():
-        closing_started.set()
-        stream.close()
-        closed.set()
-
-    closer = Thread(target=close_stream)
-    closer.start()
-    try:
-        assert closing_started.wait(5)
-        assert not closed.wait(0.05)
-    finally:
-        release.set()
-        closer.join(5)
-    assert closed.is_set()
-    assert sorted(completed) == [0, 1]
-    assert list(ordered_tiles(range(7), (first, second))) == [
-        value * 3 for value in range(7)
-    ]
-    execution.reset(token)
-
-    running = Event()
-    finished = Event()
-
-    def fail(value):
-        assert running.wait(5)
-        raise RuntimeError("decode failed")
-
-    def finish(value):
-        running.set()
-        finished.set()
-        return value
-
-    with pytest.raises(RuntimeError, match="decode failed"):
-        with closing(ordered_tiles(range(5), (fail, finish))) as stream:
-            list(stream)
-    assert finished.is_set()
