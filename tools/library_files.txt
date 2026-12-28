@@ -442,6 +442,7 @@ tests tests-unit/comfy_test/qwen_vl_image_channels_test.py
 tests tests-unit/comfy_test/qwen_writable_cache_cuda.py
 tests tests-unit/comfy_test/regenerate_upstream_library_test.py
 tests tests-unit/comfy_test/relayvsr_test.py
+tests tests-unit/comfy_test/replay_offload_cuda.py
 tests tests-unit/comfy_test/rewrite_upstream_imports_test.py
 tests tests-unit/comfy_test/storage_test.py
 tests tests-unit/comfy_test/system_memory_test.py
