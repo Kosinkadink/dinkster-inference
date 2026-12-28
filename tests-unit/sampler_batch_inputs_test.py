@@ -99,6 +99,37 @@ def test_prepared_regions_cfg_defaults_and_hooks_match_serial(free_memory):
         samplers.calc_cond_batch_prepared(prepared_model, plan)
 
 
+@pytest.mark.parametrize('failure', ['prepare', 'submit'])
+def test_window_dispatch_closes_undispatched_plan_with_retained_error(monkeypatch, failure):
+    from dinkster_inference.window_dispatch import ordered_device_jobs
+
+    tensor = torch.ones(1)
+    batch = samplers.CondBatch(None, tensor, {}, tensor, [], {object(): {'effect': tensor}})
+    plan = samplers.PreparedCondBatch(tensor, tensor, {}, 1, [batch])
+    alias = plan.batches
+    pool = MultiGPUThreadPool([torch.device('cpu:0'), torch.device('cpu:1')])
+
+    def prepare(device, value):
+        if value == 1:
+            raise ValueError('later preparation failed')
+        return {'prepared': (plan,)}
+
+    def refuse(*args):
+        raise ValueError('submission refused')
+
+    if failure == 'submit':
+        monkeypatch.setattr(pool, 'submit', refuse)
+    try:
+        with pytest.raises(ValueError) as retained_error:
+            list(ordered_device_jobs(pool, pool.devices, range(2 if failure == 'prepare' else 1),
+                                     lambda *args: pytest.fail('undispatched plan ran'), prepare=prepare))
+        assert retained_error.traceback
+        assert plan.batches is plan.x_in is plan.timestep is plan.model_options is None
+        assert alias == []
+    finally:
+        pool.shutdown()
+
+
 def test_serial_batches_remain_lazy_and_recheck_memory_after_each_forward():
     model = Model(1.6)
     original = model.apply_model
