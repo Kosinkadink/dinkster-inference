@@ -14,6 +14,9 @@ from functools import partial
 import collections
 import math
 import logging
+import functools
+import dinkster_inference.controlnet
+import dinkster_inference.memory_reservations
 import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
 import dinkster_inference.model_state
@@ -1218,6 +1221,39 @@ def cast_transformer_options(transformer_options: dict[str], device=None, dtype=
                             for cast in casts:
                                 wc_list[i] = wc_list[i].to(cast)
 
+def _runs_its_model(sample):
+    """`CFGGuider.sample` registers hooks on its model's patcher, loads the model, and runs it
+    with state kept on the model: the patcher of the run and the markers of staged layers.
+    For all of that the model is its job's to run, or the sampling is refused before it
+    has changed anything: a second job that sampled the model meanwhile, through this
+    patcher or a clone, would end both runs or change what they return. Conditioning
+    controls share that lifetime, including their cached hints and error cleanup."""
+    @functools.wraps(sample)
+    def sampled(self, *args, **kwargs):
+        models = [self.model_patcher]
+        controls = []
+        for conds in self.original_conds.values():
+            for control in dinkster_inference.sampler_helpers.get_models_from_cond(conds, "control"):
+                controls.append(control)
+                for patcher in control.get_models():
+                    models.extend([patcher, *patcher.get_nested_additional_models()])
+        identities = set()
+        while controls:
+            control = controls.pop()
+            if control in identities:
+                continue
+            identities.add(control)
+            if isinstance(control, dinkster_inference.controlnet.T2IAdapter):
+                identities.add(control.t2i_model)
+            if control.previous_controlnet is not None:
+                controls.append(control.previous_controlnet)
+            controls.extend(control.multigpu_clones.values())
+        with dinkster_inference.memory_reservations.exclusive((), places=identities):
+            with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models)), places=identities):
+                return sample(self, *args, **kwargs)
+    return sampled
+
+
 class CFGGuider:
     def __init__(self, model_patcher: ModelPatcher):
         self.model_patcher = model_patcher
@@ -1308,11 +1344,9 @@ class CFGGuider:
                 for multigpu_patcher in multigpu_patchers:
                     multigpu_patcher.cleanup()
 
-        dinkster_inference.sampler_helpers.cleanup_models(self.conds, self.loaded_models)
-        del self.inner_model
-        del self.loaded_models
         return output
 
+    @_runs_its_model
     @dinkster_inference.model_prefetch.graph_execution()
     def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
         if sigmas.shape[-1] == 0:
@@ -1360,11 +1394,12 @@ class CFGGuider:
             self.conds[k] = list(map(lambda a: a.copy(), self.original_conds[k]))
         preprocess_conds_hooks(self.conds)
 
+        self.loaded_models = []
+        orig_model_options = self.model_options
+        orig_hook_mode = self.model_patcher.hook_mode
         try:
-            orig_model_options = self.model_options
             self.model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
             # if one hook type (or just None), then don't bother caching weights for hooks (will never change after first step)
-            orig_hook_mode = self.model_patcher.hook_mode
             if get_total_hook_groups_in_conds(self.conds) <= 1:
                 self.model_patcher.hook_mode = dinkster_inference.hooks.EnumHookMode.MinVram
             dinkster_inference.sampler_helpers.prepare_model_patcher(self.model_patcher, self.conds, self.model_options)
@@ -1376,12 +1411,16 @@ class CFGGuider:
             )
             output = executor.execute(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
         finally:
-            cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
-            self.model_options = orig_model_options
-            self.model_patcher.hook_mode = orig_hook_mode
-            self.model_patcher.restore_hook_patches()
-
-        del self.conds
+            try:
+                dinkster_inference.sampler_helpers.cleanup_models(self.conds, self.loaded_models)
+            finally:
+                self.__dict__.pop("inner_model", None)
+                del self.loaded_models
+                del self.conds
+                cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
+                self.model_options = orig_model_options
+                self.model_patcher.hook_mode = orig_hook_mode
+                self.model_patcher.restore_hook_patches()
 
         if len(latent_shapes) > 1:
             output = dinkster_inference.nested_tensor.NestedTensor(dinkster_inference.utils.unpack_latents(output, latent_shapes))
