@@ -169,3 +169,25 @@ def test_loaded_source_preserves_sparse_ids_and_overlapping_leases(monkeypatch):
         with pytest.raises(IndexError, match="aligned tile"):
             with source.acquire(20, start, stop, device=x.device, dtype=x.dtype):
                 pytest.fail("invalid lease accepted")
+
+
+def test_nvfp4_projection_rounds_scaled_weight_once():
+    from comfy_kitchen.float_utils import to_blocked
+
+    bank = ExpertTiles(2, 16, 16, tile_size=2, device="cpu",
+                       operations=ops.mixed_precision_ops(compute_dtype=torch.bfloat16, full_precision_mm=True))
+    scales = torch.stack([torch.full((16, 1), value, dtype=torch.float8_e4m3fn) for value in (1.5, 0.75)])
+    outer = torch.tensor([0.031337, 0.1234567])
+    bank.tiles[0].load_state_dict({
+        # CK high-nibble-first: 6 -> 4, 2 -> 1, alternating along K.
+        "weight": torch.full((2, 16, 8), 0x62, dtype=torch.uint8),
+        "weight_scale": torch.stack([to_blocked(scale) for scale in scales]),
+        "weight_scale_2": outer,
+        "comfy_quant": torch.tensor(list(b'{"format":"nvfp4"}'), dtype=torch.uint8),
+    })
+    x = torch.zeros(2, 16, dtype=torch.bfloat16)
+    x[0, 0], x[1, 1] = 1, 1
+    for expert, block_scale in enumerate((1.5, 0.75)):
+        values = (torch.tensor([4.0, 1.0]) * block_scale * outer[expert]).to(torch.bfloat16)
+        expected = values[:, None].expand(2, 16)
+        torch.testing.assert_close(bank.expert_linear(x, expert), expected, rtol=0, atol=0)
