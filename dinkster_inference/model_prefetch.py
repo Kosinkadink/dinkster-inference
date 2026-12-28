@@ -417,7 +417,7 @@ def diffusion_graph_group_size(blocks, device, transformer_options, enabled=True
     size = transformer_options.get("diffusion_graph_group_size", 0)
     if not isinstance(size, int) or isinstance(size, bool) or size < 0:
         raise ValueError("diffusion_graph_group_size must be a nonnegative integer")
-    if "flux_sequence_split" in transformer_options:
+    if "minimax_h3_sequence_split" in transformer_options or "flux_sequence_split" in transformer_options:
         return 0
     if not size or not enabled or dinkster_inference.model_management.in_training or torch.is_grad_enabled():
         return 0
