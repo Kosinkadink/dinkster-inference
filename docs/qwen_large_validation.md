@@ -93,36 +93,102 @@ Other machines' inventories were not inspected. This host has about 46 GiB
 RAM, a 12 GiB GPU and 33 GiB free disk, so it cannot store a new 61 GiB dense
 checkpoint at the checked location or serve as a resident large-model target.
 
-## Split execution stays with the shared owners
+## Resident ranges reuse the shared planner and actual Qwen forward
 
 Preparation starts at inference main `65e50087914ed42fbd3d9325120263908c3180fe`.
 The inspected decode branch is `python-qwen-decode-2374` at
-`69442d798d4f7cf91ee6bd690f0be20685a8776c`; its existing probe hard-codes an 8B
-control/checkpoint. The inspected shared placement branch is
-`block-placement-2374` at `5ce8428e9840d595ebb5dc66dbfa762a0c3c5260`.
+`69442d798d4f7cf91ee6bd690f0be20685a8776c`. The integrated shared placement
+branch is `block-placement-2374` at `be2696bd9412405f48e0a2329aa0b78b0b398ece`.
 Its `plan_spans(sizes, devices, counts=None, shares=None, room=None)` consumes
 per-layer bytes and returns contiguous ranges with an exclusive `last`.
 The preflight's `layer_weight_bytes` can feed that callable unchanged;
 `outside_layer_weight_bytes` and `kv_bytes_per_layer` expose additional costs.
-Its `place_blocks` execution adapter currently recognizes H3 and Flux, not
-Qwen. This probe does not claim that calling it on Qwen works.
+Its `place_blocks` execution adapter recognizes H3 and Flux, not Qwen.
 
-The Qwen and placement owners were asked to coordinate the actual forward
-adapter. The existing cache initializer must remain the authority: tuple KV
+The isolated `place_qwen_ranges` scope runs shallow layer-range views through
+the unchanged `Llama2_.forward`. Ordinary `ModelPatcher` instances load disjoint
+weight groups and detach to CPU on exit. The original wrapper and state-dict
+keys remain intact; callers must not use it concurrently with the scope.
+The existing cache initializer remains the authority: tuple KV
 uses `[batch, kv_heads, capacity, head_dim]`; available fixed KV uses
 `[batch, capacity, kv_heads, head_dim]`. CPU smoke exercises the tuple path
-only. Split execution must keep each layer's KV beside its weights, transfer
-activations at range boundaries and preserve request ownership. This work adds
-no allocator, planner, split forward or private KV implementation.
+only. Each range initializes its own cache counters and keeps layer-local KV
+beside its weights. The adapter transfers hidden states at real range
+boundaries and sends the last hidden state to the final norm/head owner.
+It adds no allocator, planner, model math or private KV implementation.
 
-The next evidence gate needs an authorized complete checkpoint and the shared
-Qwen range adapter, then a separately authorized hardware run. It must record
+Planning subtracts embedding/head/norm ownership, then sends weight plus live
+KV bytes per layer to `plan_spans`. Explicit `room` is usable bytes after the
+caller's workspace reserve; the default subtracts the shared minimum inference
+memory from current free memory. An automatic plan that needs streamed weights
+is refused before patchers or KV are allocated. Shared Qwen weight staging with
+protected layer-local KV is still missing; resident support does not imply
+large-model low-VRAM support. Full residency is checked after loading.
+
+CPU tests cover automatic and forced asymmetric splits, reversed embedding/head
+owners, an owner with zero layers, exact-fit room accounting, repeated prefill
+and decode, persistent KV pointers, boundary copies, unchanged single-device
+results and refusal before CUDA initialization. Logical CPU ranks all use one
+physical CPU. They establish execution contracts, not multi-GPU correctness.
+
+The next evidence gate needs an authorized complete Qwen3-8B checkpoint first,
+then Qwen3-32B, and a separately authorized hardware run. It must record
 real layer execution/residency, boundary transfers, per-layer KV growth,
 repeated requests and streaming, matched outputs/logits, setup/first-token/
 prefill/decode time and host/device peaks. It must distinguish GPU staging
 from CPU-executed layers and use the same prompt IDs and footprint for
 Python, Rust and llama.cpp controls. Nothing here authorizes GPU0, downloads,
 cloud spend, a live-instance change, merge or release.
+
+## The range runner produces correctness evidence, not performance claims
+
+`tools/qwen_range_probe.py` loads only validated local dense HF safetensors.
+It compares single-device and split teacher-forced logits, exact greedy tokens,
+two repeated generation requests and streaming callbacks. It records per-step
+KV positions/devices, actual range calls and copied bytes. Tolerances are
+explicit (rtol/atol 0.02); raw maximum logit error is reported, not hidden by
+token equality. It does not measure throughput, latency, host peaks or GPU peaks.
+The runner validates greedy generation only; sampled generation and penalties
+with different embedding/head owners are not established by this evidence.
+
+The actual CPU command used for reversed owners was:
+
+```bash
+CUDA_VISIBLE_DEVICES='' DINKSTER_ACCELERATOR=cpu \
+  python -m tools.qwen_range_probe --smoke --counts 1 2 \
+  --embedding-device cpu:1 --head-device cpu:0 --output ranges.json
+```
+
+The reduced fixture returned identical logits (maximum absolute error 0),
+tokens `[55, 55, 55]`, matching callbacks and KV positions 4, 5, 6 for all three
+layers. This is not an 8B or 32B checkpoint result.
+
+For the Qwen3-8B owner, after separate GPU authorization, use the complete local
+BF16 checkpoint, exact prompt-ID JSON from the comparison control, and the
+owner's approved visible-device mapping. Remove CPU-only accelerator overrides
+for that separate run. With two approved visible GPUs:
+
+```bash
+python -m tools.qwen_range_probe --checkpoint /local/Qwen3-8B \
+  --prompt-ids prompt.json --reference-device cuda:0 \
+  --devices cuda:0 cuda:1 --counts 12 24 --max-weight-gib 17 \
+  --outputs 8 --output qwen8b-ranges.json
+```
+
+Do not infer physical GPU permission from these process-local indices. The
+single-device reference must fit on its GPU; use CPU as reference for 32B if
+no approved GPU holds the complete model. The loader initially materializes
+the full checkpoint on the host, so budget host memory for the full checkpoint
+plus shard/loading temporaries and weights detached back to CPU after a scope.
+Run count, share and automatic policies separately with the same prompt IDs.
+Meta construction of the existing 36-layer Qwen3-8B defaults counts
+8,190,735,360 parameters: 15.256 GiB BF16 weights and 90 MiB KV at capacity 640.
+These are storage floors, not measured GPU peaks. The actual local checkpoint's
+validated config and shard headers remain authoritative.
+The 32B BF16 weight floor is 61.024 GiB plus 160 MiB KV at capacity 640; two
+48-GiB devices are a candidate resident gate, not a measured fit. A 24+48-GiB
+asymmetric pair requires careful explicit room and measured workspace peaks.
+Neither 24+24 GiB nor a single 48-GiB device holds those resident weights.
 
 ## Commands remain local and CPU-only
 

@@ -5,6 +5,7 @@ The reduced smoke fixture proves the input path, not large-model fidelity.
 """
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -13,10 +14,6 @@ import tempfile
 
 
 def qwen_model(config, dtype, device):
-    # Set this before importing model_management, including on CUDA-enabled hosts.
-    from dinkster_inference.cli_args import args
-
-    args.cpu = True
     from dinkster_inference import ops
     from dinkster_inference.text_encoders import llama
 
@@ -263,7 +260,8 @@ def cpu_forward_check(model, prompt, outputs=3):
     }
 
 
-def smoke_check():
+@contextlib.contextmanager
+def smoke_checkpoint():
     import torch
     from safetensors.torch import save_file
 
@@ -291,6 +289,13 @@ def smoke_check():
         directory = Path(tmp)
         (directory / "config.json").write_text(json.dumps(config))
         save_file(weights, directory / "model.safetensors")
+        yield directory
+
+
+def smoke_check():
+    import torch
+
+    with smoke_checkpoint() as directory:
         report = checkpoint_inventory(directory, capacity=16)
         loaded = load_checkpoint(report)
         checks = [
@@ -330,7 +335,9 @@ def main():
     os.environ["DINKSTER_ACCELERATOR"] = "cpu"
     import torch
     from safetensors import SafetensorError
+    from dinkster_inference.cli_args import args as library_args
 
+    library_args.cpu = True
     torch.set_num_threads(1)
     result = {}
     try:

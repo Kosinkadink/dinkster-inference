@@ -9,6 +9,9 @@ import sys
 import pytest
 import torch
 from safetensors.torch import save_file
+from dinkster_inference.cli_args import args
+
+args.cpu = True
 
 from tools.qwen_checkpoint_probe import (
     checkpoint_inventory,
