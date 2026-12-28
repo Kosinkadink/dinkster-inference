@@ -169,12 +169,39 @@ def dynamic(free, report):
     settle(a, b, c)
 
 
+def keeping(report):
+    """Two jobs that each say what they keep on the device: the second is placed only
+    where nothing of the first has to give way, and then nothing does."""
+    free = mm.get_free_memory(device)
+    first, second = patcher_of(2 * GIB), patcher_of(2 * GIB)
+    a, b = Thread(), Thread()
+    working = int(free - 5.5 * GIB)
+    a.do(lambda: memory_reservations.current().place({device: working}, {first: first.model_size()}))
+    a.do(mm.load_models_gpu, [first], memory_required=working)
+    a.do(forward, first)
+    try:
+        b.do(lambda: memory_reservations.current().place({device: 2 * GIB}, {second: second.model_size()}))
+        raise AssertionError("a job was placed where another job's weights had to give way")
+    except memory_reservations.DeviceMemoryReserved as refusal:
+        report["kept_refusal"] = str(refusal)
+    assert memory_reservations.reserved(device) == working
+    b.do(lambda: memory_reservations.current().place({device: 1 * GIB}, {second: second.model_size()}))
+    b.do(mm.load_models_gpu, [second], memory_required=1 * GIB)
+    b.do(forward, second)
+    held = [a.do(scratch, working), b.do(scratch, 1 * GIB)]
+    report["kept_weights_left_on_device_gib"] = (first.loaded_size() + second.loaded_size()) / GIB
+    assert first.loaded_size() == first.model_size() and second.loaded_size() == second.model_size()
+    held.clear()
+    settle(a, b)
+
+
 def main():
     free = mm.get_free_memory(device)
     assert free > 8 * GIB, "this needs a device with 8 GiB free"
     report = {"device": torch.cuda.get_device_name(device), "free_gib": free / GIB, "torch": torch.__version__}
     if DYNAMIC:
         dynamic(free, report)
+        keeping(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return
 

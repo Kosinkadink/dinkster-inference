@@ -20,6 +20,10 @@ or as a clone that would leave the model exactly as it is, joins the loaded mode
 not loaded, detached or patched again. And scratch a job has allocated is no longer
 free, so it is taken out of what the job still has reserved.
 
+A job that spreads a model over devices states its share of each with `MemoryJob.place`,
+for all of them or none: the working memory it allocates on each device and, for a
+patcher that brings a part of its model to its device, the bytes of that part.
+
 Code that opens no job reserves nothing and is protected from nothing, and still leaves
 alone what jobs reserved. With no job open, loads and frees are sized as without this
 module.
@@ -66,6 +70,8 @@ class MemoryJob:
     def __init__(self):
         self.working = {}
         self.models = weakref.WeakSet()
+        # Per device, the bytes of a model the job keeps there when that is not all of it.
+        self.weights = {}
 
     def reserve(self, device, working=0, models=()):
         """Reserves at least `working` bytes of working memory on `device`, and holds
@@ -79,6 +85,47 @@ class MemoryJob:
             working = int(min(working, dinkster_inference.model_management.get_total_memory(device)))
             self.working[device] = max(self.working.get(device, 0), working)
             self.models.update(models)
+
+    def place(self, working=None, weights=None):
+        """Reserves on several devices at once, or on none of them.
+
+        `working` maps a device to the working memory the job allocates there. `weights`
+        maps a patcher to the bytes of its model the job keeps on the patcher's load
+        device, for a patcher that brings there a part of its model. The part is reserved
+        until it is on the device, other jobs do not count it as memory that gives way
+        once it is, and a load of the patcher frees room for the part, not for the model.
+        Two jobs that keep bytes of one model on a device share them.
+
+        Raises `DeviceMemoryReserved`, with nothing reserved, when a device has no room
+        for its share beside what other jobs reserved, after everything a load may
+        unload is counted as room. Nothing is unloaded here; the load does that.
+        """
+        working = dict(working or {})
+        placed = {}
+        for patcher, amount in (weights or {}).items():
+            placed.setdefault(patcher.load_device, {})[patcher.model] = int(amount)
+        devices = [*working, *(device for device in placed if device not in working)]
+        with LOCK:
+            if not any(self is active for active in _JOBS):
+                raise RuntimeError("this memory job has ended")
+            for device in devices:
+                mine = _kept(device, [self])
+                for module, amount in placed.get(device, {}).items():
+                    mine[id(module)] = max(mine.get(id(module), 0), amount)
+                patchers = _patchers(device)
+                need = working.get(device, 0) + sum(
+                    max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
+                    for module, amount in mine.items())
+                room = _room(device, self, mine, unloadable=True)
+                if room < need:
+                    raise DeviceMemoryReserved(
+                        f"{device} has {max(0, room) / 2 ** 20:.0f} MiB that other jobs have not reserved, "
+                        f"and this placement needs {need / 2 ** 20:.0f} MiB there")
+            for device in devices:
+                self.reserve(device, working.get(device, 0), placed.get(device, ()))
+                kept = self.weights.setdefault(device, weakref.WeakKeyDictionary())
+                for module, amount in placed.get(device, {}).items():
+                    kept[module] = max(kept.get(module, 0), amount)
 
     @contextlib.contextmanager
     def attach(self):
@@ -108,6 +155,7 @@ def job():
             _JOBS[:] = [active for active in _JOBS if active is not new]
             new.working.clear()
             new.models.clear()
+            new.weights.clear()
         _CURRENT.reset(token)
 
 
@@ -128,9 +176,66 @@ def allocated_scratch(device):
     return torch.cuda.memory_stats(device)["active_bytes.all.current"] - sum(weights.values())
 
 
+def _patchers(device):
+    """The loaded patcher of each model on `device`, by the id of the model."""
+    patchers = {}
+    for loaded in dinkster_inference.model_management.current_loaded_models:
+        patcher = loaded.model
+        if patcher is not None and loaded.device == device:
+            patchers[id(patcher.model)] = patcher
+    return patchers
+
+
+def _kept(device, jobs):
+    """The most bytes of each model that one of `jobs` keeps on `device`, by the id of
+    the model."""
+    kept = {}
+    for active in jobs:
+        for module, amount in active.weights.get(device, {}).items():
+            kept[id(module)] = max(kept.get(id(module), 0), amount)
+    return kept
+
+
+def _reserved(device, me, mine):
+    """Bytes on `device` that jobs other than `me` reserved and that are not allocated
+    or loaded. `mine` is what `me` keeps of each model there: weights it brings itself
+    are not reserved against it."""
+    others = [active for active in _JOBS if active is not me]
+    working = sum(active.working.get(device, 0) for active in others)
+    if working > 0:
+        own = me.working.get(device, 0) if me is not None else 0
+        spent = max(0, allocated_scratch(device) - _UNRESERVED_SCRATCH.get(device, 0))
+        working = max(0, working - max(0, spent - own))
+    kept = _kept(device, others)
+    if not kept:
+        return working
+    patchers = _patchers(device)
+    return working + sum(
+        max(0, amount - max(patchers[module].loaded_size() if module in patchers else 0, mine.get(module, 0)))
+        for module, amount in kept.items())
+
+
+def _room(device, me, mine, unloadable=False):
+    """Bytes on `device` that `me` can count on: free memory, and weights that are
+    evicted when an allocation needs their place and that no job keeps, less what other
+    jobs reserved. With `unloadable`, also the models a load by `me` would unload: those
+    no other job holds, apart from the ones in `mine`."""
+    others = [active for active in _JOBS if active is not me]
+    kept = _kept(device, others)
+    for module, amount in mine.items():
+        kept[module] = max(kept.get(module, 0), amount)
+    gives_way = 0
+    for module, patcher in _patchers(device).items():
+        if patcher.is_dynamic():
+            gives_way += max(0, patcher.loaded_size() - patcher.model.model_loaded_weight_memory - kept.get(module, 0))
+        elif unloadable and module not in mine and not any(patcher.model in active.models for active in others):
+            gives_way += patcher.loaded_size()
+    return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
+
+
 def reserved(device):
     """Bytes on `device` that jobs other than the calling thread's reserved and have not
-    allocated.
+    allocated or loaded.
 
     Torch does not say which thread allocated what. The scratch allocated on the device
     since it had no reservation is taken to be the calling job's as far as its own
@@ -139,26 +244,33 @@ def reserved(device):
     """
     me = _CURRENT.get()
     with LOCK:
-        mine = me.working.get(device, 0) if me is not None else 0
-        others = sum(active.working.get(device, 0) for active in _JOBS) - mine
-        if others <= 0:
-            return 0
-        spent = max(0, allocated_scratch(device) - _UNRESERVED_SCRATCH.get(device, 0))
-        return max(0, others - max(0, spent - mine))
+        return _reserved(device, me, _kept(device, [me] if me is not None else []))
 
 
-def unreserved(device):
+def unreserved(device, unloadable=False):
     """Bytes on `device` the calling thread's job can count on: free memory, and weights
-    that are evicted when an allocation needs their place, less what other jobs
-    reserved."""
-    management = dinkster_inference.model_management
+    that are evicted when an allocation needs their place, less what other jobs reserved
+    and the weights that jobs, the caller's too, keep there. With `unloadable`, what a
+    plan made before a load can count on: also the models the load would unload, those
+    no other job holds."""
+    me = _CURRENT.get()
     with LOCK:
-        evictable = {}
-        for loaded in management.current_loaded_models:
-            patcher = loaded.model
-            if patcher is not None and loaded.device == device and patcher.is_dynamic():
-                evictable[id(patcher.model)] = patcher.loaded_size() - patcher.model.model_loaded_weight_memory
-        return management.get_free_memory(device) + sum(evictable.values()) - reserved(device)
+        return _room(device, me, _kept(device, [me] if me is not None else []), unloadable)
+
+
+def weights_to_load(loaded_model):
+    """Bytes a load brings to the device of `loaded_model`: what is not there of the
+    model, or of the part the calling thread's job keeps there."""
+    device = loaded_model.device
+    required = loaded_model.model_memory_required(device)
+    me = _CURRENT.get()
+    if me is None:
+        return required
+    with LOCK:
+        kept = me.weights.get(device, {}).get(loaded_model.model.model)
+    if kept is None:
+        return required
+    return min(required, max(0, kept - loaded_model.model_loaded_memory()))
 
 
 def held(model):

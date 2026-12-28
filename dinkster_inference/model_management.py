@@ -1002,7 +1002,7 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
     total_pins_required = {}
     for loaded_model in models_to_load:
         device = loaded_model.device
-        total_memory_required[device] = total_memory_required.get(device, 0) + loaded_model.model_memory_required(device)
+        total_memory_required[device] = total_memory_required.get(device, 0) + dinkster_inference.memory_reservations.weights_to_load(loaded_model)
         if not loaded_model.model.is_dynamic():
             total_pins_required[device] = total_pins_required.get(device, 0) + loaded_model.model_memory()
     for loaded_model in joined_models:

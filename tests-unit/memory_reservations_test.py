@@ -6,6 +6,7 @@ same rules on a real one.
 
 import contextlib
 import contextvars
+import math
 import threading
 import time
 
@@ -21,6 +22,7 @@ from dinkster_inference import memory_reservations  # noqa: E402
 
 GIB = 2 ** 30
 DEVICE = torch.device("cuda", 0)
+OTHER = torch.device("cuda", 1)
 
 
 class Module:
@@ -28,30 +30,36 @@ class Module:
 
     def __init__(self):
         self.model_loaded_weight_memory = 0
+        self.staged = 0  # bytes of a dynamic model on its device, which come as they are used
         self.patched_by = None
 
 
 class Patcher:
-    def __init__(self, world, size, module=None, patches=()):
+    def __init__(self, world, size, module=None, patches=(), device=DEVICE, dynamic=False):
         self.model = module if module is not None else Module()
-        world.modules.add(self.model)
+        world.modules[self.model] = device
+        self.dynamic = dynamic
+        self.model.dynamic_pins = {device: {"active": False}}
         self.size = size
         self.patches = patches
         self.object_patches = {}
-        self.load_device = DEVICE
+        self.load_device = device
         self.offload_device = torch.device("cpu")
         self.parent = None
         self.detached = 0
         self.loads = 0
 
     def is_dynamic(self):
-        return False
+        return self.dynamic
+
+    def loaded_ram_size(self):
+        return 0
 
     def model_size(self):
         return self.size
 
     def loaded_size(self):
-        return self.model.model_loaded_weight_memory
+        return self.model.model_loaded_weight_memory + self.model.staged
 
     def current_loaded_device(self):
         return self.load_device if self.loaded_size() > 0 else self.offload_device
@@ -80,13 +88,15 @@ class Patcher:
             return 0
         self.loads += 1
         self.model.patched_by = self.patches
+        if self.dynamic:
+            return 0
         added = int(min(extra_memory, self.size - self.loaded_size()))
         time.sleep(0.001)  # a load takes time, and another thread runs meanwhile
         self.model.model_loaded_weight_memory += added
         return added
 
     def partially_unload(self, device, memory_to_free=0, force_patch_weights=False):
-        freed = int(min(memory_to_free, self.loaded_size()))
+        freed = int(min(math.ceil(memory_to_free), self.model.model_loaded_weight_memory))  # at least what was asked
         self.model.model_loaded_weight_memory -= freed
         return freed
 
@@ -98,16 +108,20 @@ class Patcher:
 
 
 class World:
-    """One device of 10 GiB: its free memory is what weights and scratch leave."""
+    """Devices of 10 GiB: the free memory of one is what weights and scratch leave. Scratch
+    is on the first device."""
 
     capacity = 10 * GIB
 
     def __init__(self):
-        self.modules = set()
+        self.modules = {}
         self.scratch = 0
 
-    def free(self, device=None, torch_free_too=False):
-        free = self.capacity - self.scratch - sum(module.model_loaded_weight_memory for module in self.modules)
+    def free(self, device=DEVICE, torch_free_too=False):
+        free = self.capacity - sum(module.model_loaded_weight_memory + module.staged
+                                   for module, on in self.modules.items() if on == device)
+        if device == DEVICE:
+            free -= self.scratch
         return (free, 0) if torch_free_too else free
 
 
@@ -137,7 +151,7 @@ def world(monkeypatch):
     monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
-    monkeypatch.setattr(memory_reservations, "allocated_scratch", lambda device: world.scratch)
+    monkeypatch.setattr(memory_reservations, "allocated_scratch", lambda device: world.scratch if device == DEVICE else 0)
     yield world
     left = list(memory_reservations._JOBS)
     memory_reservations._JOBS.clear()
@@ -236,6 +250,54 @@ def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is
     b.end()
     mm.free_memory(1e30, DEVICE)
     assert patcher.loaded_size() == 0
+
+
+def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
+    near = Patcher(world, 8 * GIB, dynamic=True)
+    far = Patcher(world, 8 * GIB, device=OTHER, dynamic=True)
+    a, b = Job(), Job()
+    a.run(memory_reservations.current).reserve(OTHER, 7 * GIB)
+    job = b.run(memory_reservations.current)
+
+    with pytest.raises(memory_reservations.DeviceMemoryReserved, match="cuda:1 has 3072 MiB .* needs 4096 MiB"):
+        job.place(working={DEVICE: 2 * GIB, OTHER: 1 * GIB}, weights={near: 3 * GIB, far: 3 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 0, "the device that had room is not reserved either"
+
+    job.place(working={DEVICE: 2 * GIB, OTHER: 0}, weights={near: 3 * GIB, far: 3 * GIB})
+    assert (memory_reservations.reserved(DEVICE), memory_reservations.reserved(OTHER)) == (5 * GIB, 10 * GIB)
+    a.end()
+    b.end()
+
+
+def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(world):
+    bystander = Patcher(world, 6 * GIB)
+    mm.load_models_gpu([bystander])
+    part = Patcher(world, 8 * GIB, dynamic=True)
+    a, b = Job(), Job()
+
+    # A model nobody holds is room for a plan: the load unloads it as far as it must.
+    assert world.free() == 4 * GIB and a.run(memory_reservations.unreserved, DEVICE, unloadable=True) == 10 * GIB
+    a.run(memory_reservations.current).place(working={DEVICE: 2 * GIB}, weights={part: 3 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 5 * GIB
+    a.run(mm.load_models_gpu, [part], memory_required=2 * GIB)
+    assert bystander.loaded_size() > 4 * GIB, "room was freed for the part, not for the 8 GiB model"
+
+    # What has come to the device is no longer reserved, and a second job that keeps the
+    # same bytes adds nothing.
+    part.model.staged = 1 * GIB
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    same = Patcher(world, 8 * GIB, module=part.model, dynamic=True)
+    b.run(memory_reservations.current).place(working={DEVICE: 4 * GIB}, weights={same: 3 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 4 * GIB
+    b.end()
+
+    # Of 5 GiB on the device, the 2 GiB beyond the part give way to an allocation.
+    part.model.staged = 5 * GIB
+    assert memory_reservations.reserved(DEVICE) == 2 * GIB
+    assert memory_reservations.unreserved(DEVICE) == world.free() + 2 * GIB - 2 * GIB
+    assert a.run(memory_reservations.unreserved, DEVICE) == world.free() + 2 * GIB, "its part stays for the job too"
+    a.end()
+    assert memory_reservations.unreserved(DEVICE) == world.free() + 5 * GIB
 
 
 def test_jobs_that_load_at_the_same_moment_do_not_take_the_same_memory(world):
