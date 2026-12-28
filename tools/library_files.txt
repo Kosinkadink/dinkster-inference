@@ -468,6 +468,7 @@ tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/memory_reservations_cuda.py
 tests tests-unit/memory_reservations_writable_cuda.py
+tests tests-unit/memory_reservations_writeback_flip_cuda.py
 tests tests-unit/memory_reservations_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
