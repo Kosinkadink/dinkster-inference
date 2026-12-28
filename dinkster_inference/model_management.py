@@ -1536,7 +1536,7 @@ def release_scratch(hold, reader, ordered=False):
                 hold.stream.wait_stream(current)
     except BaseException as error:
         devices = {hold.device, getattr(hold.stream, "device", hold.device)}
-        if not completion_fallback(devices, error=error, modules=[hold]):
+        if not completion_fallback(devices, error=error, modules=[hold], owner=hold.owner):
             keep_scratch(hold, error)
             raise
         _free_scratch(hold)
@@ -1685,7 +1685,8 @@ def uncast_weights(offload_state):
                 offload_stream.wait_stream(current_stream(device))
         except BaseException as error:
             devices = {device, getattr(offload_stream, "device", device)}
-            if not completion_fallback(devices, error=error, modules=[weight_a, bias_a, hold]):
+            if not completion_fallback(devices, error=error, modules=[weight_a, bias_a, hold],
+                                       owner=hold.owner if hold is not None else None):
                 keep_scratch(hold, error)
                 raise
             first_error = error
@@ -1703,12 +1704,12 @@ def uncast_weights(offload_state):
     if first_error is not None:
         raise first_error
 
-def completion_fallback(devices, *, error=None, modules=()):
+def completion_fallback(devices, *, error=None, modules=(), owner=None):
     """Prove completion after failed async work, independent of the current device.
 
     Call only on an error path and outside locks. CPU work is synchronous. Every
     affected CUDA device must complete; missing or unsupported devices fail closed.
-    With the original error, retain this invocation on failure and close only
+    With the original error, retain `owner` (the calling invocation by default) and close only
     devices whose completion is unproven, before returning to caller cleanup.
     The caller still raises its original error after safe cleanup.
     """
@@ -1719,7 +1720,7 @@ def completion_fallback(devices, *, error=None, modules=()):
         except (TypeError, RuntimeError):
             normalized[None] = None
     complete = bool(normalized)
-    state = graph_state() if error is not None else None
+    state = (owner if owner is not None else graph_state()) if error is not None else None
     if state is not None and state.resources.completion_error is not None:
         return False
     for device in normalized or {None}:

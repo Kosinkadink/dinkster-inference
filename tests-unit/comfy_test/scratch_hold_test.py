@@ -14,6 +14,7 @@ while the lock of the scratch record is held.
 
 import asyncio
 import contextlib
+import contextvars
 import gc
 import threading
 from types import SimpleNamespace
@@ -438,6 +439,49 @@ def test_scratch_whose_wait_fails_is_used_again_only_when_its_work_is_shown_comp
     assert scratch not in scratch_places(layer)
     in_another_thread(lambda: [used(layer(value)) for value in (2, 3)])
     assert intact(made, weight, bias)
+
+
+@pytest.mark.parametrize("streams", [1], indirect=True)
+@pytest.mark.parametrize("route", ["uncast", "release"])
+@PROVEN
+def test_a_foreign_scratch_release_retains_the_owner_when_completion_is_unproven(streams, monkeypatch, route, proven):
+    monkeypatch.setattr(mm, "SCRATCH_HOLDS", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(mm, "current_stream", lambda device: Stream(device))
+    monkeypatch.setattr(reservations, "unfinished", lambda devices: {} if proven else {
+        device: RuntimeError("device lost") for device in devices})
+    owner_context, consumer_context = contextvars.copy_context(), contextvars.Context()
+    owner_run = dinkster_inference.model_prefetch.graph_execution()
+    consumer_run = dinkster_inference.model_prefetch.graph_execution()
+    owner_context.run(owner_run.__enter__)
+    consumer_context.run(consumer_run.__enter__)
+    try:
+        made = offloaded(1)
+        weight, bias, state = owner_context.run(cast, made)
+        owner = owner_context.run(graph_memory.graph_state)
+        consumer = consumer_context.run(graph_memory.graph_state)
+        hold = mm.scratch_hold(state[0], state[1])
+        assert hold.owner is owner and consumer is not owner
+        error = state[0].fails = RuntimeError("reader wait failed")
+        with pytest.raises(RuntimeError, match="reader wait failed") as caught:
+            if route == "uncast":
+                consumer_context.run(ops.uncast_bias_weight, made, weight, bias, state)
+            else:
+                consumer_context.run(mm.release_scratch, hold, state[1])
+        assert caught.value is error and consumer.resources.completion_error is None
+        if proven:
+            assert owner.resources.completion_error is None and not hold.current()
+        else:
+            assert owner.resources.completion_error is error and hold.error is error and hold.current()
+            assert any(kept is owner for kept, *_ in graph_memory._QUARANTINED)
+            assert intact(made, weight, bias)
+    finally:
+        for context, run in ((consumer_context, consumer_run), (owner_context, owner_run)):
+            try:
+                context.run(run.__exit__, None, None, None)
+            except RuntimeError:
+                pass
 
 
 @STREAMS
