@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from contextlib import closing
 import threading
+import weakref
 
 import pytest
 import torch
@@ -306,6 +307,117 @@ def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
     assert set(options["transformer_options"]) == {"sample_sigmas", "nested"}
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_temporal_active_control_prepares_on_caller_and_preserves_short_window(monkeypatch, wrapped):
+    from dinkster_inference.controlnet import ControlNet
+
+    caller = threading.get_ident()
+    full = torch.arange(30.0).reshape(5, 1, 2, 3)
+    effect_mask = torch.arange(30.0).reshape_as(full) / 32
+    strengths = (1, 2, 3, 4, 5)
+    parallel = [False]
+    fail = [0]
+    prepared_effects = []
+    forwards, preparations, wrappers = [], [], []
+    original_prepare = ControlNet._prepare_inputs
+
+    def prepare(control, x, t, cond, chunks, options):
+        assert threading.get_ident() == caller, "ControlNet preparation ran on a window worker"
+        preparations.append((x.shape[0], options["context_window_mapping"][0].axes[0].indices))
+        if fail[0]:
+            fail[0] -= 1
+            if fail[0] == 0:
+                raise RuntimeError("control preparation failed")
+        result = original_prepare(control, x, t, cond, chunks, options)
+        prepared_effects.append(weakref.ref(result["effect"]))
+        return result
+
+    monkeypatch.setattr(ControlNet, "_prepare_inputs", prepare)
+
+    class ResidualModel(torch.nn.Module):
+        dtype = torch.float32
+
+        def forward(self, x, hint, **kwargs):
+            assert (threading.get_ident() != caller) == (parallel[0] and not wrapped)
+            forwards.append(x.shape[0])
+            return {"output": [hint * 3 + 1]}
+
+    class Model(LocalModel):
+        latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+        model_sampling = SimpleNamespace(timestep=lambda t: t, calculate_input=lambda t, x: x)
+
+        def resize_cond_for_context_window(self, *args, **kwargs):
+            return None
+
+        def apply_model(self, x, timestep, c_crossattn, control, transformer_options):
+            return 2 * x + control["output"][0] + c_crossattn.reshape(-1, 1, 1, 1)
+
+    def make_control(device):
+        control = ControlNet(compression_ratio=1, load_device=device)
+        control.control_model = ResidualModel()
+        control.set_cond_hint(torch.full((1, 1, 2, 3), 2.0))
+        control.set_frame_strengths(strengths).set_effect_mask(effect_mask)
+        control.pre_run(Model(), lambda p: 1 - p)
+        return control
+
+    devices = [torch.device("cpu:0"), torch.device("cpu:1")]
+    source = make_control(torch.device("cpu"))
+    source.multigpu_clones.update({device: make_control(device) for device in devices})
+    conditions = [[{"uuid": str(value), "control": source,
+                    "model_conds": {"c_crossattn": CONDRegular(torch.tensor([[[value]]]))}}]
+                  for value in (1.0, 4.0)]
+    handler = IndexListContextHandler(
+        ContextSchedule("short", lambda *args: [[3, 1, 2], [4, 0]]),
+        get_matching_fuse_method("flat"), context_length=3, dim=0, causal_window_fix=False)
+    options = {"context_handler": handler, "transformer_options": {"sample_sigmas": torch.tensor([0.5, 0.0])}}
+
+    def wrapper(executor, model, conds, x, t, options):
+        assert threading.get_ident() == caller
+        wrappers.append(tuple(options["transformer_options"]["context_window"].index_list))
+        return executor(model, conds, x + 5, t, options)
+
+    if wrapped:
+        options["transformer_options"]["wrappers"] = {"calc_cond_batch": {None: [wrapper]}}
+    expected = [2 * full + 7 * effect_mask * torch.tensor(strengths).reshape(5, 1, 1, 1) + value
+                + (10 if wrapped else 0) for value in (1, 4)]
+    serial = calc_cond_batch(Model(), conditions, full, torch.tensor([0.5]), options)
+    for actual, wanted in zip(serial, expected):
+        torch.testing.assert_close(actual, wanted, rtol=0, atol=0)
+    forwards.clear()
+    preparations.clear()
+    wrappers.clear()
+    cleanups = []
+    pool = CountingPool(devices)
+    options.update(multigpu_thread_pool=pool,
+                   multigpu_clones={device: SimpleNamespace(model=Model()) for device in devices})
+    handler.callbacks = {"callbacks": {"execute_cleanup": {None: [lambda *args: cleanups.append(pool.pending)]}}}
+    parallel[0] = True
+    try:
+        fail[0] = 2
+        with pytest.raises(RuntimeError, match="control preparation failed") as error:
+            calc_cond_batch(Model(), conditions, full, torch.tensor([0.5]), options)
+        assert pool.pending == 0 and cleanups == [0]
+        assert forwards == ([6] if wrapped else [])
+        assert all(effect() is None for effect in prepared_effects)
+        del error
+        forwards.clear()
+        preparations.clear()
+        wrappers.clear()
+        actual = calc_cond_batch(Model(), conditions, full, torch.tensor([0.5]), options)
+        for output, wanted in zip(actual, serial):
+            torch.testing.assert_close(output, wanted, rtol=0, atol=0)
+        assert cleanups == [0, 0] and pool.pending == 0
+        assert [indices for _, indices in preparations] == [(3, 1, 2), (4, 0)]
+        assert forwards == [6, 4]
+        assert wrappers == ([(3, 1, 2), (4, 0)] if wrapped else [])
+        assert pool.maximum == (0 if wrapped else 2)
+        assert "control_inputs" not in options["transformer_options"]
+        assert all(effect() is None for effect in prepared_effects)
+    finally:
+        pool.shutdown()
+        source.cleanup()
+
+
 @pytest.mark.parametrize("retain", ["", "0"])
 def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix(retain):
     full = torch.arange(36, dtype=torch.float32).reshape(1, 1, 6, 2, 3)
@@ -316,6 +428,9 @@ def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix(retain):
 
         def get_instance_for_device(self, device):
             return self
+
+        def prepare_inputs(self, *args):
+            return {}
 
         def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
             mapping, = transformer_options["context_window_mapping"]
@@ -441,6 +556,9 @@ def test_window_worker_requires_complete_device_local_control_chain(missing_link
 
         def get_instance_for_device(self, device):
             return self.device_instance or self
+
+        def prepare_inputs(self, *args):
+            return {}
 
         def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
             if self.previous_controlnet is not None:
