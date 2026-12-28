@@ -12,7 +12,10 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 # Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
+# Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 dinkster_inference/sd.py
+# Plain linear bypass LoRAs can target output rows without modifying other rows.
+dinkster_inference/weight_adapter/bypass.py
 # Forward wrappers unwind in reverse across injection groups and items.
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
