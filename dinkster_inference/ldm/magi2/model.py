@@ -17,11 +17,11 @@ ExpertProjection = Callable[[torch.Tensor, int], torch.Tensor]
 class ExpertSource(Protocol):
     def acquire(self, layer: int, start: int, stop: int, *, device: torch.device,
                 dtype: torch.dtype) -> ContextManager[tuple[ExpertProjection, ExpertProjection]]:
-        """Lease [start, stop) within one head of absolute layer 2..37.
+        """Lease one aligned 16-expert tile [start, stop) in layer 2..37.
 
         Yield gate_up (512 -> 4096, gate first) and down (2048 -> 512).
-        Both take (values, head * 256 + expert - start) within this scope.
-        At most 16 experts, one live lease. The provider fences stream reuse.
+        Both take (values, tile_local_id) without compacting inactive rows.
+        The provider owns tile roots outside the blocks and fences stream reuse.
         """
         ...
 
@@ -128,15 +128,16 @@ class RoutedExperts(nn.Module):
                 if not active:
                     continue
                 ops.run_every_op()
-                lo, hi = active[0], active[-1] + 1
-                with source.acquire(self.layer, base + lo, base + hi, device=x.device, dtype=x.dtype) as (gate_up, down):
+                with source.acquire(self.layer, base + first, base + last,
+                                    device=x.device, dtype=x.dtype) as (gate_up, down):
                     for i in active:
+                        local_id = i - first
                         end = cursor + counts[i]
                         while cursor < end:
                             batch = slice(cursor, min(end, cursor + 4096))
                             rows = tokens[batch]
-                            hidden = _activate(gate_up(inputs[rows], i - lo))
-                            value = down(hidden, i - lo)
+                            hidden = _activate(gate_up(inputs[rows], local_id))
+                            value = down(hidden, local_id)
                             acc.index_add_(0, rows, value.float() * factors[batch])
                             cursor = batch.stop
                 del gate_up, down
