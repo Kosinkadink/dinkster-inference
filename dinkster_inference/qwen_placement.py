@@ -349,20 +349,30 @@ class QwenRanges(torch.nn.Module):
                 "positions",
             )
             cache = None if caches is None else caches[span.first : span.last]
-            result = view(
-                None,
-                embeds=embeds,
-                past_key_values=cache,
-                attention_mask=mask,
-                position_ids=positions,
-            )
+            with (
+                torch.cuda.device(span.device)
+                if span.device.type == "cuda"
+                else contextlib.nullcontext()
+            ):
+                result = view(
+                    None,
+                    embeds=embeds,
+                    past_key_values=cache,
+                    attention_mask=mask,
+                    position_ids=positions,
+                )
             embeds = result[0]
             if caches is not None:
                 next_caches.extend(result[2])
             source = span.device
             self.range_calls[rank] += 1
         embeds = self._move(embeds, source, self.head_device, "hidden")
-        embeds = self.groups[self.devices.index(self.head_device)].norm(embeds)
+        with (
+            torch.cuda.device(self.head_device)
+            if self.head_device.type == "cuda"
+            else contextlib.nullcontext()
+        ):
+            embeds = self.groups[self.devices.index(self.head_device)].norm(embeds)
         return (embeds, None, next_caches) if caches is not None else (embeds, None)
 
 
