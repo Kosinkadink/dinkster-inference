@@ -21,6 +21,7 @@ def seeded(seed):
 
 class NoiseDecoder(nn.Module):
     comfy_has_chunked_io = True
+    comfy_decode_rng = "random"
 
     def decode_output_shape(self, shape):
         return shape
@@ -90,6 +91,40 @@ def test_seeded_oom_retry_matches_fresh_tiling(monkeypatch, dims, owned, chunked
     assert torch.equal(torch.random.get_rng_state(), global_state)
 
 
+def test_unseeded_decode_and_retry_keep_global_rng_untouched(monkeypatch):
+    model = NoiseDecoder()
+    vae = wrapper(monkeypatch, model, 2)
+    samples = torch.linspace(-1, 1, 2 * 67 * 73).reshape(2, 1, 67, 73)
+    global_state = torch.random.get_rng_state()
+    decode = model.decode
+    streams = []
+
+    def fail(x, **kwargs):
+        generator = kwargs["generator"]
+        streams.append((generator, generator.get_state()))
+        decode(x, **kwargs)
+        monkeypatch.setattr(model, "decode", decode)
+        raise torch.OutOfMemoryError("after private noise")
+
+    monkeypatch.setattr(model, "decode", fail)
+    actual = vae.decode(samples)
+    generator, entry_state = streams[0]
+    reference = torch.Generator().set_state(entry_state)
+    expected = vae.decode_tiled(samples, vae_options={"generator": reference})
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert torch.equal(generator.get_state(), reference.get_state())
+    barrier = Barrier(2)
+
+    def concurrent(_):
+        barrier.wait(timeout=10)
+        return vae.decode(samples)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(concurrent, range(2))
+    assert not torch.equal(first, second)
+    assert torch.equal(global_state, torch.random.get_rng_state())
+
+
 def test_sa3_seeded_noise_is_execution_local():
     model = SA3AudioVAE.__new__(SA3AudioVAE)
     nn.Module.__init__(model)
@@ -104,7 +139,7 @@ def test_sa3_seeded_noise_is_execution_local():
     state = torch.random.get_rng_state()
 
     def decode(seed):
-        return model.decode(x, generator=seeded(seed))
+        return model.decode(x, generator=seeded(seed) if seed is not None else None)
 
     expected = [decode(7), decode(42)]
     barrier = Barrier(2)
@@ -115,9 +150,11 @@ def test_sa3_seeded_noise_is_execution_local():
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(concurrent, [7, 42]))
+        unseeded = list(pool.map(concurrent, [None, None]))
     for actual, reference in zip(results, expected):
         torch.testing.assert_close(actual, reference, rtol=0, atol=0)
     assert not torch.equal(results[0], results[1])
+    assert not torch.equal(unseeded[0], unseeded[1])
     g = seeded(7)
     regularized = 2 * x + torch.randn(x.shape, generator=g) * 2e-3
     augmented = torch.randn((1, 1, 13), generator=g) * 0.3
@@ -146,8 +183,11 @@ def test_ltx_decode_routes_seed_through_input_and_spatial_noise(monkeypatch, chu
         a = model.decode(x, generator=seeded(8))
         b = model.decode(x, generator=seeded(8))
         c = model.decode(x, generator=seeded(9))
+        unseeded_a = model.decode(x)
+        unseeded_b = model.decode(x)
     torch.testing.assert_close(a, b, rtol=0, atol=0)
     assert not torch.equal(a, c)
+    assert not torch.equal(unseeded_a, unseeded_b)
     assert torch.equal(state, torch.random.get_rng_state())
 
 
@@ -165,6 +205,10 @@ def test_causal_diffusion_preserves_seed_zero_default():
         model.per_channel_statistics.get_buffer("mean-of-means").zero_()
     x = torch.ones(1, 128, 1, 2, 3)
     state = torch.random.get_rng_state()
-    torch.testing.assert_close(model.decode(x), torch.randn(x.shape, generator=seeded(0)), rtol=0, atol=0)
-    torch.testing.assert_close(model.decode(x, generator=seeded(67)), torch.randn(x.shape, generator=seeded(67)), rtol=0, atol=0)
+    vae = sd.VAE(no_init=True)
+    vae.first_stage_model = model
+    vae.device = torch.device("cpu")
+    assert vae.decode_options() == {}
+    torch.testing.assert_close(model.decode(x, **vae.decode_options()), torch.randn(x.shape, generator=seeded(0)), rtol=0, atol=0)
+    torch.testing.assert_close(model.decode(x, **vae.decode_options(seed=67)), torch.randn(x.shape, generator=seeded(67)), rtol=0, atol=0)
     assert torch.equal(state, torch.random.get_rng_state())

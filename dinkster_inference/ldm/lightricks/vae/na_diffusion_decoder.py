@@ -473,6 +473,8 @@ class CausalDiffusionVAE(nn.Module):
     diffusion decoder. Interface mirrors ``causal_video_autoencoder.VideoVAE``.
     """
 
+    comfy_decode_rng = "fixed"
+
     def __init__(self, config=None):
         super().__init__()
         if config is None:

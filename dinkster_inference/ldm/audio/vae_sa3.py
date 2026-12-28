@@ -434,6 +434,9 @@ class SoftNormBottleneck(nn.Module):
         return x
 
     def decode(self, x, generator=None, **kwargs):
+        if generator is None and (self.noise_regularize or self.noise_augment_dim > 0):
+            generator = torch.Generator(device=x.device)
+            generator.seed()
         if hasattr(self, "running_std"):
             x = x * dinkster_inference.ops.cast_to_input(self.running_std, x)
         if self.noise_regularize:
@@ -479,6 +482,8 @@ class PatchedPretransform(nn.Module):
 
 class SA3AudioVAE(nn.Module):
     """SA3 VAE. State dict keys match checkpoint after stripping 'pretransform.model.'"""
+
+    comfy_decode_rng = "random"
 
     def __init__(self, channels=256, transformer_depths=12, sinusoidal_blocks=8,
                  sliding_window=None, decoder_conv_mapping=False,

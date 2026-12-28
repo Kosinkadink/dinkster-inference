@@ -1153,6 +1153,7 @@ class processor(nn.Module):
 
 class VideoVAE(nn.Module):
     comfy_has_chunked_io = True
+    comfy_decode_rng = "random"
 
     def __init__(self, version=0, config=None):
         super().__init__()
@@ -1305,6 +1306,9 @@ class VideoVAE(nn.Module):
         return self.decoder.decode_output_shape(input_shape)
 
     def decode(self, x, output_buffer=None, generator=None):
+        if generator is None:
+            generator = torch.Generator(device=x.device)
+            generator.seed()
         if self.timestep_conditioning:
             x = torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator) * self.decode_noise_scale + (1.0 - self.decode_noise_scale) * x
         return self.decoder(self.per_channel_statistics.un_normalize(x), timestep=self.decode_timestep, output_buffer=output_buffer, generator=generator)

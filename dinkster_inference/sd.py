@@ -1341,6 +1341,22 @@ class VAE:
     def vae_output_dtype(self):
         return model_management.intermediate_dtype()
 
+    def decode_options(self, seed=None):
+        """Create call-owned noise options, leaving fixed model defaults alone.
+
+        Keep this mapping for every attempt of one decode, including caller-owned
+        OOM recovery. A missing seed never reads or advances the global RNG.
+        """
+        noise = getattr(self.first_stage_model, "comfy_decode_rng", None)
+        if noise is None or (seed is None and noise != "random"):
+            return {}
+        generator = torch.Generator(device=self.device)
+        if seed is None:
+            generator.seed()
+        else:
+            generator.manual_seed(seed)
+        return {"generator": generator}
+
     def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap = 16, vae_options=None):
         steps = samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x, tile_y, overlap)
         steps += samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x // 2, tile_y * 2, overlap)
@@ -1431,10 +1447,13 @@ class VAE:
     def decode(self, samples_in, vae_options={}):
         """Decode with model options; a generator belongs to this execution only.
 
-        Seeded OOM recovery restarts its stream for tiled decoding. Reproducibility
+        OOM recovery restarts its private stream for tiled decoding. Reproducibility
         requires identical batching and tiling; workers must not share a generator.
         """
         self.throw_exception_if_invalid()
+        vae_options = dict(vae_options)
+        if vae_options.get("generator") is None:
+            vae_options.update(self.decode_options())
         generator = vae_options.get("generator")
         generator_state = generator.get_state() if generator is not None else None
         samples_in = self.seamless_pad(samples_in, (-2, -1), 1)
@@ -1562,6 +1581,9 @@ class VAE:
 
     def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None, vae_options=None):
         self.throw_exception_if_invalid()
+        vae_options = dict(vae_options or {})
+        if vae_options.get("generator") is None:
+            vae_options.update(self.decode_options())
         samples = self.seamless_pad(samples, (-2, -1), 1)
         memory_used = self.memory_used_decode(self._tile_bounded_shape(samples.shape, tile_x, tile_y, tile_t), self.vae_dtype)
         model_management.load_models_gpu([self.patcher], memory_required=memory_used, force_full_load=self.disable_offload)
