@@ -257,8 +257,9 @@ def test_hooks_match_patched_weights_and_leave_the_model_as_it_was(monkeypatch):
         assert "forward" not in layer.__dict__ and layer.comfy_force_forward is False
 
 
+@pytest.mark.parametrize("parent_fails", [False, True])
 @pytest.mark.parametrize("inference_tensors", [False, True])
-def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monkeypatch, inference_tensors):
+def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monkeypatch, inference_tensors, parent_fails):
     model = torch.nn.Sequential(network()[0])
     # Small dyadic values keep strict equality independent of CPU reduction order.
     model.load_state_dict({
@@ -315,6 +316,9 @@ def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monke
             if threading.get_ident() != parent:
                 worker_entered.set()
                 assert parent_finished.wait(10)
+            elif parent_fails:
+                failed_adapters.append(adapter)
+                raise RuntimeError("injected overlapping adapter failure")
             return original_h(adapter, *args)
 
         monkeypatch.setattr(LoRAAdapter, "h", overlap)
@@ -325,12 +329,20 @@ def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monke
                 pool.submit(CPU, model, x)
                 assert worker_entered.wait(10)
                 try:
-                    torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+                    if parent_fails:
+                        with pytest.raises(RuntimeError, match="injected overlapping adapter failure"):
+                            model(x)
+                        assert failed_adapters.pop().weights is None
+                    else:
+                        torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
                 finally:
                     parent_finished.set()
                 output, error = pool.get_result(CPU)
                 assert error is None
                 torch.testing.assert_close(output, expected(1.5, 0.5), rtol=0, atol=0)
+                monkeypatch.setattr(LoRAAdapter, "h", original_h)
+                torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+                assert manager.device_bytes() == (0 if inference_tensors else pair_bytes)
         finally:
             parent_finished.set()
             pool.shutdown()
