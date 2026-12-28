@@ -1,0 +1,51 @@
+== run13-regional-small -> run16-shared-regional-small | label | median step 2-6 s old, new | first step old, new | torch peak MiB old, new | adapter MiB old, new | hook switches between calls old, new
+  base | 3.73, 3.81 | 5.28, 5.37 | 758, 758 | 0, 0 | 0, 0
+  static-A-1 | 4.23, 4.31 | 4.44, 4.53 | 1692, 1692 | 0, 0 | 0, 0
+  hook-stack-A-B | 4.66, 4.75 | 6.39, 6.56 | 2272, 2272 | 580, 580 | 0, 0
+  hook-stack-A-B-off-on | 4.67, 4.77 | 5.74, 5.87 | 2272, 2272 | 580, 580 | 2, 2
+   reference-stack-B-A only on new
+  hook-stack-B-A | 4.67, 4.77 | 6.26, 6.42 | 2272, 2272 | 580, 580 | 0, 0
+  hook-region-everything-A | 4.25, 4.34 | 5.78, 5.95 | 2014, 2014 | 290, 290 | 0, 0
+  hook-region-nothing-A | 8.03, 8.19 | 9.54, 9.76 | 2015, 2015 | 290, 290 | 11, 11
+  hook-left-A | 8.03, 8.18 | 9.56, 9.78 | 2015, 2015 | 290, 290 | 11, 11
+  hook-quarter-A-off-on | 8.02, 8.18 | 9.10, 8.95 | 2015, 2015 | 290, 290 | 11, 11
+  hook-left-A-right-B | 12.28, 12.52 | 13.99, 14.31 | 2337, 2337 | 580, 580 | 17, 17
+  hook-shared-A-left-B | 8.93, 8.94 | 10.64, 10.94 | 2305, 2305 | 580, 580 | 11, 11
+  hook-shared-A-off-on-left-B | 8.93, 8.94 | 9.61, 9.65 | 2305, 2305 | 580, 580 | 12, 12
+   static-bypass-A-then-B only on new
+   reference-B-1 only on new
+  base-again | 3.77, 3.77 | 3.93, 3.92 | 1047, 1337 | 0, 0 | 0, 0
+  hook-on-model-only | 3.77, 3.77 | 3.92, 3.91 | 1047, 1337 | 0, 0 | 0, 0
+  largest relative change of the median step time over all runs: 0.0212
+== run14-regional -> run17-shared-regional | label | median step 2-6 s old, new | first step old, new | torch peak MiB old, new | adapter MiB old, new | hook switches between calls old, new
+  base | 7.61, 7.64 | 9.02, 8.99 | 1199, 1199 | 0, 0 | 0, 0
+  static-A-1 | 8.38, 8.39 | 8.61, 8.63 | 2515, 2515 | 0, 0 | 0, 0
+  hook-stack-A-B | 9.05, 9.05 | 10.90, 10.85 | 3096, 3096 | 580, 580 | 0, 0
+  hook-stack-A-B-off-on | 9.04, 9.04 | 9.91, 9.90 | 3098, 3098 | 580, 580 | 2, 2
+  hook-stack-B-A | 9.05, 9.04 | 10.69, 10.70 | 3096, 3096 | 580, 580 | 0, 0
+  hook-region-everything-A | 8.39, 8.39 | 9.95, 9.95 | 2842, 2842 | 290, 290 | 0, 0
+  hook-region-nothing-A | 16.06, 16.05 | 17.61, 17.61 | 2845, 2845 | 290, 290 | 11, 11
+  hook-left-A | 16.05, 16.05 | 17.58, 17.78 | 2845, 2845 | 290, 290 | 11, 11
+  hook-quarter-A-off-on | 16.05, 16.04 | 16.58, 16.62 | 2845, 2845 | 290, 290 | 11, 11
+  hook-left-A-right-B | 24.43, 24.45 | 26.17, 26.19 | 3177, 3177 | 580, 580 | 17, 17
+  hook-shared-A-left-B | 17.43, 17.44 | 19.17, 19.19 | 3137, 3137 | 580, 580 | 11, 11
+  hook-shared-A-off-on-left-B | 17.43, 17.44 | 17.63, 17.84 | 3139, 3139 | 580, 580 | 12, 12
+  base-again | 7.65, 7.66 | 7.84, 7.83 | 1778, 1778 | 0, 0 | 0, 0
+  hook-on-model-only | 7.66, 7.66 | 7.82, 7.82 | 1778, 1778 | 0, 0 | 0, 0
+  largest relative change of the median step time over all runs: 0.0046
+== run15-regional-guidance-small -> run18-shared-regional-guidance-small | label | median step 2-6 s old, new | first step old, new | torch peak MiB old, new | adapter MiB old, new | hook switches between calls old, new
+  base | 7.53, 7.52 | 9.15, 9.15 | 790, 790 | 0, 0 | 0, 0
+  static-A-1 | 8.50, 8.51 | 8.81, 8.79 | 1724, 1724 | 0, 0 | 0, 0
+  hook-stack-A-B | 9.35, 9.35 | 11.06, 11.24 | 2304, 2304 | 580, 580 | 0, 0
+  hook-stack-A-B-off-on | 9.34, 9.35 | 10.12, 10.15 | 2304, 2304 | 580, 580 | 2, 2
+  hook-stack-B-A | 9.34, 9.34 | 11.06, 11.09 | 2304, 2304 | 580, 580 | 0, 0
+  hook-region-everything-A | 8.03, 8.04 | 9.66, 9.70 | 2046, 2046 | 290, 290 | 11, 11
+  hook-region-nothing-A | 11.80, 11.80 | 13.41, 13.45 | 2046, 2046 | 290, 290 | 11, 11
+  hook-left-A | 11.80, 11.81 | 13.40, 13.63 | 2046, 2046 | 290, 290 | 11, 11
+  hook-quarter-A-off-on | 11.79, 11.80 | 12.78, 12.78 | 2046, 2046 | 290, 290 | 11, 11
+  hook-left-A-right-B | 16.05, 16.07 | 17.89, 17.91 | 2370, 2370 | 580, 580 | 17, 17
+  hook-shared-A-left-B | 13.18, 13.20 | 14.97, 15.04 | 2337, 2337 | 580, 580 | 11, 11
+  hook-shared-A-off-on-left-B | 13.18, 13.17 | 13.51, 13.52 | 2337, 2337 | 580, 580 | 12, 12
+  base-again | 7.55, 7.55 | 7.79, 7.78 | 1369, 1369 | 0, 0 | 0, 0
+  hook-on-model-only | 7.54, 7.55 | 7.77, 7.78 | 1369, 1369 | 0, 0 | 0, 0
+  largest relative change of the median step time over all runs: 0.0024
