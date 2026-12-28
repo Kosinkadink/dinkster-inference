@@ -21,6 +21,28 @@ import dinkster_inference.sd
 assert comfy.sd is dinkster_inference.sd
 ```
 
+## Opt-in diffusion block replay
+
+MiniMax H3 audio-video and Flux.1 can replay resident blocks through the shared
+`model_prefetch` runner. Enable the existing `diffusion_graphs` performance feature
+and `cudaMallocAsync` before loading a model with `ModelPatcherDynamic`, then set
+`model.model_options["transformer_options"]["diffusion_graph_group_size"]` on the
+patcher: `0` (the default) runs eagerly, `1` captures eligible individual blocks,
+and larger positive integers bound the number of consecutive resident blocks in
+one graph. Nonresident blocks retain ordinary prefetch and eager execution.
+The performance feature also opts into block-ordered VBAR loading; compare graph
+on and off with that same layout when measuring replay alone.
+
+Replay uses the existing model block bodies and allocation recorder. Hooks,
+replacement patches, controls, window mappings, tiling and initialized distributed
+execution keep eager Python execution. Training and gradient-enabled calls do not
+capture. Flux2 and H3 Image retain their existing loading layouts.
+
+Cancellation is checked before each submitted group and before capture or replay,
+and after the final group before returning. A submitted CUDA graph runs to
+completion; Python cancellation cannot interrupt its interior. Callers retain
+responsibility for the existing prefetch cleanup on cancellation and other errors.
+
 ## Development and upstream sync
 
 Runtime dependencies are declared only in `pyproject.toml`. Install test tools

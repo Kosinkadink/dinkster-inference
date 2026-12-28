@@ -274,7 +274,7 @@ def cleanup_prefetch_queues():
     if first_error is not None:
         raise first_error
 
-def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False):
+def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None):
     malloc_graph = MALLOC_GRAPHS.get(threading.get_ident())
     if malloc_graph is not None and not malloc_graph._comfy_active:
         malloc_graph = None
@@ -310,7 +310,8 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     if graph is not None:
         signatures = fault_graph_blocks(module, blocks)
         if signatures is not None:
-            graph_hit = all(comfy_aimdo.model_vbar.vbar_signature_compare(a, b) for a, b in zip(signatures, graph["signatures"]))
+            graph_hit = (graph.get("key") == graph_key and len(signatures) == len(graph["signatures"])
+                         and all(comfy_aimdo.model_vbar.vbar_signature_compare(a, b) for a, b in zip(signatures, graph["signatures"])))
 
     if malloc_graph is not None and malloc_scope is not None:
         if malloc_close_scope and module is not None and not graph_hit and malloc_graph.iterate(None):
@@ -329,6 +330,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
 
     if graph_hit:
         queue[0] = (None, (module, []))
+        dinkster_inference.model_management.throw_exception_if_processing_interrupted()
         graph["graph"].replay()
         return
 
@@ -363,6 +365,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 dinkster_inference.model_management.synchronize()
                 capture_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
                 malloc_graph.pause(sync=True)
+                dinkster_inference.model_management.throw_exception_if_processing_interrupted()
                 with malloc_graph.use_stream(capture_stream):
                     with torch.cuda.graph(graph, stream=capture_stream, capture_error_mode="thread_local"):
                         malloc_graph.resume()
@@ -370,8 +373,9 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                         malloc_graph.pause()
                 malloc_graph.resume(sync=True)
                 dinkster_inference.model_management.current_stream(device).wait_stream(capture_stream)
+                dinkster_inference.model_management.throw_exception_if_processing_interrupted()
                 graph.replay()
-                module._comfy_graph = {"graph": graph, "signatures": signatures}
+                module._comfy_graph = {"graph": graph, "signatures": signatures, "key": graph_key}
                 malloc_graph._comfy_cuda_graph_modules.add(module)
                 return
         if capture_stream is None:
@@ -393,3 +397,91 @@ def make_prefetch_queue(queue, device, transformer_options):
     queue = [None] + queue + [None]
     PREFETCH_QUEUES.append(queue)
     return queue
+
+
+def diffusion_graph_group_size(blocks, device, transformer_options, enabled=True):
+    """Opt in only when replay cannot skip a caller's Python execution boundary."""
+    size = transformer_options.get("diffusion_graph_group_size", 0)
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise ValueError("diffusion_graph_group_size must be a nonnegative integer")
+    if "flux_sequence_split" in transformer_options:
+        return 0
+    if not size or not enabled or dinkster_inference.model_management.in_training or torch.is_grad_enabled():
+        return 0
+    if (not dinkster_inference.model_management.is_device_cuda(device)
+        or not malloc_graph_enabled(device) or args.disable_cuda_graphs or not diffusion_graphs_enabled()):
+        return 0
+    if torch.distributed.is_available() and torch.distributed.is_initialized():
+        return 0
+
+    def has_callback(value):
+        if callable(value):
+            return True
+        if isinstance(value, dict):
+            return any(has_callback(v) for v in value.values())
+        if isinstance(value, (tuple, list)):
+            return any(has_callback(v) for v in value)
+        return False
+
+    if has_callback(transformer_options) or any(transformer_options.get(key) for key in (
+        "patches", "patches_replace", "context_window_mapping", "context_handler",
+        "seamless_tiling", "torus", "distributed", "sequence_parallel",
+    )):
+        return 0
+    hooks = torch.nn.modules.module
+    if hooks._global_forward_hooks or hooks._global_forward_pre_hooks:
+        return 0
+    if any(m._forward_hooks or m._forward_pre_hooks for block in blocks for m in block.modules()):
+        return 0
+    return size
+
+
+def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_size=0, graph_inputs=(), prefetch=True):
+    """Run existing block bodies, grouping only resident VBAR units for replay.
+
+    The callback copies results into its input tensors when its third argument is true,
+    so replay leaves the same live tensors available to the rest of the forward.
+    """
+    blocks = list(blocks)
+    groups = []
+    residency = {}
+    for i, block in enumerate(blocks):
+        resident = False
+        allocation = getattr(block, "_v_block", None)
+        if group_size > 1 and allocation is not None:
+            vbar, address, length = allocation
+            if vbar not in residency:
+                residency[vbar] = vbar.get_residency()
+            # ModelVBAR pages are 32 MiB; intervals can start and end within a page.
+            page_size = 32 * 1024 ** 2
+            first = (address - vbar.base_addr) // page_size
+            stop = (address - vbar.base_addr + length + page_size - 1) // page_size
+            pages = residency[vbar][first:stop]
+            resident = bool(pages) and len(pages) == stop - first and all(p & 1 for p in pages)
+        if resident and groups and groups[-1][2] and len(groups[-1][1]) < group_size:
+            groups[-1][1].append(block)
+        else:
+            groups.append((i, [block], resident))
+
+    queue = make_prefetch_queue([group for _, group, _ in groups], device, transformer_options) if prefetch else None
+    enable_graph = bool(group_size and queue is not None)
+
+    def signature(value):
+        if isinstance(value, torch.Tensor):
+            return (value.device, value.dtype, tuple(value.shape), value.stride(), value.data_ptr())
+        if isinstance(value, (list, tuple)):
+            return tuple(signature(v) for v in value)
+        return value
+
+    inputs_key = signature(graph_inputs) if enable_graph else None
+    for start, group, _ in groups:
+        dinkster_inference.model_management.throw_exception_if_processing_interrupted()
+
+        def run():
+            for i, block in enumerate(group, start):
+                core(i, block, enable_graph)
+
+        prefetch_queue_pop(queue, device, group[0], dtype, core=run, enable_graph=enable_graph,
+                           malloc_scope="block", graph_key=(tuple(id(b) for b in group), inputs_key))
+    prefetch_queue_pop(queue, device, None, malloc_scope="block")
+    dinkster_inference.model_management.throw_exception_if_processing_interrupted()
