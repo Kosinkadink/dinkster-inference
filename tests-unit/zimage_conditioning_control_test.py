@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from safetensors.torch import save_file
 
 from dinkster_inference.cli_args import args
 
@@ -11,7 +12,7 @@ args.cpu = True
 
 from dinkster_inference import model_patcher, ops, samplers
 from dinkster_inference.conds import CONDRegular
-from dinkster_inference.controlnet import ControlKeyframe, load_controlnet_state_dict
+from dinkster_inference.controlnet import ControlKeyframe, load_controlnet, load_controlnet_state_dict
 from dinkster_inference.controlnet_patches import ZImageControl
 from dinkster_inference.latent_formats import Flux
 from dinkster_inference.ldm.lumina.controlnet import ZImage_Control
@@ -43,6 +44,59 @@ def models(request):
     patcher = model_patcher.CoreModelPatcher(control, load_device=torch.device('cpu'),
                                             offload_device=torch.device('cpu'))
     return base, patcher
+
+
+@torch.inference_mode()
+def test_zimage_disk_loaded_clone_preserves_sources_and_repeated_output(models, tmp_path):
+    base, patcher = models
+    path = tmp_path / 'zimage-control.safetensors'
+    save_file(patcher.model.state_dict(), path)
+    source = load_controlnet(str(path), model_options={'dtype': torch.float32, 'custom_operations': ops.manual_cast})
+    image = torch.linspace(0, 1, 48).reshape(1, 3, 4, 4)
+    inpaint, mask = 1 - image, torch.linspace(0, 1, 16).reshape(1, 4, 4)
+    original_sources = tuple(value.clone() for value in (image, inpaint, mask))
+    source.set_inpaint_image(inpaint).set_source_mask(mask).set_cond_hint(image, strength=0.6, vae=ImageVAE())
+    source.set_keyframes([ControlKeyframe(0.5, 0)])
+    tail = source.copy()
+    source.set_previous_controlnet(tail)
+    cloned = source.deepclone_multigpu(torch.device('cpu:1'), autoregister=True)
+    assert source.previous_controlnet is tail and tail.previous_controlnet is None
+    # Chain construction belongs to the caller, not device selection or cloning.
+    assert cloned.previous_controlnet is None
+    assert source.get_instance_for_device(torch.device('cpu:1')) is cloned
+    assert cloned.load_device == cloned.model_patch.load_device == torch.device('cpu:1')
+    assert cloned.inpaint_image is inpaint and cloned.source_mask is mask
+    assert cloned.cond_hint_original is source.cond_hint_original
+    for original, independent in zip(source.model_patch.model.parameters(), cloned.model_patch.model.parameters()):
+        assert original.data_ptr() != independent.data_ptr()
+        torch.testing.assert_close(original, independent, rtol=0, atol=0)
+    assert getattr(cloned, 'supports_spatial_context_mapping', False) is False
+    # Compare identical caller-wired chains, retaining the original source links.
+    cloned.set_previous_controlnet(tail)
+    for control in (source, cloned):
+        control.pre_run(None, lambda percent: 1 - percent)
+    x = torch.linspace(-1, 1, 256).reshape(1, 16, 4, 4)
+    context = torch.linspace(-0.3, 0.6, 768).reshape(1, 3, 256)
+    repeated = []
+    for timestep in (0.51, 0.5, 0.51):
+        outputs = []
+        for control in (source, cloned):
+            options = {}
+            control.get_control(x, torch.tensor([timestep]), {}, 1, options)
+            outputs.append(base(x, torch.tensor([timestep]), context, num_tokens=3, transformer_options=options))
+        torch.testing.assert_close(*outputs, rtol=0, atol=0)
+        baseline = base(x, torch.tensor([timestep]), context, num_tokens=3, transformer_options={})
+        if timestep == 0.5:
+            torch.testing.assert_close(outputs[0], baseline, rtol=0, atol=0)
+        else:
+            assert not torch.equal(outputs[0], baseline)
+            repeated.append(outputs[0])
+    torch.testing.assert_close(*repeated, rtol=0, atol=0)
+    assert source.previous_controlnet is tail and tail.previous_controlnet is None
+    for actual, original in zip((source.cond_hint_original, source.inpaint_image, source.source_mask), original_sources):
+        torch.testing.assert_close(actual, original, rtol=0, atol=0)
+    with pytest.raises(ValueError, match='context-window'):
+        cloned.get_control(x, torch.tensor([0.51]), {}, 1, {'context_window_mapping': ()})
 
 
 @pytest.mark.parametrize('count,inpaint,broken', [(6, False, False), (3, True, False), (15, True, True)])

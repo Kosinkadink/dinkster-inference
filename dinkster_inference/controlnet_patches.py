@@ -1,5 +1,7 @@
 """Conditioning-chain controls whose residuals depend on current block activations."""
 
+from abc import ABC, abstractmethod
+
 import torch
 
 from dinkster_inference import model_management, model_patcher, ops, storage, utils
@@ -35,7 +37,7 @@ def convert_zimage_control(state_dict):
     return converted
 
 
-def load_zimage_control(state_dict, model_options):
+def load_zimage_control(state_dict, model_options, disable_dynamic=False):
     state_dict = convert_zimage_control(state_dict)
     required = ('control_all_x_embedder.2-1.weight', 'control_layers.0.attention.q_norm.weight',
                 'control_layers.0.feed_forward.w1.weight')
@@ -67,15 +69,16 @@ def load_zimage_control(state_dict, model_options):
                            refiner_control=refiner, broken=broken, device=offload,
                            dtype=model_options.get('dtype', utils.weight_dtype(state_dict)),
                            operations=model_options.get('custom_operations', ops.manual_cast))
-    patcher = model_patcher.CoreModelPatcher(model, load_device=model_management.get_torch_device(),
-                                            offload_device=offload, fast_disk=storage.state_dict_fast_disk(state_dict))
+    patcher_class = model_patcher.ModelPatcher if disable_dynamic else model_patcher.CoreModelPatcher
+    patcher = patcher_class(model, load_device=model_management.get_torch_device(),
+                            offload_device=offload, fast_disk=storage.state_dict_fast_disk(state_dict))
     model.load_state_dict(state_dict, assign=patcher.is_dynamic())
     return ZImageControl(patcher)
 
 
-def load_qwen_diffsynth_patcher(ckpt_path, model_options, disable_dynamic=False):
+def load_control_patcher(ckpt_path, model_options, loader, disable_dynamic=False):
     """Reload checkpoint weights for the core patcher's independent-device clone."""
-    return load_qwen_diffsynth_control(
+    return loader(
         utils.load_torch_file(ckpt_path, safe_load=True), model_options,
         disable_dynamic=disable_dynamic,
     ).model_patch
@@ -108,7 +111,29 @@ def load_qwen_diffsynth_control(state_dict, model_options, disable_dynamic=False
     return QwenDiffSynthControl(patcher)
 
 
-class QwenDiffSynthControl(ControlBase):
+class ModelPatchControl(ControlBase, ABC):
+    """Clone a block-control patcher while retaining its adapter's source settings."""
+
+    model_patch: model_patcher.ModelPatcher
+    load_device: torch.device
+
+    @abstractmethod
+    def copy(self) -> 'ModelPatchControl':
+        raise NotImplementedError
+
+    def deepclone_multigpu(self, load_device, autoregister=False):
+        copied = self.copy()
+        copied.model_patch = self.model_patch.deepclone_multigpu(new_load_device=load_device)
+        copied.load_device = copied.model_patch.load_device
+        if autoregister:
+            self.multigpu_clones[load_device] = copied
+        return copied
+
+    def get_models(self):
+        return super().get_models() + [self.model_patch]
+
+
+class QwenDiffSynthControl(ModelPatchControl):
     """Share control timing and chaining without installing patches on a model.
 
     Encoded hints and callbacks belong only to one get_control evaluation. The
@@ -138,17 +163,6 @@ class QwenDiffSynthControl(ControlBase):
         copied = QwenDiffSynthControl(self.model_patch, self.source_mask)
         self.copy_to(copied)
         return copied
-
-    def deepclone_multigpu(self, load_device, autoregister=False):
-        copied = self.copy()
-        copied.model_patch = self.model_patch.deepclone_multigpu(new_load_device=load_device)
-        copied.load_device = copied.model_patch.load_device
-        if autoregister:
-            self.multigpu_clones[load_device] = copied
-        return copied
-
-    def get_models(self):
-        return super().get_models() + [self.model_patch]
 
     def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
         previous = None
@@ -257,7 +271,7 @@ class QwenDiffSynthControl(ControlBase):
         return previous
 
 
-class ZImageControl(ControlBase):
+class ZImageControl(ModelPatchControl):
     """Z-Image's recurrent block control with evaluation-local encoded inputs.
 
     The source mask follows the existing Fun node: white pixels are removed
@@ -298,9 +312,6 @@ class ZImageControl(ControlBase):
         copied = ZImageControl(self.model_patch, self.inpaint_image, self.source_mask)
         self.copy_to(copied)
         return copied
-
-    def get_models(self):
-        return super().get_models() + [self.model_patch]
 
     def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
         previous = None
