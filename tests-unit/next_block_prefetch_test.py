@@ -46,7 +46,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -96,6 +96,11 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         s._v = (vbar, i * (32 << 20), 1024)
         s._v_signature = "new" if stop == "graph_transition" else None
         s._pin_state = {"fast_disk": False}
+    if stop == "resident_inference_weight":
+        # Tiny norm weights are loaded directly on the device during ordinary
+        # sampling's inference-mode load. They are not part of the staged copy.
+        with torch.inference_mode():
+            modules[1].add_module("q_norm", torch.nn.RMSNorm(7))
     if stop == "cast_capacity":
         modules[1].weight._model_dtype = torch.float64
     hooked = stop in ("hooked", "hooked_cancel")
@@ -183,6 +188,12 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         computed.add(s)
         value = mm.PREFETCHED_CASTS[s]["value"]
         output.append(s(value).item() if hooked else value.sum().item())
+        if stop == "resident_inference_weight":
+            if s is modules[0]:
+                with torch.inference_mode():
+                    modules[1].q_norm.weight.fill_(4)
+            elif s is modules[1]:
+                assert torch.equal(s.q_norm.weight, torch.full((7,), 4.0))
         if s is modules[0] and stop == "repeated_layer" and copied.count(s) == 1:
             assert modules[1] not in copied
         elif s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched"):
