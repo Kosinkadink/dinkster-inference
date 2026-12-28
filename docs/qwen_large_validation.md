@@ -294,7 +294,91 @@ python -m tools.qwen_replay_probe --checkpoint /local/Qwen3-0.6B \
 Add `--sample` for the seeded case, use `--counts 17 11 --embedding-device cuda:1`
 for reversed owners, or use `--counts 0 28` for an empty embedding rank.
 
-## Commands remain local and CPU-only
+## Official 8B resident CUDA validation
+
+Official `Qwen/Qwen3-8B` BF16 revision
+`b968826d9c46dd6066d109eabc6255188de91218` was downloaded into the isolated
+LesserRipperPC lane. All five shards matched the official LFS SHA256 values.
+Header validation found 16,381,470,720 weight bytes across 36 layers. No
+quantization, substituted weights, CPU-executed layers or model-math changes
+were used. The public `generate` and original range-local forward remain the
+execution path; eager remains the default.
+
+The retained official-tokenizer prompt contains 283 tokens about ordered GPU
+transfers. Each case generates 32 tokens with batch one and fixed KV capacity
+315, then repeats with the reversed prompt IDs. The split assigns layers
+0:10 and the embedding to the 5060, layers 10:36 and the untied head/final norm
+to the 3090. Full resident parameter ownership is checked after ModelPatcher
+loads each group. The separate single-card control assigns everything to the
+3090. Exclusive claims selected the UUIDs recorded above; the control exposes
+the 3090 as process-local CUDA 0. CUDA again reported no P2P either direction,
+so all 64 split boundary transfers across the two normal requests explicitly
+staged through CPU outside capture. The single-card control had no transfers.
+
+| Case | Native captures / shard replays | Warm eager / replay decode median | Second eager / replay request |
+| --- | ---: | ---: | ---: |
+| 10/26 split, greedy | 4 / 124 | 27.238 / 25.712 ms | 0.953 / 0.980 s |
+| 10/26 split, sampled, seed 2374 | 4 / 124 | 27.358 / 25.824 ms | 0.959 / 0.983 s |
+| 3090 only, greedy | 2 / 62 | 22.487 / 21.264 ms | 0.799 / 0.824 s |
+
+Eager and replay tokens matched exactly in both requests for all three cases;
+the greedy single-card and split tokens also matched exactly. Native capture
+exits were counted independently of adapter statistics. Each split request
+captured one graph per resident shard. Transitions, injected last-shard capture
+failure, replay exception and callback exception passed in all three cases.
+Graphs became unreachable and allocations returned exactly to their
+pre-generation values after each request. Detach returned every parameter to
+CPU, leaving only the caller-owned 2,318,336-byte prompt embedding.
+
+The split greedy first eager request took 2.968 s, including cold kernel work;
+its first callback took 1.982 s. The first replay request took 0.993 s, with a
+114.5 ms first callback. The second eager/replay first callbacks took
+107.9/108.5 ms. Eight warmup shard forwards across both replay requests cost
+106.6 ms; four captures cost 47.1 ms. Synchronized placement took 2.050 s
+for eager and 2.414 s for replay. The single-card first eager/replay requests
+took 1.498/0.837 s, with first callbacks 735.2/110.0 ms; second-request first
+callbacks were 101.0/101.2 ms. Its four warmup forwards and two captures cost
+85.6 and 44.5 ms, and placement took 2.031/2.425 s. CPU checkpoint assignment
+took 21 ms split and 21 ms single-card, using safetensors mmap and warm local
+files; this excludes download and is not a cold disk-read measurement.
+
+The split reserves 12,902,400/33,546,240 KV bytes for 10/26 layers. Including
+embedding/head ownership, resident weights occupy 5,103,588,352/11,277,882,368
+bytes. Measured greedy peak allocated memory, including prefill, KV, decode
+and graph setup, was 4.82/10.59 GiB in both modes. Peak reserved memory was
+4.87/10.71 GiB eager and 4.94/10.74 GiB replay. After the replay requests the
+driver reported 2.40/12.38 GiB free. The 3090-only control reserved 46,448,640
+KV bytes; peak allocated was 15.33 GiB and peak reserved was 15.49/15.53 GiB
+eager/replay, with 7.60 GiB free after replay. These are measured aggregate
+headroom figures, not an attribution of every allocator byte to a workspace
+or graph pool.
+
+These short synchronized diagnostics show a smaller warm decode interval,
+but graph setup makes the 32-token replay request slower overall. They do
+not establish end-to-end acceleration, large-context behavior, 32B capacity,
+P2P performance or general throughput. The 3090-only control is faster than
+the host-staged asymmetric split and must not be combined with it as one
+benchmark population.
+
+The replay probe now records synchronized placement time, mmap checkpoint
+assignment time, device UUIDs, total memory and free memory after requests.
+Request times include callback synchronization and cleanup; decode medians
+exclude the prefill and first decode callback where graph setup occurs. With
+the official weights and retained prompt-ID array already local, the split
+command inside the two-GPU exclusive claim is:
+
+```bash
+python -m tools.qwen_replay_probe --checkpoint /local/Qwen3-8B \
+  --prompt-ids qwen8b-prompt.json --devices cuda:0 cuda:1 --counts 10 26 \
+  --embedding-device cuda:0 --head-device cuda:1 --outputs 32 \
+  --max-weight-gib 17 --output qwen8b-split-greedy.json
+```
+
+Add `--sample` for the seeded case. In the separate 3090-only claim, use
+`--devices cuda:0 --counts 36` and omit embedding/head overrides. Both cards
+were idle before claims and all claims were released after validation.
+
+## CPU-only preparation commands
 
 From this checkout with its dependencies installed:
 

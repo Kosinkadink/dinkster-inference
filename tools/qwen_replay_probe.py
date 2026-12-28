@@ -32,6 +32,8 @@ def check_replay(
                 "device": str(device),
                 "name": torch.cuda.get_device_name(device),
                 "capability": torch.cuda.get_device_capability(device),
+                "uuid": str(torch.cuda.get_device_properties(device).uuid),
+                "total_memory": torch.cuda.get_device_properties(device).total_memory,
             }
             for device in devices
         ],
@@ -61,9 +63,13 @@ def check_replay(
         "replay_failure",
         "callback_failure",
     ):
+        sync()
+        placement_started = time.perf_counter()
         with place_qwen_ranges(
             model, devices, capacity, fixed_kv=True, replay=mode != "eager", **options
         ) as (placed, placement):
+            sync()
+            placement_seconds = time.perf_counter() - placement_started
             native_captures = []
             graphs = []
             move = placement._move
@@ -202,6 +208,7 @@ def check_replay(
             report["runs"].append(
                 {
                     "mode": mode,
+                    "placement_seconds": placement_seconds,
                     "requests": runs,
                     "placement": evidence,
                     "native_capture_devices": native_captures,
@@ -210,6 +217,7 @@ def check_replay(
                             "device": str(device),
                             "allocated": torch.cuda.max_memory_allocated(device),
                             "reserved": torch.cuda.max_memory_reserved(device),
+                            "free_after_requests": torch.cuda.mem_get_info(device)[0],
                         }
                         for device in devices
                     ],
@@ -251,8 +259,11 @@ def main():
         if inventory["weight_bytes"] > args.max_weight_gib * 2**30:
             raise ValueError("checkpoint exceeds approved host weight budget")
         with torch.inference_mode():
+            load_started = time.perf_counter()
+            model = load_checkpoint(inventory)
+            load_seconds = time.perf_counter() - load_started
             result = check_replay(
-                load_checkpoint(inventory),
+                model,
                 prompt,
                 args.devices,
                 args.outputs,
@@ -262,6 +273,8 @@ def main():
                 head_device=args.head_device,
             )
         result["checkpoint"] = str(args.checkpoint)
+        result["checkpoint_load_seconds"] = load_seconds
+        result["inventory"] = inventory
         args.output.write_text(json.dumps(result, indent=2) + "\n")
     except Exception as error:
         args.output.write_text(
