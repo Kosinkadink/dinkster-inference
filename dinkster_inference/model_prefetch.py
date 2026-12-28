@@ -234,7 +234,7 @@ def cleanup_malloc_graph(*, streams_done=False):
     if first_error is not None:
         raise first_error
 
-def pin_modules(comfy_modules, device, dtype=None):
+def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, transfer_only=False):
     registerable_size = 0
     for s in comfy_modules:
         registerable_size += dinkster_inference.memory_management.vram_aligned_size([s.weight, s.bias])
@@ -243,9 +243,15 @@ def pin_modules(comfy_modules, device, dtype=None):
             if lowvram_fn is not None:
                 registerable_size += lowvram_fn.memory_required()
 
-    offload_stream, fully_faulted = dinkster_inference.ops.cast_modules_with_vbar(comfy_modules, None, device, None, True, return_faulted=True)
+    options = {} if offload_stream is None else {"offload_stream": offload_stream}
+    offload_stream, fully_faulted = dinkster_inference.ops.cast_modules_with_vbar(comfy_modules, None, device, None, True, return_faulted=True, **options)
     if not (comfy_modules and comfy_modules[0]._pin_state["fast_disk"]):
         dinkster_inference.model_management.ensure_pin_registerable(registerable_size)
+    if not transfer_only:
+        resolve_pinned_modules(comfy_modules, device, dtype, offload_stream, fully_faulted)
+    return offload_stream, fully_faulted
+
+def resolve_pinned_modules(comfy_modules, device, dtype, offload_stream, fully_faulted):
     dinkster_inference.model_management.sync_stream(device, offload_stream)
     if fully_faulted and dtype is not None:
         for comfy_module in comfy_modules:
@@ -257,7 +263,7 @@ def pin_modules(comfy_modules, device, dtype=None):
         for comfy_module in comfy_modules:
             dinkster_inference.ops.resolve_cast_module_with_vbar(comfy_module, dtype, device, dtype, None, False, return_weights=False)
     else:
-        return offload_stream, fully_faulted
+        return
     relayout = []
     for s in comfy_modules:
         if s._v_relayout:
@@ -275,7 +281,82 @@ def pin_modules(comfy_modules, device, dtype=None):
                 s._v_weight = s._v_weight.optimize_for_gemv(storage)
             else:
                 s._v_weight = s._v_weight.optimize_for_gemm(storage)
-    return offload_stream, fully_faulted
+
+class _PrefetchQueue(list):
+    # The ordinary head owns the computing unit. Only this one additional unit
+    # may be in flight; it uses the existing per-stream AIMDO cast buffers.
+    staged = None
+    consumer_stream = None
+
+def _stage_next(queue, device):
+    if not isinstance(queue, _PrefetchQueue):
+        return "extension_queue"
+    if queue.staged is not None:
+        return "already_staged"
+    if len(queue) < 2 or queue[1] is None:
+        return "end_of_queue"
+    if dinkster_inference.model_management.NUM_STREAMS < 2 or not dinkster_inference.model_management.is_device_cuda(device) or torch.compiler.is_compiling():
+        return "device_or_stream_count"
+    roots = queue[1] if isinstance(queue[1], (list, tuple)) else (queue[1],)
+    modules = list(dict.fromkeys(s for root in roots for s in root.modules() if hasattr(s, "_v")))
+    if not modules:
+        return "no_vbar_modules"
+    for s in modules:
+        if hasattr(s, "_prefetch"):
+            return "shared_prefetch_owner"
+        if isinstance(s, dinkster_inference.ops.WritableWeight):
+            return "writable_weight"
+        if any(getattr(s, key + "_function", []) or getattr(s, key + "_lowvram_function", None) for key in ("weight", "bias")):
+            return "runtime_weight_function"
+
+    # Speculation cannot grow a second buffer or fault absent VBAR pages. The
+    # demand path sizes the two ordinary buffers; later passes reuse that bounded
+    # capacity. An oversized or cold unit simply stays on the demand path.
+    residency = {}
+    required = 0
+    for s in modules:
+        vbar, address, size = s._v
+        end = address - vbar.base_addr + size
+        mapped = end <= vbar.get_watermark() * (32 << 20)
+        if mapped:
+            if vbar not in residency:
+                residency[vbar] = vbar.get_residency()
+            first = (address - vbar.base_addr) // (32 << 20)
+            last = (end + (32 << 20) - 1) // (32 << 20)
+            if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
+                return "nonresident_vbar_page"
+        weights = [s.weight, s.bias]
+        geometry = dinkster_inference.memory_management.tensors_to_geometries(weights)
+        needs_cast = any(data is not None and data.dtype != target.dtype for data, target in zip(weights, geometry))
+        # Match cast_modules_with_vbar: resident native destinations need no
+        # fallback slot unless source dtype conversion needs temporary storage.
+        if mapped and not needs_cast:
+            continue
+        fast_disk = s._pin_state["fast_disk"]
+        pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-fast" if fast_disk else "weights", register=False)
+        if pin is None and not fast_disk:
+            pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded", register=False)
+        required += dinkster_inference.memory_management.vram_aligned_size([pin] if pin is not None else weights)
+
+    # Refused speculation must not rotate demand's stream counter or register
+    # unused host pins. Reuse another already-warmed slot without allocating it.
+    buffers = [(buffer.size(), stream) for stream, buffer in dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.items()
+               if stream != queue[0][0] and stream.device == device]
+    if not buffers:
+        return "no_other_stream"
+    capacity, stream = max(buffers, key=lambda item: item[0])
+    if capacity < required:
+        return "cast_buffer_capacity:{}<{}".format(capacity, required)
+    job = dinkster_inference.memory_reservations.current()
+    if job is not None:
+        job.queues_on(stream)
+    # Publish partial ownership before transfer so cancellation/error cleanup can
+    # release all successful faults, even if a later member's copy fails.
+    queue.staged = (stream, (roots[0], modules), False)
+    stream.wait_stream(dinkster_inference.model_management.current_stream(device))
+    stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True)
+    queue.staged = (stream, (roots[0], modules), fully_faulted)
+    return "staged"
 
 def cleanup_prefetched_modules(module, comfy_modules):
     # Always drop the _prefetch marker, even if unpinning fails: a stale marker makes cast_bias_weight
@@ -390,6 +471,31 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                 if first_error is None:
                     first_error = e
     for queue in queues:
+        consumer_stream = getattr(queue, "consumer_stream", None)
+        if isinstance(queue, _PrefetchQueue):
+            queue.consumer_stream = None
+        if consumer_stream is not None and not streams_done:
+            try:
+                consumer_stream.synchronize()
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
+        staged = getattr(queue, "staged", None)
+        if staged is not None:
+            queue.staged = None
+            stream, (prefetched_module, comfy_modules), _ = staged
+            try:
+                # An interrupted lookahead may still be copying into its slot.
+                if not streams_done:
+                    stream.synchronize()
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
+            try:
+                cleanup_prefetched_modules(prefetched_module, comfy_modules)
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
         # Only the head can have been pinned, as (offload_stream, (module, comfy_modules)). Later
         # entries, and a head that was not reached yet, still hold the raw module or module group.
         head = queue[0] if queue else None
@@ -447,9 +553,15 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     The key must change when input storage, metadata or captured Python state does.
     """
     _graph_state().devices.add(device)
+    lookahead = not enable_graph
+    # A staged eager unit must be consumed through its transfer record, even if
+    # the caller changes graph eligibility at this boundary.
+    if getattr(queue, "staged", None) is not None:
+        enable_graph = False
     malloc_graph = MALLOC_GRAPHS.get(threading.get_ident())
     if malloc_graph is not None and not malloc_graph._comfy_active:
         malloc_graph = None
+    lookahead = lookahead and malloc_graph is None
     enable_graph = enable_graph and graph_key is not None and malloc_graph is not None and not args.disable_cuda_graphs and dinkster_inference.model_management.is_device_cuda(device) and getattr(module, "_v_block", None) is not None
     if queue is None:
         if malloc_graph is not None and malloc_scope is not None:
@@ -525,14 +637,23 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         if malloc_graph.iterate(malloc_scope if module is not None and not graph_hit else None):
             _malloc_graph_break()
 
-    consumed = queue.pop(0)
+    consumed = queue[0]
     if consumed is not None:
+        consumer_stream = getattr(queue, "consumer_stream", None)
+        if consumer_stream is not None:
+            # Native unpin has no deferred-release event. A queued offload wait
+            # cannot protect a host-side unpin/remap of the previous consumer.
+            consumer_stream.synchronize()
         offload_stream, prefetch_state = consumed
         if offload_stream is not None:
             offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
         prefetched_module, consumed_modules = prefetch_state
         if consumed_modules is not None:
             cleanup_prefetched_modules(prefetched_module, consumed_modules)
+    queue.pop(0)
+
+    if isinstance(queue, _PrefetchQueue) and dinkster_inference.model_management.is_device_cuda(device):
+        queue.consumer_stream = dinkster_inference.model_management.current_stream(device)
 
     if graph_hit:
         queue[0] = (None, (module, []))
@@ -544,8 +665,18 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     if prefetch is not None:
         # Keep partially pinned groups reachable if pinning raises.
         queue[0] = (None, (module, comfy_modules))
-        offload_stream, fully_faulted = pin_modules(comfy_modules, device, dtype)
+        staged = getattr(queue, "staged", None)
+        if staged is None:
+            offload_stream, fully_faulted = pin_modules(comfy_modules, device, dtype)
+        else:
+            offload_stream, (_, staged_modules), fully_faulted = staged
+            queue.staged = None
+            queue[0] = (offload_stream, (module, staged_modules))
+            resolve_pinned_modules(staged_modules, device, dtype, offload_stream, fully_faulted)
         queue[0] = (offload_stream, (module, comfy_modules))
+
+    if prefetch is not None and lookahead:
+        _stage_next(queue, device)
 
     if core is not None:
         dinkster_inference.model_management.throw_exception_if_processing_interrupted()
@@ -604,7 +735,10 @@ def make_prefetch_queue(queue, device, transformer_options):
         or not dinkster_inference.model_management.device_supports_non_blocking(device)):
         return None
 
-    queue = [None] + queue + [None]
+    # Extension callbacks may change a later unit's weights at a block boundary.
+    # Keep their demand-time semantics rather than staging across that boundary.
+    queue_type = list if any(transformer_options.get(key) for key in ("patches", "patches_replace", "wrappers", "callbacks", "hooks")) else _PrefetchQueue
+    queue = queue_type([None] + queue + [None])
     PREFETCH_QUEUES.append(queue)
     return queue
 

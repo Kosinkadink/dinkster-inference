@@ -10,7 +10,12 @@ dinkster_inference/model_management.py
 # CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
 # Calls without explicit input identity run eagerly rather than replay captured inputs.
 # Diffusion block callers opt in to shared resident-group replay.
+# Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
 dinkster_inference/model_prefetch.py
+# Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
+dinkster_inference/ops.py
+# Speculative admission inspects host pins without registering unused storage.
+dinkster_inference/pinned_memory.py
 # A model state does not read out or replace the values of a model that another job runs.
 dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
