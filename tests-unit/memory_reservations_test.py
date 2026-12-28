@@ -4190,7 +4190,8 @@ def test_the_device_probe_of_pin_claims_ends_the_whole_group_of_a_process_it_sta
     assert len(output) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
 
 
-def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path, monkeypatch):
+@pytest.mark.parametrize("attempt", range(600))
+def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path, monkeypatch, attempt):
     """The process that starts the cases is told to end while a case runs: the process of
     the case is gone before it ends itself, so whoever waits for it has waited for both.
     Once told, it starts nothing more."""
