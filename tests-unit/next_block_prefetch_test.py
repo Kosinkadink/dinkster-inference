@@ -525,7 +525,7 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert all(transfer() is None for transfer in transfers)
 
 
-@pytest.mark.parametrize("boundary", [None, "finalizer", "finalizer_cancel", "unpin_failure", "unpin_released", "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
+@pytest.mark.parametrize("boundary", [None, "finalizer", "finalizer_first", "finalizer_wait_failed", "finalizer_unproven", "finalizer_cancel", "unpin_failure", "unpin_released", "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
                                      "scratch", "scratch_busy", "scratch_capacity", "scratch_stale", "scratch_cancel", "scratch_copy", "scratch_replaced"])
 def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins(monkeypatch, boundary):
     device = torch.device("cuda:0")
@@ -535,8 +535,13 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     unpins = []
     computing, completed = set(), set()
     failed_unpin = boundary in ("unpin_failure", "unpin_released")
-    finalizer = boundary in ("finalizer", "finalizer_cancel") or failed_unpin
-    if failed_unpin:
+    failed_wait = boundary in ("finalizer_wait_failed", "finalizer_unproven")
+    finalizer = boundary in ("finalizer", "finalizer_cancel") or failed_unpin or failed_wait
+    # Every member of the candidate is below the watermark and copies out of a host pin
+    # of its own; no scratch reader keeps the model busy beside them.
+    pinned_sources = finalizer or boundary == "finalizer_first"
+    wait_failures = []
+    if failed_unpin or boundary == "finalizer_unproven":
         monkeypatch.setattr(reservations, "_QUARANTINED", {})
         monkeypatch.setattr(reservations, "_LEFT", [])
         monkeypatch.setattr(ops.dinkster_inference.graph_memory, "_QUARANTINED", [])
@@ -560,6 +565,9 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         def synchronize(self):
             if self is compute:
                 completed.update(computing)
+            if failed_wait and self is staging and computing and not wait_failures:
+                wait_failures.append(self)
+                raise RuntimeError("staged transfer wait failed")
 
         def as_context(self, stream):
             return nullcontext()
@@ -574,7 +582,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         module._v_signature = bytearray(b"old")
         module._pin_state = {"fast_disk": False}
         module._combined_linear = None
-    if finalizer:
+    if pinned_sources:
         pin_state = {"fast_disk": False}
         candidate.dynamic_pins = {device: pin_state}
         for module in candidate:
@@ -601,7 +609,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             module._combined_linear = group
 
     packed = {}
-    if planned:
+    if planned or pinned_sources:
         for module in candidate:
             pin = torch.zeros(prefetch.dinkster_inference.memory_management.vram_aligned_size([module.weight]), dtype=torch.uint8)
             mm.cast_to_gathered([module.weight], pin)
@@ -652,6 +660,9 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         if owner is not current:
             assert current._v in pins
             assert all(module._v in pins or mm.PREFETCHED_CASTS[module].get("planned_scratch") for module in candidate)
+            if pinned_sources:
+                assert sources[0] is packed[owner], "the staged copy did not read the host pin"
+                assert pin_state["staging_readers"] == len(candidate), "a staged pin copy was queued without its reader"
         if boundary in ("scratch_copy", "watermark_copy") and owner is candidate[-1]:
             raise RuntimeError("scratch copy failed")
         copies.append(owner)
@@ -697,7 +708,8 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
     monkeypatch.setattr(mm, "cast_to_gathered", gather)
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
-    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin",
+                        lambda module, subset="weights", **kw: packed.get(module) if pinned_sources and subset == "weights" else None)
     def pin_host(module, *a, **kw):
         assert not mm.PREFETCHED_CASTS.get(module, {}).get("planned_scratch"), "planned scratch must not grow host pins"
 
@@ -711,9 +723,15 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
 
     def run_current():
         assert torch.equal(prefetch.dinkster_inference.memory_management.interpret_gathered_like([current.weight], mm.PREFETCHED_CASTS[current]["xfer_dest"])[0], current.weight)
-        if boundary in ("refused", "error", "watermark_capacity", "watermark_cast_capacity", "watermark_refused", "scratch_busy", "scratch_capacity", "scratch_stale"):
+        if boundary in ("finalizer_first", "refused", "error", "watermark_capacity", "watermark_cast_capacity", "watermark_refused", "scratch_busy", "scratch_capacity", "scratch_stale"):
             assert copies == [current] and pins == [current._v]
             assert queue.staged is None
+            if boundary == "finalizer_first":
+                # Staging read no pin beside the finalizer; the demand casts follow it.
+                assert not finalized and not pin_state.get("staging_readers", 0)
+                finalizer_may_end.set()
+                finalizing.join(10)
+                assert not finalizing.is_alive() and len(finalized) == 1
         else:
             assert copies == modules
             if finalizer:
@@ -746,14 +764,33 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             elif boundary == "signature_contents":
                 candidate[0]._v_signature[0] = 42
 
-    expected_error = asyncio.CancelledError if boundary in ("cancel", "scratch_cancel", "watermark_cancel", "finalizer_cancel") else RuntimeError if boundary in ("scratch_copy", "watermark_copy") or failed_unpin else None
+    expected_error = asyncio.CancelledError if boundary in ("cancel", "scratch_cancel", "watermark_cancel", "finalizer_cancel") else RuntimeError if boundary in ("scratch_copy", "watermark_copy") or failed_unpin or failed_wait else None
+    if boundary == "finalizer_unproven":
+
+        def device_wait(device):
+            if wait_failures:
+                raise RuntimeError("device completion failed")
+
+        monkeypatch.setattr(torch.cuda, "synchronize", device_wait)
+    if boundary == "finalizer_first":
+        # The finalizer of the model's last patcher is at work when staging asks.
+        finalizer_at_work, finalizer_may_end = threading.Event(), threading.Event()
+
+        def finalize():
+            finalizer_at_work.set()
+            assert finalizer_may_end.wait(10)
+            finalized.append(tuple(pins))
+
+        finalizing = threading.Thread(target=reservations.leaving, args=(SimpleNamespace(model=candidate, load_device=device), finalize))
+        finalizing.start()
+        assert finalizer_at_work.wait(10)
     with pytest.raises(expected_error) if expected_error else nullcontext():
         with prefetch.graph_execution():
             if boundary == "scratch_busy":
                 mm.claim_scratch(staging, device, other_reader)
             queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
             prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
-            if boundary in (None, "finalizer", "finalizer_cancel", "unpin_failure", "unpin_released", "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
+            if boundary in (None, "finalizer", "finalizer_first", "finalizer_wait_failed", "finalizer_unproven", "finalizer_cancel", "unpin_failure", "unpin_released", "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
                 # The current pin retires before demand casting after a discard.
 
                 def gather_candidate(sources, dest, **kwargs):
@@ -806,7 +843,19 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         with pytest.raises(RuntimeError, match="restart the process"):
             prefetch.ensure_device_available(device)
         return
+    if boundary == "finalizer_unproven":
+        # Nothing shows the staged copies over: every reader stays, and the work of the
+        # patcher that has gone keeps waiting, whoever looks.
+        reservations.settle()
+        assert wait_failures and not finalized and pin_state["staging_readers"] == len(candidate)
+        assert all(module._v in pins for module in candidate)
+        assert reservations.quarantined(device) is not None
+        return
     assert not pins
+    if failed_wait:
+        assert wait_failures, "the wait for the staged transfer was never made"
+    if boundary == "finalizer_first":
+        assert len(finalized) == 1 and not pin_state.get("staging_readers", 0)
     if finalizer:
         assert finalized == [()], "finalizer cleanup must follow every native unpin"
         assert not pin_state["staging_readers"]
