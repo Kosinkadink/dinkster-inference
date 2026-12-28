@@ -1,0 +1,155 @@
+WARNING:root:Skipping state dict key layer.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+WARNING:root:Skipping state dict key layer.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+WARNING:root:Skipping state dict key layer.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+WARNING:root:Skipping state dict key layer.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+WARNING:root:Skipping state dict key layer.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+WARNING:root:Skipping state dict key layer.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+WARNING:root:Skipping state dict key layer.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+WARNING:root:Skipping state dict key layer.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+WARNING:root:Skipping state dict key layer.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+WARNING:root:Skipping state dict key layer.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+WARNING:root:Skipping state dict key layer.weight_scale during patch collection ('Linear' object has no attribute 'weight_scale')
+WARNING:root:Skipping state dict key layer.comfy_quant during patch collection ('Linear' object has no attribute 'comfy_quant')
+{'weights': 'torch.float32', 'hook_mode': 'MaxSpeed', 'strength_zero_weights_identical': True, 'strength_zero_output_identical': True, 'strength_one_changes_the_output': True, 'zero_after_one_weights_identical': True, 'zero_after_one_output_identical': True}
+{'weights': 'torch.float32', 'hook_mode': 'MinVram', 'strength_zero_weights_identical': True, 'strength_zero_output_identical': True, 'strength_one_changes_the_output': True, 'zero_after_one_weights_identical': True, 'zero_after_one_output_identical': True}
+{'weights': 'torch.bfloat16', 'hook_mode': 'MaxSpeed', 'strength_zero_weights_identical': True, 'strength_zero_output_identical': True, 'strength_one_changes_the_output': True, 'zero_after_one_weights_identical': True, 'zero_after_one_output_identical': True}
+{'weights': 'torch.bfloat16', 'hook_mode': 'MinVram', 'strength_zero_weights_identical': True, 'strength_zero_output_identical': True, 'strength_one_changes_the_output': True, 'zero_after_one_weights_identical': True, 'zero_after_one_output_identical': True}
+{'weights': 'torch.float16', 'hook_mode': 'MaxSpeed', 'strength_zero_weights_identical': True, 'strength_zero_output_identical': True, 'strength_one_changes_the_output': True, 'zero_after_one_weights_identical': True, 'zero_after_one_output_identical': True}
+{'weights': 'torch.float16', 'hook_mode': 'MinVram', 'strength_zero_weights_identical': True, 'strength_zero_output_identical': True, 'strength_one_changes_the_output': True, 'zero_after_one_weights_identical': True, 'zero_after_one_output_identical': True}
+{'weights': 'float8_e4m3fn {}', 'hook_mode': 'MaxSpeed', 'quantized': True, 'error': 'AssertionError: ', 'where': ['model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)', 'model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,', 'model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))', 'ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff']}
+{'weights': 'float8_e4m3fn {}', 'hook_mode': 'MinVram', 'quantized': True, 'error': 'AssertionError: ', 'where': ['model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)', 'model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,', 'model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))', 'ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff']}
+{'weights': "int8_tensorwise {'per_channel': True}", 'hook_mode': 'MaxSpeed', 'quantized': True, 'error': 'AssertionError: ', 'where': ['model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)', 'model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,', 'model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))', 'ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff']}
+{'weights': "int8_tensorwise {'per_channel': True}", 'hook_mode': 'MinVram', 'quantized': True, 'error': 'AssertionError: ', 'where': ['model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)', 'model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,', 'model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))', 'ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff']}
+{'weights': "int8_tensorwise {'per_channel': True, 'convrot': True, 'convrot_groupsize': 256}", 'hook_mode': 'MaxSpeed', 'quantized': True, 'error': 'AssertionError: ', 'where': ['model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)', 'model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,', 'model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))', 'ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff']}
+{'weights': "int8_tensorwise {'per_channel': True, 'convrot': True, 'convrot_groupsize': 256}", 'hook_mode': 'MinVram', 'quantized': True, 'error': 'AssertionError: ', 'where': ['model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)', 'model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,', 'model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))', 'ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff']}
+{
+ "torch": "2.16.0+cu132",
+ "cases": [
+  {
+   "weights": "torch.float32",
+   "hook_mode": "MaxSpeed",
+   "strength_zero_weights_identical": true,
+   "strength_zero_output_identical": true,
+   "strength_one_changes_the_output": true,
+   "zero_after_one_weights_identical": true,
+   "zero_after_one_output_identical": true
+  },
+  {
+   "weights": "torch.float32",
+   "hook_mode": "MinVram",
+   "strength_zero_weights_identical": true,
+   "strength_zero_output_identical": true,
+   "strength_one_changes_the_output": true,
+   "zero_after_one_weights_identical": true,
+   "zero_after_one_output_identical": true
+  },
+  {
+   "weights": "torch.bfloat16",
+   "hook_mode": "MaxSpeed",
+   "strength_zero_weights_identical": true,
+   "strength_zero_output_identical": true,
+   "strength_one_changes_the_output": true,
+   "zero_after_one_weights_identical": true,
+   "zero_after_one_output_identical": true
+  },
+  {
+   "weights": "torch.bfloat16",
+   "hook_mode": "MinVram",
+   "strength_zero_weights_identical": true,
+   "strength_zero_output_identical": true,
+   "strength_one_changes_the_output": true,
+   "zero_after_one_weights_identical": true,
+   "zero_after_one_output_identical": true
+  },
+  {
+   "weights": "torch.float16",
+   "hook_mode": "MaxSpeed",
+   "strength_zero_weights_identical": true,
+   "strength_zero_output_identical": true,
+   "strength_one_changes_the_output": true,
+   "zero_after_one_weights_identical": true,
+   "zero_after_one_output_identical": true
+  },
+  {
+   "weights": "torch.float16",
+   "hook_mode": "MinVram",
+   "strength_zero_weights_identical": true,
+   "strength_zero_output_identical": true,
+   "strength_one_changes_the_output": true,
+   "zero_after_one_weights_identical": true,
+   "zero_after_one_output_identical": true
+  },
+  {
+   "weights": "float8_e4m3fn {}",
+   "hook_mode": "MaxSpeed",
+   "quantized": true,
+   "error": "AssertionError: ",
+   "where": [
+    "model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)",
+    "model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,",
+    "model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))",
+    "ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff"
+   ]
+  },
+  {
+   "weights": "float8_e4m3fn {}",
+   "hook_mode": "MinVram",
+   "quantized": true,
+   "error": "AssertionError: ",
+   "where": [
+    "model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)",
+    "model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,",
+    "model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))",
+    "ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff"
+   ]
+  },
+  {
+   "weights": "int8_tensorwise {'per_channel': True}",
+   "hook_mode": "MaxSpeed",
+   "quantized": true,
+   "error": "AssertionError: ",
+   "where": [
+    "model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)",
+    "model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,",
+    "model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))",
+    "ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff"
+   ]
+  },
+  {
+   "weights": "int8_tensorwise {'per_channel': True}",
+   "hook_mode": "MinVram",
+   "quantized": true,
+   "error": "AssertionError: ",
+   "where": [
+    "model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)",
+    "model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,",
+    "model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))",
+    "ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff"
+   ]
+  },
+  {
+   "weights": "int8_tensorwise {'per_channel': True, 'convrot': True, 'convrot_groupsize': 256}",
+   "hook_mode": "MaxSpeed",
+   "quantized": true,
+   "error": "AssertionError: ",
+   "where": [
+    "model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)",
+    "model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,",
+    "model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))",
+    "ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff"
+   ]
+  },
+  {
+   "weights": "int8_tensorwise {'per_channel': True, 'convrot': True, 'convrot_groupsize': 256}",
+   "hook_mode": "MinVram",
+   "quantized": true,
+   "error": "AssertionError: ",
+   "where": [
+    "model_patcher.py:1682 apply_hooks: self.patch_hooks(hooks=hooks)",
+    "model_patcher.py:1721 patch_hooks: self.patch_hook_weight_to_device(hooks=hooks, combined_patches=relevant_patches, key=key, original_weights=original_weights,",
+    "model_patcher.py:1768 patch_hook_weight_to_device: set_func(out_weight, inplace_update=True, seed=dinkster_inference.utils.string_to_seed(key))",
+    "ops.py:1731 set_weight: assert inplace_update is False  # TODO: eventually remove the inplace_update stuff"
+   ]
+  }
+ ]
+}

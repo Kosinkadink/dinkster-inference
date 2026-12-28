@@ -168,6 +168,22 @@ The 38 failing test IDs are the same on both: `upstream_sync_test.py` (22 errors
 `mediapipe_import_test.py` (1). The 11 more passes are the new cases. `ruff`,
 `check_library_files.py` and `check_dependencies.py` pass on the candidate.
 
+## Zero strength where hooks rewrite weights
+
+The GPU passes apply hooks as forward adapters. When routing sends a conditioning to
+the weight-patching patcher instead, the sharing rule still treats a weight hook at
+strength zero as absent, so that path must leave the weights unchanged at zero
+(`static_zero_strength.py`, CPU, output in `static_zero_strength.txt`):
+
+- Float weights (float32, bfloat16, float16; hook modes MaxSpeed and MinVram): at
+  strength zero every weight and the output are bit-identical to the unhooked model,
+  also after the hook was on at strength one. Six of six cases.
+- Quantized layers (fp8 e4m3fn, int8 tensorwise with and without ConvRot): the
+  weight-patching patcher cannot apply a weight hook at any strength. It raises a bare
+  `AssertionError` in `ops.py` `set_weight` (`assert inplace_update is False`, the same
+  line as ComfyUI d51e0b5). So there is no quantized run on that path for sharing to
+  change, and a fallback to it for a quantized checkpoint ends in that assertion.
+
 ## Limits
 
 - Sharing is run only with two evaluations per shared prediction. A third changes the
