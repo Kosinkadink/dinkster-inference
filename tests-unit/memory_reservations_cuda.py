@@ -35,9 +35,6 @@ if DYNAMIC:
 from dinkster_inference import memory_management, memory_reservations, model_base, model_management as mm, model_patcher, model_prefetch, model_state, multigpu, ops, samplers, supported_models, utils
 
 memory_management.aimdo_enabled = DYNAMIC
-# The cases below run two jobs on one device to check what each may reserve and load there, one
-# call at a time. One job at a time uses a device under AIMDO; `one_device` turns that on.
-memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
 
 GIB = 2 ** 30
 LAYER = 8192 * 8192 * 2
@@ -606,7 +603,7 @@ def sampling(report):
 
 def one_device(report):
     """While AIMDO places the device's memory, one job at a time uses it."""
-    memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = True
+    before, memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = memory_reservations.ONE_JOB_PER_AIMDO_DEVICE, True
     try:
         first, second, resident = patcher_of(2 * GIB), patcher_of(2 * GIB), patcher_of(2 * GIB)
         mm.load_models_gpu([resident])
@@ -647,7 +644,7 @@ def one_device(report):
         report["one_job_per_device"] = rows
         settle()
     finally:
-        memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
+        memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = before
 
 
 def exhausted(report):
@@ -780,4 +777,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # The cases run two jobs on one device to check what each may reserve and load there, one
+    # call at a time. One job at a time uses a device under AIMDO; `one_device` turns that on.
+    # Set here and not on import: a harness that imports this for its helpers keeps the rule.
+    memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
     main()
