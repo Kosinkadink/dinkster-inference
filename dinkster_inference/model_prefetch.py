@@ -241,7 +241,7 @@ def cleanup_malloc_graph(*, streams_done=False):
     if first_error is not None:
         raise first_error
 
-def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, transfer_only=False, prefaulted=False):
+def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, transfer_only=False, prefaulted=False, scratch_hold=None):
     registerable_size = 0
     for s in comfy_modules:
         registerable_size += dinkster_inference.memory_management.vram_aligned_size([s.weight, s.bias])
@@ -253,6 +253,8 @@ def pin_modules(comfy_modules, device, dtype=None, *, offload_stream=None, trans
     options = {} if offload_stream is None else {"offload_stream": offload_stream}
     if prefaulted:
         options["prefaulted"] = True
+    if scratch_hold is not None:
+        options["scratch_hold"] = scratch_hold
     offload_stream, fully_faulted = dinkster_inference.ops.cast_modules_with_vbar(comfy_modules, None, device, None, True, return_faulted=True, **options)
     if not (comfy_modules and comfy_modules[0]._pin_state["fast_disk"]):
         dinkster_inference.model_management.ensure_pin_registerable(registerable_size)
@@ -361,39 +363,63 @@ def _stage_next(queue, device):
 
     # Refused speculation must not rotate demand's stream counter or register
     # unused host pins. Reuse another already-warmed slot without allocating it.
-    buffers = [(buffer.size(), stream) for stream, buffer in dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.items()
+    streams = [stream for stream in list(dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS)
                if stream != queue[0][0] and stream.device == device]
-    if not buffers:
+    if not streams:
         return "no_other_stream"
-    capacity, stream = max(buffers, key=lambda item: item[0])
-    if capacity < required:
-        return "cast_buffer_capacity:{}<{}".format(capacity, required)
-    job = dinkster_inference.memory_reservations.current()
-    if job is not None:
-        job.queues_on(stream)
-    # Publish partial ownership before transfer so cancellation/error cleanup can
-    # release all successful faults, even if a later member's copy fails.
-    queue.staged = (stream, (roots[0], modules), False)
-    refused = None
-    try:
-        for s in modules:
-            signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
-            if signature is None:
-                refused = "vbar_fault_refused"
-                break
-            dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"signature": signature, "resident": False, "allocation": s._v}
-            dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = comfy_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature)
-    except Exception:
-        refused = "vbar_fault_error"
-    if refused is not None:
-        cleanup_prefetched_modules(roots[0], modules)
-        queue.staged = None
+    refused = "scratch_busy"
+    for stream in streams:
+        hold = dinkster_inference.model_management.claim_scratch(stream, device, modules[0])
+        if hold is None:
+            continue
+        try:
+            # Claim before inspecting capacity: the hold keeps this generation's
+            # buffer from being replaced until its actual readers give it back.
+            buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(stream)
+            capacity = 0 if buffer is None else buffer.size()
+        except BaseException:
+            dinkster_inference.model_management.release_scratch(hold, modules[0])
+            raise
+        if buffer is not None and capacity >= required:
+            break
+        dinkster_inference.model_management.release_scratch(hold, modules[0])
+        refused = "cast_buffer_capacity:{}<{}".format(capacity, required)
+    else:
         return refused
-    stream.wait_stream(dinkster_inference.model_management.current_stream(device))
-    stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True, prefaulted=True)
-    queue.staged = (stream, (roots[0], modules), fully_faulted)
-    queue.staged_key = _staging_key(roots, device)
-    return "staged"
+    try:
+        job = dinkster_inference.memory_reservations.current()
+        if job is not None:
+            job.queues_on(stream)
+        # Publish partial ownership before transfer so cancellation/error cleanup can
+        # release all successful faults, even if a later member's copy fails.
+        queue.staged = (stream, (roots[0], modules), False)
+        refused = None
+        try:
+            for s in modules:
+                signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
+                if signature is None:
+                    refused = "vbar_fault_refused"
+                    break
+                dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"signature": signature, "resident": False, "allocation": s._v}
+                dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = comfy_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature)
+        except Exception:
+            refused = "vbar_fault_error"
+        if refused is None and dinkster_inference.model_management.scratch_hold(stream, modules[0]) is not hold:
+            refused = "stale_scratch_hold"
+        if refused is not None:
+            cleanup_prefetched_modules(roots[0], modules)
+            queue.staged = None
+            return refused
+        stream.wait_stream(dinkster_inference.model_management.current_stream(device))
+        stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True, prefaulted=True, scratch_hold=hold)
+        queue.staged = (stream, (roots[0], modules), fully_faulted)
+        queue.staged_key = _staging_key(roots, device)
+        return "staged"
+    finally:
+        # The first module was the admission reader. Keep it only if it actually
+        # uses scratch; other writing members now own their own reader records.
+        if dinkster_inference.model_management.PREFETCHED_CASTS.get(modules[0], {}).get("scratch") is not hold:
+            dinkster_inference.model_management.release_scratch(hold, modules[0])
 
 def cleanup_prefetched_modules(module, comfy_modules):
     for owned in (module, *comfy_modules):
@@ -754,9 +780,11 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         # Keep partially pinned groups reachable if pinning raises.
         queue[0] = (None, (module, comfy_modules))
         staged = getattr(queue, "staged", None)
-        if staged is not None and queue.staged_key != _staging_key(prefetch_modules, device):
+        if staged is not None and (queue.staged_key != _staging_key(prefetch_modules, device) or any(
+                (hold := dinkster_inference.model_management.PREFETCHED_CASTS.get(s, {}).get("scratch")) is not None
+                and dinkster_inference.model_management.scratch_hold(hold.stream, s) is not hold for s in staged[1][1])):
             # A completed copy is not permission to consume a changed placement,
-            # weight version, resolved signature, dtype or runtime patch policy.
+            # weight, runtime policy or scratch generation.
             stream, (staged_root, staged_modules), _ = staged
             stream.synchronize()
             cleanup_prefetched_modules(staged_root, staged_modules)
