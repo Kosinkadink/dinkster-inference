@@ -19,6 +19,7 @@ dinkster_inference/utils.py
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # Batches on several devices are sized without the memory other jobs reserved there.
+# A sampling is refused, before it changes anything, while another job samples the same model.
 dinkster_inference/samplers.py
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
