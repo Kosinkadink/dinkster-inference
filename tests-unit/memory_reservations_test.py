@@ -1105,6 +1105,57 @@ def test_work_that_a_block_could_not_mark_or_ask_about_is_proven_by_the_devices(
     assert devices.waited == [OTHER] and not memory_reservations._JOBS
 
 
+def test_a_refusal_that_only_a_job_that_never_ends_causes_is_not_temporary(world, devices, monkeypatch):
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])
+    devices.lost = {DEVICE}
+    model = Patcher(world, 2 * GIB, device=OTHER)
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with memory_reservations.job() as kept:
+            kept.place(working={DEVICE: GIB})
+            mm.load_models_gpu([model], memory_required=3 * GIB)
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [])
+    released, called = [], []
+    try:
+        # The device that answered stays open beside the 3 GiB and the model the job keeps there.
+        clone = Patcher(world, 2 * GIB, module=model.model, patches=("other",), device=OTHER)
+        attempts = {memory_reservations.PLACEMENT: lambda: memory_reservations.current().place(working={OTHER: 6 * GIB}),
+                    memory_reservations.MODEL_IN_USE: lambda: mm.load_models_gpu([clone]),
+                    "unload": lambda: mm.unload_model_and_clones(model)}
+
+        def refused():
+            temporary = {}
+            for reason, attempt in attempts.items():
+                with pytest.raises(memory_reservations.AdmissionRefused) as refusal:
+                    attempt()
+                assert refusal.value.reason == (memory_reservations.MODEL_IN_USE if reason == "unload" else reason)
+                temporary[reason] = refusal.value.temporary
+            return temporary
+
+        ending = Job()
+        with memory_reservations.job() as beside:
+            beside.place(working={OTHER: 4 * GIB})
+            # Waiting gives back nothing of what that job keeps, and a refusal it alone causes says so.
+            assert not any(refused().values())
+            # A job that ends and has a claim there too may give its share back. The model stays kept.
+            ending.run(lambda: memory_reservations.current().place(working={OTHER: GIB}))
+            assert refused() == {memory_reservations.PLACEMENT: True, memory_reservations.MODEL_IN_USE: False, "unload": False}
+            ending.end()
+    finally:
+        memory_reservations._JOBS.clear()
+
+    # Every resource a job was to release is released, also after one fails, before its claims go.
+    def fails():
+        called.append(memory_reservations.reserved(OTHER))
+        raise RuntimeError("release failed")
+
+    with pytest.raises(RuntimeError, match="release failed"):
+        with memory_reservations.job() as job:
+            job.place(working={OTHER: GIB})
+            job.on_release(fails)
+            job.on_release(lambda: released.append(memory_reservations.reserved(OTHER)))
+    assert (called, released) == ([GIB], [GIB]) and memory_reservations.reserved(OTHER) == 0
+    with pytest.raises(RuntimeError, match="ended"):
+        job.on_release(fails)
 def test_a_device_closed_without_an_index_or_a_name_closes_every_device_it_may_be(world, devices, monkeypatch):
     any_cuda, cpu, other_kind, error = torch.device("cuda"), torch.device("cpu"), torch.device("mps"), RuntimeError("lost")
     closed = memory_reservations.quarantined
