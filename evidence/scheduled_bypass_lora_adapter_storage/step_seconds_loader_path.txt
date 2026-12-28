@@ -11,3 +11,5 @@ run50-loader-stable-0cc9d679-small | hook-crossed-alternating | hook 10.83 8.64 
 run50-loader-stable-0cc9d679-small | hook-A-two-strengths | hook 10.75 8.64 8.65 8.64 8.64 8.63 | reference 8.84 8.53 8.53 8.53 8.53 8.53 | mean difference after step 1: +0.114
 run51-loader-before-cedff0ea | hook-crossed-alternating | hook 18.52 17.06 16.93 16.93 16.93 16.93 | reference 17.26 16.80 16.81 16.79 16.80 16.80 | mean difference after step 1: +0.158
 run52-loader-pin-5a9d68b5 | hook-crossed-alternating | hook 19.03 16.93 16.91 16.90 16.89 16.92 | reference 17.25 16.80 16.79 16.80 16.79 16.79 | mean difference after step 1: +0.120
+run53-loader-tracked-pin-5a9d68b5-small | hook-crossed-alternating | hook 10.24 8.52 8.51 8.51 8.51 8.51 | reference 8.87 8.51 8.50 8.50 8.50 8.50 | mean difference after step 1: +0.009
+run53-loader-tracked-pin-5a9d68b5-small | hook-A-two-strengths | hook 10.10 8.50 8.50 8.51 8.51 8.51 | reference 8.82 8.50 8.50 8.50 8.50 8.51 | mean difference after step 1: +0.002

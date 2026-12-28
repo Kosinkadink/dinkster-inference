@@ -147,6 +147,9 @@ def main():
     parser.add_argument("--loader-path", action="store_true",
                         help="each LoRA is written to a safetensors file and read back with utils.load_torch_file inside "
                              "torch.inference_mode(), as the hook LoRA node reads it, and every sampling call runs inside inference mode")
+    parser.add_argument("--tracked-load", action="store_true",
+                        help="with --loader-path: the file is read with inference mode switched off inside the node's "
+                             "inference mode, so its tensors keep a version counter; sampling stays inside inference mode")
     parser.add_argument("--job", action="store_true",
                         help="every run samples inside a memory job of its own, as a managed caller does, on a checkout with memory_reservations")
     args = parser.parse_args()
@@ -212,7 +215,8 @@ def main():
         path = out_dir / f"lora_{name}.safetensors"
         safetensors.torch.save_file(state, str(path))
         with torch.inference_mode():
-            loaded = utils.load_torch_file(str(path), safe_load=True)
+            with torch.inference_mode(not args.tracked_load):
+                loaded = utils.load_torch_file(str(path), safe_load=True)
         assert set(loaded) == set(state) and all(torch.equal(loaded[key], state[key]) for key in state)
         return loaded
 

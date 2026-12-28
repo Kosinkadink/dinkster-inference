@@ -138,8 +138,27 @@ Both are slower than the reference (16.80 s per step). Sharing the copies while 
 them, which is what the sections above measure for ordinary tensors, would remove both
 costs; on this path the pin does not do that.
 
+### Reading the file with inference mode off restores the sharing
+
+run53 is the pin at the small size with one difference from run49: the file is read
+with `torch.inference_mode(False)` inside the node's inference mode (`--tracked-load`),
+still through the mapped AIMDO reader, and sampling stays inside inference mode. This is
+the storage owner's CPU diagnostic, repeated on the device. It is a harness setting, not
+a product change.
+
+| Hooked run on 5a9d68b5 | Inference tensors | Copies kept | Casts per model call | MiB cast in the run | Step time against reference, after step 1 |
+| --- | --- | --- | --- | --- | --- |
+| crossed-alternating, run49 | 500 of 500 per LoRA | 0 | 700 at every call | 4463 | +0.11 s |
+| crossed-alternating, run53 | 0 | 580 MiB | 500 at each LoRA's first call, then 0 | 580 | +0.01 s |
+| A-two-strengths, run49 | 500 of 500 | 0 | 700 at every call | 4463 | +0.14 s |
+| A-two-strengths, run53 | 0 | 290 MiB | 500 at the first call, then 0 | 290 | 0.00 s |
+
+With tracked sources the pin keeps one copy per LoRA, casts each matrix once and adds no
+step time. The 10 runs run53 shares with run49 are the same at every model call, and all
+12 checks pass.
+
 So the saving measured above for ordinary tensors is not what a workflow built from the
-nodes gets. Whether a copy of an inference tensor may be kept is the storage owner's
+nodes gets today; it is what it would get if the file were read outside inference mode. Whether a copy of an inference tensor may be kept is the storage owner's
 decision; this replay only measures the two behaviors.
 
 ## How the harness builds the hooks
@@ -178,6 +197,7 @@ and runs `hooks_exact_gpu.py candidate` with the checkout under test first on
 - run46: `--size small --job --pairs on-off,crossed-alternating,A-two-strengths`
 - run48 to run50: `--size small --loader-path --pairs on-off,crossed-alternating,A-two-strengths`
 - run51, run52: `--loader-path --pairs crossed-alternating`
+- run53: `--size small --loader-path --tracked-load --pairs crossed-alternating,A-two-strengths`
 
 The harness gained `--pairs` (a subset of the hooked pairs), the A-two-strengths pair,
 `--job`, `--loader-path` with the cast counters, and reads the adapters on the model from either revision's `HookAdapters`.

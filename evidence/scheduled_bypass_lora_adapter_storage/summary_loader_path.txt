@@ -52,6 +52,22 @@
    hook-A-two-strengths | 0.0 | 1725 | 20001 to 20001 | 8.64 | 9b420564609f | 8400 | 4463 | 700 700 700 700 700 700 700 700 700 700 700 700
    base-again | 0.0 | 1079 | 20001 to 20001 | 7.56 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
 
+== run53-loader-tracked-pin-5a9d68b5-small: library 5a9d68b534090743f3321bf3a585eb2e460e66ff, sampler euler, cfg 2.0, size small
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
+   checks: 12 pass, 0 fail 
+   LoRA matrices that are inference tensors, per LoRA: [0, 0] of [500, 500]
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent | casts of LoRA matrices in the run | MiB cast | casts per model call
+   base | 0.0 | 790 | 20001 to 20001 | 7.46 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   static-A-1 | 0.0 | 1724 | 20001 to 20001 | 8.46 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-nothing | 0.0 | 1079 | 20001 to 20001 | 7.53 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-A-1 | 0.0 | 2014 | 20001 to 20001 | 8.50 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-B-1 | 0.0 | 2014 | 20001 to 20001 | 8.50 | 9cf1e4e2c105 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-crossed-alternating | 0.0 | 2304 | 20001 to 20001 | 8.50 | 01c13bf13647 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-crossed-alternating | 579.7 | 2304 | 20001 to 20001 | 8.51 | 01c13bf13647 | 1000 | 580 | 500 500 0 0 0 0 0 0 0 0 0 0
+   reference-A-two-strengths | 0.0 | 2014 | 20001 to 20001 | 8.50 | 9b420564609f | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-A-two-strengths | 289.9 | 2014 | 20001 to 20001 | 8.51 | 9b420564609f | 500 | 290 | 500 0 0 0 0 0 0 0 0 0 0 0
+   base-again | 0.0 | 1079 | 20001 to 20001 | 7.54 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+
 == run51-loader-before-cedff0ea: library cedff0ea8eee1adec29b8ff5692db2ac647b9c65, sampler euler, cfg 2.0, size full
    LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
    checks: 10 pass, 0 fail 
