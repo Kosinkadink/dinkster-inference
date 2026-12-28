@@ -104,6 +104,7 @@ dinkster_inference/hooks.py
 # Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
 dinkster_inference/sd.py
 # Text generation can use a scoped placement without replacing the shared transformer.
+# Default dense Qwen forwards caller state through the shared continuation codec.
 dinkster_inference/sd1_clip.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
 # Failed bypass activation unwinds only wrappers installed by that patcher.
@@ -129,7 +130,7 @@ dinkster_inference/sampler_helpers.py
 dinkster_inference/ldm/minimax/model.py
 dinkster_inference/ldm/flux/model.py
 # Shared RoPE uses FP32 broadcast multiplication so singleton-position CUDA capture avoids matmul dispatch.
-# Generation loads and snapshots request-local range KV through the shared sampling loop.
+# Dense Qwen generation shares request-local snapshots between ordinary and range execution.
 # Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
 dinkster_inference/text_encoders/llama.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
