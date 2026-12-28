@@ -2656,3 +2656,120 @@ def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_
         pool.shutdown()
     assert seen.pop("taken") == (2 * GIB, None)
     assert seen in ({"refused": (memory_reservations.MODEL_IN_USE, True)}, {"work on OTHER ran beside the claim": (False, None)})
+
+
+@pytest.mark.parametrize("alias", [False, True], ids=["indexed", "unindexed"])
+@pytest.mark.parametrize("handed_first", [False, True], ids=["reset-first", "handoff-first"])
+@pytest.mark.parametrize("error_type", [None, RuntimeError, mm.InterruptProcessingException])
+def test_reset_and_handoff_keep_pins_on_the_device_chosen_at_placement(world, monkeypatch, alias, handed_first, error_type):
+    local = threading.local()
+    local.device = 1
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: setattr(local, "device", device.index))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: local.device)
+    contexts, waits, trims, available = [], [], [], []
+    ensure_available = mm.ensure_device_available
+
+    def check_available(device):
+        available.append(device)
+        ensure_available(device)
+
+    monkeypatch.setattr(mm, "ensure_device_available", check_available)
+
+    @contextlib.contextmanager
+    def device_context(device):
+        contexts.append(device)
+        yield
+
+    class Ready:
+        def __init__(self, device):
+            self.device = device
+
+        def synchronize(self):
+            waits.append(self.device)
+
+    monkeypatch.setattr(mm, "cuda_device_context", device_context)
+    monkeypatch.setattr(mm, "current_stream", Ready)
+    monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: object())
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: trims.append("process"))
+    monkeypatch.setattr(mm, "soft_empty_cache", lambda *args, **kw: trims.append("soft"))
+    third = torch.device("cuda", 2)
+    pool = MultiGPUThreadPool([DEVICE, OTHER, third])
+    here = Patcher(world, GIB, dynamic=True)
+    there = Patcher(world, GIB, device=torch.device("cuda") if alias else OTHER, dynamic=True)
+    job = Job()
+    ready, finish = threading.Event(), threading.Event()
+    error = error_type("reset interrupted") if error_type else None
+    protected = False
+    try:
+        job.run(mm.load_models_gpu, [here, there])
+        # Placement is on device 1; cleanup and final job release run on device 0.
+        local.device = 0
+        for patcher in (here, there):
+            patcher.pinned = GIB
+            pins = patcher.model.dynamic_pins[patcher.load_device]
+            for subset in ("weights", "weights-loaded", "weights-fast", "patches", "patches-loaded", "patches-fast"):
+                pins[subset] = (object(), [], [-1], [0], [0], {})
+        if handed_first:
+            def work():
+                ready.set()
+                assert finish.wait(5)
+                return "work"
+            job.run(pool.submit, OTHER, work)
+            assert ready.wait(5)
+            if error is not None:
+                def fail_once():
+                    here.while_pins_are_taken = None
+                    raise error
+                here.while_pins_are_taken = fail_once
+            job.run(pool.submit, DEVICE, mm.reset_cast_buffers)
+            _, caught = pool.get_result(DEVICE)
+            assert caught is error
+            protected = there.pinned == GIB
+            finish.set()
+            assert pool.get_result(OTHER) == ("work", None)
+        else:
+            def reset_claim():
+                there.while_pins_are_taken = None
+                ready.set()
+                assert finish.wait(5)
+                if error is not None:
+                    raise error
+            there.while_pins_are_taken = reset_claim
+            job.run(pool.submit, DEVICE, mm.reset_cast_buffers)
+            assert ready.wait(5)
+            try:
+                job.run(pool.submit, OTHER, lambda: "admitted")
+                assert pool.get_result(OTHER) == ("admitted", None)
+            except memory_reservations.AdmissionRefused as refused:
+                protected = refused.reason == memory_reservations.MODEL_IN_USE and refused.temporary
+            # A claim for device 1 must not block unrelated device 2.
+            job.run(pool.submit, third, lambda: "independent")
+            assert pool.get_result(third) == ("independent", None)
+            finish.set()
+            _, caught = pool.get_result(DEVICE)
+            assert caught is error
+        job.run(pool.submit, DEVICE, mm.reset_cast_buffers)
+        assert pool.get_result(DEVICE) == (None, None)
+        assert here.pinned == there.pinned == 0
+        # Its own worker can reclaim pins, and work queued to that worker resumes.
+        there.pinned = GIB
+        job.run(pool.submit, OTHER, mm.reset_cast_buffers)
+        assert pool.get_result(OTHER) == (None, None) and there.pinned == 0
+        job.run(pool.submit_each, {DEVICE: (lambda: "retry-0",), OTHER: (lambda: "retry-1",)})
+        assert pool.get_result(DEVICE) == ("retry-0", None)
+        assert pool.get_result(OTHER) == ("retry-1", None)
+        assert not trims and not memory_reservations._TAKING_PINS
+        assert protected, "pin ownership must use the physical device retained at placement"
+        assert OTHER in waits and OTHER in contexts
+        assert all(device.index is not None for device in waits + contexts)
+        # Final deferred cleanup runs after job ownership is dropped. It must not
+        # resolve the alias again just because the releasing thread is on device 0.
+        there.pinned = GIB
+        mm.RESET_PINS[id(there.model)] = there
+        available.clear()
+        job.end()
+        assert there.pinned == 0 and available == [OTHER]
+    finally:
+        finish.set()
+        pool.shutdown()
+        job.end()

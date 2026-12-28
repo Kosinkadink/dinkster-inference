@@ -1945,9 +1945,10 @@ def reclaim_reset_pins(completed_models=None):
             with RESET_LOCK:
                 if RESET_PINS.get(key) is not model:
                     continue
-            ensure_device_available(model.load_device)
+            device = dinkster_inference.memory_reservations.placed_device(model)
+            ensure_device_available(device)
             if completed_models is None:
-                _wait_reset_work([model.load_device])
+                _wait_reset_work([device])
             pin_state = model.model.dynamic_pins[model.load_device]
             if pin_state["active"]:
                 for subset in ("weights", "weights-loaded", "weights-fast"):

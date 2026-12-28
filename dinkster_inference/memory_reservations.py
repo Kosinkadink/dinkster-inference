@@ -178,6 +178,18 @@ def _name(patcher):
         return known
 
 
+def placed_device(patcher):
+    """The model's retained placement device, without resolving a name on this thread.
+
+    Cleanup and pin ownership may run after the job ends, on another CUDA device.
+    An unresolved placement keeps its original name, as in reservation accounting.
+    """
+    device = patcher.load_device
+    if device.type == "cuda" and device.index is None:
+        return _NAMED.get(patcher.model, device)
+    return device
+
+
 def _on(loaded):
     """The device a loaded model is on, with the index its name was resolved to when it was
     placed or loaded. Nothing is resolved here: this is asked on any thread."""
@@ -945,8 +957,9 @@ def _pins_in_use(me, patcher):
     run = me.running.get(model)
     if run is not None and run not in _RUNS.get():
         return True
-    return ((model in me.models or run is not None) and me.at_work.get(patcher.load_device, 0) > 0
-            and _AT_WORK.get() != patcher.load_device)
+    device = placed_device(patcher)
+    return ((model in me.models or run is not None) and me.at_work.get(device, 0) > 0
+            and _AT_WORK.get() != device)
 
 
 @contextlib.contextmanager
@@ -984,7 +997,7 @@ def taking_pins(patcher):
         try:
             taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
             if taken:
-                _TAKING_PINS[key] = (threading.get_ident(), patcher.load_device, _AT_WORK.get())
+                _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
         finally:
             LOCK.release()
     try:
