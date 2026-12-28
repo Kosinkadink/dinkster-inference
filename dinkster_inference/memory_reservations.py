@@ -51,6 +51,11 @@ out of what it reserved: it is no longer free and the reservation stands. Other 
 are let in for less than is there, never for more, and a job that asks for more than it
 was admitted for is checked as if it had allocated nothing yet.
 
+Private cast buffers have explicit storage ownership. Their actual live bytes are
+admitted before allocation as transient increments beside working: an aggregate
+working estimate proves no unused coverage. The charge lasts until the readers have
+completed and the final storage alias is gone, including aliases that outlive a job.
+
 A job that spreads a model over devices states its share of each with `MemoryJob.place`,
 for all of them or none: the working memory it allocates on each device and, for a
 patcher that brings a part of its model to its device, the bytes of that part. Of a copy
@@ -72,10 +77,10 @@ has the same way the model it selects its values in and the place where that mod
 attached to its owner, from before it looks at either: a job that selected for the same
 owner meanwhile would attach a model of its own, or have its values replaced under it.
 
-Code that opens no job reserves nothing and is protected from nothing but that, and still
-leaves alone what jobs reserved. With no job open, loads and frees are sized as without
-this module. `exclusive` and `executing` open a job for the length of their block where
-the caller has none.
+Code that opens no job reserves no working share or models, and still leaves alone
+what jobs reserved. Its private cast buffers require the same transient admission.
+`exclusive` and `executing` open a job for the length of their block where the caller
+has none.
 
 A caller that runs a model says so with `executing`, from before it prepares the run
 until it has cleaned up, and sampling does. A run keeps state on the model, so a second
@@ -114,6 +119,7 @@ import threading
 import weakref
 
 import torch
+from torch.multiprocessing.reductions import StorageWeakRef
 
 import dinkster_inference
 import dinkster_inference.patcher_extension
@@ -121,6 +127,7 @@ import dinkster_inference.patcher_extension
 LOCK = threading.RLock()
 _CURRENT = contextvars.ContextVar("dinkster_inference_memory_job", default=None)
 _JOBS = []
+_PRIVATE_ALLOCATIONS = []
 
 # Why a request was refused.
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
@@ -145,15 +152,27 @@ _QUARANTINED = {}
 # the one the thread that placed or loaded it was on.
 _NAMED = weakref.WeakKeyDictionary()
 
-# The patcher that last loaded a model, weakly and by its `id`, and what its load left on
-# the model (`_applies`), by the model. The `id` tells the patcher in its own finalizer,
-# where a weak reference to it may be dead already, and is None once that finalizer has
-# done its work.
+# The patcher that last loaded a model, weakly and by its `id` in a list of one, and what
+# its load left on the model (`_applies`), by the model. The `id` tells the patcher in its
+# own finalizer, where a weak reference to it may be dead already, and is None once that
+# finalizer has done its work: set in the list, so that the record of a load made since
+# is never written over.
 _APPLIED = weakref.WeakKeyDictionary()
 
-# Patchers that went while a job ran their model, each with the work its finalizer does on
-# the model. They are kept until the run is over (`leaving`).
+# Patchers that have gone, each with the work its finalizer does on the model, until the
+# work is done (`leaving`).
 _LEFT = []
+
+
+class _Leaving:
+    """A patcher that has gone and the work of its finalizer. Whoever takes `claim`,
+    without waiting for it, does the work or gives the claim back; it is kept once the
+    work has started."""
+
+    def __init__(self, patcher, work):
+        self.patcher, self.work, self.model = patcher, work, patcher.model
+        self.claim = threading.Lock()
+        self.done = False
 
 
 def _resolved(device):
@@ -463,10 +482,12 @@ def _joined(joined, or_new=False, runs=()):
                     run.blocks -= 1
                     run.marks = [(key, mark) for key, mark in run.marks if not _happened(mark)]
                     run.unmarked |= joined.unmarked or joined.never_ends
-            if runs:
-                # Patchers that went during the run do their work on the model now, before
-                # another run of it can start.
-                settle()
+                # Patchers that went during a run do their work on the model when a block of a
+                # run is left and no run of the model is unfinished. It is claimed here,
+                # before another run of the model can start, and done outside the lock: a
+                # block of a run is not left with the lock held.
+                gone = _claim_work() if runs else []
+            _do(gone)
 
 
 def _left(left, marks, unmarked=None):
@@ -522,6 +543,13 @@ def _left(left, marks, unmarked=None):
                              if loaded.model is not None and loaded.model.model in left.models]
             raise first_error if first_error is not None else next(iter(failed.values()))
     try:
+        with LOCK:
+            # Completion covers only outstanding storage, not every cast the job
+            # ever made. Reaped tokens must not accumulate in release callbacks.
+            for allocation in _PRIVATE_ALLOCATIONS:
+                if allocation.job is left and allocation.device.type in ("cpu", "cuda"):
+                    allocation.retire()
+            _reap_private()
         for callback in left._release:
             try:
                 callback()
@@ -716,6 +744,81 @@ def current():
         return mine if mine is not None and mine.active() else None
 
 
+class PrivateAllocation:
+    """A private cast's charge, until both its readers and its storage are gone.
+
+    Dtype views need not keep their root Python tensor alive. The storage's weak
+    handle observes every alias without keeping the allocation itself alive.
+    """
+
+    def __init__(self, device, size, job):
+        self.device, self.size, self.job = device, size, job
+        self.storage = None
+        self.retired = False
+        self.events = ()
+
+    def retire(self, events=()):
+        with LOCK:
+            self.events = tuple(events)
+            self.retired = True
+
+
+def _reap_private():
+    _PRIVATE_ALLOCATIONS[:] = [allocation for allocation in _PRIVATE_ALLOCATIONS
+                              if not (allocation.retired and allocation.storage is not None
+                                      and allocation.storage.expired()
+                                      and all(_happened(event) for event in allocation.events))]
+
+
+def allocate_private(size, device):
+    """Admit one actual private cast buffer before allocating it, without waiting.
+
+    A job's aggregate working estimate proves no unused allocation coverage.
+    Resident aliases, pool reuse and evictions also prevent inferring coverage
+    from physical usage. Admit the full live increment beside working instead.
+    The charge is transient, not an increase to the global working estimate.
+    """
+    device, size = _resolved(torch.device(device)), int(size)
+    with LOCK:
+        _reap_private()
+        me = current()
+        _use(me, [device])
+        _ensure_proven(device, size)
+        management = dinkster_inference.model_management
+        # A dead storage whose last reader has not completed can already look
+        # free to a backend. Its logical bytes still belong to those readers.
+        pending = sum(allocation.size for allocation in _PRIVATE_ALLOCATIONS
+                      if me is not None and allocation.job is me and allocation.device == device
+                      and (allocation.storage is None or allocation.storage.expired()))
+        room = _room(device, me, _kept(device, [me] if me is not None else [])) - pending
+        working = me.working.get(device, 0) if me is not None else 0
+        room -= working
+        if size > room:
+            refusal = _refusal(WORKING_MEMORY, device, size, room, me,
+                               "this private cast needs {} MiB before allocation")
+            # Private readers, including this job's, can release capacity. No
+            # stream count or busy scratch claim bounds their simultaneous bytes.
+            # This job's working share cannot shrink while it retries, though.
+            refusal.temporary = size <= management.get_total_memory(device) - working and (
+                refusal.temporary or any(
+                    allocation.device == device and (allocation.job is None or not allocation.job.never_ends)
+                    for allocation in _PRIVATE_ALLOCATIONS))
+            raise refusal
+        allocation = PrivateAllocation(device, size, me)
+        _PRIVATE_ALLOCATIONS.append(allocation)
+        try:
+            tensor = torch.empty((size,), dtype=torch.uint8, device=device)
+            allocation.storage = StorageWeakRef(tensor.untyped_storage())
+            if me is not None and device.type in ("cpu", "cuda"):
+                # Even a job with no load/working share must mark this device's
+                # work before job completion may retire the buffer.
+                me.working.setdefault(device, 0)
+        except BaseException:
+            _PRIVATE_ALLOCATIONS.remove(allocation)
+            raise
+        return tensor, allocation
+
+
 def _patchers(device):
     """The loaded patcher of each model on `device`, by the id of the model."""
     patchers = {}
@@ -740,8 +843,11 @@ def _reserved(device, me, mine):
     """Bytes on `device` that jobs other than `me` reserved: their working memory, and
     weights they keep there that are not there. `mine` is what `me` keeps of each model
     there: weights it brings itself are not reserved against it."""
+    _reap_private()
     others = [active for active in _JOBS if active is not me]
     working = sum(active.working.get(device, 0) for active in others)
+    working += sum(allocation.size for allocation in _PRIVATE_ALLOCATIONS
+                   if allocation.device == device and (allocation.job is not me or me is None))
     kept = _kept(device, others)
     if not kept:
         return working
@@ -798,13 +904,20 @@ def _room(device, me, mine, unloadable=False):
 
 def _claimed(device, me):
     """Whether a job other than `me` has a claim on `device`."""
-    return any(device in active.working for active in _JOBS if active is not me)
+    _reap_private()
+    return (any(device in active.working for active in _JOBS if active is not me)
+            or any(allocation.device == device and (allocation.job is not me or me is None)
+                   for allocation in _PRIVATE_ALLOCATIONS))
 
 
 def _ending(device, me):
     """Whether a job other than `me` that ends has a claim on `device`. What a job that
     never ends keeps there is not given back, and waiting for it does not help."""
-    return any(device in active.working for active in _JOBS if active is not me and not active.never_ends)
+    _reap_private()
+    return (any(device in active.working for active in _JOBS if active is not me and not active.never_ends)
+            or any(allocation.device == device and (allocation.job is not me or me is None)
+                   and (allocation.job is None or not allocation.job.never_ends)
+                   for allocation in _PRIVATE_ALLOCATIONS))
 
 
 def _outlook(device, me):
@@ -996,7 +1109,7 @@ def loaded_by(patcher):
     if record is None:
         return True
     loader = record[0]()
-    return loader is patcher or (loader is None and record[1] == id(patcher))
+    return loader is patcher or (loader is None and record[1][0] == id(patcher))
 
 
 def _run_by_a_job(model):
@@ -1011,43 +1124,64 @@ def leaving(patcher, work):
     While a job runs the model the work waits: the run has the model as its patcher left
     it, and a forward in the middle of which injections go or pins are given up computes
     something else. The patcher is kept, with everything that names it weakly still
-    naming it, and the work is done once, when the run is over, before another run can
-    start. Otherwise the work is done here, as it always was. Nothing waits for the lock:
-    where another thread holds it the work is kept too, and is done when a run next ends
-    or a load next starts (`settle`)."""
-    if LOCK.acquire(blocking=False):
+    naming it, and the work is done once, when the run is over. Otherwise the work is
+    done here, and no run of the model starts until it is done (`executing`).
+
+    The patcher is put down before anything is asked, so a run that ends meanwhile finds
+    it. Nothing here waits for a lock, and no lock of this module is taken for the work:
+    it calls callbacks."""
+    _LEFT.append(_Leaving(patcher, work))
+    settle()
+
+
+def _claim_work():
+    """Claims the work of the patchers that have gone and whose model no job runs, and
+    returns them for `_do`. Waits for nothing and calls nothing.
+
+    A claim and the start of a run each say what they are about to do and then look for
+    the other: the claim is taken before the runs are read here, and `executing` puts a
+    run down before it reads the claims. So at least one of them sees the other, and work
+    and a run never both go ahead. A claim that sees a run is given back. Whoever takes a
+    run off again looks here afterwards, so the work is left only to a run that is there
+    after the claim was given back."""
+    taken = []
+    for entry in list(_LEFT):
+        while not entry.done and entry.claim.acquire(blocking=False):
+            if not _run_by_a_job(entry.model):
+                taken.append(entry)
+                break
+            entry.claim.release()
+            if _run_by_a_job(entry.model):
+                break
+    return taken
+
+
+def _do(taken):
+    """Does the work `_claim_work` returned. Called with no lock taken for it."""
+    for entry in taken:
+        patcher = entry.patcher
         try:
-            running = _run_by_a_job(patcher.model)
+            entry.work()
+        except Exception:
+            logging.exception("The work of the finalizer of a patcher failed")
         finally:
-            LOCK.release()
-        if not running:
-            _leave(patcher, work)
-            return
-    _LEFT.append((patcher, work))
+            record = _APPLIED.get(entry.model)
+            if record is not None and record[1][0] == id(patcher) and record[0]() in (None, patcher):
+                # Its `id` is another patcher's from now on.
+                record[1][0] = None
+            entry.done = True
+            _LEFT.remove(entry)
+            entry.patcher = entry.work = patcher = None
 
 
-def _leave(patcher, work):
-    try:
-        work()
-    finally:
-        record = _APPLIED.get(patcher.model)
-        if record is not None and record[1] == id(patcher) and record[0]() in (None, patcher):
-            # Its `id` is another patcher's from now on.
-            _APPLIED[patcher.model] = (record[0], None, record[2])
+def _left_at_work(model):
+    """Whether the work of a patcher of `model` that has gone is claimed and not done."""
+    return any(entry.model is model and entry.claim.locked() and not entry.done for entry in list(_LEFT))
 
 
 def settle():
-    """Does the finalizer work of the patchers that went during a run that is over."""
-    with LOCK:
-        for entry in list(_LEFT):
-            if _run_by_a_job(entry[0].model):
-                continue
-            _LEFT.remove(entry)
-            try:
-                _leave(*entry)
-            except Exception:
-                logging.exception("The finalizer work of a patcher failed after the run it had waited for")
-            del entry
+    """Does the finalizer work of the patchers that have gone and whose model no job runs."""
+    _do(_claim_work())
 
 
 def join_held(models_to_load):
@@ -1279,7 +1413,8 @@ def executing(patchers, *, places=()):
     once: until its queued work is proven complete, a job that would run one of them, through the same
     patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
     or not. So is a job that would unload or change one, or load one the running job has
-    not loaded yet.
+    not loaded yet. A run is refused the same way while a patcher of the model that has
+    gone does the work of its finalizer on it (`leaving`), and is not waited for either.
 
     Inside one job a run belongs to the context that started it and to every context
     copied from that one afterwards: the thread a pool hands the run's work to, a task the
@@ -1329,16 +1464,38 @@ def executing(patchers, *, places=()):
                         "job, and one model is not run twice at once; it may run when that run is over",
                         MODEL_IN_USE, patcher.load_device if patcher is not None else None,
                         patcher.model_size() if patcher is not None else 0, 0, not _kept_for_good(model))
+            put = []
             for model in models:
-                run = me.running.get(model)
+                run = previous = me.running.get(model)
                 if run is None or not run.blocks:
-                    previous, run = run, _Run()
+                    run = _Run()
                     if previous is not None:
                         run.marks, run.unmarked = previous.marks, previous.unmarked
                     me.running[model] = run
                 run.blocks += 1
-                runs.append((model, run))
-            me.ran_on.update(_resolved(patcher.load_device) for patcher in patchers)
+                put.append((model, run, previous))
+            # Read after the runs are put down (`_claim_work`). A run that is under way has
+            # nothing to ask: the work waits for it.
+            at_work = next((model for model, run, previous in put if run is not previous and _left_at_work(model)), None)
+            if at_work is None:
+                runs.extend((model, run) for model, run, _ in put)
+                me.ran_on.update(_resolved(patcher.load_device) for patcher in patchers)
+            else:
+                # The runs are taken off again, and the record of each is as it was.
+                for model, run, previous in put:
+                    run.blocks -= 1
+                    if previous is None:
+                        del me.running[model]
+                    else:
+                        me.running[model] = previous
+        if at_work is not None:
+            settle()
+            patcher = models[at_work]
+            raise AdmissionRefused(
+                f"{at_work.__class__.__name__} has the work of a patcher that has gone done on it: its "
+                "injections, callbacks of an unload or pins; it may run when that is done",
+                MODEL_IN_USE, patcher.load_device if patcher is not None else None,
+                patcher.model_size() if patcher is not None else 0, 0, True)
         entered = _RUNS.set(inside.union(run for _, run in runs))
         try:
             yield
@@ -1364,7 +1521,7 @@ def loading(loaded_model):
     _APPLIED.pop(patcher.model, None)
     try:
         yield
-        _APPLIED[patcher.model] = (weakref.ref(patcher), id(patcher), _applies(patcher))
+        _APPLIED[patcher.model] = (weakref.ref(patcher), [id(patcher)], _applies(patcher))
     except torch.OutOfMemoryError as error:
         me = current()
         if me is None or isinstance(error, AdmissionRefused):

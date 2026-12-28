@@ -965,7 +965,6 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
 @dinkster_inference.memory_reservations.serialized
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
     cleanup_models_gc()
-    dinkster_inference.memory_reservations.settle()
     global vram_state
 
     inference_memory = minimum_inference_memory()
@@ -1662,6 +1661,24 @@ def get_aimdo_cast_buffer(offload_stream, device):
         STREAM_AIMDO_CAST_BUFFERS[offload_stream] = cast_buffer
     return cast_buffer
 
+def allocate_private_cast(size, device, prefetch, stream=None):
+    tensor, allocation = dinkster_inference.memory_reservations.allocate_private(size, device)
+    allocation.stream = stream
+    prefetch.setdefault("private_allocations", []).append(allocation)
+    return tensor
+
+def retire_private_casts(allocations):
+    for allocation in allocations:
+        if allocation.device.type == "cpu":
+            allocation.retire()
+            continue
+        # A queued wait orders a later scratch writer; it does not prove that a
+        # private reader has finished. Retain its charge until both events answer.
+        events = [record_cast_completion(allocation.device, stream)
+                  for stream in (allocation.stream, None)]
+        if all(event is not None for event in events):
+            allocation.retire(events)
+
 def cleanup_cast_module(s):
     error = graph_state().resources.completion_error
     if error is not None:
@@ -1680,6 +1697,7 @@ def cleanup_cast_module(s):
             raise
         first_error = error
     try:
+        retire_private_casts(prefetch.get("private_allocations", ()))
         PREFETCHED_CASTS.pop(s)
         try:
             for param_key in ("weight", "bias"):
@@ -1741,6 +1759,8 @@ def uncast_weights(offload_state):
         # cast wrote into is the next claimant's from here.
         release_scratch(hold, reader, ordered=True)
         if pending:
+            retire_private_casts(state.private_casts.get(bias_a, ()))
+            state.private_casts.pop(bias_a, None)
             PENDING_VBAR_CASTS.pop(bias_a, None)
         if allocation is not None:
             try:

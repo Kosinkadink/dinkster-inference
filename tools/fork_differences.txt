@@ -15,6 +15,7 @@
 # While AIMDO places a device's memory, a load or an unload there is refused while another job uses the device.
 # A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
 # Pinned memory is taken from no model that another job, another run or another thread is using.
+# Private cast charges remain until reader completion and the last storage alias.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
@@ -39,6 +40,7 @@ dinkster_inference/model_prefetch.py
 # Fused linear calls use the invoking context's adapter selection without changing shared flags.
 # Unpublished casts prove completion or retain their pins and transfer views in quarantine.
 # Legacy retained weights use private storage even when a prefetch used shared scratch.
+# Private transfer and conversion buffers admit their uncovered live bytes before allocation.
 dinkster_inference/ops.py
 # Speculative admission inspects host pins without registering unused storage.
 dinkster_inference/pinned_memory.py
