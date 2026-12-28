@@ -12,7 +12,7 @@ args.cpu = True
 
 from dinkster_inference import memory_management as memory, model_management as management
 from dinkster_inference import model_prefetch as prefetch, ops
-from dinkster_inference.expert_tiles import ExpertTiles
+from dinkster_inference.expert_tiles import ExpertTiles, ExpertTileSource
 from dinkster_inference.quant_ops import QuantizedTensor
 
 
@@ -138,3 +138,56 @@ def test_nvfp4_projection_rounds_scaled_weight_once():
         values = (torch.tensor([4.0, 1.0]) * block_scale * outer[expert]).to(torch.bfloat16)
         expected = values[:, None].expand(2, 16)
         torch.testing.assert_close(bank.expert_linear(x, expert), expected, rtol=0, atol=0)
+
+
+def test_loaded_source_preserves_sparse_ids_and_overlapping_leases(monkeypatch):
+    operations = ops.mixed_precision_ops(compute_dtype=torch.float32, full_precision_mm=True)
+    banks = [ExpertTiles(35, 3, 3, tile_size=16, operations=operations, device="cpu") for _ in range(2)]
+    for projection, bank in enumerate(banks):
+        for index, tile in enumerate(bank.tiles):
+            first = index * 16
+            weights = torch.arange(first + 1, first + tile.num_experts + 1, dtype=torch.float32)
+            tile.load_state_dict({"weight": weights[:, None, None] * torch.eye(3) * (projection + 1)})
+    # Refuse residency, forcing ordinary scoped private casts for overlapping
+    # gate/down projections. Only native/device transport is replaced.
+    packed = {}
+    for bank in banks:
+        for index, tile in enumerate(bank.tiles):
+            size = memory.vram_aligned_size([tile.weight, tile.bias])
+            packed[tile] = torch.empty(size, dtype=torch.uint8)
+            management.cast_to_gathered([tile.weight, tile.bias], packed[tile])
+            tile.to("meta")
+            tile._v = (None, index, size)
+            tile._v_signature = None
+            tile._pin_state = {"fast_disk": False}
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_fault", lambda allocation: None)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(ops, "materialize_meta_param", lambda *a: None)
+    monkeypatch.setattr(management, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(management, "get_offload_stream", lambda device: None)
+    monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "get_pin", lambda tile, **kw: packed[tile])
+    source = ExpertTileSource({20: tuple(banks)})
+    x = torch.tensor([[2.0, -3.0, 7.0]])
+    with pytest.raises(asyncio.CancelledError):
+        with source.acquire(20, 16, 32, device=x.device, dtype=x.dtype) as (gate, down):
+            expected = x * 20
+            torch.testing.assert_close(gate(x, 3), expected)
+            with source.acquire(20, 32, 35, device=x.device, dtype=x.dtype) as (other_gate, other_down):
+                torch.testing.assert_close(other_down(other_gate(x, 2), 2), x * 35 * 70)
+                torch.testing.assert_close(down(gate(x, 11), 11), x * 28 * 56)
+            with pytest.raises(RuntimeError, match="outside its context"):
+                other_gate(x, 0)
+            torch.testing.assert_close(gate(x, 3), expected)
+            raise asyncio.CancelledError()
+    for expired in (gate, down, other_down):
+        with pytest.raises(RuntimeError, match="outside its context"):
+            expired(x, 0)
+    with source.acquire(20, 16, 32, device=x.device, dtype=x.dtype) as (gate, down):
+        torch.testing.assert_close(down(gate(x, 3), 3), x * 20 * 40)
+    assert not management.PENDING_VBAR_CASTS
+    assert not management.PREFETCHED_CASTS
+    assert not management.SCRATCH_HOLDS
+    for start, stop in ((17, 32), (16, 31), (32, 36), (-16, 0), (True, 16)):
+        with pytest.raises(IndexError, match="aligned tile"):
+            with source.acquire(20, start, stop, device=x.device, dtype=x.dtype):
+                pytest.fail("invalid lease accepted")
