@@ -1,3 +1,5 @@
+import math
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -75,6 +77,70 @@ def test_ordinary_dense_residency_and_prefetch_traversal_exclude_expert_banks(wr
 def test_wrapper_requires_scoped_source(wrapper):
     with pytest.raises(ValueError, match="per-call magi2_source"):
         wrapper.apply_model(torch.zeros(1, 64), None)
+
+
+@torch.inference_mode()
+def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch):
+    class Transformer(torch.nn.Module):
+        def __init__(self, *, device, dtype, operations):
+            super().__init__()
+            self.dtype = dtype
+            dims = magi2.Dimensions(routed=4, heads=2, experts=256, top_k=2, intermediate=2)
+            self.moe = magi2.RoutedExperts(2, dims, device=device, operations=operations)
+
+        def forward(self, x, text, coords, modality, time_features, *, source, transformer_options):
+            assert transformer_options["prefetch_dynamic_vbars"] is True
+            assert "block_streaming" not in transformer_options
+            return self.moe(x, source)
+
+    class Source:
+        live = False
+
+        @contextmanager
+        def acquire(self, layer, start, stop, *, device, dtype):
+            assert layer == 2 and (start, stop) in ((0, 16), (256, 272))
+            assert not self.live
+            self.live = True
+
+            def gate_up(values, local_id):
+                assert self.live and local_id in (3, 11)
+                assert values.device == device and values.dtype == dtype
+                return torch.stack((values[:, 0], torch.zeros_like(values[:, 0]),
+                                    values[:, 1], torch.zeros_like(values[:, 0])), dim=-1)
+
+            def down(values, local_id):
+                assert self.live and local_id in (3, 11)
+                assert values.device == device and values.dtype == dtype
+                return torch.stack((values[:, 0] * (start + local_id + 1), torch.zeros_like(values[:, 0])), dim=-1)
+
+            try:
+                yield gate_up, down
+            finally:
+                self.live = False
+
+    monkeypatch.setattr(magi2, "Magi2Transformer", Transformer)
+    config = supported_models.MAGI2({"image_model": "magi2"})
+    config.set_inference_dtype(torch.bfloat16, None)
+    model = config.get_model({}, device=torch.device("cpu"))
+    model.current_patcher = SimpleNamespace(is_dynamic=lambda: True)
+    model.diffusion_model.moe.router.weight.zero_()
+    model.diffusion_model.moe.router.expert_bias.fill_(-10)
+    model.diffusion_model.moe.router.expert_bias[[3, 11, 259, 267]] = torch.tensor([1., 2., 3., 4.])
+    model.diffusion_model.moe.router.weight[[11, 267], 0] = math.log(3)
+    source = Source()
+    options = {"magi2_source": source, "prefetch_dynamic_vbars": False}
+    original = options.copy()
+    x = torch.tensor([[1., 2., 1., -2.]], dtype=torch.bfloat16)
+    actual = model.apply_model(x, None, c_crossattn=x, transformer_options=options,
+                               coords=x, modality=torch.tensor([0]), time_features=x)
+    expected = []
+    for first, second, up in ((4, 12, 2), (260, 268, -2)):
+        hidden = torch.tensor((1 + up) / (1 + math.exp(-1.702)), dtype=torch.bfloat16)
+        expected.extend([5.16 * (0.4 * float(hidden * first) + 0.6 * float(hidden * second)), 0.])
+    torch.testing.assert_close(actual, torch.tensor([expected], dtype=torch.bfloat16))
+    assert options == original and not source.live
+    assert not hasattr(model, "magi2_source")
+    assert not any("W_gate_up" in name or "W_down" in name for name, _ in model.named_parameters())
 
 
 @pytest.mark.parametrize("aimdo", [False, True])
