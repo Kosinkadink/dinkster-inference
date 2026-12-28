@@ -73,9 +73,10 @@ Where containment stays on, whatever this prints:
     (`tests-unit/comfy_test/offloader_writeback_threads_cuda.py`) is the check of what
     happens when an eviction reaches a weight in use. Every model here is read-only, and
     what is checked is that the eviction does not reach one.
-  - Memory a layer takes for itself where it finds a stream's scratch held: no
-    reservation counts it. The streaming way says how often that happened, not what it
-    cost.
+  - Memory a layer takes for itself where it finds a stream's scratch held. It is admitted
+    beside the job's working memory before it is allocated, and refused where there is no
+    room (`memory_reservations.allocate_private`). The streaming way says how often a
+    layer took it, not what it cost, and a refusal there ends the run with that error.
   - Weights staged ahead of a forward (`model_prefetch`), which take a stream's scratch
     before the forward that reads it: not run here.
   - `reset_cast_buffers` beside a run, and models run by a caller that says so to nobody:
