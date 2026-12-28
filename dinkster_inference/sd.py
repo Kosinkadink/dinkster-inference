@@ -2,6 +2,7 @@ import json
 import torch
 from enum import Enum
 import logging
+import functools
 
 from dinkster_inference import model_management
 from dinkster_inference.utils import ProgressBar
@@ -40,6 +41,7 @@ import dinkster_inference.utils
 import dinkster_inference.checkpoint_convert
 import dinkster_inference.ops
 import dinkster_inference.model_prefetch
+import dinkster_inference.memory_reservations
 import dinkster_inference.storage
 import dinkster_inference.gguf
 import dinkster_inference.gguf_ops
@@ -252,6 +254,15 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
     return (new_modelpatcher, new_clip)
 
 
+def _runs_its_encoder(encode):
+    """Own the encoder before changing options or hooks, until its call has unwound."""
+    @functools.wraps(encode)
+    def encoded(self, *args, **kwargs):
+        with dinkster_inference.memory_reservations.job(), dinkster_inference.memory_reservations.executing([self.patcher]):
+            return encode(self, *args, **kwargs)
+    return encoded
+
+
 class CLIP:
     def __init__(self, target=None, embedding_directory=None, no_init=False, tokenizer_data={}, parameters=0, state_dict=[], model_options={}, disable_dynamic=False):
         if no_init:
@@ -353,6 +364,7 @@ class CLIP:
             pooled_dict["hooks"] = self.apply_hooks_to_conds
         return pooled_dict
 
+    @_runs_its_encoder
     def encode_from_tokens_scheduled(self, tokens, unprojected=False, add_dict: dict[str]={}, show_pbar=True):
         all_cond_pooled: list[tuple[torch.Tensor, dict[str]]] = []
         all_hooks = self.patcher.forced_hooks
@@ -416,6 +428,7 @@ class CLIP:
             all_hooks.reset()
         return all_cond_pooled
 
+    @_runs_its_encoder
     def encode_from_tokens(self, tokens, return_pooled=False, return_dict=False):
         self.cond_stage_model.reset_clip_options()
 
@@ -489,6 +502,7 @@ class CLIP:
     def get_key_patches(self):
         return self.patcher.get_key_patches()
 
+    @_runs_its_encoder
     def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
         self.cond_stage_model.reset_clip_options()
