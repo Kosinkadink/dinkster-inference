@@ -1887,6 +1887,7 @@ class ModelPatcherDynamic(ModelPatcher):
                 "active": False,
                 "prompt_refs": 0,
                 "load_modules": None,
+                "diffusion_graph_units": (),
             }
 
     def is_dynamic(self):
@@ -2019,6 +2020,24 @@ class ModelPatcherDynamic(ModelPatcher):
             self.unpatch_hooks()
 
             pin_state = self.model.dynamic_pins[self.load_device]
+            get_units = getattr(self.model, "get_dynamic_vram__units", None)
+            dynamic_units, last_dynamic_units = get_units() if get_units is not None else ([], [])
+            dynamic_units = list(dynamic_units)
+            last_dynamic_units = list(last_dynamic_units)
+            get_graph_units = getattr(self.model, "get_dynamic_vram__graph_units", None)
+            graph_units, last_graph_units = get_graph_units() if get_graph_units is not None else ([], [])
+            graph_units, last_graph_units = list(graph_units), list(last_graph_units)
+            graph_roots = [root for unit in graph_units + last_graph_units
+                           for root in (unit if isinstance(unit, (list, tuple)) else (unit,))]
+            for root in graph_roots:
+                root._comfy_diffusion_layout = None
+            options = self.model_options.get("transformer_options", {})
+            requested_graph_units = ()
+            if get_graph_units is not None and "diffusion_graph_group_size" in options:
+                size = options["diffusion_graph_group_size"]
+                if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                    raise ValueError("diffusion_graph_group_size must be a nonnegative integer")
+                requested_graph_units = (tuple(graph_units), tuple(last_graph_units))
             get_modules = getattr(self.model, "get_dynamic_vram__modules", None)
             modules = None if get_modules is None else frozenset(m for root in get_modules() for m in root.modules())
             if modules != pin_state["load_modules"] and self._vbar_get() is not None:
@@ -2032,6 +2051,15 @@ class ModelPatcherDynamic(ModelPatcher):
                         group._v = group._v_weight = None
                 self.model.dynamic_vbars.pop(self.load_device).close()
             pin_state["load_modules"] = modules
+            # Clones share existing slots. A different requested unit order cannot
+            # reconstruct contiguous spans without changing that shared storage.
+            if self._vbar_get() is None:
+                pin_state["diffusion_graph_units"] = requested_graph_units
+            graph_layout_compatible = bool(graph_roots and requested_graph_units
+                                           and requested_graph_units == pin_state["diffusion_graph_units"])
+            if graph_layout_compatible:
+                dynamic_units.extend(graph_units)
+                last_dynamic_units.extend(last_graph_units)
             vbar = self._vbar_get(create=True)
             if not pin_state["hostbufs_initialized"]:
                 hostbuf_size = dinkster_inference.model_management.pinned_hostbuf_size(self.model_size())
@@ -2050,10 +2078,6 @@ class ModelPatcherDynamic(ModelPatcher):
             loading = self._load_list(for_dynamic=True, default_device=device_to, modules=modules)
             loading.sort()
 
-            get_units = getattr(self.model, "get_dynamic_vram__units", None)
-            dynamic_units, last_dynamic_units = get_units() if get_units is not None else ([], [])
-            dynamic_units = list(dynamic_units)
-            last_dynamic_units = list(last_dynamic_units)
             loading_by_module = {entry[-2]: entry for entry in loading}
 
             def unit_loading(units, loading):
@@ -2200,6 +2224,8 @@ class ModelPatcherDynamic(ModelPatcher):
 
             self.model.device = device_to
             self.model.current_weight_patches_uuid = self.patches_uuid
+            for root in graph_roots:
+                root._comfy_diffusion_layout = id(vbar) if graph_layout_compatible and vbar is not None else None
 
             for callback in self.get_all_callbacks(CallbacksMP.ON_LOAD):
                 #These are all super dangerous. Who knows what the custom nodes actually do here...

@@ -713,7 +713,7 @@ class MiniMaxH3Model(nn.Module):
                     h = output
 
         dinkster_inference.model_prefetch.run_prefetch_blocks(
-            self.blocks, device, h.dtype if dinkster_inference.model_prefetch.diffusion_graphs_enabled() else None,
+            self.blocks, device, h.dtype if dinkster_inference.model_prefetch.diffusion_graph_layout_compatible(self.blocks) else None,
             transformer_options, run_block, group_size,
             graph_inputs=(h, t_emb, mod_segments, rope_freqs),
         )

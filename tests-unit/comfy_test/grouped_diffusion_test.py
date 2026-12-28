@@ -9,7 +9,7 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import model_base, model_management, model_prefetch, ops
+from dinkster_inference import model_base, model_management, model_patcher, model_prefetch, ops
 from dinkster_inference.ldm.flux.model import Flux
 from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
 
@@ -88,28 +88,121 @@ def test_unit_discovery_does_not_change_default_or_inherited_layouts(monkeypatch
         model = object.__new__(cls)
         torch.nn.Module.__init__(model)
         model.diffusion_model = SimpleNamespace(blocks=blocks, double_blocks=blocks[:1], single_blocks=blocks[1:])
-        assert model.get_dynamic_vram__units() == ((blocks, []) if enabled and cls in (model_base.Flux, model_base.MiniMaxH3) else ([], []))
+        assert not hasattr(model, "get_dynamic_vram__units")
+        assert model.get_dynamic_vram__graph_units() == ((blocks, []) if enabled and cls in (model_base.Flux, model_base.MiniMaxH3) else ([], []))
 
 
-@pytest.mark.parametrize("boundary", ["hook", "patches_replace", "context_window_mapping", "torus", "distributed", "callback", "flux_sequence_split"])
-def test_capture_never_skips_python_execution_boundaries(monkeypatch, boundary):
+@pytest.mark.parametrize("initial", [None, 0])
+def test_shared_clone_layout_switch_preserves_storage_and_declines_stale_spans(monkeypatch, initial):
+    class VBAR:
+        base_addr = 4096
+
+        def __init__(self):
+            self.end = self.base_addr
+            self.closed = False
+
+        def alloc(self, size):
+            address = self.end
+            self.end += size
+            return self, address, size
+
+        def prioritize(self):
+            pass
+
+        def loaded_size(self):
+            return 0
+
+        def close(self):
+            self.closed = True
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.blocks = torch.nn.ModuleList([
+                ops.disable_weight_init.Linear(a, b, bias=False)
+                for a, b in ((128, 96), (96, 80), (80, 128))
+            ])
+            for block in self.blocks:
+                torch.nn.init.normal_(block.weight, std=0.02)
+
+        def get_dynamic_vram__graph_units(self):
+            return list(self.blocks), []
+
+        def forward(self, x):
+            for block in self.blocks:
+                x = torch.nn.functional.linear(x, block.weight)
+            return x
+
+    def get_vbar(patcher, create=False):
+        bars = patcher.model.dynamic_vbars
+        if create and patcher.load_device not in bars:
+            bars[patcher.load_device] = VBAR()
+        return bars.get(patcher.load_device)
+
+    monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "_vbar_get", get_vbar)
+    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: SimpleNamespace(size=0))
+    monkeypatch.setattr(model_management, "in_training", False)
+    monkeypatch.setattr(model_management, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(model_management, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(model_prefetch, "malloc_graph_enabled", lambda device: True)
+    monkeypatch.setattr(model_prefetch, "diffusion_graphs_enabled", lambda: True)
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+    model = Model()
+    device = torch.device("cpu")
+    base = model_patcher.ModelPatcherDynamic(model, device, device)
+    model.dynamic_pins[device]["hostbufs_initialized"] = True
+    if initial is not None:
+        base.model_options["transformer_options"]["diffusion_graph_group_size"] = initial
+    positive = base.clone()
+    positive.model_options["transformer_options"]["diffusion_graph_group_size"] = 4
+    absent = base.clone()
+    absent.model_options["transformer_options"].pop("diffusion_graph_group_size", None)
+    x = torch.randn(2, 128)
+    expected = model(x)
+    layout = None
+    with torch.inference_mode():
+        for patcher in (base, positive, absent):
+            patcher.partially_load(device)
+            slots = [block._v for block in model.blocks]
+            if layout is None:
+                layout = slots
+            assert slots == layout
+            assert not get_vbar(patcher).closed
+            # Even stale spans must not make a clone loaded on the wrong layout eligible.
+            for block in model.blocks:
+                if not hasattr(block, "_v_block"):
+                    block._v_block = block._v
+            size = model_prefetch.diffusion_graph_group_size(model.blocks, device, patcher.model_options["transformer_options"])
+            assert size == (4 if patcher is positive and initial == 0 else 0)
+            torch.testing.assert_close(model(x), expected, rtol=0, atol=0)
+    assert base.model_options["transformer_options"].get("diffusion_graph_group_size") == initial
+
+
+@pytest.mark.parametrize("size", [1, 4])
+@pytest.mark.parametrize("boundary", ["hook", "patches_replace", "context_window_mapping", "torus", "distributed", "callback", "minimax_h3_sequence_split", "flux_sequence_split"])
+def test_capture_never_skips_python_execution_boundaries(monkeypatch, boundary, size):
     monkeypatch.setattr(model_management, "in_training", False)
     monkeypatch.setattr(model_management, "is_device_cuda", lambda device: True)
     monkeypatch.setattr(model_prefetch, "malloc_graph_enabled", lambda device: True)
     monkeypatch.setattr(model_prefetch, "diffusion_graphs_enabled", lambda: True)
     monkeypatch.setattr(args, "disable_cuda_graphs", False)
     block = torch.nn.Linear(2, 2)
-    options = {"diffusion_graph_group_size": 4}
+    vbar = object()
+    block._v_block = (vbar, 0, 0)
+    block._comfy_diffusion_layout = id(vbar)
+    options = {"diffusion_graph_group_size": size}
     with torch.inference_mode():
-        assert model_prefetch.diffusion_graph_group_size([block], torch.device("cpu"), options) == 4
+        assert model_prefetch.diffusion_graph_group_size([block], torch.device("cpu"), options) == size
         if boundary == "hook":
             block.register_forward_pre_hook(lambda module, inputs: inputs)
         elif boundary == "distributed":
             monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
         elif boundary == "callback":
             options["caller_state"] = {"nested_callback": lambda: None}
-        elif boundary == "flux_sequence_split":
-            options[boundary] = None
+        elif boundary in ("minimax_h3_sequence_split", "flux_sequence_split"):
+            options[boundary] = object()
+            monkeypatch.setattr(model_prefetch, "diffusion_graph_layout_compatible", lambda blocks: pytest.fail("Sequence dispatch must bypass layout inspection"))
+            assert model_prefetch.diffusion_graph_group_size([object()], torch.device("cpu"), options) == 0
         else:
             options[boundary] = {"boundary": object()}
         assert model_prefetch.diffusion_graph_group_size([block], torch.device("cpu"), options) == 0
