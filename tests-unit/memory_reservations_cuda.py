@@ -32,7 +32,7 @@ if DYNAMIC:
 
     assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_state, multigpu, ops, samplers
+from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_prefetch, model_state, multigpu, ops, samplers, utils
 
 memory_management.aimdo_enabled = DYNAMIC
 
@@ -417,37 +417,63 @@ def beside_a_running_model(report):
     settle(a, b)
 
 
+def writable_of(size):
+    """A dynamic model whose weights are written on the device. Only its page-out callback
+    saves them, to the file behind them."""
+    layers = torch.nn.ModuleList([ops.WritableWeight((int(size / 6) + 123 * i + 7,), torch.uint8) for i in range(6)])
+    layers.comfy_writable = True
+    state, layers.backing_file = utils.create_safetensors(layers.state_dict())
+    layers.load_state_dict(state, assign=True)
+    return model_patcher.ModelPatcherDynamic(layers, device, cpu, fast_disk=True)
+
+
+def write(patcher):
+    """Writes every weight of a writable model on the device, which places its pages there."""
+    for layer in patcher.model:
+        model_prefetch.pin_modules([layer], device)
+        with layer.access(device) as (value, _):
+            value.random_(0, 256)
+        model_prefetch.cleanup_prefetched_modules(None, [layer])
+    torch.cuda.synchronize(device)
+
+
 def left_in_place(report):
-    """Pages an allocation leaves where they are are room only once a load has unloaded
-    them. Which pages those are is AIMDO's to say; here it is said for a model nobody
-    runs, beside a control whose pages every allocation takes. The load needs more than
-    is free, and only that model's pages can make it up."""
-    for leaves in (False, True):
+    """Pages an allocation takes are room, and pages it may leave are room only once a
+    load has unloaded them. A model that is not writable gives its pages to any allocation.
+    A writable model's give way where the library says that it saves them; where it says
+    that it does not, or cannot say, the load unloads what it needs first. The load here
+    needs more than is free, and only the other model's pages can make it up."""
+    for writable in (False, True):
         free = mm.get_free_memory(device)
-        bystander, loading = patcher_of(3 * GIB), patcher_of(1 * GIB)
+        bystander, loading = writable_of(3 * GIB) if writable else patcher_of(3 * GIB), patcher_of(1 * GIB)
         a, b = Thread(), Thread()
         a.do(mm.load_models_gpu, [bystander], memory_required=1 * GIB)
-        a.do(forward, bystander)
+        a.do(write if writable else forward, bystander)
         a.end()
-        assert bystander.loaded_size() == bystander.model_size()
-        if leaves:
-            bystander.model.dynamic_vbars[device].evicted_by_allocations = lambda: False
+        placed = bystander.loaded_size()
+        assert placed > 2.5 * GIB, placed
+        taken = memory_reservations.evicted_on_demand(bystander)
         working = int(free - 2.5 * GIB)
-        seen = {"working_gib": working / GIB, "free_before_gib": mm.get_free_memory(device) / GIB,
+        seen = {"allocations_take_it": taken, "placed_gib": placed / GIB, "working_gib": working / GIB,
+                "free_before_gib": mm.get_free_memory(device) / GIB,
                 "room_gib": memory_reservations.unreserved(device) / GIB,
-                "room_for_a_plan_gib": memory_reservations.unreserved(device, unloadable=True) / GIB}
+                "room_for_a_plan_gib": memory_reservations.unreserved(device, unloadable=True) / GIB,
+                "sized_from_gib": b.do(memory_reservations.spendable, device, mm.get_free_memory(device),
+                                       comfy_aimdo.model_vbar.vbars_analyze(device.index)) / GIB}
+        assert taken or writable, "a model without a page-out callback always gives its pages"
         assert seen["free_before_gib"] < seen["working_gib"] < seen["room_for_a_plan_gib"], seen
-        assert (seen["room_gib"] < seen["working_gib"]) == leaves, seen
+        assert (seen["room_gib"] >= seen["working_gib"]) == taken, seen
+        assert abs(seen["sized_from_gib"] - seen["free_before_gib"] - (seen["placed_gib"] if taken else 0)) < 0.01, seen
         b.do(mm.load_models_gpu, [loading], memory_required=working)
-        seen["unloaded_by_the_load_gib"] = (bystander.model_size() - bystander.loaded_size()) / GIB
+        seen["unloaded_by_the_load_gib"] = (placed - bystander.loaded_size()) / GIB
         seen["free_after_the_load_gib"] = mm.get_free_memory(device) / GIB
-        assert (seen["free_after_the_load_gib"] >= seen["working_gib"]) == leaves, seen
-        assert (seen["unloaded_by_the_load_gib"] > 0) == leaves, seen
+        assert (seen["free_after_the_load_gib"] >= seen["working_gib"]) == (not taken), seen
+        assert (seen["unloaded_by_the_load_gib"] > 0) == (not taken), seen
         b.do(forward, loading)
         held = [b.do(scratch, working)]
         assert loading.loaded_size() == loading.model_size()
         held.clear()
-        report.setdefault("left_in_place", {})["left" if leaves else "taken"] = seen
+        report.setdefault("left_in_place", {})["writable" if writable else "not_writable"] = seen
         settle(a, b)
 
 
