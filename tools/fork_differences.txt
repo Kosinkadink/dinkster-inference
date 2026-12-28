@@ -20,6 +20,8 @@ dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # Batches on several devices are sized without the memory other jobs reserved there.
 dinkster_inference/samplers.py
+# No other job loads or changes a control model between its unload and its copy for another device.
+dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.

@@ -23,6 +23,7 @@ from dinkster_inference.cli_args import args
 args.cpu = True  # no test here touches a device; a hidden GPU must not fail the import
 
 import comfy_aimdo.model_vbar  # noqa: E402
+import dinkster_inference.controlnet  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
 import dinkster_inference.model_state  # noqa: E402
@@ -201,7 +202,8 @@ def world(monkeypatch):
     monkeypatch.setattr(mm, "soft_empty_cache", lambda force=False: None)
     monkeypatch.setattr(mm, "ensure_pin_budget", lambda *a, **k: None)
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda *a, **k: None)
-    monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
+    if hasattr(mm, "vram_state"):  # one that a process without a GPU sets to load every model whole
+        monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
     yield world
@@ -361,45 +363,119 @@ def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world, monkeypatch)
     b.end()
 
 
+class Control(dinkster_inference.controlnet.ControlBase):
+    """A control whose model sampling copies for a second device. `before` runs as a copy starts."""
+
+    def __init__(self, world, before=lambda: None, device=DEVICE):
+        super().__init__()
+        self.world, self.before = world, before
+        self.patcher = Patcher(world, 1 * GIB, device=device)
+        self.copied_loaded = None  # bytes of the model that were on its device when it was copied
+
+    def get_models(self):
+        return super().get_models() + [self.patcher]
+
+    def deepclone_multigpu(self, load_device, autoregister=False):
+        self.before()
+        copied = Control(self.world, device=load_device)
+        copied.copied_loaded = self.patcher.loaded_size()
+        if autoregister:
+            self.multigpu_clones[load_device] = copied
+        return copied
+
+
 def test_sampling_copies_no_control_of_which_a_model_is_held_and_does_when_the_job_ends(world, monkeypatch):
     monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
-
-    class Control:
-        """A control as sampling prepares it for a second device."""
-
-        def __init__(self, patcher):
-            self.patcher, self.multigpu_clones, self.previous_controlnet = patcher, {}, None
-
-        def get_models(self):
-            return [self.patcher]
-
-        def deepclone_multigpu(self, device, autoregister=False):
-            self.multigpu_clones[device] = Control(self.patcher)
-
-        def get_instance_for_device(self, device):
-            return self.multigpu_clones[device]
-
-        def set_previous_controlnet(self, control):
-            self.previous_controlnet = control
-
-    free, running = Control(Patcher(world, 1 * GIB)), Control(Patcher(world, 1 * GIB))
+    # Three controls in a chain, which sampling asks for their models from the last to the first.
+    first, second, third = Control(world), Control(world), Control(world)
+    first.set_previous_controlnet(second.set_previous_controlnet(third))
     model = types.SimpleNamespace(get_additional_models_with_key=lambda key: [types.SimpleNamespace(load_device=OTHER)])
-    conds = {"positive": [{"control": free}], "negative": [{"control": running}]}
-    mm.load_models_gpu([free.patcher])
+    conds = {"positive": [{"control": first}]}
+    mm.load_models_gpu([second.patcher, third.patcher])
     a = Job()
-    a.run(mm.load_models_gpu, [running.patcher], memory_required=1 * GIB)
+    a.run(mm.load_models_gpu, [first.patcher], memory_required=1 * GIB)
 
-    # Another job runs one of the two controls. Sampling is told so, and has copied neither.
+    # Another job runs one of the controls. Sampling is told so before it has unloaded or copied
+    # any of them, the ones it comes to before that one too.
     with pytest.raises(memory_reservations.AdmissionRefused) as refused:
         sampler_helpers.preprocess_multigpu_conds(conds, model, {})
     assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
-    assert not free.multigpu_clones and not running.multigpu_clones
-    assert running.patcher.loaded_size() == 1 * GIB and running.patcher.detached == 0
+    assert not first.multigpu_clones and not second.multigpu_clones and not third.multigpu_clones
+    assert [control.patcher.loaded_size() for control in (first, second, third)] == [1 * GIB] * 3
+    assert [control.patcher.detached for control in (first, second, third)] == [0, 0, 0]
 
     a.end()
     sampler_helpers.preprocess_multigpu_conds(conds, model, {})
-    assert list(free.multigpu_clones) == [OTHER] and list(running.multigpu_clones) == [OTHER]
-    assert running.patcher.loaded_size() == 0
+    copies = [control.multigpu_clones[OTHER] for control in (first, second, third)]
+    assert [control.copied_loaded for control in copies] == [0, 0, 0]
+    assert copies[0].previous_controlnet is copies[1] and copies[1].previous_controlnet is copies[2]
+    assert first.patcher.loaded_size() == 0
+
+
+def test_no_other_job_takes_a_control_model_between_its_unload_and_its_copy(world, monkeypatch):
+    monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
+    model = types.SimpleNamespace(get_additional_models_with_key=lambda key: [types.SimpleNamespace(load_device=OTHER)])
+    reached, resume = threading.Event(), threading.Event()
+
+    def held_up():
+        reached.set()
+        assert resume.wait(10)
+
+    first, second = Control(world, before=held_up), Control(world)
+    first.set_previous_controlnet(second)
+    conds = {"positive": [{"control": first}]}
+    a, b, failed = Job(), Job(), []
+
+    def prepare():
+        try:
+            a.run(sampler_helpers.preprocess_multigpu_conds, conds, model, {})
+        except BaseException as error:
+            failed.append(error)
+
+    # One job has unloaded both models and is copying the first. Another job's load of the second
+    # would put it on the device, patched, before it is copied.
+    preparing = threading.Thread(target=prepare)
+    preparing.start()
+    assert reached.wait(10)
+    refusals = []
+    for take in (lambda: mm.unload_model_and_clones(second.patcher),
+                 lambda: memory_reservations.current().place(weights={second.patcher: 1 * GIB}),
+                 lambda: mm.load_models_gpu([second.patcher], memory_required=1 * GIB)):
+        try:
+            b.run(take)
+        except memory_reservations.AdmissionRefused as refused:
+            refusals.append((refused.reason, refused.temporary, "another job's alone" in str(refused)))
+    # A model the copy has nothing to do with loads meanwhile.
+    b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+    resume.set()
+    preparing.join(10)
+    assert not failed and not preparing.is_alive()
+    assert second.multigpu_clones[OTHER].copied_loaded == 0 and second.patcher.loads == 0
+    assert refusals == [(memory_reservations.MODEL_IN_USE, True, True)] * 3
+
+    # Once the copies are made, the model is anyone's to load.
+    b.run(mm.load_models_gpu, [second.patcher], memory_required=1 * GIB)
+    assert second.patcher.loaded_size() == 1 * GIB
+    b.end()
+
+    # A copy that fails leaves the models as free as they were, and the next sampling makes
+    # the copies that are missing and links every copy to the one before it.
+    def fails():
+        raise RuntimeError("the copy does not fit in memory")
+
+    third, fourth = Control(world), Control(world, before=fails)
+    third.set_previous_controlnet(fourth)
+    conds = {"positive": [{"control": third}]}
+    with pytest.raises(RuntimeError, match="the copy does not fit in memory"):
+        a.run(sampler_helpers.preprocess_multigpu_conds, conds, model, {})
+    c = Job()
+    c.run(mm.load_models_gpu, [fourth.patcher], memory_required=1 * GIB)
+    c.end()
+    fourth.before = lambda: None
+    a.run(sampler_helpers.preprocess_multigpu_conds, conds, model, {})
+    assert third.multigpu_clones[OTHER].previous_controlnet is fourth.multigpu_clones[OTHER]
+    assert fourth.multigpu_clones[OTHER].copied_loaded == 0
+    a.end()
 
 
 def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monkeypatch):
@@ -501,6 +577,60 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     assert (memory_reservations.reserved(DEVICE), memory_reservations.reserved(OTHER)) == (5 * GIB, 10 * GIB)
     a.end()
     b.end()
+
+
+def test_a_load_reserves_no_working_memory_where_the_job_said_its_copy_runs_nothing(world):
+    # A model spread over two devices whose every block the first device keeps: the copy on the
+    # second holds nothing and runs nothing. The load asks for one figure of working memory.
+    near, far = Patcher(world, 6 * GIB, dynamic=True), Patcher(world, 6 * GIB, device=OTHER, dynamic=True)
+
+    def reserved_there():
+        return memory_reservations.reserved(OTHER)
+
+    # Keeping nothing of a model on a device does not say that nothing runs there: the load
+    # reserves its working memory on both devices, as a load that states nothing does.
+    unsaid = Job()
+    unsaid.run(memory_reservations.current).place(working={DEVICE: 3 * GIB, OTHER: 0}, weights={near: 6 * GIB, far: 0})
+    unsaid.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert reserved_there() == 3 * GIB
+    unsaid.end()
+
+    # Said of the copy, the load takes nothing on the second device: it reserves no working
+    # memory there and unloads nothing to have it.
+    resting = Patcher(world, 8 * GIB, device=OTHER)
+    mm.load_models_gpu([resting])
+    a, b = Job(), Job()
+    job = a.run(memory_reservations.current)
+    job.place(working={DEVICE: 3 * GIB}, weights={near: 6 * GIB, far: 0}, idle=[far])
+    a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert reserved_there() == 0 and b.run(memory_reservations.reserved, DEVICE) == 9 * GIB
+    assert resting.loaded_size() == 8 * GIB
+    # The second device is another job's to fill, and the copy on it is still the first job's.
+    busy = Patcher(world, 1 * GIB, device=OTHER)
+    b.run(mm.load_models_gpu, [busy], memory_required=8 * GIB)
+    assert busy.loaded_size() == 1 * GIB
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+        b.run(mm.unload_model_and_clones, far)
+    a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)  # asks nothing of the full device
+
+    # A model the job said nothing of runs there: a load that brings one needs all its working
+    # memory on that device, and does not have it beside the other job.
+    also = Patcher(world, 1 * GIB, device=OTHER)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="cuda:1 has 1024 MiB .* of working memory") as refused:
+        a.run(mm.load_models_gpu, [near, far, also], memory_required=3 * GIB)
+    assert (refused.value.device, refused.value.temporary, also.loaded_size()) == (OTHER, True, 0)
+
+    # The job plans again and gives the second device blocks. The share it states there can be
+    # no more than is left, and the copy is no longer one that runs nothing: the load asks for
+    # all its working memory there and is refused, however little the share said.
+    job.place(working={DEVICE: 3 * GIB, OTHER: 1 * GIB}, weights={near: 3 * GIB, far: 0})
+    with pytest.raises(memory_reservations.AdmissionRefused, match="cuda:1 has 1024 MiB .* of working memory") as refused:
+        a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert (refused.value.device, refused.value.temporary) == (OTHER, True)
+    b.end()
+    a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert reserved_there() == 3 * GIB
+    a.end()
 
 
 def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
