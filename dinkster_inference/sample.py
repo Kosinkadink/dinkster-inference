@@ -1,6 +1,7 @@
 import torch
 import dinkster_inference.model_management
 import dinkster_inference.samplers
+from dinkster_inference import sampling_seed
 import dinkster_inference.utils
 import numpy as np
 import logging
@@ -24,7 +25,7 @@ def prepare_noise(latent_image, seed, noise_inds=None):
     creates random noise given a latent image and a seed.
     optional arg skip can be used to skip and discard x number of noise generations for a given seed
     """
-    generator = torch.manual_seed(seed)
+    generator = sampling_seed.generator(seed)
 
     if latent_image.is_nested:
         tensors = latent_image.unbind()
