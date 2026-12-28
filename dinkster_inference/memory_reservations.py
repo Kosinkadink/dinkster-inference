@@ -35,7 +35,9 @@ ends as it would have where every device answers: the error of the first wait is
 all the same. Where one does not, nothing says the work has run, and the job never ends:
 it keeps what it reserved and the models it holds, nothing it was to release is
 released, and the device is closed to every caller, whose loads and placements there
-are refused with `DEVICE_UNPROVEN` (`quarantined`).
+are refused with `DEVICE_UNPROVEN` (`quarantined`). Its other devices stay open beside
+what it keeps on them, and a refusal that only its claims or its hold of a model
+cause is not temporary.
 
 Memory is counted once. A job that loads a model another job holds, as the same patcher
 or as a clone that would leave the model exactly as it is, joins the loaded model: it is
@@ -118,7 +120,8 @@ class AdmissionRefused(RuntimeError):
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
-    it is false, waiting for jobs does not help.
+    it is false, waiting for jobs does not help: that is also so where the only claims,
+    or the model, are kept by a job that never ends.
     """
 
     def __init__(self, message, reason, device, requested, available, temporary):
@@ -171,7 +174,8 @@ class MemoryJob:
         # Set when a block left and could not mark the end of what it had queued.
         self.unmarked = False
         self._release = []
-        # The loaded patchers of a job that never ends, which nothing else may keep.
+        # Set for a job that never ends, with its loaded patchers, which nothing else may keep.
+        self.never_ends = False
         self.kept = []
 
     def active(self):
@@ -352,6 +356,7 @@ def _left(left, marks, unmarked=None):
         failed = unfinished([*devices, *(device for device, _ in streams)])
         if failed:
             with LOCK:
+                left.never_ends = True
                 left.kept = [loaded.model for loaded in dinkster_inference.model_management.current_loaded_models
                              if loaded.model is not None and loaded.model.model in left.models]
             for device, error in failed.items():
@@ -587,16 +592,34 @@ def _claimed(device, me):
     return any(device in active.working for active in _JOBS if active is not me)
 
 
+def _ending(device, me):
+    """Whether a job other than `me` that ends has a claim on `device`. What a job that
+    never ends keeps there is not given back, and waiting for it does not help."""
+    return any(device in active.working for active in _JOBS if active is not me and not active.never_ends)
+
+
+def _outlook(device, me):
+    """What a caller refused for lack of memory on `device` can expect of waiting."""
+    if _ending(device, me):
+        return "it may fit when other jobs end"
+    if _claimed(device, me):
+        return "what is reserved there is kept by a job whose work was never shown to have run"
+    return "no other job has a claim on the device"
+
+
+def _kept_for_good(model):
+    """Whether a job that never ends holds `model`."""
+    return any(model in active.models for active in _JOBS if active.never_ends)
+
+
 def _refusal(reason, device, requested, available, me, needs):
     """The refusal of `requested` bytes on `device` where `me` can count on `available`."""
     total = dinkster_inference.model_management.get_total_memory(device)
-    contended = _claimed(device, me)
+    contended = _ending(device, me)
     if requested > total:
         outlook = f"the device has {total / 2 ** 20:.0f} MiB in all"
-    elif contended:
-        outlook = "it may fit when other jobs end"
     else:
-        outlook = "no other job has a claim on the device"
+        outlook = _outlook(device, me)
     return AdmissionRefused(
         f"{device} has {max(0, available) / 2 ** 20:.0f} MiB that other jobs have not reserved, and "
         + needs.format(f"{requested / 2 ** 20:.0f}") + f"; {outlook}",
@@ -718,10 +741,13 @@ def join_held(models_to_load):
                                             and using.model.object_patches == patcher.object_patches):
                 joined.append(using)
             else:
+                for_good = _kept_for_good(patcher.model)
                 raise AdmissionRefused(
                     f"{patcher.model.__class__.__name__} is in use by another job with other patches, and "
-                    "loading it would patch it under that job; it may load when that job ends",
-                    MODEL_IN_USE, using.device, patcher.model_size(), 0, True)
+                    "loading it would patch it under that job; "
+                    + ("that job's work was never shown to have run, and it keeps the model" if for_good
+                       else "it may load when that job ends"),
+                    MODEL_IN_USE, using.device, patcher.model_size(), 0, not for_good)
     return load, joined
 
 
@@ -734,10 +760,13 @@ def ensure_unheld(patchers):
         for patcher in patchers:
             _ensure_not_alone(patcher)
             if held(patcher.model):
+                for_good = _kept_for_good(patcher.model)
                 raise AdmissionRefused(
                     f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded or changed "
-                    "under it; it may be when that job ends",
-                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
+                    "under it; "
+                    + ("that job's work was never shown to have run, and it keeps the model" if for_good
+                       else "it may be when that job ends"),
+                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, not for_good)
 
 
 def _ensure_not_alone(patcher):
@@ -865,12 +894,11 @@ def loading(loaded_model):
             patcher.detach()
         finally:
             free = dinkster_inference.model_management.get_free_memory(device)
-            contended = _claimed(device, me)
             raise DeviceExhausted(
                 f"{device} ran out of memory while {patcher.model.__class__.__name__} was loaded there, after the load "
                 f"had unloaded what it could; {free / 2 ** 20:.0f} MiB are free with the model taken off again; "
-                + ("it may fit when other jobs end" if contended else "no other job has a claim on the device"),
-                EXHAUSTED, device, patcher.model_size(), free, contended) from error
+                + _outlook(device, me),
+                EXHAUSTED, device, patcher.model_size(), free, _ending(device, me)) from error
 
 
 def ensure_room(device, minimum):
