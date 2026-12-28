@@ -46,7 +46,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -117,7 +117,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         assert all(s in computed for s in pending.get(selected, ()))
         pending[selected] = list(unit)
         for s in unit:
-            assert s not in copied
+            assert s not in copied or (stop == "repeated_layer" and s is modules[0] and copied.count(s) == 1)
             copied.append(s)
             mm.PREFETCHED_CASTS[s] = {"signature": None, "ready": False, "value": s.weight.clone()}
         if stop == "copy" and unit[0] is modules[1]:
@@ -147,7 +147,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     options = {"prefetch_dynamic_vbars": True}
     if stop == "patched":
         options["patches_replace"] = {"dit": {("double_block", 0): object()}}
-    queue = prefetch.make_prefetch_queue(modules, device, options)
+    queued_modules = [modules[0]] + modules if stop == "repeated_layer" else modules
+    queue = prefetch.make_prefetch_queue(queued_modules, device, options)
     cleanup_cast = mm.cleanup_cast_module
 
     def release(s):
@@ -174,7 +175,9 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         computed.add(s)
         value = mm.PREFETCHED_CASTS[s]["value"]
         output.append(s(value).item() if hooked else value.sum().item())
-        if s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched"):
+        if s is modules[0] and stop == "repeated_layer" and copied.count(s) == 1:
+            assert modules[1] not in copied
+        elif s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched"):
             # Lookahead is submitted before compute, but compute does not wait for it.
             assert modules[1] in copied and not mm.PREFETCHED_CASTS[modules[1]]["ready"]
         if s is modules[0] and stop == "cast_capacity":
@@ -196,7 +199,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 prefetch.prefetch_queue_pop(queue, device, modules[1], core=lambda: run(modules[1]))
             assert output == [3]
         else:
-            for s in modules:
+            for s in queued_modules:
                 graph_requested = stop == "graph_transition" and s is modules[1]
                 if graph_requested:
                     assert queue.staged is not None
@@ -207,8 +210,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 prefetch.prefetch_queue_pop(queue, device, s, core=lambda: run(s), enable_graph=graph_requested)
                 prefetch.MALLOC_GRAPHS.clear()
             prefetch.prefetch_queue_pop(queue, device, None)
-            assert output == ([9, 84, 135, 432] if hooked else [3, 14, 15, 36])
-            assert copied == modules
+            assert output == ([9, 84, 135, 432] if hooked else [3, 3, 14, 15, 36] if stop == "repeated_layer" else [3, 14, 15, 36])
+            assert copied == queued_modules
     finally:
         prefetch.MALLOC_GRAPHS.clear()
         prefetch.cleanup_prefetch_queues()
