@@ -1147,8 +1147,28 @@ class Unfinished:
 
 @pytest.fixture
 def devices(monkeypatch):
-    """Devices that are waited for whole, of which those in `lost` do not answer."""
-    devices = types.SimpleNamespace(lost=set(), waited=[], locked=[])
+    """Devices that are waited for whole, of which those in `lost` do not answer. At the moment
+    one is closed, another thread calls `contend` with it, if the lock is free for a thread to
+    do that; `admitted` says where it was not refused."""
+    devices = types.SimpleNamespace(lost=set(), waited=[], locked=[], contend=None, closed=[], admitted=[])
+    close = memory_reservations.quarantine
+
+    def closes(lost, error):
+        def contends():
+            if devices.contend is not None and memory_reservations.LOCK.acquire(blocking=False):
+                try:
+                    devices.contend(lost)
+                    devices.admitted.extend(lost)
+                except memory_reservations.AdmissionRefused:
+                    pass
+                finally:
+                    memory_reservations.LOCK.release()
+
+        other = threading.Thread(target=contends)
+        other.start()
+        other.join()
+        devices.closed.extend(lost)
+        close(lost, error)
 
     def synchronize(device):
         devices.waited.append(device)
@@ -1166,6 +1186,7 @@ def devices(monkeypatch):
             raise RuntimeError("device lost")
 
     monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
+    monkeypatch.setattr(memory_reservations, "quarantine", closes)
     monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
     monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {})
     monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {(device, "library"): None for device in devices})
@@ -1176,6 +1197,7 @@ def devices(monkeypatch):
 def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_one_does_not(world, devices, monkeypatch, lost):
     monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])
     devices.lost = {DEVICE} if lost else set()
+    devices.contend = lambda closed: mm.load_models_gpu([Patcher(world, GIB, device=closed[0])], memory_required=0)
     model, released = Patcher(world, 2 * GIB), []
     alive = weakref.ref(model)
     with pytest.raises(RuntimeError, match="wait failed"):
@@ -1209,6 +1231,8 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
         assert alive() is not None and alive().loaded_size() == 2 * GIB
         # The device that did not answer is closed to jobs and to callers without one. The other is not.
         assert str(memory_reservations.quarantined(DEVICE)) == "device lost" and memory_reservations.quarantined(OTHER) is None
+        # It was closed in the step that said the job never ends: nobody loaded there in between.
+        assert devices.closed == [DEVICE] and not devices.admitted
         monkeypatch.setattr(memory_reservations, "marked", lambda streams: [])
         for attempt, jobs in ((lambda mine: mm.load_models_gpu([newcomer], memory_required=0), contextlib.nullcontext),
                               (lambda mine: mm.load_models_gpu([newcomer], memory_required=0), memory_reservations.job),
