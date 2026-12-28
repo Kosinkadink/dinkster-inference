@@ -5373,7 +5373,8 @@ def test_probe_cancelled_work_at_the_end_of_a_call_that_trims(world, monkeypatch
             facts["pins of the second can be taken"] = taken
         memory_reservations.settle()
         facts["the second after one look"] = second.since_the_load()
-        state.driver[OTHER], state.cached[OTHER] = 20, 200
+        state.driver[OTHER], state.cached[OTHER], state.before_trim = 20, 200, None
+        facts["during the trim"] = list(during)
         facts["a later call"] = job.run(mm.free_memory, 95, OTHER)
         facts["trims after it"] = list(state.calls)
         # The model is on the CPU, of which the allocator of the trim tests says nothing.
