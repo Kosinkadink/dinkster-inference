@@ -9,6 +9,7 @@ import contextlib
 import contextvars
 import copy
 import functools
+import time
 
 import torch
 
@@ -18,28 +19,71 @@ from dinkster_inference.text_encoders import llama
 
 
 class _StepReplay:
-    """One public generate call's graph and static buffers, never model-owned KV."""
+    """One public generate call's shard graphs, never model-owned KV."""
 
     def __init__(self, placement):
         self.placement = placement
+        self.ranges = {}
+        self.failed = False
+
+    def close(self):
+        error = None
+        try:
+            for replay in self.ranges.values():
+                try:
+                    replay.close()
+                except BaseException as current:
+                    error = current
+        finally:
+            self.ranges.clear()
+        if error is not None:
+            raise error
+
+    def run_range(self, span, view, embeds, caches, attention_mask, position_ids):
+        if not self.placement.replay_enabled or self.failed:
+            self.close()
+            return None
+        if span.first not in self.ranges:
+            self.ranges[span.first] = _RangeReplay(self.placement, span.device, view)
+        replay = self.ranges[span.first]
+        try:
+            result = replay.run(embeds, caches, attention_mask, position_ids)
+            if replay.failed:
+                self.failed = True
+                self.close()
+            return result
+        except BaseException:
+            self.failed = True
+            self.close()
+            raise
+
+
+class _RangeReplay:
+    """Capture only the existing local forward, after its input transfer."""
+
+    def __init__(self, placement, device, view):
+        self.placement, self.device, self.view = placement, device, view
         self.graph = self.input = self.output = self.caches = self.signature = None
         self.failed = False
 
     def close(self):
         try:
             if self.graph is not None:
-                torch.cuda.current_stream(self.placement.devices[0]).synchronize()
-                self.graph.reset()
+                try:
+                    torch.cuda.current_stream(self.device).synchronize()
+                finally:
+                    self.graph.reset()
         finally:
+            if self.graph is not None and self.signature is not None:
+                self.placement.replay_stats["live_graphs"] -= 1
             self.graph = self.input = self.output = self.caches = self.signature = None
-            self.placement.replay_stats["live_graphs"] = 0
 
     def run(self, embeds, caches, attention_mask, position_ids):
         placement = self.placement
         reason = None
         if not placement.replay_enabled or self.failed:
             reason = "disabled"
-        elif len(placement.devices) != 1 or placement.devices[0].type != "cuda":
+        elif self.device.type != "cuda":
             reason = "requires one resident CUDA owner"
         elif model_management.args.disable_cuda_graphs or torch.is_grad_enabled():
             reason = "graphs disabled or autograd enabled"
@@ -64,6 +108,7 @@ class _StepReplay:
         ):
             reason = "fixed KV counters are not shared within the range"
         if reason is not None:
+            self.close()
             reasons = placement.replay_stats["fallbacks"]
             reasons[reason] = reasons.get(reason, 0) + 1
             return None
@@ -84,7 +129,7 @@ class _StepReplay:
                 for cache in caches
             ),
         )
-        with torch.cuda.device(placement.devices[0]):
+        with torch.cuda.device(self.device):
             if self.graph is not None and signature != self.signature:
                 self.close()
             if self.graph is None:
@@ -94,6 +139,7 @@ class _StepReplay:
                 indices = [cache.index for cache in caches]
                 position, seqlen = caches[0].position.clone(), caches[0].seqlen.clone()
                 stream = None
+                started = time.perf_counter()
 
                 def restore():
                     for cache, index in zip(caches, indices):
@@ -104,27 +150,43 @@ class _StepReplay:
                 try:
                     self.input = torch.empty_like(embeds)
                     self.input.copy_(embeds)
-                    self.caches, self.signature = tuple(caches), signature
-                    stream = torch.cuda.Stream(device=placement.devices[0])
+                    self.caches = tuple(caches)
+                    stream = torch.cuda.Stream(device=self.device)
                     stream.wait_stream(torch.cuda.current_stream())
                     with torch.cuda.stream(stream):
                         for _ in range(2):
-                            placement._forward_ranges(
-                                self.input, caches, None, caches[0].seqlen.view(1, 1)
+                            self.view(
+                                None,
+                                embeds=self.input,
+                                past_key_values=caches,
+                                position_ids=caches[0].seqlen.view(1, 1),
                             )
                             placement.replay_stats["setup_forwards"] += 1
                             restore()
                     stream.synchronize()
+                    placement.replay_stats["warmup_seconds"] += (
+                        time.perf_counter() - started
+                    )
+                    started = time.perf_counter()
                     self.graph = torch.cuda.CUDAGraph()
                     with torch.cuda.graph(self.graph, stream=stream):
                         # RoPE reads the device-side length BEFORE the existing
                         # forward prepares its shared position/seqlen counters.
-                        self.output = placement._forward_ranges(
-                            self.input, caches, None, caches[0].seqlen.view(1, 1)
+                        self.output = self.view(
+                            None,
+                            embeds=self.input,
+                            past_key_values=caches,
+                            position_ids=caches[0].seqlen.view(1, 1),
                         )[0]
-                    torch.cuda.current_stream().wait_stream(stream)
+                    stream.synchronize()
+                    placement.replay_stats["capture_seconds"] += (
+                        time.perf_counter() - started
+                    )
+                    self.signature = signature
                     placement.replay_stats["captures"] += 1
-                    placement.replay_stats["live_graphs"] = 1
+                    placement.replay_stats["live_graphs"] += 1
+                    counts = placement.replay_stats["captures_by_device"]
+                    counts[str(self.device)] = counts.get(str(self.device), 0) + 1
                 except RuntimeError as error:
                     # No replay has run. Roll back setup, release the graph, and
                     # let the unchanged eager forward consume this token once.
@@ -145,6 +207,8 @@ class _StepReplay:
             for cache in caches:
                 cache.advance(1)
             placement.replay_stats["replays"] += 1
+            counts = placement.replay_stats["replays_by_device"]
+            counts[str(self.device)] = counts.get(str(self.device), 0) + 1
             return self.output, None, list(caches)
 
 
@@ -231,6 +295,10 @@ class QwenRanges(torch.nn.Module):
             "replays": 0,
             "eager": 0,
             "setup_forwards": 0,
+            "warmup_seconds": 0.0,
+            "capture_seconds": 0.0,
+            "captures_by_device": {},
+            "replays_by_device": {},
             "capture_failures": 0,
             "live_graphs": 0,
             "fallbacks": {},
@@ -316,6 +384,7 @@ class QwenRanges(torch.nn.Module):
             if len(group._modules)
         ]
         self.transfers = {}
+        self.host_staged_transfers = 0
         self.range_calls = [0] * len(self.spans)
         self.active = False
 
@@ -345,6 +414,7 @@ class QwenRanges(torch.nn.Module):
             "room": self.room,
             "outside_bytes": self.outside_bytes,
             "replay": copy.deepcopy(self.replay_stats),
+            "host_staged_transfers": self.host_staged_transfers,
             "transfers": [
                 {"source": source, "target": target, "kind": kind, "bytes": value}
                 for (source, target, kind), value in self.transfers.items()
@@ -354,6 +424,14 @@ class QwenRanges(torch.nn.Module):
     def _move(self, tensor, source, target, kind):
         if tensor is None or source == target:
             return tensor
+        if (
+            source.type == target.type == "cuda"
+            and not torch.cuda.can_device_access_peer(source, target)
+        ):
+            # Both copies are blocking: the producer completes before the host
+            # read, and the consumer sees the completed upload before capture.
+            tensor = tensor.to("cpu")
+            self.host_staged_transfers += 1
         moved = tensor.to(target, copy=True)
         key = (str(source), str(target), kind)
         self.transfers[key] = (
@@ -484,15 +562,7 @@ class QwenRanges(torch.nn.Module):
                 raise PlacementRefused(
                     "Qwen layer KV positions must agree before the forward"
                 )
-        session = self._request.get()
-        result = (
-            session.run(embeds, caches, attention_mask, position_ids)
-            if session is not None
-            else None
-        )
-        if result is None:
-            result = self._forward_ranges(embeds, caches, attention_mask, position_ids)
-            self.replay_stats["eager"] += 1
+        result = self._forward_ranges(embeds, caches, attention_mask, position_ids)
         for rank in range(len(self.ranges)):
             self.range_calls[rank] += 1
         return result
@@ -500,6 +570,7 @@ class QwenRanges(torch.nn.Module):
     def _forward_ranges(self, embeds, caches, attention_mask, position_ids):
         source = self.embedding_device
         next_caches = []
+        session = self._request.get()
         for span, view in self.ranges:
             embeds = self._move(embeds, source, span.device, "hidden")
             mask = self._move(
@@ -520,13 +591,20 @@ class QwenRanges(torch.nn.Module):
                 if span.device.type == "cuda"
                 else contextlib.nullcontext()
             ):
-                result = view(
-                    None,
-                    embeds=embeds,
-                    past_key_values=cache,
-                    attention_mask=mask,
-                    position_ids=positions,
+                result = (
+                    session.run_range(span, view, embeds, cache, mask, positions)
+                    if session is not None
+                    else None
                 )
+                if result is None:
+                    result = view(
+                        None,
+                        embeds=embeds,
+                        past_key_values=cache,
+                        attention_mask=mask,
+                        position_ids=positions,
+                    )
+                    self.replay_stats["eager"] += 1
             embeds = result[0]
             if caches is not None:
                 next_caches.extend(result[2])

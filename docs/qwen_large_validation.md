@@ -190,24 +190,35 @@ The 32B BF16 weight floor is 61.024 GiB plus 160 MiB KV at capacity 640; two
 asymmetric pair requires careful explicit room and measured workspace peaks.
 Neither 24+24 GiB nor a single 48-GiB device holds those resident weights.
 
-## Request-scoped single-step replay prototype
+## Request-scoped shard replay prototype
 
 `place_qwen_ranges(..., fixed_kv=True)` opts into the existing fixed-KV
 implementation as an eager reference. Adding `replay=True` requests one reusable
-decode graph per public `generate` call. Defaults remain unchanged. The wrapper
+decode graph per eligible resident shard per public `generate` call. Defaults remain unchanged. The wrapper
 still runs the existing generation and sampling loop; the adapter adds no model
 math, allocator, planner or separate greedy loop.
 
-Replay requires one resident CUDA owner, batch one, BF16 or FP16, disabled
+Each replayed shard requires resident CUDA weights, batch one, BF16 or FP16, disabled
 autograd, enabled CUDA graphs and plain fixed KV after prefill. Explicit masks,
-explicit positions, split owners and unsupported inputs run eagerly. Capture
-failure restores counters and falls back eagerly for the remaining request;
+explicit positions and unsupported inputs run eagerly. Each shard captures only
+its unchanged local forward. Hidden transfers, final normalization, projection
+and sampling stay outside capture. CUDA boundaries without peer access use
+blocking device-to-host then host-to-device copies; they never require P2P.
+Capture failure restores the current shard's counters, releases all request
+graphs and falls back eagerly for the remaining shards and steps;
 execution errors after replay starts propagate. `placement.replay_enabled` can
 disable and re-enable replay within a request without resetting KV position.
+Disabling replay releases all graphs before the next shard runs; re-enabling
+captures fresh shard graphs against the current KV counters.
 The graph reads device-side positions and advances host indices once per replay.
 Graph buffers are dropped when generation ends, including on errors, and before
-placement detaches. `describe()["replay"]` separates semantic eager/replay calls
-from setup forwards and reports captures, failures, fallbacks and live graphs.
+placement detaches. `describe()["replay"]` counts eager/replayed shard calls
+separately from setup forwards, reports captures and replays per device, and
+records synchronized warmup and capture costs, failures, fallbacks and live graphs.
+`tools.qwen_replay_probe` compares local-checkpoint fixed-KV eager and replay
+through real `generate`, independently observes native capture exits, checks
+transfers stay outside capture, and records callback timing and peak memory.
+Its fault cases cover a later-shard capture failure and a callback exception.
 
 Unlike `PositionGraphSession` in the decode probe, which builds 127 positional
 graphs and uses its own greedy loop, this prototype captures one step and keeps

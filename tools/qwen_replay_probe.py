@@ -1,0 +1,239 @@
+"""Claimed-device Qwen replay checks through public generate, using local weights."""
+
+import argparse
+import contextlib
+import json
+from pathlib import Path
+import statistics
+import time
+from unittest.mock import patch
+
+
+def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
+    import torch
+    from dinkster_inference.qwen_placement import place_qwen_ranges
+    from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+
+    devices = [torch.device(device) for device in devices]
+    if not devices or any(device.type != "cuda" for device in devices):
+        raise ValueError("this hardware probe requires explicitly claimed CUDA devices")
+    if outputs < 6 or repeats < 2 or not prompt:
+        raise ValueError("use at least six outputs, two requests and a nonempty prompt")
+    capacity = len(prompt) + outputs
+    report = {
+        "torch": torch.__version__,
+        "cuda": torch.version.cuda,
+        "devices": [
+            {
+                "device": str(device),
+                "name": torch.cuda.get_device_name(device),
+                "capability": torch.cuda.get_device_capability(device),
+            }
+            for device in devices
+        ],
+        "peer_access": [
+            [
+                source == target or torch.cuda.can_device_access_peer(source, target)
+                for target in devices
+            ]
+            for source in devices
+        ],
+        "prompt": prompt,
+        "outputs": outputs,
+        "runs": [],
+    }
+
+    def sync():
+        for device in devices:
+            torch.cuda.synchronize(device)
+
+    baselines = {}
+    for mode in (
+        "eager",
+        "replay",
+        "transition",
+        "capture_failure",
+        "callback_failure",
+    ):
+        with place_qwen_ranges(
+            model, devices, capacity, fixed_kv=True, replay=mode != "eager", **options
+        ) as (placed, placement):
+            native_captures = []
+            move = placement._move
+
+            def checked_move(tensor, source, target, kind):
+                for device in {source, target}:
+                    with torch.cuda.device(device):
+                        if torch.cuda.is_current_stream_capturing():
+                            raise AssertionError("transfer entered a captured stream")
+                return move(tensor, source, target, kind)
+
+            placement._move = checked_move
+            for device in devices:
+                torch.cuda.reset_peak_memory_stats(device)
+            runs = []
+            for request in range(repeats if mode in ("eager", "replay") else 1):
+                # The second request changes the prefix without changing capacity.
+                current = prompt if request % 2 == 0 else list(reversed(prompt))
+                callbacks, steps, live = [], [], []
+                embeds = placed.get_input_embeddings()(
+                    torch.tensor([current], device=placement.embedding_device)
+                )
+                sync()
+                started = last = time.perf_counter()
+
+                def callback(tokens):
+                    nonlocal last
+                    sync()
+                    now = time.perf_counter()
+                    steps.append(now - last)
+                    last = now
+                    callbacks.append(list(tokens))
+                    live.append(placement.replay_stats["live_graphs"])
+                    if mode == "transition":
+                        placement.replay_enabled = len(tokens) not in (2, 3)
+                    if mode == "callback_failure" and len(tokens) == 3:
+                        raise RuntimeError("probe callback failure")
+
+                original_graph = torch.cuda.graph
+                attempts = 0
+
+                @contextlib.contextmanager
+                def fail_later_shard(*args, **kwargs):
+                    nonlocal attempts
+                    attempts += 1
+                    if mode == "capture_failure" and attempts == len(placement.spans):
+                        raise RuntimeError("probe capture failure")
+                    with original_graph(*args, **kwargs) as captured:
+                        yield captured
+                    native_captures.append(torch.cuda.current_device())
+
+                with (
+                    stream_generated_tokens(callback),
+                    patch("torch.cuda.graph", fail_later_shard),
+                ):
+                    try:
+                        tokens = placed.generate(
+                            embeds=embeds,
+                            do_sample=False,
+                            max_length=outputs,
+                            stop_tokens=[],
+                            execution_dtype=model.dtype,
+                        )
+                    except RuntimeError as error:
+                        if (
+                            mode != "callback_failure"
+                            or str(error) != "probe callback failure"
+                        ):
+                            raise
+                        tokens = callbacks[-1]
+                sync()
+                elapsed = time.perf_counter() - started
+                if callbacks != [tokens[: index + 1] for index in range(len(tokens))]:
+                    raise AssertionError("callbacks differ from generated tokens")
+                if mode == "eager":
+                    baselines[tuple(current)] = tokens
+                elif tokens != baselines[tuple(current)][: len(tokens)]:
+                    raise AssertionError(f"{mode} tokens differ from fixed-KV eager")
+                if placement.replay_stats["live_graphs"]:
+                    raise AssertionError(
+                        "request retained graphs after generate returned"
+                    )
+                runs.append(
+                    {
+                        "tokens": tokens,
+                        "seconds": elapsed,
+                        "step_seconds": steps,
+                        "steady_decode_median_seconds": statistics.median(steps[2:]),
+                        "live_graphs_at_callbacks": live,
+                    }
+                )
+            evidence = placement.describe()
+            stats = evidence["replay"]
+            if len(native_captures) != stats["captures"]:
+                raise AssertionError(
+                    "reported captures differ from native capture exits"
+                )
+            shards = len(placement.spans)
+            if mode == "replay":
+                if stats["captures"] != repeats * shards or stats["capture_failures"]:
+                    raise AssertionError(
+                        f"expected one capture per shard per request: {stats}"
+                    )
+                if stats["replays"] != repeats * shards * (outputs - 1):
+                    raise AssertionError(
+                        "decode ran eagerly instead of replaying every shard"
+                    )
+            if mode == "capture_failure" and (
+                stats["capture_failures"] != 1 or stats["captures"] != shards - 1
+            ):
+                raise AssertionError("failed capture did not invalidate the request")
+            report["runs"].append(
+                {
+                    "mode": mode,
+                    "requests": runs,
+                    "placement": evidence,
+                    "native_capture_devices": native_captures,
+                    "peak_memory": [
+                        {
+                            "device": str(device),
+                            "allocated": torch.cuda.max_memory_allocated(device),
+                            "reserved": torch.cuda.max_memory_reserved(device),
+                        }
+                        for device in devices
+                    ],
+                }
+            )
+        if placement.replay_stats["live_graphs"] or any(
+            parameter.device.type != "cpu" for parameter in model.parameters()
+        ):
+            raise AssertionError("detach retained a graph or resident model weights")
+    report["token_agreement"] = True
+    report["performance_scope"] = (
+        "local checkpoint, fixed-KV eager versus replay; setup included in request times"
+    )
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", required=True, type=Path)
+    parser.add_argument("--prompt-ids", required=True, type=Path)
+    parser.add_argument("--devices", required=True, nargs="+")
+    parser.add_argument("--counts", type=int, nargs="+")
+    parser.add_argument("--embedding-device")
+    parser.add_argument("--head-device")
+    parser.add_argument("--outputs", type=int, default=16)
+    parser.add_argument("--max-weight-gib", type=float, default=2.0)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    import torch
+    from tools.qwen_checkpoint_probe import checkpoint_inventory, load_checkpoint
+
+    try:
+        prompt = json.loads(args.prompt_ids.read_text())
+        inventory = checkpoint_inventory(args.checkpoint, len(prompt) + args.outputs)
+        if inventory["weight_bytes"] > args.max_weight_gib * 2**30:
+            raise ValueError("checkpoint exceeds approved host weight budget")
+        with torch.inference_mode():
+            result = check_replay(
+                load_checkpoint(inventory),
+                prompt,
+                args.devices,
+                args.outputs,
+                counts=args.counts,
+                embedding_device=args.embedding_device,
+                head_device=args.head_device,
+            )
+        result["checkpoint"] = str(args.checkpoint)
+        args.output.write_text(json.dumps(result, indent=2) + "\n")
+    except Exception as error:
+        args.output.write_text(
+            json.dumps({"error": str(error), "type": type(error).__name__}, indent=2)
+            + "\n"
+        )
+        raise
+
+
+if __name__ == "__main__":
+    main()

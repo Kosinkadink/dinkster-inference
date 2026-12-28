@@ -150,8 +150,9 @@ def test_streamed_plan_and_invalid_kv_are_refused_before_execution(model):
 
 
 @pytest.mark.parametrize("sample", [False, True])
+@pytest.mark.parametrize("devices", [["cpu"], [A, B]])
 def test_opt_in_fixed_kv_preserves_public_generation_and_cpu_fallback(
-    model, monkeypatch, sample
+    model, monkeypatch, sample, devices
 ):
     from dinkster_inference.text_encoders import llama
     from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
@@ -175,7 +176,7 @@ def test_opt_in_fixed_kv_preserves_public_generation_and_cpu_fallback(
     results = []
     for options in ({}, {"fixed_kv": True}, {"fixed_kv": True, "replay": True}):
         runs = []
-        with place_qwen_ranges(model, ["cpu"], 16, **options) as (placed, placement):
+        with place_qwen_ranges(model, devices, 16, **options) as (placed, placement):
             with torch.inference_mode():
                 for prompt in prompts:
                     callbacks = []
