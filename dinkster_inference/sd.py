@@ -541,7 +541,16 @@ class CLIP:
                 if not isinstance(encoder, sd1_clip.SDClipModel):
                     raise PlacementRefused("weight-split generation requires a dense text Qwen encoder")
                 batches = next(iter(tokens.values()), []) if isinstance(tokens, dict) else tokens
-                if (not batches or any(not batch for batch in batches)
+                metadata = {} if state is None else state.metadata
+                pending = metadata.get("pending", [])
+                pending_resume = (
+                    metadata.get("qwen_ranges") == 1
+                    and type(metadata.get("length")) is int and metadata["length"] > 0
+                    and isinstance(pending, list) and bool(pending)
+                    and all(isinstance(token, numbers.Integral) for token in pending)
+                    and bool(state.tensors)
+                )
+                if (not batches or (any(not batch for batch in batches) and not pending_resume)
                         or any(not isinstance(token[0], numbers.Integral) for batch in batches for token in batch)):
                     raise PlacementRefused("weight-split generation requires nonempty text token batches")
                 if state is not None and len(batches) != 1:
@@ -550,7 +559,6 @@ class CLIP:
                     raise PlacementRefused("weight-split generation requires a positive output length")
                 model = encoder.transformer
                 validate_qwen_source(model, patcher)
-                metadata = {} if state is None else state.metadata
                 capacity = metadata.get("length", 0) + len(metadata.get("pending", [])) + max(len(batch) for batch in batches) + max_length
             except PlacementRefused as error:
                 if forced:
