@@ -32,6 +32,7 @@ import dinkster_inference.ldm.minimax_music.dav
 import dinkster_inference.ldm.modules.diffusionmodules.model
 import dinkster_inference.pixel_space_convert
 import dinkster_inference.weight_adapter
+from dinkster_inference.weight_adapter.bypass import parse_bypass_target
 import yaml
 import math
 import os
@@ -207,7 +208,8 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         model_sd_keys = set(new_modelpatcher.model.state_dict().keys())
 
         for key, adapter in bypass_patches.items():
-            if key in model_sd_keys:
+            weight_key, _ = parse_bypass_target(key)
+            if weight_key in model_sd_keys:
                 manager.add_adapter(key, adapter, strength=strength_model)
                 k.add(key)
             else:
@@ -234,7 +236,8 @@ def load_bypass_lora_for_models(model, clip, lora, strength_model, strength_clip
         clip_sd_keys = set(new_clip.cond_stage_model.state_dict().keys())
 
         for key, adapter in bypass_patches.items():
-            if key in clip_sd_keys:
+            weight_key, _ = parse_bypass_target(key)
+            if weight_key in clip_sd_keys:
                 clip_manager.add_adapter(key, adapter, strength=strength_clip)
                 k1.add(key)
 

@@ -1,12 +1,13 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import sd
+from dinkster_inference import lora, model_base, ops, sd
 from dinkster_inference.model_patcher import ModelPatcher
 
 
@@ -127,3 +128,110 @@ def test_bypass_loader_stacks_and_restores_clones():
             finally:
                 stacked.unpatch_model()
             assert ordered.model.diffusion_model(torch.ones(1, 1)).item() == float(2**24)
+
+
+def test_qwen_bypass_output_slices_preserve_rows_order_and_cleanup(monkeypatch):
+    cpu = torch.device("cpu")
+
+    class TinyQwen(model_base.QwenImage):
+        def __init__(self):
+            torch.nn.Module.__init__(self)
+            self.model_config = SimpleNamespace(unet_config={})
+            self.diffusion_model = torch.nn.Module()
+            self.diffusion_model.block = torch.nn.Module()
+            self.diffusion_model.block.img_mlp = torch.nn.Module()
+            self.diffusion_model.block.img_mlp.gate_up = ops.manual_cast.Linear(2, 4, bias=False)
+            self.diffusion_model.block.img_mlp.gate_up.weight = torch.nn.Parameter(torch.arange(8, dtype=torch.float32).reshape(4, 2))
+
+    def raw(name, up, down):
+        return {name + ".lora_up.weight": up, name + ".lora_down.weight": down}
+
+    x = torch.tensor([[2.0, -1.0], [-0.5, 3.0]])
+    up = torch.tensor([[1.0], [-2.0]])
+    down = torch.tensor([[3.0, -4.0]])
+    for halves in (("gate_layer",), ("proj",), ("gate_layer", "proj")):
+        model = TinyQwen()
+        layer = model.diffusion_model.block.img_mlp.gate_up
+        base = layer.weight.detach().clone()
+        original_forward = layer.forward
+        pointer, version = layer.weight.data_ptr(), layer.weight._version
+        patcher = ModelPatcher(model, cpu, cpu)
+        weights = {}
+        expected_weight = base.clone()
+        for half in halves:
+            start = 0 if half == "gate_layer" else 2
+            weights.update(raw("block.img_mlp." + half, up, down))
+            expected_weight[start:start + 2] += -0.5 * (up @ down)
+        patched, _ = sd.load_bypass_lora_for_models(patcher, None, weights, -0.5, 0.0)
+        for _ in range(2):
+            patched.patch_model(cpu)
+            try:
+                torch.testing.assert_close(layer(x), torch.nn.functional.linear(x, expected_weight), rtol=0, atol=0)
+                if len(halves) == 1:
+                    untouched = slice(2, 4) if halves[0] == "gate_layer" else slice(0, 2)
+                    torch.testing.assert_close(layer(x)[..., untouched], torch.nn.functional.linear(x, base)[..., untouched], rtol=0, atol=0)
+            finally:
+                patched.unpatch_model()
+            torch.testing.assert_close(layer(x), torch.nn.functional.linear(x, base), rtol=0, atol=0)
+            assert layer.forward == original_forward
+            assert not layer.comfy_force_forward
+            assert (layer.weight.data_ptr(), layer.weight._version) == (pointer, version)
+            torch.testing.assert_close(layer.weight, base, rtol=0, atol=0)
+
+    # Cancellation-sized deltas make full/sliced wrapper order observable in float32.
+    for half, start in (("gate_layer", 0), ("proj", 2)):
+        for full_first, expected in ((True, 0.0), (False, 1.0)):
+            model = TinyQwen()
+            layer = model.diffusion_model.block.img_mlp.gate_up
+            layer.weight = torch.nn.Parameter(torch.tensor([[float(2**24), 0.0]]).repeat(4, 1))
+            full = raw("diffusion_model.block.img_mlp.gate_up", torch.ones(4, 1), torch.tensor([[1.0, 0.0]]))
+            sliced = raw("block.img_mlp." + half, torch.full((2, 1), -float(2**24)), torch.tensor([[1.0, 0.0]]))
+            patcher = ModelPatcher(model, cpu, cpu)
+            for weights in (full, sliced) if full_first else (sliced, full):
+                patcher, _ = sd.load_bypass_lora_for_models(patcher, None, weights, 1.0, 0.0)
+            for _ in range(2):
+                patcher.patch_model(cpu)
+                try:
+                    output = layer(torch.tensor([[1.0, 0.0]]))
+                    torch.testing.assert_close(output[..., start:start + 2], torch.full((1, 2), expected), rtol=0, atol=0)
+                    other = slice(2, 4) if start == 0 else slice(0, 2)
+                    torch.testing.assert_close(output[..., other], torch.full((1, 2), float(2**24)), rtol=0, atol=0)
+                finally:
+                    patcher.unpatch_model()
+                assert layer(torch.tensor([[1.0, 0.0]])).tolist() == [[float(2**24)] * 4]
+
+    model = TinyQwen()
+    layer = model.diffusion_model.block.img_mlp.gate_up
+    patcher = ModelPatcher(model, cpu, cpu)
+    full = raw("diffusion_model.block.img_mlp.gate_up", torch.ones(4, 1), down)
+    source, _ = sd.load_bypass_lora_for_models(patcher, None, full, 0.5, 0.0)
+    source.patch_model(cpu)
+    before = layer(x).detach().clone()
+    pointer, version = layer.weight.data_ptr(), layer.weight._version
+    original_mapping = lora.model_lora_keys_unet
+    both = {**raw("block.img_mlp.gate_layer", up, down), **raw("block.img_mlp.proj", up, down)}
+    try:
+        for offset, function, reason in (
+            ((1, 0, 2), None, "output"),
+            ((0, -1, 2), None, "slice"),
+            ((0, 3, 2), None, "slice"),
+            ((0, 2, 2), lambda weight: weight.T, "transform"),
+        ):
+            def mapping(model, key_map):
+                mapped = original_mapping(model, key_map)
+                key = mapped["block.img_mlp.proj"][0]
+                mapped["block.img_mlp.proj"] = (key, offset, function)
+                return mapped
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(lora, "model_lora_keys_unet", mapping)
+                with pytest.raises(ValueError, match=reason):
+                    sd.load_bypass_lora_for_models(source, None, both, 1.0, 0.0)
+            torch.testing.assert_close(layer(x), before, rtol=0, atol=0)
+            assert source.is_injected
+            assert (layer.weight.data_ptr(), layer.weight._version) == (pointer, version)
+        with pytest.raises(ValueError, match="plain"):
+            sd.load_bypass_lora_for_models(source, None, {**both, "block.img_mlp.proj.dora_scale": torch.ones(2)}, 1.0, 0.0)
+        torch.testing.assert_close(layer(x), before, rtol=0, atol=0)
+    finally:
+        source.unpatch_model()
