@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import copy, deepcopy
 from contextvars import Context
 import threading
+import weakref
 
 import pytest
 import torch
@@ -158,16 +159,21 @@ def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool
 
     prepared.clear()
     consumed.clear()
+    payloads = []
 
     def fail_prepare(device, value):
         prepare(device, value)
         if value == 1:
             raise RuntimeError("preparation failed before any submission")
-        return value
+        payload = torch.empty(1)
+        payloads.append(weakref.ref(payload))
+        return payload
 
-    with pytest.raises(RuntimeError, match="before any submission"):
+    with pytest.raises(RuntimeError, match="before any submission") as failure:
         list(ordered_device_jobs(pool, pool.devices, range(5), lambda device, value: value, prepare=fail_prepare))
     assert not pending
+    assert failure.value.__traceback__ is not None
+    assert payloads and all(payload() is None for payload in payloads)
 
 
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
