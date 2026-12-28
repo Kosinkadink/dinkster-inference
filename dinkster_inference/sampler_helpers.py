@@ -32,7 +32,7 @@ def get_hooks_from_cond(cond, full_hooks: dinkster_inference.hooks.HookGroup):
     # get hooks from conds, and collect cnets so they can be checked for extra_hooks
     cnets: list[ControlBase] = []
     for c in cond:
-        if 'hooks' in c:
+        if c.get('hooks') is not None:
             for hook in c['hooks'].hooks:
                 full_hooks.add(hook)
         if 'control' in c:
@@ -77,6 +77,8 @@ def cond_requires_static_patcher(cond):
         if "control" in temp:
             groups.extend(temp["control"].get_extra_hooks())
         for group in groups:
+            if group is None:
+                continue
             for hook in group.hooks:
                 # These built-in hooks register options or models without rewriting weights.
                 # Custom classes may do more, so leave their delegate behavior unchanged.

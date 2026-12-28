@@ -24,6 +24,24 @@ class CustomOptionsHook(hooks.TransformerOptionsHook):
     pass
 
 
+def test_filtered_empty_hooks_can_be_reused_for_dynamic_conditioning():
+    cpu = torch.device("cpu")
+    patcher = RoutingPatcher(torch.nn.Linear(2, 2), cpu, cpu)
+    removed = hooks.HookGroup()
+    removed.add(hooks.WeightHook())
+    registered = hooks.HookGroup()
+    registered.add(hooks.TransformerOptionsHook({}))
+    conds = {"positive": [{"hooks": removed}]}
+    samplers.filter_registered_hooks_on_conds(conds, {"registered_hooks": registered})
+    assert conds["positive"][0]["hooks"] is None
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[None, conds["positive"][0]]], [[None, {}]])
+    assert guider.model_patcher is patcher
+    sampler_helpers.prepare_model_patcher(
+        patcher, guider.original_conds, guider.model_options
+    )
+
+
 @pytest.mark.parametrize("scope", list(hooks.EnumHookScope))
 @pytest.mark.parametrize("weight_first", [False, True])
 @pytest.mark.parametrize("preregister", [False, True])
