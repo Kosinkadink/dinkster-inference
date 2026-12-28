@@ -218,6 +218,7 @@ def placed_by_room():
         patcher.model_size = lambda: 7 * GIB
         patcher.loaded_size = lambda: 0
         patcher.get_additional_models_with_key = lambda key: list(others)
+        patcher.get_nested_additional_models = lambda: list(others)
         return patcher
 
     sizes = [GIB] * 6
@@ -302,6 +303,38 @@ def test_a_refused_cut_changes_nothing_and_is_admitted_when_the_other_job_ends(w
         assert dict(other.working) == {A: 9 * GIB}
     # The same request once that job has ended.
     assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0}, {B})
+
+
+def test_a_job_refused_a_new_cut_keeps_its_first_cut_and_share_and_is_admitted_on_retry(world):
+    world.free[B] = 12 * GIB
+    placement, model = placed_by_room()
+    # One job over three samplings, in a context of its own.
+    context, opened = contextvars.Context(), memory_reservations.job()
+    job = context.run(opened.__enter__)
+    try:
+        with another_job({A: 6 * GIB}):
+            # Beside a job that left the first device 4 GiB, one block stays there.
+            first = context.run(prepared, placement, model, job)
+            assert first == ([(A, 0, 1), (B, 1, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 2 * GIB, B: 5 * GIB}, set())
+            room, patches, unloads = list(placement.room), dict(model.object_patches), list(world.unloads)
+            # The same job prepares a forward that takes 5 GiB. By room every block would now
+            # go to the second device, but the first has 4 GiB for a forward that it still
+            # runs: the new cut is refused whole.
+            model.model.memory_required = lambda shape, cond_shapes: 5 * GIB
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                context.run(prepared, placement, model, job)
+            assert (refused.value.reason, refused.value.device) == (memory_reservations.PLACEMENT, A)
+            assert (refused.value.requested, refused.value.available) == (5 * GIB, 4 * GIB)
+            # The cut, the stand-ins and what the job reserved are those of the first sampling.
+            assert (ranges(placement.spans), placement.room, world.unloads, model.object_patches) == (first[0], room, unloads, patches)
+            assert (dict(job.working), {device: sum(kept.values()) for device, kept in job.weights.items()}) == first[1:3]
+        # The same request once that job has ended: the first device has room for its block,
+        # and the cut the job already has is admitted for the larger forward.
+        assert context.run(prepared, placement, model, job) == (
+            [(A, 0, 1), (B, 1, 6)], {A: 5 * GIB, B: 5 * GIB}, {A: 2 * GIB, B: 5 * GIB}, set())
+        assert (world.unloads, model.object_patches) == (unloads, patches)
+    finally:
+        context.run(opened.__exit__, None, None, None)
 
 
 def test_a_cut_another_job_runs_stays_until_that_job_ends(world):

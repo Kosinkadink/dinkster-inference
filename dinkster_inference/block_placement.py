@@ -440,20 +440,26 @@ class BlockPlacement:
 
             # The cut in use stays while another would leave the devices no less short of room:
             # its blocks are loaded where they are. It also stays while another job holds the
-            # model on any device: that job runs the model as it is cut.
-            if short(planned) < short(spans) and not any(reservations.held(patcher.model) for patcher in patchers):
-                spans = planned
+            # model, a copy or another model it brings along, loaded or only planned for: that
+            # job runs the model as it is cut. The question is the one the unload asks below,
+            # asked here before the job states anything.
+            if short(planned) < short(spans):
+                try:
+                    reservations.ensure_unheld([model, *model.get_nested_additional_models()])
+                    spans = planned
+                except reservations.AdmissionRefused:
+                    pass
         if job is not None:
             ranges = {}
             for span in spans:
                 ranges[span.device] = ranges.get(span.device, 0) + span.bytes
             # A device keeps of its range what it has room for and stages the rest, so its
             # weights never ask for more than is there. Nor does its working memory where no
-            # other job reserved: that load is sized as it is without jobs. Beside another
-            # job's reservation the working memory is stated whole, and is refused here where
-            # the load would refuse it.
+            # other job has a claim: that load is sized as it is without jobs. On a device
+            # another job has a claim on the working memory is stated whole, and is refused
+            # here where the load would refuse it.
             job.place(
-                working={device: working if free >= working or reservations.reserved(device) > 0 else free
+                working={device: working if free >= working or reservations.claimed(device) else free
                          for at, (device, free) in enumerate(zip(devices, have)) if at == 0 or device in ranges},
                 weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - working))
                          for patcher, device, free, beside in zip(patchers, devices, have, outside)},
