@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import gc
+import hashlib
 import json
 from pathlib import Path
 import statistics
@@ -12,7 +13,14 @@ from unittest.mock import patch
 
 
 def check_replay(
-    model, prompt, devices, outputs=16, repeats=2, do_sample=False, **options
+    model,
+    prompt,
+    devices,
+    outputs=16,
+    repeats=2,
+    do_sample=False,
+    diagnostics=False,
+    **options,
 ):
     import torch
     from dinkster_inference.qwen_placement import place_qwen_ranges
@@ -55,6 +63,7 @@ def check_replay(
             torch.cuda.synchronize(device)
 
     baselines = {}
+    baseline_diagnostics = {}
     for mode in (
         "eager",
         "replay",
@@ -82,12 +91,67 @@ def check_replay(
                 return move(tensor, source, target, kind)
 
             placement._move = checked_move
+            diagnostic = {}
+            original_forward = placement.forward
+            original_logits = placed.logits
+
+            def digest(tensor):
+                # One tensor at a time; never persist checkpoint/KV tensor copies.
+                data = tensor.detach().contiguous().cpu().view(torch.uint8).numpy()
+                return hashlib.sha256(data).hexdigest()
+
+            def observed_forward(*args, **kwargs):
+                result = original_forward(*args, **kwargs)
+                from dinkster_inference.text_encoders.llama import FixedKV
+
+                caches = result[2]
+                if any(type(cache) is not FixedKV for cache in caches):
+                    raise AssertionError("diagnostic requires actual plain fixed KV")
+                positions = [cache.index for cache in caches]
+                if len(set(positions)) != 1:
+                    raise AssertionError("layer KV indices differ")
+                expected_index = len(current) + len(diagnostic["positions"])
+                if positions[0] != expected_index:
+                    raise AssertionError("request consumed an incorrect KV prefix")
+                for cache in caches:
+                    if int(cache.seqlen.item()) != cache.index:
+                        raise AssertionError("device KV length differs from host index")
+                    expected_position = (
+                        0 if not diagnostic["positions"] else expected_index - 1
+                    )
+                    if int(cache.position.item()) != expected_position:
+                        raise AssertionError(
+                            "device write position differs from consumed prefix"
+                        )
+                diagnostic["positions"].append(positions[0])
+                # Hash consumed prefixes at the final step, not uninitialized tails.
+                if len(diagnostic["positions"]) == outputs:
+                    diagnostic["active_kv_sha256"] = [
+                        [
+                            digest(cache.key[:, : cache.index]),
+                            digest(cache.value[:, : cache.index]),
+                        ]
+                        for cache in caches
+                    ]
+                return result
+
+            def observed_logits(hidden):
+                result = original_logits(hidden)
+                diagnostic["logits_sha256"].append(digest(result))
+                return result
+
+            if diagnostics:
+                placement.forward = observed_forward
+                placed.logits = observed_logits
             for device in devices:
                 torch.cuda.reset_peak_memory_stats(device)
             runs = []
             for request in range(repeats if mode in ("eager", "replay") else 1):
-                # The second request changes the prefix without changing capacity.
-                current = prompt if request % 2 == 0 else list(reversed(prompt))
+                # Four requests cover changed, short and restored prefixes in one scope.
+                current = (prompt, list(reversed(prompt)), prompt[:1], prompt)[
+                    request % 4
+                ]
+                diagnostic = {"positions": [], "logits_sha256": []}
                 callbacks, steps, live = [], [], []
                 embeds = placed.get_input_embeddings()(
                     torch.tensor([current], device=placement.embedding_device)
@@ -163,9 +227,40 @@ def check_replay(
                 if callbacks != [tokens[: index + 1] for index in range(len(tokens))]:
                     raise AssertionError("callbacks differ from generated tokens")
                 if mode == "eager":
+                    if (
+                        tuple(current) in baselines
+                        and tokens != baselines[tuple(current)]
+                    ):
+                        raise AssertionError("restored eager request tokens changed")
                     baselines[tuple(current)] = tokens
-                elif tokens != baselines[tuple(current)][: len(tokens)]:
-                    raise AssertionError(f"{mode} tokens differ from fixed-KV eager")
+                    if diagnostics:
+                        previous = baseline_diagnostics.get(tuple(current))
+                        if previous is not None and previous != diagnostic:
+                            raise AssertionError(
+                                "restored eager request retained stale KV"
+                            )
+                        baseline_diagnostics[tuple(current)] = diagnostic
+                expected_tokens = baselines[tuple(current)][: len(tokens)]
+                divergence = next(
+                    (
+                        index
+                        for index, (left, right) in enumerate(
+                            zip(tokens, expected_tokens)
+                        )
+                        if left != right
+                    ),
+                    None,
+                )
+                differences = []
+                if diagnostics and mode != "eager":
+                    expected = baseline_diagnostics[tuple(current)]
+                    for field in ("positions", "logits_sha256", "active_kv_sha256"):
+                        actual = diagnostic.get(field)
+                        reference = expected.get(field)
+                        if field != "active_kv_sha256":
+                            reference = reference[: len(tokens)]
+                        if actual is not None and actual != reference:
+                            differences.append(field)
                 if placement.replay_stats["live_graphs"]:
                     raise AssertionError(
                         "request retained graphs after generate returned"
@@ -173,6 +268,10 @@ def check_replay(
                 runs.append(
                     {
                         "tokens": tokens,
+                        "prompt": current,
+                        "first_token_divergence_zero_based": divergence,
+                        "diagnostics": diagnostic if diagnostics else None,
+                        "diagnostic_differences": differences,
                         "seconds": elapsed,
                         "step_seconds": steps,
                         "steady_decode_median_seconds": (
@@ -185,6 +284,27 @@ def check_replay(
                         ],
                     }
                 )
+                if divergence is not None or differences:
+                    # Carry partial evidence through the CLI's error result.
+                    error = AssertionError(
+                        f"{mode} differs from same-placement fixed-KV eager"
+                    )
+                    error.evidence = {
+                        "completed_modes": report["runs"],
+                        "mode": mode,
+                        "request": runs[-1],
+                        "expected_tokens": expected_tokens,
+                        "placement": placement.describe(),
+                        "peak_memory": [
+                            {
+                                "device": str(device),
+                                "allocated": torch.cuda.max_memory_allocated(device),
+                                "reserved": torch.cuda.max_memory_reserved(device),
+                            }
+                            for device in devices
+                        ],
+                    }
+                    raise error
             evidence = placement.describe()
             stats = evidence["replay"]
             if len(native_captures) != stats["captures"]:
@@ -232,7 +352,9 @@ def check_replay(
         ]
     report["token_agreement"] = True
     report["performance_scope"] = (
-        "local checkpoint, fixed-KV eager versus replay; setup included in request times"
+        "diagnostic correctness only; CPU hashing/synchronization invalidates timing"
+        if diagnostics
+        else "local checkpoint, fixed-KV eager versus replay; setup included in request times"
     )
     return report
 
@@ -247,7 +369,18 @@ def main():
     parser.add_argument("--head-device")
     parser.add_argument("--outputs", type=int, default=16)
     parser.add_argument("--sample", action="store_true")
+    parser.add_argument("--repeats", type=int, default=2)
+    parser.add_argument(
+        "--diagnostics",
+        action="store_true",
+        help="hash full step logits and final active KV; not a timing run",
+    )
     parser.add_argument("--max-weight-gib", type=float, default=2.0)
+    parser.add_argument(
+        "--compare-eager-report",
+        type=Path,
+        help="report cross-placement eager token divergence without failing replay parity",
+    )
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     import torch
@@ -268,6 +401,8 @@ def main():
                 args.devices,
                 args.outputs,
                 do_sample=args.sample,
+                repeats=args.repeats,
+                diagnostics=args.diagnostics,
                 counts=args.counts,
                 embedding_device=args.embedding_device,
                 head_device=args.head_device,
@@ -275,10 +410,43 @@ def main():
         result["checkpoint"] = str(args.checkpoint)
         result["checkpoint_load_seconds"] = load_seconds
         result["inventory"] = inventory
+        if args.compare_eager_report is not None:
+            reference = json.loads(args.compare_eager_report.read_text())
+            for field in ("prompt", "outputs", "do_sample"):
+                if reference[field] != result[field]:
+                    raise ValueError(f"comparison report differs in {field}")
+            left = next(row for row in reference["runs"] if row["mode"] == "eager")
+            right = next(row for row in result["runs"] if row["mode"] == "eager")
+            if len(left["requests"]) != len(right["requests"]):
+                raise ValueError("comparison report request counts differ")
+            result["cross_placement_eager"] = []
+            for expected, actual in zip(left["requests"], right["requests"]):
+                if expected["prompt"] != actual["prompt"]:
+                    raise ValueError("comparison report request prompts differ")
+                a, b = expected["tokens"], actual["tokens"]
+                if len(a) != len(b):
+                    raise ValueError("comparison report token lengths differ")
+                index = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+                result["cross_placement_eager"].append(
+                    {
+                        "first_token_divergence_zero_based": index,
+                        "reference_token": None if index is None else a[index],
+                        "actual_token": None if index is None else b[index],
+                        "reference_report": str(args.compare_eager_report),
+                        "scope": "diagnostic only, separate from same-placement replay parity",
+                    }
+                )
         args.output.write_text(json.dumps(result, indent=2) + "\n")
     except Exception as error:
         args.output.write_text(
-            json.dumps({"error": str(error), "type": type(error).__name__}, indent=2)
+            json.dumps(
+                {
+                    "error": str(error),
+                    "type": type(error).__name__,
+                    "evidence": getattr(error, "evidence", None),
+                },
+                indent=2,
+            )
             + "\n"
         )
         raise
