@@ -145,15 +145,27 @@ _QUARANTINED = {}
 # the one the thread that placed or loaded it was on.
 _NAMED = weakref.WeakKeyDictionary()
 
-# The patcher that last loaded a model, weakly and by its `id`, and what its load left on
-# the model (`_applies`), by the model. The `id` tells the patcher in its own finalizer,
-# where a weak reference to it may be dead already, and is None once that finalizer has
-# done its work.
+# The patcher that last loaded a model, weakly and by its `id` in a list of one, and what
+# its load left on the model (`_applies`), by the model. The `id` tells the patcher in its
+# own finalizer, where a weak reference to it may be dead already, and is None once that
+# finalizer has done its work: set in the list, so that the record of a load made since
+# is never written over.
 _APPLIED = weakref.WeakKeyDictionary()
 
-# Patchers that went while a job ran their model, each with the work its finalizer does on
-# the model. They are kept until the run is over (`leaving`).
+# Patchers that have gone, each with the work its finalizer does on the model, until the
+# work is done (`leaving`).
 _LEFT = []
+
+
+class _Leaving:
+    """A patcher that has gone and the work of its finalizer. Whoever takes `claim`,
+    without waiting for it, does the work or gives the claim back; it is kept once the
+    work has started."""
+
+    def __init__(self, patcher, work):
+        self.patcher, self.work, self.model = patcher, work, patcher.model
+        self.claim = threading.Lock()
+        self.done = False
 
 
 def _resolved(device):
@@ -463,10 +475,12 @@ def _joined(joined, or_new=False, runs=()):
                     run.blocks -= 1
                     run.marks = [(key, mark) for key, mark in run.marks if not _happened(mark)]
                     run.unmarked |= joined.unmarked or joined.never_ends
-            if runs:
-                # Patchers that went during the run do their work on the model now, before
-                # another run of it can start.
-                settle()
+                # Patchers that went during a run do their work on the model when a block of a
+                # run is left and no run of the model is unfinished. It is claimed here,
+                # before another run of the model can start, and done outside the lock: a
+                # block of a run is not left with the lock held.
+                gone = _claim_work() if runs else []
+            _do(gone)
 
 
 def _left(left, marks, unmarked=None):
@@ -996,7 +1010,7 @@ def loaded_by(patcher):
     if record is None:
         return True
     loader = record[0]()
-    return loader is patcher or (loader is None and record[1] == id(patcher))
+    return loader is patcher or (loader is None and record[1][0] == id(patcher))
 
 
 def _run_by_a_job(model):
@@ -1011,43 +1025,64 @@ def leaving(patcher, work):
     While a job runs the model the work waits: the run has the model as its patcher left
     it, and a forward in the middle of which injections go or pins are given up computes
     something else. The patcher is kept, with everything that names it weakly still
-    naming it, and the work is done once, when the run is over, before another run can
-    start. Otherwise the work is done here, as it always was. Nothing waits for the lock:
-    where another thread holds it the work is kept too, and is done when a run next ends
-    or a load next starts (`settle`)."""
-    if LOCK.acquire(blocking=False):
+    naming it, and the work is done once, when the run is over. Otherwise the work is
+    done here, and no run of the model starts until it is done (`executing`).
+
+    The patcher is put down before anything is asked, so a run that ends meanwhile finds
+    it. Nothing here waits for a lock, and no lock of this module is taken for the work:
+    it calls callbacks."""
+    _LEFT.append(_Leaving(patcher, work))
+    settle()
+
+
+def _claim_work():
+    """Claims the work of the patchers that have gone and whose model no job runs, and
+    returns them for `_do`. Waits for nothing and calls nothing.
+
+    A claim and the start of a run each say what they are about to do and then look for
+    the other: the claim is taken before the runs are read here, and `executing` puts a
+    run down before it reads the claims. So at least one of them sees the other, and work
+    and a run never both go ahead. A claim that sees a run is given back. Whoever takes a
+    run off again looks here afterwards, so the work is left only to a run that is there
+    after the claim was given back."""
+    taken = []
+    for entry in list(_LEFT):
+        while not entry.done and entry.claim.acquire(blocking=False):
+            if not _run_by_a_job(entry.model):
+                taken.append(entry)
+                break
+            entry.claim.release()
+            if _run_by_a_job(entry.model):
+                break
+    return taken
+
+
+def _do(taken):
+    """Does the work `_claim_work` returned. Called with no lock taken for it."""
+    for entry in taken:
+        patcher = entry.patcher
         try:
-            running = _run_by_a_job(patcher.model)
+            entry.work()
+        except Exception:
+            logging.exception("The work of the finalizer of a patcher failed")
         finally:
-            LOCK.release()
-        if not running:
-            _leave(patcher, work)
-            return
-    _LEFT.append((patcher, work))
+            record = _APPLIED.get(entry.model)
+            if record is not None and record[1][0] == id(patcher) and record[0]() in (None, patcher):
+                # Its `id` is another patcher's from now on.
+                record[1][0] = None
+            entry.done = True
+            _LEFT.remove(entry)
+            entry.patcher = entry.work = patcher = None
 
 
-def _leave(patcher, work):
-    try:
-        work()
-    finally:
-        record = _APPLIED.get(patcher.model)
-        if record is not None and record[1] == id(patcher) and record[0]() in (None, patcher):
-            # Its `id` is another patcher's from now on.
-            _APPLIED[patcher.model] = (record[0], None, record[2])
+def _left_at_work(model):
+    """Whether the work of a patcher of `model` that has gone is claimed and not done."""
+    return any(entry.model is model and entry.claim.locked() and not entry.done for entry in list(_LEFT))
 
 
 def settle():
-    """Does the finalizer work of the patchers that went during a run that is over."""
-    with LOCK:
-        for entry in list(_LEFT):
-            if _run_by_a_job(entry[0].model):
-                continue
-            _LEFT.remove(entry)
-            try:
-                _leave(*entry)
-            except Exception:
-                logging.exception("The finalizer work of a patcher failed after the run it had waited for")
-            del entry
+    """Does the finalizer work of the patchers that have gone and whose model no job runs."""
+    _do(_claim_work())
 
 
 def join_held(models_to_load):
@@ -1279,7 +1314,8 @@ def executing(patchers, *, places=()):
     once: until its queued work is proven complete, a job that would run one of them, through the same
     patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
     or not. So is a job that would unload or change one, or load one the running job has
-    not loaded yet.
+    not loaded yet. A run is refused the same way while a patcher of the model that has
+    gone does the work of its finalizer on it (`leaving`), and is not waited for either.
 
     Inside one job a run belongs to the context that started it and to every context
     copied from that one afterwards: the thread a pool hands the run's work to, a task the
@@ -1329,16 +1365,38 @@ def executing(patchers, *, places=()):
                         "job, and one model is not run twice at once; it may run when that run is over",
                         MODEL_IN_USE, patcher.load_device if patcher is not None else None,
                         patcher.model_size() if patcher is not None else 0, 0, not _kept_for_good(model))
+            put = []
             for model in models:
-                run = me.running.get(model)
+                run = previous = me.running.get(model)
                 if run is None or not run.blocks:
-                    previous, run = run, _Run()
+                    run = _Run()
                     if previous is not None:
                         run.marks, run.unmarked = previous.marks, previous.unmarked
                     me.running[model] = run
                 run.blocks += 1
-                runs.append((model, run))
-            me.ran_on.update(_resolved(patcher.load_device) for patcher in patchers)
+                put.append((model, run, previous))
+            # Read after the runs are put down (`_claim_work`). A run that is under way has
+            # nothing to ask: the work waits for it.
+            at_work = next((model for model, run, previous in put if run is not previous and _left_at_work(model)), None)
+            if at_work is None:
+                runs.extend((model, run) for model, run, _ in put)
+                me.ran_on.update(_resolved(patcher.load_device) for patcher in patchers)
+            else:
+                # The runs are taken off again, and the record of each is as it was.
+                for model, run, previous in put:
+                    run.blocks -= 1
+                    if previous is None:
+                        del me.running[model]
+                    else:
+                        me.running[model] = previous
+        if at_work is not None:
+            settle()
+            patcher = models[at_work]
+            raise AdmissionRefused(
+                f"{at_work.__class__.__name__} has the work of a patcher that has gone done on it: its "
+                "injections, callbacks of an unload or pins; it may run when that is done",
+                MODEL_IN_USE, patcher.load_device if patcher is not None else None,
+                patcher.model_size() if patcher is not None else 0, 0, True)
         entered = _RUNS.set(inside.union(run for _, run in runs))
         try:
             yield
@@ -1364,7 +1422,7 @@ def loading(loaded_model):
     _APPLIED.pop(patcher.model, None)
     try:
         yield
-        _APPLIED[patcher.model] = (weakref.ref(patcher), id(patcher), _applies(patcher))
+        _APPLIED[patcher.model] = (weakref.ref(patcher), [id(patcher)], _applies(patcher))
     except torch.OutOfMemoryError as error:
         me = current()
         if me is None or isinstance(error, AdmissionRefused):
