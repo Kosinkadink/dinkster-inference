@@ -316,6 +316,40 @@ def beside_a_running_model(report):
     settle(a, b)
 
 
+def left_in_place(report):
+    """Pages an allocation leaves where they are are room only once a load has unloaded
+    them. Which pages those are is AIMDO's to say; here it is said for a model nobody
+    runs, beside a control whose pages every allocation takes. The load needs more than
+    is free, and only that model's pages can make it up."""
+    for leaves in (False, True):
+        free = mm.get_free_memory(device)
+        bystander, loading = patcher_of(3 * GIB), patcher_of(1 * GIB)
+        a, b = Thread(), Thread()
+        a.do(mm.load_models_gpu, [bystander], memory_required=1 * GIB)
+        a.do(forward, bystander)
+        a.end()
+        assert bystander.loaded_size() == bystander.model_size()
+        if leaves:
+            bystander.model.dynamic_vbars[device].evicted_by_allocations = lambda: False
+        working = int(free - 2.5 * GIB)
+        seen = {"working_gib": working / GIB, "free_before_gib": mm.get_free_memory(device) / GIB,
+                "room_gib": memory_reservations.unreserved(device) / GIB,
+                "room_for_a_plan_gib": memory_reservations.unreserved(device, unloadable=True) / GIB}
+        assert seen["free_before_gib"] < seen["working_gib"] < seen["room_for_a_plan_gib"], seen
+        assert (seen["room_gib"] < seen["working_gib"]) == leaves, seen
+        b.do(mm.load_models_gpu, [loading], memory_required=working)
+        seen["unloaded_by_the_load_gib"] = (bystander.model_size() - bystander.loaded_size()) / GIB
+        seen["free_after_the_load_gib"] = mm.get_free_memory(device) / GIB
+        assert (seen["free_after_the_load_gib"] >= seen["working_gib"]) == leaves, seen
+        assert (seen["unloaded_by_the_load_gib"] > 0) == leaves, seen
+        b.do(forward, loading)
+        held = [b.do(scratch, working)]
+        assert loading.loaded_size() == loading.model_size()
+        held.clear()
+        report.setdefault("left_in_place", {})["left" if leaves else "taken"] = seen
+        settle(a, b)
+
+
 def keeping(report):
     """Two jobs that each say what they keep on the device: the second is placed only
     where nothing of the first has to give way, and then nothing does."""
@@ -438,6 +472,7 @@ def main():
     if DYNAMIC:
         dynamic(free, report)
         beside_a_running_model(report)
+        left_in_place(report)
         keeping(report)
         batching(report)
         state(report)
