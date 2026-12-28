@@ -1409,19 +1409,31 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
         memory_reservations._JOBS.clear()
 
 
-@pytest.mark.parametrize("failure", [None, "forward", "event", "device"])
+@pytest.mark.parametrize("failure", [None, "forward", "mark", "event", "device"])
 def test_same_model_execution_is_excluded_until_completion_is_proven(world, devices, monkeypatch, request, failure):
     patcher = Patcher(world, 2 * GIB)
     clone = Patcher(world, 2 * GIB, module=patcher.model)
     unrelated = Patcher(world, GIB, device=OTHER)
     waiting, release = threading.Event(), threading.Event()
-    owner, errors, runs = [], [], []
+    owner, errors, runs, waits, failed_forward = [], [], [], [], []
+    stream_name = contextvars.ContextVar("test_stream", default="A")
     devices.lost = {DEVICE} if failure == "device" else set()
     if failure == "device":
         request.addfinalizer(memory_reservations._JOBS.clear)
     monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
 
+    def current_streams(devices):
+        name = stream_name.get()
+        return {(device, name): types.SimpleNamespace(wait_event=lambda mark: waits.append((name, mark)))
+                for device in devices}
+
+    monkeypatch.setattr(memory_reservations, "thread_streams", current_streams)
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+
     class Completion:
+        def __init__(self, key):
+            self.key = key
+
         def query(self):
             return release.is_set() and failure not in ("event", "device")
 
@@ -1431,21 +1443,49 @@ def test_same_model_execution_is_excluded_until_completion_is_proven(world, devi
             if failure in ("event", "device"):
                 raise RuntimeError("completion wait failed")
 
-    completion = Completion()
-    monkeypatch.setattr(memory_reservations, "marked", lambda streams: (
-        [completion] if streams and threading.get_ident() in owner else []))
+    def marked(streams):
+        if failure == "mark" and failed_forward and threading.get_ident() in owner:
+            raise RuntimeError("mark failed")
+        return [Completion(key) for key in streams] if threading.get_ident() in owner else []
+
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    synchronize = torch.cuda.synchronize
+
+    def prove_device(device):
+        if failure == "mark":
+            waiting.set()
+            assert release.wait(10)
+        synchronize(device)
+
+    monkeypatch.setattr(torch.cuda, "synchronize", prove_device)
 
     def work():
         owner.append(threading.get_ident())
         try:
             with memory_reservations.job():
-                # Sequential scopes in one job must not wait on their device work.
+                sibling = contextvars.copy_context()
+                # Same-stream scopes add no wait; a sibling on another stream must
+                # order both execution and mutation before touching the model.
                 for index in range(2):
                     with memory_reservations.executing([patcher]):
                         mm.load_models_gpu([patcher], memory_required=GIB)
                         runs.append(index)
-                        if failure == "forward" and index == 1:
+                    assert not waits
+
+                def other_stream():
+                    stream_name.set("B")
+                    with memory_reservations.exclusive([patcher]):
+                        assert any(name == "B" for name, _ in waits)
+                    waits.clear()
+                    stream_name.set("C")
+                    with memory_reservations.executing([patcher]):
+                        assert any(name == "C" and mark.key == (DEVICE, "B") for name, mark in waits)
+                        runs.append(2)
+                        if failure in ("forward", "mark"):
+                            failed_forward.append(True)
                             raise RuntimeError("forward failed")
+
+                sibling.run(other_stream)
         except BaseException as error:
             errors.append(error)
 
@@ -1453,7 +1493,7 @@ def test_same_model_execution_is_excluded_until_completion_is_proven(world, devi
     thread.start()
     try:
         assert waiting.wait(10)
-        assert runs == [0, 1]
+        assert runs == [0, 1, 2]
         # Read-only joins of already loaded weights remain valid, including a clone.
         for selected in (patcher, clone):
             with memory_reservations.job():
@@ -1471,7 +1511,7 @@ def test_same_model_execution_is_excluded_until_completion_is_proven(world, devi
         thread.join(10)
     assert not thread.is_alive()
     assert [str(error) for error in errors] == ([] if failure is None else [
-        "forward failed" if failure == "forward" else "completion wait failed"])
+        "forward failed" if failure in ("forward", "mark") else "completion wait failed"])
     if failure == "device":
         try:
             with pytest.raises(memory_reservations.AdmissionRefused) as refused:

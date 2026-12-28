@@ -373,7 +373,7 @@ def _reserve(reserving, device, working, models):
 
 
 @contextlib.contextmanager
-def _joined(joined, or_new=False):
+def _joined(joined, or_new=False, runs=()):
     """Makes `joined` the calling context's job. With `or_new`, a new job where there is
     none or it has ended."""
     with LOCK:
@@ -387,18 +387,39 @@ def _joined(joined, or_new=False):
     try:
         yield joined
     finally:
-        marks, unmarked = [], None
+        marks, unmarked, body_error = [], None, sys.exc_info()[1]
         try:
-            _CURRENT.reset(token)
-            with LOCK:
-                devices = list(joined.working)
-            # What this block queued, on the streams its thread works on.
-            marks = marked(thread_streams(devices))
-        except BaseException as error:
-            unmarked = error
-            raise
+            try:
+                _CURRENT.reset(token)
+                with LOCK:
+                    devices, streams = list(joined.working), dict(joined.streams) if runs else {}
+                # Mark execution before this attachment leaves: another scope may
+                # be the last parent, and must not release the job before this mark.
+                streams.update(thread_streams(devices))
+                if runs:
+                    streams.update(shared_streams(devices))
+                marks = marked(streams)
+                with LOCK:
+                    for _, run in runs:
+                        run.marks.extend(zip(streams, marks))
+            except BaseException as error:
+                unmarked = error
+                if body_error is None:
+                    raise
+            finally:
+                try:
+                    _left(joined, marks, unmarked)
+                except BaseException:
+                    if body_error is None:
+                        raise
         finally:
-            _left(joined, marks, unmarked)
+            with LOCK:
+                for model, run in runs:
+                    run.blocks -= 1
+                    run.marks = [(key, mark) for key, mark in run.marks if not _happened(mark)]
+                    run.unmarked |= joined.unmarked or joined.never_ends
+                    if not run.pending() and joined.running.get(model) is run:
+                        del joined.running[model]
 
 
 def _left(left, marks, unmarked=None):
@@ -927,17 +948,9 @@ def exclusive(patchers, places=()):
     for all of them before it touches any. A call from inside the run changes the model
     the run is the only one to use. A caller with no job has one for the block. Nothing
     waits for the block, and loads and frees of other models go on beside it."""
-    with job() as me:
+    with executing(patchers), job() as me:
         with LOCK:
             ensure_unheld(patchers)
-            inside = _RUNS.get()
-            for patcher in patchers:
-                mine = me.running.get(patcher.model)
-                if mine is not None and mine.blocks and mine not in inside:
-                    raise AdmissionRefused(
-                        f"{patcher.model.__class__.__name__} is run by another run of this job and is not unloaded "
-                        "or changed under it; it may be when that run is over",
-                        MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
             for place in places:
                 if any(place in active.alone for active in _JOBS if active is not me):
                     named = place.__class__.__name__ if isinstance(place, torch.nn.Module) else place
@@ -962,7 +975,23 @@ class _Run:
         self.unmarked = False
 
     def pending(self):
-        return bool(self.blocks or self.unmarked or any(not _happened(mark) for mark in self.marks))
+        return bool(self.blocks or self.unmarked or any(not _happened(mark) for _, mark in self.marks))
+
+    def order(self):
+        """Orders this job's next scope after prior device work without a host wait."""
+        if self.unmarked:
+            return False
+        pending = [(key, mark) for key, mark in self.marks if not _happened(mark)]
+        if not pending:
+            return True
+        streams = thread_streams(dict.fromkeys(device for (device, _), _ in pending))
+        if not streams:
+            return False
+        for key, stream in streams.items():
+            for origin, mark in pending:
+                if origin != key:
+                    stream.wait_event(mark)
+        return True
 
 
 # The runs the calling context is inside: its own, and those of the context it was copied from.
@@ -984,8 +1013,9 @@ def executing(patchers):
     run starts. A block for the same model entered from one of those is part of the run,
     whose host work is over when the last of its blocks is left. A block entered from
     any other context of the job while a host block is open is refused the same way.
-    Sequential runs of that job continue without waiting; other jobs remain excluded
-    until the device work completes. An unproven final completion retains exclusion.
+    Sequential runs of that job continue in stream order, with device event waits
+    when they change streams, never host waits. Unmarkable work is refused until
+    completion is proven. Other jobs remain excluded until the device work completes.
 
     Loaded weights are still shared. A job that only loads a model another job runs, as
     the same patcher or a clone that leaves the model as it is, joins the loaded model
@@ -997,56 +1027,32 @@ def executing(patchers):
     are told apart as two jobs are. Nothing waits for the block, and the lock is not held
     inside it."""
     runs = []
-    try:
-        with job() as me:
-            with LOCK:
-                inside = _RUNS.get()
-                for patcher in patchers:
-                    _ensure_not_alone(patcher)
-                    mine = me.running.get(patcher.model)
-                    if _run_elsewhere(patcher.model) or (mine is not None and mine.blocks and mine not in inside):
-                        raise AdmissionRefused(
-                            f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
-                            "job, and one model is not run twice at once; it may run when that run is over",
-                            MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, not _kept_for_good(patcher.model))
-                for patcher in patchers:
-                    run = me.running.get(patcher.model)
-                    if run is None or not run.blocks:
-                        previous, run = run, _Run()
-                        if previous is not None:
-                            run.marks, run.unmarked = previous.marks, previous.unmarked
-                        me.running[patcher.model] = run
-                    run.blocks += 1
-                    runs.append((patcher.model, run))
-            entered = _RUNS.set(inside.union(run for _, run in runs))
-            try:
-                yield
-            finally:
-                _RUNS.reset(entered)
-    finally:
-        if runs:
-            marks = []
-            try:
-                # A containing job may still be open. Mark this run's work without
-                # waiting, including the library streams a failed forward can leave.
-                with LOCK:
-                    devices, streams = list(me.working), dict(me.streams)
-                if me.active():
-                    streams.update(thread_streams(devices))
-                    streams.update(shared_streams(devices))
-                    marks = marked(streams)
-            except BaseException:
-                with LOCK:
-                    me.unmarked = True
-                raise
-            finally:
-                with LOCK:
-                    for model, run in runs:
-                        run.blocks -= 1
-                        run.marks = [mark for mark in [*run.marks, *marks] if not _happened(mark)]
-                        run.unmarked |= me.unmarked or me.never_ends
-                        if not run.pending() and me.running.get(model) is run:
-                            del me.running[model]
+    with _joined(_CURRENT.get(), or_new=True, runs=runs) as me:
+        with LOCK:
+            inside = _RUNS.get()
+            for patcher in patchers:
+                _ensure_not_alone(patcher)
+                mine = me.running.get(patcher.model)
+                if (_run_elsewhere(patcher.model) or (mine is not None and (
+                        (mine.blocks and mine not in inside) or (not mine.blocks and not mine.order())))):
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
+                        "job, and one model is not run twice at once; it may run when that run is over",
+                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, not _kept_for_good(patcher.model))
+            for patcher in patchers:
+                run = me.running.get(patcher.model)
+                if run is None or not run.blocks:
+                    previous, run = run, _Run()
+                    if previous is not None:
+                        run.marks, run.unmarked = previous.marks, previous.unmarked
+                    me.running[patcher.model] = run
+                run.blocks += 1
+                runs.append((patcher.model, run))
+        entered = _RUNS.set(inside.union(run for _, run in runs))
+        try:
+            yield
+        finally:
+            _RUNS.reset(entered)
 
 
 @contextlib.contextmanager
