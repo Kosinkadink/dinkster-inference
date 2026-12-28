@@ -1735,10 +1735,33 @@ def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that
     observed["the holder samples"] = events()
     # The holder has sampled and holds the loaded model. A second job samples a clone with
     # other callables of the same kinds under the same keys, and two where the holder has one.
-    joined = b.run(sample, clone("b", loads=2))
-    observed["a clone joins the held model"] = events()
-    a.end()
-    b.end()
+    second, using = clone("b", loads=2), mm.current_loaded_models[0].model
+    observed["what the load compares"] = {
+        name: (left, right) for name, left, right in (
+            ("kinds of callbacks", sorted(using.callbacks), sorted(second.callbacks)),
+            ("kinds of wrappers", sorted(using.wrappers), sorted(second.wrappers)),
+            ("keys of callbacks", {kind: sorted(map(str, keys)) for kind, keys in using.callbacks.items()},
+             {kind: sorted(map(str, keys)) for kind, keys in second.callbacks.items()}),
+            ("keys of wrappers", {kind: sorted(map(str, keys)) for kind, keys in using.wrappers.items()},
+             {kind: sorted(map(str, keys)) for kind, keys in second.wrappers.items()}),
+            ("hooks", (using.current_hooks, using.forced_hooks, sorted(map(str, using.hook_patches))),
+             (second.current_hooks, second.forced_hooks, sorted(map(str, second.hook_patches)))),
+            ("attachments", sorted(using.attachments), sorted(second.attachments)),
+            ("additional models", sorted(using.additional_models), sorted(second.additional_models)),
+            ("injections", sorted(using.injections), sorted(second.injections)),
+            ("patches", (len(using.patches), using.patches_uuid), (len(second.patches), second.patches_uuid)),
+            ("object patches", sorted(using.object_patches), sorted(second.object_patches)),
+            ("same weights", bool(using.clone_has_same_weights(second)), True),
+        ) if left != right}
+    try:
+        joined = b.run(sample, second)
+        observed["a clone joins the held model"] = events()
+    except memory_reservations.AdmissionRefused as refused:
+        joined = first
+        observed["a clone joins the held model"] = [f"refused: {refused}"] + events()
+    finally:
+        a.end()
+        b.end()
     # With no job on the model the same clone takes the model over from the holder's patcher.
     taken = contextvars.Context().run(sample, clone("b", loads=2))
     observed["the clone takes the model over with no job on it"] = events()
@@ -1752,6 +1775,7 @@ def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that
                 f"prepare_state {name}"]
 
     assert observed == {
+        "what the load compares": {},
         # A patcher that has injections takes them off and makes them again around its cleanup.
         "the holder samples": sorted(run_of("a", "a") + ["load a", "inject a", "on_inject a", "eject a", "on_eject a"]),
         "a clone joins the held model": sorted(run_of("b", "a")),
