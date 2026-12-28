@@ -188,6 +188,9 @@ record["torch"] = torch.__version__
 # The build under test, and no other: the module's file, the one library it loaded, its bytes.
 library = Path(aimdo.__file__).resolve().parent / "aimdo.so"
 record.update(aimdo_module=str(Path(aimdo.__file__).resolve()), library_sha256=hashlib.sha256(library.read_bytes()).hexdigest())
+expected_library = "86da530346f1cb9c934556911b957c1ce43cca05500cf3d5f31552f2a1fc45cd"
+if record["library_sha256"] != expected_library or not callable(getattr(aimdo, "trim_pool", None)):
+    finish(3, "the exact candidate binary or trim_pool API is missing")
 if os.environ.get("CACHE_FIRST_LIB_SHA256", record["library_sha256"]) != record["library_sha256"]:
     finish(3, "the library beside the module is not the build that was to be tested")
 if not torch.cuda.is_available():
@@ -198,6 +201,10 @@ loaded = sorted({line.split()[-1] for line in open("/proc/self/maps") if line.rs
 record["library_loaded"] = loaded
 if loaded != [str(library)]:
     finish(3, "the library loaded is not the one beside the module")
+record["loaded_library_sha256"] = hashlib.sha256(Path(loaded[0]).read_bytes()).hexdigest()
+record["trim_pool_callable"] = callable(aimdo.trim_pool)
+if record["loaded_library_sha256"] != expected_library:
+    finish(3, "the mapped binary is not the exact candidate")
 
 from dinkster_inference import memory_management, memory_reservations, model_patcher, ops
 from dinkster_inference import model_management as mm

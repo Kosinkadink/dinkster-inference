@@ -1,0 +1,41 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6 tmp=/tmp/dk-shared-computed-storage-
+harness 8fe4577bf4a1be428c643b4207bec43b652b3dea changed=[ M ../../AGENTS.md  M ../../DELEGATION.md  M ../../RUNNERS.md ?? ../../captured-catalog-1453-715.json ?? ../../handoff/ ?? ../../icon-rail-1179-active-paths.txt ?? ../../issue-407-workflow-docs-report.json ?? ../../issue-407-workflow-docs.tar ?? ../../issue1179-browser-brief-20261123T0020Z.txt ?? ../../issue1179-combined-browser-brief-20261123T0049Z.txt ?? ../../issue1179-current-layout-browser-brief-20261123T0117Z.txt ?? ../../issue1179-frozen-selector-browser-brief-20261123T0304Z.txt ?? ../../issue1179-icon-rail-browser-brief-20261123T0412Z.txt ?? ../../issue1179-minimap-browser-brief-20261123T0153Z.txt ?? ../../issue1179-resources-browser-brief-20261123T0329Z.txt ?? ../../issue1179-resources-conflict-paths-20261123T0329Z.txt ?? ../../issue1179-status-bar-browser-brief-20261123T0210Z.txt ?? ../../issue1179-storage-browser-brief-20261123T0505Z.txt ?? ../../lane-salvage/ ?? ../../node_modules/ ?? ../../pr1332-low-10148bbd-brief.md ?? ../../storage-1179-conflict-paths.txt ] trials=[pooldyn partial]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-base 57e800a6a948e8a56f5e85d143a4f3d0dd70209b changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-head 806b344a17512262cb799a77851ad07517838aff changed=[]
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/dinkster-aimdo-hosted-2d6 2d6e23a1063734efdd1635963c9a29cffad724fd changed=[] library 86da530346f1cb9c934556911b957c1ce43cca05500cf3d5f31552f2a1fc45cd
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+pooldyn-partial-57e800a6: exit 0, device has 60 MiB in use (60 before), 5 s
+pooldyn-partial-806b344a: exit 0, device has 60 MiB in use (60 before), 11 s
+resident case    tree         ordering     trims asked>released(resident then)  unloaded still-short second:loaded/run reloaded outputs cleanup
+pooldyn  partial 57e800a6a948 evict-first     1 384.0>384.0(32)                    480.0         0.0 0/64                 480.0 equal   clean
+pooldyn  partial 806b344a1751 cache-first     1 288.0>256.0(512)                   288.0       128.0 0/64                 288.0 equal   clean
+CACHE-FIRST-DONE 2 trials, 20 KiB of logs, 11 s
+harness 8fe4577bf4a1be428c643b4207bec43b652b3dea changed=[ M ../../AGENTS.md  M ../../DELEGATION.md  M ../../RUNNERS.md ?? ../../captured-catalog-1453-715.json ?? ../../handoff/ ?? ../../icon-rail-1179-active-paths.txt ?? ../../issue-407-workflow-docs-report.json ?? ../../issue-407-workflow-docs.tar ?? ../../issue1179-browser-brief-20261123T0020Z.txt ?? ../../issue1179-combined-browser-brief-20261123T0049Z.txt ?? ../../issue1179-current-layout-browser-brief-20261123T0117Z.txt ?? ../../issue1179-frozen-selector-browser-brief-20261123T0304Z.txt ?? ../../issue1179-icon-rail-browser-brief-20261123T0412Z.txt ?? ../../issue1179-minimap-browser-brief-20261123T0153Z.txt ?? ../../issue1179-resources-browser-brief-20261123T0329Z.txt ?? ../../issue1179-resources-conflict-paths-20261123T0329Z.txt ?? ../../issue1179-status-bar-browser-brief-20261123T0210Z.txt ?? ../../issue1179-storage-browser-brief-20261123T0505Z.txt ?? ../../lane-salvage/ ?? ../../node_modules/ ?? ../../pr1332-low-10148bbd-brief.md ?? ../../storage-1179-conflict-paths.txt ] trials=[pool fit,pool partial,pooldyn partial,vbar fit,vbar partial,ondemand fit]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-pressure-db19 db1926b980089b1f02ee244b2ddd8dd596592969 changed=[]
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/dinkster-aimdo-hosted-2d6 2d6e23a1063734efdd1635963c9a29cffad724fd changed=[] library 86da530346f1cb9c934556911b957c1ce43cca05500cf3d5f31552f2a1fc45cd
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+pool-fit-db1926b9: exit 0, device has 60 MiB in use (60 before), 5 s
+pool-partial-db1926b9: exit 0, device has 60 MiB in use (60 before), 10 s
+pooldyn-partial-db1926b9: exit 0, device has 60 MiB in use (60 before), 16 s
+vbar-fit-db1926b9: exit 0, device has 60 MiB in use (60 before), 21 s
+vbar-partial-db1926b9: exit 0, device has 60 MiB in use (60 before), 26 s
+ondemand-fit-db1926b9: exit 0, device has 60 MiB in use (60 before), 31 s
+resident case    tree         ordering     trims asked>released(resident then)  unloaded still-short second:loaded/run reloaded outputs cleanup
+pool     fit     db1926b98008 cache-first     1 256.0>256.0(512)                     0.0         0.0 64/64                  0.0 equal   clean
+pool     partial db1926b98008 cache-first     2 288.0>256.0(512) 128.0>128.0(288)     224.0         0.0 64/64                224.0 equal   clean
+pooldyn  partial db1926b98008 cache-first     2 288.0>256.0(512) 128.0>128.0(288)     224.0         0.0 0/64                 224.0 equal   clean
+vbar     fit     db1926b98008 cache-first     1 256.0>256.0(512)                     0.0         0.0 64/64                  0.0 equal   clean
+vbar     partial db1926b98008 cache-first     1 288.0>256.0(512)                   128.0         0.0 64/64                128.0 equal   clean
+ondemand fit     db1926b98008 cache-first     1 256.0>256.0(512)                     0.0         0.0 0/64                   0.0 equal   clean
+CACHE-FIRST-DONE 6 trials, 60 KiB of logs, 31 s
+resident case    tree         ordering     trims asked>released(resident then)  unloaded still-short second:loaded/run reloaded outputs cleanup
+pooldyn  partial 57e800a6a948 evict-first     1 384.0>384.0(32)                    480.0         0.0 0/64                 480.0 equal   clean
+pooldyn  partial 806b344a1751 cache-first     1 288.0>256.0(512)                   288.0       128.0 0/64                 288.0 equal   clean
+pool     fit     db1926b98008 cache-first     1 256.0>256.0(512)                     0.0         0.0 64/64                  0.0 equal   clean
+pool     partial db1926b98008 cache-first     2 288.0>256.0(512) 128.0>128.0(288)     224.0         0.0 64/64                224.0 equal   clean
+pooldyn  partial db1926b98008 cache-first     2 288.0>256.0(512) 128.0>128.0(288)     224.0         0.0 0/64                 224.0 equal   clean
+vbar     fit     db1926b98008 cache-first     1 256.0>256.0(512)                     0.0         0.0 64/64                  0.0 equal   clean
+vbar     partial db1926b98008 cache-first     1 288.0>256.0(512)                   128.0         0.0 64/64                128.0 equal   clean
+ondemand fit     db1926b98008 cache-first     1 256.0>256.0(512)                     0.0         0.0 0/64                   0.0 equal   clean
+claim exit 0

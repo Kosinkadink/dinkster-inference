@@ -26,6 +26,9 @@ LIMIT=${LIMIT:-480}
 START=$(date +%s)
 export PYTHONDONTWRITEBYTECODE=1 PYTHONFAULTHANDLER=1 PYTORCH_ALLOC_CONF=backend:cudaMallocAsync
 export CACHE_FIRST_LIB_SHA256=$(sha256sum "$NATIVE/dinkster_aimdo/aimdo.so" | cut -d' ' -f1)
+[ "$CACHE_FIRST_LIB_SHA256" = "86da530346f1cb9c934556911b957c1ce43cca05500cf3d5f31552f2a1fc45cd" ] || {
+    echo "STOP: not the exact hosted native candidate"; exit 3;
+}
 mkdir -p "$LOGS" && : > "$LOGS/trials.jsonl" || exit 3
 [ "${#TREES[@]}" -gt 0 ] || { echo "STOP: no tree to measure"; exit 3; }
 
