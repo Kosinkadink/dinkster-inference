@@ -20,6 +20,7 @@ dinkster_inference/model_patcher.py
 # Configuration and supported forward-adapter hooks keep capable dynamic patchers.
 # Unsupported hooks keep the entire conditioning on the static delegate.
 dinkster_inference/sampler_helpers.py
+# Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
 dinkster_inference/samplers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py

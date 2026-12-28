@@ -1096,10 +1096,6 @@ def preprocess_conds_hooks(conds: dict[str, list[dict[str]]]):
                     hooks: dinkster_inference.hooks.HookGroup = kk.get('hooks', None)
                     to_replace = hook_replacement.setdefault((control, hooks), [])
                     to_replace.append(kk)
-    # if nothing to replace, do nothing
-    if len(hook_replacement) == 0:
-        return
-
     # for optimal sampling performance, common ControlNets + hook combos should have identical hooks
     # on the cond dicts
     for key, conds_to_modify in hook_replacement.items():
@@ -1110,6 +1106,25 @@ def preprocess_conds_hooks(conds: dict[str, list[dict[str]]]):
         if hooks is not None:
             for cond in conds_to_modify:
                 cond['hooks'] = hooks
+
+    # Own mutable keyframe holds per sampling job, while keeping shared schedules
+    # shared across its conditionings, context windows and device replicas.
+    job_groups = {}
+    job_keyframes = {}
+    for cond_list in conds.values():
+        for cond in cond_list:
+            group = cond.get("hooks")
+            if group is None:
+                continue
+            if group not in job_groups:
+                clone = group.clone()
+                for hook in clone.hooks:
+                    keyframes = hook.hook_keyframe
+                    if keyframes not in job_keyframes:
+                        job_keyframes[keyframes] = keyframes.clone()
+                    hook.hook_keyframe = job_keyframes[keyframes]
+                job_groups[group] = clone
+            cond["hooks"] = job_groups[group]
 
 def filter_registered_hooks_on_conds(conds: dict[str, list[dict[str]]], model_options: dict[str]):
     '''Modify 'hooks' on conds so that only hooks that were registered remain. Properly accounts for
