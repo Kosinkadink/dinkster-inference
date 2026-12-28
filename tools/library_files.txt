@@ -549,3 +549,6 @@ tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-hunt-traced-17.t
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-hunt-traced-18.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-hunt-traced-19.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-hunt-traced-20.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-launcher.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-traced-1-private.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-traced-2-all.txt
