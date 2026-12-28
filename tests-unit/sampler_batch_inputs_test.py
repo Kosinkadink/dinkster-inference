@@ -209,8 +209,8 @@ def test_worker_uses_final_batch_control_inputs_and_releases_failed_plans(monkey
         else:
             plan = samplers.prepare_cond_batch_inputs(model, conditions, x, t, {})
             assert encodes == [(1, 2, 2, 1), (1, 4, 4, 1)]
-            assert effects == [((1, 1, 2, 2), 1, ['region'], [[2, 2, 1, 2]]),
-                               ((2, 1, 4, 4), 2, ['second-full', 'full'], [None, None])]
+            assert effects == [((1, 1, 2, 2), 1, ['region'], ((2, 2, 1, 2),)),
+                               ((2, 1, 4, 4), 2, ['second-full', 'full'], (None, None))]
             if failure == 'missing payload':
                 plan.batches[0].control_inputs.clear()
             pool.submit(torch.device('cpu'), samplers.calc_cond_batch_prepared, model, plan)
