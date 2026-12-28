@@ -180,15 +180,18 @@ def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch, format):
         return expand(tensor, *args, **kwargs)
 
     monkeypatch.setattr(QuantizedTensor, "dequantize", selected_expert_only)
-    options = {"magi2_source": source, "prefetch_dynamic_vbars": False}
+    options = {"magi2_source": object(), "prefetch_dynamic_vbars": False}
     original = options.copy()
     x = torch.zeros(1, 32, dtype=torch.bfloat16)
     x[0, [0, 1, 16, 17]] = torch.tensor([1., 2., 1., -2.], dtype=torch.bfloat16)
-    actual = model.apply_model(x, None, c_crossattn=x, transformer_options=options,
+    with monkeypatch.context() as guard:
+        guard.setattr(model.diffusion_model, "forward", lambda *args, **kwargs: pytest.fail("source override reached dispatch"))
+        with pytest.raises(ValueError, match="registered expert tiles"):
+            model.apply_model(x, None, c_crossattn=x, transformer_options=options,
+                              coords=x, modality=torch.tensor([0]), time_features=x)
+    assert options == original
+    actual = model.apply_model(x, None, c_crossattn=x, transformer_options={"magi2_source": None},
                                coords=x, modality=torch.tensor([0]), time_features=x)
-    automatic = model.apply_model(x, None, c_crossattn=x, transformer_options={},
-                                  coords=x, modality=torch.tensor([0]), time_features=x)
-    torch.testing.assert_close(automatic, actual, rtol=0, atol=0)
     expected = []
     for first, second, up in ((4, 12, 2), (260, 268, -2)):
         hidden = torch.tensor((1 + up) / (1 + math.exp(-1.702)), dtype=torch.bfloat16)

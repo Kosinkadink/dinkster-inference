@@ -3344,7 +3344,9 @@ class MAGI2(BaseModel):
             self.current_patcher is not None and self.current_patcher.is_dynamic()
         )
         source = options.get("magi2_source")
-        if source is None and self.expert_tiles:
+        if self.expert_tiles:
+            if source is not None:
+                raise ValueError("MAGI-2 cannot override registered expert tiles with a per-call source")
             from dinkster_inference.expert_tiles import ExpertTileSource
 
             source = ExpertTileSource({int(layer): tuple(pair) for layer, pair in self.expert_tiles.items()})
