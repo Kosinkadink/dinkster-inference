@@ -178,8 +178,9 @@ def test_shared_clone_layout_switch_preserves_storage_and_declines_stale_spans(m
     assert base.model_options["transformer_options"].get("diffusion_graph_group_size") == initial
 
 
-@pytest.mark.parametrize("boundary", ["hook", "patches_replace", "context_window_mapping", "torus", "distributed", "callback", "flux_sequence_split"])
-def test_capture_never_skips_python_execution_boundaries(monkeypatch, boundary):
+@pytest.mark.parametrize("size", [1, 4])
+@pytest.mark.parametrize("boundary", ["hook", "patches_replace", "context_window_mapping", "torus", "distributed", "callback", "minimax_h3_sequence_split", "flux_sequence_split"])
+def test_capture_never_skips_python_execution_boundaries(monkeypatch, boundary, size):
     monkeypatch.setattr(model_management, "in_training", False)
     monkeypatch.setattr(model_management, "is_device_cuda", lambda device: True)
     monkeypatch.setattr(model_prefetch, "malloc_graph_enabled", lambda device: True)
@@ -189,17 +190,19 @@ def test_capture_never_skips_python_execution_boundaries(monkeypatch, boundary):
     vbar = object()
     block._v_block = (vbar, 0, 0)
     block._comfy_diffusion_layout = id(vbar)
-    options = {"diffusion_graph_group_size": 4}
+    options = {"diffusion_graph_group_size": size}
     with torch.inference_mode():
-        assert model_prefetch.diffusion_graph_group_size([block], torch.device("cpu"), options) == 4
+        assert model_prefetch.diffusion_graph_group_size([block], torch.device("cpu"), options) == size
         if boundary == "hook":
             block.register_forward_pre_hook(lambda module, inputs: inputs)
         elif boundary == "distributed":
             monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
         elif boundary == "callback":
             options["caller_state"] = {"nested_callback": lambda: None}
-        elif boundary == "flux_sequence_split":
-            options[boundary] = None
+        elif boundary in ("minimax_h3_sequence_split", "flux_sequence_split"):
+            options[boundary] = object()
+            monkeypatch.setattr(model_prefetch, "diffusion_graph_layout_compatible", lambda blocks: pytest.fail("Sequence dispatch must bypass layout inspection"))
+            assert model_prefetch.diffusion_graph_group_size([object()], torch.device("cpu"), options) == 0
         else:
             options[boundary] = {"boundary": object()}
         assert model_prefetch.diffusion_graph_group_size([block], torch.device("cpu"), options) == 0
