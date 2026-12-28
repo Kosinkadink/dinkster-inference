@@ -114,6 +114,17 @@ encoded hint on the control or checkpoint. Two controls compose in conditioning
 chain order, including when both schedules are active. Encoding runs per
 evaluation; this trades repeated VAE work for explicit temporary-state ownership.
 
+Hint projection runs on the evaluated latent's compute device. The stock
+DiffSynth callback instead projects the VAE's intermediate output before its
+`to(device)` moves the projected hint. With ordinary CPU intermediates, that
+means CPU projection followed by a CUDA transfer; GPU-only intermediates keep
+projection on the GPU. CPU and CUDA projection are distinct floating-point
+arithmetic paths, even with identical inputs and weights. Compare both actual
+projection implementations on the same device and at the same precision when
+checking implementation parity; a saved common projection isolates only the
+downstream blocks. Do not move production projection to CPU or loosen comparison
+tolerances to hide a cross-device difference.
+
 The optional source mask supplies additional checkpoint input channels. It does
 not suppress residuals outside the mask. Omission supplies unit mask channels.
 Effect masks and per-frame strengths use the separate core APIs above.
