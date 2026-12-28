@@ -13,11 +13,15 @@ output on the device. It allocates and frees one tensor, so that the pool keeps 
 memory for reuse. It then loads a second model of two layers with a `memory_required`
 that leaves the load a chosen number of bytes short of the driver's free memory, read
 just before. The number is only planned with: nothing of that size is allocated, and the
-device stays mostly empty. Last, the resident is loaded and run again.
+device stays mostly empty. The second model is run where the load left it, the resident
+is loaded and run again, and last the second model is loaded with room to spare and run
+again.
 
 <resident> is where the resident's weights are and what the second model is:
 
     pool      the resident is a ModelPatcher: its weights are PyTorch tensors
+    pooldyn   as pool, and the second model is a ModelPatcherDynamic, whose weights
+              come to the device when it runs and not when it is loaded
     vbar      the resident is a ModelPatcherDynamic: Aimdo places its weights
     ondemand  as vbar, and the second model is dynamic too, so the load counts the
               resident's weights as memory an allocation takes when it needs it
@@ -27,15 +31,17 @@ device stays mostly empty. Last, the resident is loaded and run again.
     fit       512 MiB freed, 256 MiB short: the kept memory alone covers it
     partial   256 MiB freed, 384 MiB short: the kept memory covers a part
 
-Every trim_pool() call is counted where the library is called, with the pool and the
-driver's free memory read around it; the call itself is the library's. The device is
+Every trim_pool() call is counted where the library is called, with the pool, the
+driver's free memory and the resident's weights read around it, so that calls before and
+after an unload can be told apart; the call itself is the library's. The device is
 read once more as the load begins to bring the second model's weights. The pool's bytes
 are the driver's own attributes and mem_get_info, none of them through the library.
 
 Prints one line, CACHE_FIRST_TRIAL and a JSON object. The exit code is 0 where the trial
 measured the load, whatever the load did; 3 where the host, the build or the device is
-not what the trial needs, before the measured load; 4 where an output lost its values,
-the cleanup left something behind, or a call failed.
+not what the trial needs, before the measured load; 4 where an output lost its values
+or a model computes something else than it did, the cleanup left something behind, or a
+call failed.
 
     python tests-unit/load_cache_first_cuda.py --self-check
 
@@ -60,7 +66,7 @@ M = 1024 ** 2
 WIDTH = 4096
 LAYER = WIDTH * WIDTH * 2  # One float16 weight: 32 MiB.
 RESIDENT_LAYERS, INCOMING_LAYERS = 16, 2
-RESIDENTS = ("pool", "vbar", "ondemand")
+RESIDENTS = ("pool", "pooldyn", "vbar", "ondemand")
 CASES = {"fit": (512 * M, 256 * M), "partial": (256 * M, 384 * M)}
 # CUmemPool_attribute
 RESERVED_CURRENT, USED_CURRENT = 5, 7
@@ -147,18 +153,20 @@ def patcher_of(layers, dynamic, seed, width, load_device, torch, memory_manageme
 
 
 def table(path):
-    say("resident case    tree         ordering     trims asked>released  unloaded still-short reloaded outputs cleanup")
+    say("resident case    tree         ordering     trims asked>released(resident then)  unloaded still-short second:loaded/run reloaded outputs cleanup")
     for line in Path(path).read_text().splitlines():
         row = json.loads(line)
         if row["exit"] not in (0, 4) or "after_load" not in row:
             say(f"{row['resident']:8} {row['case']:7} {str(row.get('tree_commit'))[:12]:12} stopped: {row.get('stopped')}")
             continue
-        asked = " ".join(f"{trim['asked'] / M:.1f}>{trim['pool_gave_back'] / M:.1f}" for trim in row["trims_in_load"]) or "-"
-        outputs = "equal" if row.get("held_output_intact") and row.get("reloaded_output_equal") else "DIFFER"
+        asked = " ".join(f"{trim['asked'] / M:.1f}>{trim['pool_gave_back'] / M:.1f}({trim['resident_on_device'] / M:.0f})"
+                         for trim in row["trims_in_load"]) or "-"
+        outputs = "equal" if all(row.get(name, True) for name in ("held_output_intact", "reloaded_output_equal", "incoming_output_equal")) else "DIFFER"
+        second = f"{row['incoming_loaded'] / M:.0f}/{row['incoming_on_device_once_run'] / M:.0f}" if "incoming_on_device_once_run" in row else f"{row['incoming_loaded'] / M:.0f}/-"
         clean = "clean" if row.get("left_loaded") == 0 and row.get("left_jobs") == 0 else "LEFT"
         say(f"{row['resident']:8} {row['case']:7} {str(row.get('tree_commit'))[:12]:12} {row['ordering']:11} "
-            f"{len(row['trims_in_load']):5} {asked:15} {row['resident_unloaded'] / M:9.1f} {row['still_short'] / M:11.1f} "
-            f"{row.get('resident_reloaded', 0) / M:8.1f} {outputs:7} {clean}")
+            f"{len(row['trims_in_load']):5} {asked:30} {row['resident_unloaded'] / M:9.1f} {row['still_short'] / M:11.1f} "
+            f"{second:17} {row.get('resident_reloaded', 0) / M:8.1f} {outputs:7} {clean}")
 
 
 if sys.argv[1:] == ["--self-check"]:
@@ -261,7 +269,8 @@ def counted_trim(index, shortfall):
     trims.append({"phase": phase, "device": index, "asked": int(shortfall), "status": result.status, "released": result.released,
                   "pool_gave_back": before["pool_reserved"] - after["pool_reserved"],
                   "driver_free_rose": after["driver_free"] - before["driver_free"],
-                  "resident_on_device": before["resident_on_device"]})
+                  "resident_on_device": before["resident_on_device"],
+                  "cached_before": before["library_cached"], "free_for_load_before": before["library_free_for_load"]})
     return result
 
 
@@ -293,9 +302,9 @@ def trial():
     if record["start"]["driver_free"] < 4 * 1024 * M:
         finish(3, "less than 4 GiB of the device is free")
 
-    dynamic = resident_kind != "pool"
+    dynamic = resident_kind in ("vbar", "ondemand")
     resident = patcher_of(RESIDENT_LAYERS, dynamic, 1, WIDTH, device, torch, memory_management, model_patcher, ops)
-    incoming = patcher_of(INCOMING_LAYERS, resident_kind == "ondemand", 2, WIDTH, device, torch, memory_management, model_patcher, ops)
+    incoming = patcher_of(INCOMING_LAYERS, resident_kind in ("ondemand", "pooldyn"), 2, WIDTH, device, torch, memory_management, model_patcher, ops)
     given = input_of(WIDTH, torch).to(device, torch.float16)
     record.update(resident_size=resident.model_size(), incoming_size=incoming.model_size(),
                   resident_patcher=type(resident).__name__, incoming_patcher=type(incoming).__name__)
@@ -331,12 +340,16 @@ def trial():
         mm.load_models_gpu([incoming], memory_required=memory_required)
         torch.cuda.synchronize(device)
         after = record["after_load"] = measure()
+        # The model that was asked for, run where the load left it.
+        requested = forward(incoming).cpu().clone()
+        record["after_incoming_ran"] = measure()
     made = record.get("before_weights", after)
     record.update(
         trims_in_load=[trim for trim in trims if trim["phase"] == "load"],
         resident_unloaded=before["resident_on_device"] - after["resident_on_device"],
         resident_still_listed=any(loaded.model is resident for loaded in mm.current_loaded_models),
         incoming_loaded=after["incoming_on_device"],
+        incoming_on_device_once_run=record["after_incoming_ran"]["incoming_on_device"],
         # Before the second model's weights came: what the load made of the device.
         driver_free_rose=made["driver_free"] - before["driver_free"],
         pool_reserved_fell=before["pool_reserved"] - made["pool_reserved"],
@@ -353,8 +366,16 @@ def trial():
     record.update(resident_reloaded=reloaded["resident_on_device"] - after["resident_on_device"],
                   trims_in_reload=[trim for trim in trims if trim["phase"] == "reload"])
 
+    phase = "whole"
+    with memory_reservations.job():
+        mm.load_models_gpu([incoming])
+        whole = forward(incoming)
+        record["incoming_output_equal"] = bool(torch.equal(whole.cpu(), requested))
+    record["after_incoming_whole"] = measure()
+    record["incoming_output_says_something"] = bool(torch.isfinite(requested).all() and requested.abs().sum() > 0)
+
     phase = "cleanup"
-    del held, again
+    del held, again, whole
     given = None
     mm.free_memory(1e30, device)
     mm.soft_empty_cache()
@@ -371,6 +392,8 @@ def trial():
         finish(4, "the output held across the load lost its values")
     if not record["reloaded_output_equal"]:
         finish(4, "the resident computes something else after the load")
+    if not record["incoming_output_equal"] or not record["incoming_output_says_something"]:
+        finish(4, "the second model computes something else where the load left it than whole on the device")
     if record["left_loaded"] or record["left_jobs"] or record["end"]["resident_on_device"] or record["end"]["incoming_on_device"]:
         finish(4, "the cleanup left a model or a job behind")
     finish(0)
