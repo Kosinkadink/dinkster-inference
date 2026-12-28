@@ -5209,3 +5209,82 @@ def test_a_job_ends_although_work_of_a_finalizer_was_cancelled_while_a_block_joi
             raised.append(error)
     assert raised == [cancelled] and not memory_reservations._LEFT
     assert memory_reservations.reserved(DEVICE) == 0 and not memory_reservations._JOBS
+
+
+def placed_on(monkeypatch, cleanup, device):
+    """Has the model of `cleanup`, which is loaded on the CPU, count as placed on `device`."""
+    placed, model = memory_reservations.placed_device, cleanup.model.base.model
+    monkeypatch.setattr(memory_reservations, "placed_device", lambda patcher: device if patcher.model is model else placed(patcher))
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_no_pressure_trim_of_a_device_starts_while_a_patcher_that_has_gone_does_its_work_there(world, monkeypatch, request, place):
+    """The finalizer of the patcher that loaded a model is held up while it gives up a pin
+    or takes an injection off. A pressure trim of the device the model is placed on waits
+    without the lock and stands for no pin change there, so none starts beside that work:
+    memory is freed without it. The device is trimmed as ever once the work is done."""
+    cleanup = Cleanup(monkeypatch, place)
+    placed_on(monkeypatch, cleanup, OTHER)
+    state = request.getfixturevalue("async_pool")
+    model = cleanup.model.base.model
+    cleanup.on_a_thread()
+    assert memory_reservations.finalizing(model)
+    job = Job()
+    try:
+        assert job.run(mm.free_memory, 95, OTHER) == []
+        beside = list(state.calls)
+        cleanup.finish()
+        assert not memory_reservations.finalizing(model)
+        state_of_the_model, done = cleanup.since_the_load()
+        assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+        assert beside == []
+        assert job.run(mm.free_memory, 95, OTHER) == []
+        assert state.calls == [(OTHER, 75)]
+    finally:
+        cleanup.go_on.set()
+        job.end()
+
+
+@pytest.mark.parametrize("work", ["of a patcher that goes during the trim", "that waited for a run that is over during the trim"])
+def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_device_waits(world, monkeypatch, request, work):
+    """A pressure trim waits without the lock, inside a call that frees memory. The work of
+    a patcher whose model is placed on the trimmed device is not started meanwhile, by the
+    thread the patcher goes on or by any thread that looks, and is done once afterwards."""
+    cleanup = Cleanup(monkeypatch)
+    placed_on(monkeypatch, cleanup, OTHER)
+    state = request.getfixturevalue("async_pool")
+    model, meanwhile = cleanup.model.base.model, []
+    standing, run_by_a_job = [work.startswith("that waited")], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda asked: (standing[0] and asked is model) or run_by_a_job(asked))
+
+    def finished(thread):
+        thread.start()
+        thread.join(10)
+        assert not thread.is_alive()
+
+    if standing[0]:
+        finished(dropped_on_a_thread(cleanup.loading))
+        assert [left.model for left in memory_reservations._LEFT] == [model]
+
+    def during_trim():
+        assert memory_reservations._trimming(OTHER)
+        if standing[0]:
+            standing[0] = False
+        else:
+            finished(dropped_on_a_thread(cleanup.loading))
+        finished(threading.Thread(target=memory_reservations.settle))
+        memory_reservations.settle()
+        meanwhile.append((cleanup.since_the_load(), memory_reservations.finalizing(model)))
+
+    state.before_trim = during_trim
+    job = Job()
+    try:
+        assert job.run(mm.free_memory, 95, OTHER) == []
+    finally:
+        job.end()
+    assert state.calls == [(OTHER, 75)]
+    assert meanwhile == [((("flipped", 1), []), False)]
+    memory_reservations.settle()
+    state_of_the_model, done = cleanup.since_the_load()
+    assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert not memory_reservations._LEFT
