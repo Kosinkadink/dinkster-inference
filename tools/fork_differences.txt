@@ -72,6 +72,7 @@ dinkster_inference/weight_adapter/bypass.py
 # The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
 # Forward wrappers unwind in reverse across injection groups and items.
 # Failed injection callbacks roll back completed injections and preserve the exception.
+# Clones inherit injection definitions without claiming their source's activation.
 dinkster_inference/model_patcher.py
 # Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
 # H3 and Flux expose shared resident-block CUDA replay units.

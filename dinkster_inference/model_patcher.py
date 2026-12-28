@@ -524,8 +524,8 @@ class ModelPatcher:
             n.wrappers[k] = {}
             for k1, w1 in w.items():
                 n.wrappers[k][k1] = w1.copy()
-        # injection
-        n.is_injected = self.is_injected
+        # Injection definitions are shared; a clone has not activated them yet.
+        n.is_injected = False
         n.skip_injection = self.skip_injection
         for k, i in self.injections.items():
             n.injections[k] = i.copy()

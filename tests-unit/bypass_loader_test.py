@@ -12,6 +12,67 @@ from dinkster_inference.model_patcher import ModelPatcher
 from dinkster_inference.weight_adapter.bypass import BypassForwardHook
 
 
+@pytest.mark.parametrize("activation", ["direct", "normal", "context", "exit_only"])
+def test_direct_clone_activates_after_source_ejection(activation):
+    cpu = torch.device("cpu")
+    model = torch.nn.Module()
+    model.model_config = SimpleNamespace(unet_config={})
+    model.diffusion_model = torch.nn.Sequential(*(torch.nn.Linear(1, 1, bias=False) for _ in range(2)))
+    for layer, weight in zip(model.diffusion_model, (2.0, 3.0)):
+        layer.weight = torch.nn.Parameter(torch.tensor([[weight]]))
+    base = ModelPatcher(model, cpu, cpu)
+    source = base
+    for index, delta in ((0, 4.0), (1, -1.0)):
+        weights = {f"diffusion_model.{index}.lora_up.weight": torch.tensor([[delta]]),
+                   f"diffusion_model.{index}.lora_down.weight": torch.ones(1, 1)}
+        source, _ = sd.load_bypass_lora_for_models(source, None, weights, 1.0, 0.0)
+    original_forwards = [layer.forward for layer in model.diffusion_model]
+    original_weights = [layer.weight.detach().clone() for layer in model.diffusion_model]
+    x = torch.ones(1, 1)
+    source.patch_model(cpu)
+    clone = source.clone()
+    try:
+        for _ in range(3):
+            source.patch_model(cpu)
+            unused = source.clone()
+            unused.detach(unpatch_all=False)
+            assert model.diffusion_model(x).item() == 12.0
+            if activation == "context":
+                # An unactivated clone's context must not adopt source activation.
+                with clone.use_ejected():
+                    assert model.diffusion_model(x).item() == 12.0
+                assert model.diffusion_model(x).item() == 12.0
+            source.eject_model()
+            assert model.diffusion_model(x).item() == 6.0
+            if activation == "normal":
+                clone.patch_model(cpu)
+            elif activation == "exit_only":
+                with clone.use_ejected(skip_and_inject_on_exit_only=True):
+                    clone.patch_model(cpu)
+                    assert model.diffusion_model(x).item() == 6.0
+            else:
+                clone.inject_model()
+            assert model.diffusion_model(x).item() == 12.0
+            # The activated clone owns its suspension and restoration, including
+            # when the context body raises rather than returning normally.
+            with pytest.raises(RuntimeError, match="context body"):
+                with clone.use_ejected():
+                    assert model.diffusion_model(x).item() == 6.0
+                    raise RuntimeError("context body failed")
+            assert model.diffusion_model(x).item() == 12.0
+            clone.eject_model()
+            with clone.use_ejected():
+                assert model.diffusion_model(x).item() == 6.0
+            assert model.diffusion_model(x).item() == 6.0
+            for layer, forward, weight in zip(model.diffusion_model, original_forwards, original_weights):
+                assert layer.forward == forward
+                assert not layer.comfy_force_forward
+                torch.testing.assert_close(layer.weight, weight, rtol=0, atol=0)
+    finally:
+        clone.unpatch_model()
+        source.unpatch_model()
+
+
 @pytest.mark.parametrize("layout", ["single_file", "two_files", "slices"])
 @pytest.mark.parametrize("active_source", [False, True])
 def test_failed_bypass_injection_restores_only_its_own_wrappers(monkeypatch, layout, active_source):
