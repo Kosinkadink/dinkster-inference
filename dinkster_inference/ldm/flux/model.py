@@ -294,7 +294,6 @@ class Flux(nn.Module):
         dinkster_inference.model_prefetch.run_prefetch_blocks(
             self.double_blocks, img.device, img.dtype, transformer_options, run_double, group_size,
             graph_inputs=(img, txt, vec, pe, attn_mask, tuple(extra_kwargs.items())),
-            prefetch=dinkster_inference.model_prefetch.diffusion_graphs_enabled(),
         )
 
         if img.dtype == torch.float16:
@@ -353,7 +352,6 @@ class Flux(nn.Module):
         dinkster_inference.model_prefetch.run_prefetch_blocks(
             self.single_blocks, img.device, img.dtype, transformer_options, run_single, group_size,
             graph_inputs=(img, vec, pe, attn_mask, tuple(extra_kwargs.items())),
-            prefetch=dinkster_inference.model_prefetch.diffusion_graphs_enabled(),
         )
 
         img = img[:, txt.shape[1] :, ...]

@@ -57,6 +57,14 @@ def regression(group_size=0):
         eager_calls.append(index)
         outputs[index].copy_(model.blocks[index](x if index == 0 else outputs[index - 1]))
 
+    def residency_signature():
+        signature = vbar.fault(vbar.base_addr, vbar.offset)
+        assert signature is not None
+        try:
+            return tuple(signature)
+        finally:
+            vbar.unpin(vbar.base_addr, vbar.offset)
+
     def run(expected, *, cancel=False):
         before = len(traffic)
         cancellation_polls = 0
@@ -116,41 +124,63 @@ def regression(group_size=0):
             assert run(x_cpu * 30) == 0
             assert len(eager_calls) == calls, "resident execution did not replay"
 
+            # A wrapper changes effective weights, not stored weights or page mappings.
+            # Loading with dirty=False keeps even the leader's resolved signature intact.
+            resident = residency_signature()
+            resolved = tuple(block[0]._v_signature for block in model.blocks)
+            wrapped = loader.clone()
+            wrapped.add_weight_wrapper("blocks.1.0.weight", lambda weight: weight * 2)
+            wrapped.load(device, dirty=False)
+            assert all(block[0]._v_signature is signature for block, signature in zip(model.blocks, resolved))
+            assert residency_signature() == resident
+            calls = eager_calls.count(1)
+            assert run(x_cpu * 60) == 0
+            assert eager_calls.count(1) == calls + 1, "a non-leading runtime wrapper must reject group replay"
+            assert residency_signature() == resident
+            loader.load(device, dirty=False)
+            assert all(block[0]._v_signature is signature for block, signature in zip(model.blocks, resolved))
+            calls = len(eager_calls)
+            assert run(x_cpu * 30) == 0
+            assert len(eager_calls) == calls, "replay did not recover after removing the wrapper"
+            assert residency_signature() == resident
+            logging.warning("PASS non-leading effective-weight invalidation and replay recovery; page signature %s", resident)
+
             # Public patch loading dirties resolved weights without remapping the VBAR page.
-            loader.add_patches({"blocks.0.0.weight": (torch.eye(128),)})
+            loader.add_patches({"blocks.1.0.weight": (torch.eye(128),)})
             loader.partially_load(device)
-            run(x_cpu * 45)
-            assert run(x_cpu * 45) == 0
+            assert residency_signature() == resident
+            run(x_cpu * 40)
+            assert run(x_cpu * 40) == 0
 
             torch.cuda.synchronize()
             assert vbar.free_memory(1 << 30) > 0
             assert not vbar.loaded_size()
             vbar.set_watermark(32 << 20)
-            assert run(x_cpu * 45) > 0
-            run(x_cpu * 45)
-            assert run(x_cpu * 45) == 0
+            assert run(x_cpu * 40) > 0
+            run(x_cpu * 40)
+            assert run(x_cpu * 40) == 0
 
             # No resident slots: the ordinary cast buffers must turn over safely.
             model_prefetch.cleanup_prefetch_queues()
             vbar.set_watermark(0)
             for _ in range(model_management.NUM_STREAMS * 3 + 1):
-                run(x_cpu * 45)
+                run(x_cpu * 40)
                 assert all(not hasattr(block, "_comfy_graph") for block in model.blocks)
                 assert len(model_management.STREAM_AIMDO_CAST_BUFFERS) <= model_management.NUM_STREAMS
-            run(x_cpu * 45, cancel=True)
+            run(x_cpu * 40, cancel=True)
             assert not model_prefetch.PREFETCH_QUEUES and not model_prefetch.MALLOC_GRAPHS
             vbar.set_watermark(32 << 20)
             for _ in range(3):
-                run(x_cpu * 45)
+                run(x_cpu * 40)
             wrapper_scale = [2]
             loader.add_weight_wrapper("blocks.0.0.weight", lambda weight: weight * wrapper_scale[0])
             loader.partially_load(device)
-            run(x_cpu * 90)
+            run(x_cpu * 80)
             wrapper_scale[0] = 4
             calls = eager_calls.count(0)
-            assert run(x_cpu * 180) == 0
+            assert run(x_cpu * 160) == 0
             assert eager_calls.count(0) == calls + 1, "runtime weight functions must stay eager"
-            run(x_cpu * 180, cancel=True)
+            run(x_cpu * 160, cancel=True)
             assert all(not hasattr(block, "_comfy_graph") for block in model.blocks)
             assert not model_prefetch.PREFETCH_QUEUES and not model_prefetch.MALLOC_GRAPHS
             assert not model_management.PENDING_VBAR_CASTS
