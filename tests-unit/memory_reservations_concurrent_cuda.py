@@ -2,7 +2,8 @@
 
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
-    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming] [--trace [--lag private|all]] [--watchdog SECONDS]
+    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming [--one-job]]
+                                                             [--trace [--lag private|all] [--markers FILE]] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
@@ -88,6 +89,16 @@ report also says what the process ran (`identity`).
              the weight, and a copy that is not made to wait for that read then begins
              before it. Nothing is made to wait that would not wait without it, and no
              memory is kept longer. The trace says how long each layer was held back.
+  --markers  With --trace: writes every record and mark of the trace to FILE as it is
+             made, a line each, so a process that never gets to read its trace has left
+             what its threads handed the device and in which order. Eight seconds
+             before the watchdog ends a process that has not ended, FILE.stall gets, for
+             every mark, whether the device has got that far (`Trace.stalled`): asked
+             without waiting, and the watchdog ends the process whether or not the
+             asking comes back.
+  --one-job  With --streaming: one job runs its model alone, the same rounds, and
+             nothing else is checked. With --lag it says whether a device held back
+             behind one job's threads gets through what a second job is not there for.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -130,11 +141,14 @@ ON_DEVICE = __name__ == "__main__"
 STREAMING = "--streaming" in sys.argv
 TRACE = "--trace" in sys.argv
 LAG = sys.argv[sys.argv.index("--lag") + 1] if "--lag" in sys.argv else None
+MARKERS = sys.argv[sys.argv.index("--markers") + 1] if "--markers" in sys.argv else None
+ONE_JOB = "--one-job" in sys.argv
+WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
 ROOT = Path(__file__).resolve().parents[1]
 BEGAN = time.perf_counter()
 if ON_DEVICE:
-    faulthandler.dump_traceback_later(int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600, exit=True)
+    faulthandler.dump_traceback_later(WATCHDOG, exit=True)
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
     sys.path.insert(0, str(ROOT))
 
@@ -273,6 +287,10 @@ class Clock:
     def at(self, mark):
         return self.base.elapsed_time(mark)
 
+    def done(self, mark):
+        """Whether the device has got to a mark, asked without waiting for it."""
+        return mark.query()
+
     def when(self, milliseconds):
         return self.began + milliseconds / 1000
 
@@ -308,40 +326,92 @@ class Trace:
     thread, the time, the forward and the layer the thread is in, addresses, and marks of
     the device's own time. A record that cannot be written is counted, and after a few
     nothing more is written; the run goes on as it would. With a `lag`, the device is held
-    back ahead of a layer's compute while this writes."""
+    back ahead of a layer's compute while this writes. With `markers`, a file open for
+    writing, every mark and record also goes there as it is made, in a line that is
+    written out at once (`wrote`)."""
 
-    def __init__(self, clock, lag=None):
-        self.clock, self.lag, self.on, self.errors = clock, lag, True, []
+    def __init__(self, clock, lag=None, markers=None):
+        self.clock, self.lag, self.markers, self.on, self.errors = clock, lag, markers, True, []
         self.records, self.forwards, self.local, self.order = [], [], threading.local(), itertools.count()
+        # Every mark by its number, in the order they were made, and the number of each.
+        self.marks, self.numbers, self.count = {}, {}, itertools.count()
 
     def failed(self, error):
         self.errors.append(f"{type(error).__name__}: {error}")
         self.on = self.on and len(self.errors) < 8
+
+    def wrote(self, *line):
+        """Writes a line to the markers: a list whose first part says what the line is.
+        m: a mark's number, its stream (none is the stream its thread computes in), the
+        thread and the time. f: a thread begins its forward of that number. r: a record,
+        with its number, kind, thread, time, the forward's number, the layer, and the
+        rest, where {"m": n} is mark n. l: a thread leaves a layer of a forward, with the
+        mark behind the layer's compute. Anything else is the caller's."""
+        if self.markers is not None and self.on:
+            try:
+                self.markers.write(json.dumps(line) + "\n")
+            except Exception as error:
+                self.failed(error)
+
+    def plain(self, value):
+        """A part of a record as the markers have it."""
+        if isinstance(value, (list, tuple)):
+            return [self.plain(each) for each in value]
+        number = self.numbers.get(id(value))
+        if number is not None and self.marks[number] is value:
+            return {"m": number}
+        return value if value is None or isinstance(value, (bool, int, float, str)) else str(type(value).__name__)
 
     def note(self, kind, what=dict):
         """Writes one record of the calling thread. `what` gives the rest of it, and is not
         called where nothing is written."""
         if self.on:
             try:
-                self.records.append({"kind": kind, "seq": next(self.order), "thread": threading.get_ident(), "when": time.perf_counter(),
-                                     "forward": getattr(self.local, "forward", None), "layer": getattr(self.local, "layer", None), **what()})
+                forward = getattr(self.local, "forward", None)
+                record = {"kind": kind, "seq": next(self.order), "thread": threading.get_ident(), "when": time.perf_counter(),
+                          "forward": forward, "layer": getattr(self.local, "layer", None)}
+                rest = what()
+                self.records.append({**record, **rest})
+                if self.markers is not None:
+                    self.wrote("r", record["seq"], kind, record["thread"], record["when"], None if forward is None else forward["number"], record["layer"],
+                               {name: self.plain(value) for name, value in rest.items()})
             except Exception as error:
                 self.failed(error)
 
     def mark(self, stream):
         if self.on:
             try:
-                return self.clock.mark(stream)
+                mark, number = self.clock.mark(stream), next(self.count)
+                self.marks[number], self.numbers[id(mark)] = mark, number
+                self.wrote("m", number, self.clock.key(stream), threading.get_ident(), time.perf_counter())
+                return mark
             except Exception as error:
                 self.failed(error)
         return None
 
+    def stalled(self, path):
+        """Says of every mark whether the device has got that far, to the file at `path`,
+        a line each as it is asked: ["q", the mark's number, whether, or the error that
+        asking gave]. For a process that has not ended when it should have: nothing here
+        waits for the device or hands it work, and what was written before stays."""
+        with open(path, "a", buffering=1) as out:
+            out.write(json.dumps(["stall", time.perf_counter(), len(self.marks), len(self.records)]) + "\n")
+            for number, mark in sorted(list(self.marks.items())):
+                try:
+                    done = bool(self.clock.done(mark))
+                except Exception as error:
+                    done = f"{type(error).__name__}: {error}"
+                out.write(json.dumps(["q", number, done]) + "\n")
+            out.write(json.dumps(["end", time.perf_counter()]) + "\n")
+
     def forward(self, patcher):
         """The calling thread begins a forward of `patcher`."""
         self.local.layer = None
-        self.local.forward = {"thread": threading.get_ident(), "patcher": patcher, "when": time.perf_counter(), "layers": {}}
+        self.local.number = getattr(self.local, "number", -1) + 1
+        self.local.forward = {"thread": threading.get_ident(), "patcher": patcher, "when": time.perf_counter(), "layers": {}, "number": self.local.number}
         if self.on:
             self.forwards.append(self.local.forward)
+            self.wrote("f", self.local.forward["thread"], self.local.number, self.local.forward["when"])
 
     def begins(self, layer):
         self.local.layer, self.local.private = layer, False
@@ -373,6 +443,7 @@ class Trace:
         forward, read = getattr(self.local, "forward", None), self.local.__dict__.pop("read", None)
         if self.on and forward is not None:
             forward["layers"][layer] = {"output": output, "read": read if read is not None else self.mark(None), "seq": next(self.order), "when": time.perf_counter()}
+            self.wrote("l", forward["thread"], forward["number"], layer, self.plain(forward["layers"][layer]["read"]), forward["layers"][layer]["when"])
         self.local.layer = None
 
     def watch(self, layers):
@@ -763,7 +834,7 @@ class Device:
         self.trace = None
         if trace:
             clock = Clock(self.device)
-            self.trace = Trace(clock, Lag(clock, LAG) if LAG is not None else None)
+            self.trace = Trace(clock, Lag(clock, LAG) if LAG is not None else None, open(MARKERS, "w", buffering=1) if MARKERS else None)
             self.trace.install()
         self.input = torch.randn(1, WIDTH, generator=torch.Generator().manual_seed(7)).to(torch.float16)
         import dinkster_aimdo.model_vbar
@@ -975,12 +1046,52 @@ def checks(bench, rounds, jobs, proceed, leave, report):
         doubts.append("a forward pinned no host memory, so there was nothing to take from anybody")
     bench.short_of_pinned_memory([first, second, idle])
 
+    if ONE_JOB:
+        # One job runs its model alone, as each job of the overlap does: what a device
+        # that is behind its threads does with no second job there.
+        a = Job()
+        a.do(load, first)
+        held_since, spans, outputs, errors = time.perf_counter(), [], [], []
+        if getattr(bench, "trace", None) is not None:
+            bench.trace.wrote("jobs", a.thread.ident)
+        come_to("the one job's run begins")
+        a.start(run, bench, first, rounds, spans)
+        try:
+            outputs = a.result()
+        except Exception as error:
+            errors.append(error)
+        ended = time.perf_counter()
+        come_to(f"the one job's run is over, it gave {len(outputs)} forwards")
+        wrong, counts = differing(outputs, first), bench.counted(a.thread.ident, held_since, ended)
+        report["overlap"] = {
+            "rounds": rounds, "jobs": 1, "seconds": [spans[-1][1] - spans[0][0] if spans else None], "forwards_each_job_gave": [len(outputs)],
+            "forwards_that_differ_from_the_model_alone": [wrong], "errors_the_jobs_ended_by": [f"{type(error).__name__}: {error}" for error in errors],
+            "weights_given_their_place_in_the_vbar": [counts[0]], "weights_given_none_and_streamed": [counts[1]],
+            "layers_that_asked_for_a_streams_scratch": [counts[2]], "of_them_found_it_held": [counts[3]]}
+        if getattr(bench, "trace", None) is not None:
+            report["trace"] = bench.trace.told([(a.thread.ident, first)], [("the first job's model", first), ("the second job's model", second), ("the model nobody holds", idle)],
+                                               bench.input, held_since, ended, watch.calls, [[each["round"] for each in wrong]])
+        come_to("the one job's run is counted")
+        if errors:
+            raise errors[0]
+        exact(outputs, first, "the first job's")
+        a.end()
+        bench.settle()
+        if not counts[1]:
+            doubts.append("no weight of the one job was streamed")
+        if counts[0]:
+            doubts.append(f"{counts[0]} weight(s) of the one job were given their place in its VBAR, so not every layer was streamed")
+        report["doubts"] = doubts
+        return report
+
     # Overlap: both jobs run their models at once, short of pinned memory.
     a, b = Job(), Job()
     a.do(load, first)
     b.do(load, second)
     held_since, scratch = time.perf_counter(), bench.scratch()
     start, spans = threading.Barrier(2), ([], [])
+    if getattr(bench, "trace", None) is not None:
+        bench.trace.wrote("jobs", a.thread.ident, b.thread.ident)
     come_to("the overlap begins")
     a.start(run, bench, first, rounds, spans[0], start)
     b.start(run, bench, second, rounds, spans[1], start)
@@ -1162,6 +1273,8 @@ def main():
     version = importlib.metadata.version("dinkster-aimdo")
     assert version == pinned, f"this runs two jobs on one device, which needs dinkster-aimdo {pinned}; this is {version}"
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
+    assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
+    assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
@@ -1170,11 +1283,16 @@ def main():
     come_to("the bench is made" + (f", and one product of the lag takes {bench.trace.lag.unit:.3f} ms" if getattr(getattr(bench, "trace", None), "lag", None) else ""))
     free = mm.get_free_memory(bench.device)
     assert free > 3 * 2 ** 30, "this needs a device with 3 GiB free"
-    way = "STREAMING" if STREAMING else "AS_RUN"
+    way = "STREAMING_ONE_JOB" if ONE_JOB else "STREAMING" if STREAMING else "AS_RUN"
+    # A process that is still here shortly before its watchdog ends it says how far the device got.
+    if getattr(bench, "trace", None) is not None and MARKERS is not None:
+        asking = threading.Timer(max(1.0, WATCHDOG - 8 - (time.perf_counter() - BEGAN)), bench.trace.stalled, [MARKERS + ".stall"])
+        asking.daemon = True
+        asking.start()
     report = {"way": way.lower(), "device": torch.cuda.get_device_name(bench.device), "free_gib": free / 2 ** 30, "torch": torch.__version__,
               "dinkster_aimdo": version, "allocator": torch.cuda.get_allocator_backend()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
-    report["traced"], report["lag"], report["identity"] = getattr(bench, "trace", None) is not None, LAG, identity()
+    report["traced"], report["lag"], report["one_job"], report["identity"] = getattr(bench, "trace", None) is not None, LAG, ONE_JOB, identity()
     try:
         qualify(bench, rounds, report)
     except BaseException as error:

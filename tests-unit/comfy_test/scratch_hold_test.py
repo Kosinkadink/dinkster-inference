@@ -1023,11 +1023,16 @@ def test_scratch_cleanup_proves_completion_before_retiring_invocation_records(st
     assert not cleared and not unpinned
 
 
+class Tick(int):
+    """A mark of `Ticks`: its place in the order, and a thing of its own."""
+
+
 class Ticks:
     """The device's time for the two-job device script's trace: the order of the marks,
-    each at the time of this process it was made at, as the work is done at once."""
+    each at the time of this process it was made at, as the work is done at once. Asked
+    without waiting, the device has got to the marks up to `got_to`."""
 
-    compute, device = -1, DEVICE
+    compute, device, got_to = -1, DEVICE, float("inf")
 
     def __init__(self):
         self.began, self.made = time.perf_counter(), [None]
@@ -1037,13 +1042,18 @@ class Ticks:
 
     def mark(self, stream):
         self.made.append(time.perf_counter())
-        return len(self.made) - 1
+        return Tick(len(self.made) - 1)
 
     def settle(self):
         pass
 
     def at(self, mark):
         return float(mark)
+
+    def done(self, mark):
+        if mark == self.got_to:
+            raise RuntimeError("the device did not say")
+        return mark < self.got_to
 
     def when(self, milliseconds):
         return self.made[int(milliseconds)]
@@ -1146,7 +1156,7 @@ def test_the_two_job_device_scripts_trace_tells_whose_weight_a_layer_computed_wi
 
 @pytest.mark.parametrize("streams", [2], indirect=True)
 @pytest.mark.parametrize("lag", [None, "private", "all"])
-def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wrote_it_before(streams, monkeypatch, lag):
+def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wrote_it_before(streams, monkeypatch, lag, tmp_path):
     script = device_script()
     clock, held_back, meanwhile = Ticks(), [], []
 
@@ -1156,7 +1166,7 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
             meanwhile.pop()()
 
     monkeypatch.setattr(script.Lag, "work", work)
-    trace = script.Trace(clock, None if lag is None else script.Lag(clock, lag, milliseconds=2, size=4))
+    trace = script.Trace(clock, None if lag is None else script.Lag(clock, lag, milliseconds=2, size=4), open(tmp_path / "markers", "w", buffering=1))
     trace.install(monkeypatch.setattr)
     # Another thread holds the scratch of both streams, so a layer takes memory of its own,
     # and the allocator gives each the place this says in a block.
@@ -1223,8 +1233,28 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
     ops.uncast_bias_weight(holders.pop(), *held.pop())
     a.submit(forward, first, [C], lambda: b.submit(forward, second, [C]).result()).result()
     threads = [worker.submit(threading.get_ident).result() for worker in (a, b)]
+
+    # The markers have all of it before anything is read, a line for each thing as it was
+    # made. A process that stalls says how far the device got, mark by mark, whatever
+    # asking gives, and says it again below what it said before.
+    def lines(name):
+        return [json.loads(line) for line in (tmp_path / name).read_text().splitlines()]
+
+    written = lines("markers")
+    marks = {line[1]: line for line in written if line[0] == "m"}
+    assert sorted(marks) == list(range(len(marks))) == sorted(trace.marks) and all(trace.numbers[id(mark)] == number for number, mark in trace.marks.items())
+    clock.got_to = trace.marks[7]
+    for times in (1, 2):
+        trace.stalled(tmp_path / "stall")
+        said = lines("stall")
+        assert len(said) == times * (len(marks) + 2) and lines("markers") == written
+        assert said[-len(marks) - 2][0] == "stall" and said[-len(marks) - 2][2:] == [len(marks), len(trace.records)] and said[-1][0] == "end"
+        assert said[-len(marks) - 1:-1] == [["q", number, "RuntimeError: the device did not say" if number == 7 else number < 7] for number in range(len(marks))]
+    clock.got_to = float("inf")
+
     told = trace.told(list(zip(threads, (first, second))), [("the first job's model", first), ("the second job's model", second)],
                       given, since, time.perf_counter(), [], [[1], []])
+    assert lines("markers") == written
     for worker in (a, b):
         worker.shutdown()
     for holder, each in zip(holders, held):
@@ -1295,3 +1325,67 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
     claims = [dict(zip(evidence["claims_are"].split(), claim.split())) for claim in evidence["claims"]]
     assert [(claim["job"], claim["given_or_refused"], claim["held_by"]) for claim in claims if claim["round"] != "-"] == \
         [(copy["job"], *(("given", "-") if copy["to"] == scratch else ("refused", "another_thread"))) for copy in copies if copy["round"] != "-"]
+    # The markers again, beside what was read: each thread's forwards by their number, and
+    # each copy with the marks of its beginning and end, in the copy's stream and in order.
+    me = threading.get_ident()
+    assert [(line[1], line[2]) for line in written if line[0] == "f"] == [(me, 0), (me, 1), (threads[0], 0), (threads[0], 1), (threads[1], 0), (threads[0], 2), (threads[1], 1)]
+    one, other = threads
+    assert [line[1:4] for line in written if line[0] == "l"] == [
+        [me, 0, 0], [me, 0, 1], [me, 1, 0], [me, 1, 1], [one, 0, 0], [one, 0, 1], [one, 1, 0], [other, 0, 0], [other, 0, 1], [one, 1, 1],
+        [one, 2, 0], [other, 1, 0], [other, 1, 1], [one, 2, 1]]
+    records = {line[1]: line for line in written if line[0] == "r"}
+    assert sorted(records) == sorted(record["seq"] for record in trace.records) and len(records) == told["records"]
+    for index, copy in enumerate(copies):
+        _, _, kind, thread, _, number, layer, rest = records[int(copy["seq"])]
+        assert (kind, layer, rest["at"][1:]) == ("copy", int(copy["layer"]), [int(copy["address"], 16), 1024])
+        assert thread == {"first": threads[0], "second": threads[1], "-": me}[copy["job"]] and number == (index // 2 if copy["round"] == "-" else int(copy["round"]))
+        begun, done = rest["begun"]["m"], rest["done"]["m"]
+        assert begun < done and marks[begun][2] == marks[done][2] == rest["stream"] and marks[begun][3] == thread
+        assert clock.at(trace.marks[begun]) == float(copy["copy_begun_ms"]) and clock.at(trace.marks[done]) == float(copy["copy_done_ms"])
+    left = [line for line in written if line[0] == "l"]
+    assert all(marks[line[4]["m"]][2] is None and marks[line[4]["m"]][3] == line[1] for line in left)
+    assert [clock.at(trace.marks[line[4]["m"]]) for line in left] == [float(copy["layer_done_ms"]) for copy in sorted(copies, key=lambda copy: float(copy["left_s"]))]
+
+
+@pytest.mark.parametrize("streams", [2], indirect=True)
+def test_the_two_job_device_scripts_trace_reads_one_job_alone(streams, monkeypatch):
+    script = device_script()
+    clock = Ticks()
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    trace.install(monkeypatch.setattr)
+    layers = [Missed(1), Missed(2)]
+    for layer in layers:
+        layer.bias = None
+    model, given = SimpleNamespace(model=layers), torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+
+    def forward():
+        trace.forward(model)
+        entered = given
+        for index, layer in enumerate(layers):
+            trace.begins(index)
+            weight, bias, state = cast(layer)
+            entered = torch.nn.functional.linear(entered, weight, bias)
+            ops.uncast_bias_weight(layer, weight, bias, state)
+            trace.ended(index, entered)
+            del weight
+        return entered
+
+    forward()
+    since = time.perf_counter()
+    in_another_thread(lambda: [forward() for _ in range(3)])
+    job = next(forward["thread"] for forward in trace.forwards if forward["thread"] != threading.get_ident())
+    told = trace.told([(job, model)], [("the first job's model", model)], given, since, time.perf_counter(), [], [[]])
+
+    # One job's rounds are beside no other job's, so its pairs are all outside the tables:
+    # each layer's copy into the scratch of its stream, after the copies there before it.
+    assert told["errors"] == [] and json.loads(json.dumps(told)) == told and told["wrong"] == []
+    assert told["jobs"] == [{"forwards": 3, "layers_left": 6, "weights_copied_to": {"a stream's scratch": 6}, "bytes_of_private_memory": 0,
+                             "copies_in_each_stream": {"offload 0": 3, "offload 1": 3},
+                             "scratch_claims": {"given": 6, "refused_held_by_another_thread": 0, "refused_held_by_this_thread": 0, "refused_held_by_nobody_seen": 0}}]
+    again = told["memory_written_again"]
+    # (Of the twelve, six are with the two copies of the forward before the job's, which another thread made.)
+    assert again["between_jobs"] == {"in_order": 6, "not_in_order": 0, "not_timed": 0} and again["within_a_job"] == {"in_order": 6, "not_in_order": 0, "not_timed": 0}
+    assert again["rounds_in_flight_beside_the_other_job"] == [0] and again["the_copy_before"] == again["every_earlier_copy"] == {}
+    assert again["outside_those_rounds"] == {"the_copy_before": {"in_order": 6, "not_in_order": 0, "not_timed": 0}, "every_earlier_copy": {"in_order": 12, "not_in_order": 0, "not_timed": 0}}
+    assert told["lag"]["layers"] == [6, 0] and len(told["evidence"]["rounds"]) == 3

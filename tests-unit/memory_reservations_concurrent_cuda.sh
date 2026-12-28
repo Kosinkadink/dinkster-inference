@@ -1,11 +1,16 @@
 #!/bin/bash
-# Looks for the wrong output of two jobs that stream on one CUDA device, with the device
-# script's trace and the device held back behind the threads: in a fresh process each
-# time, memory_reservations_concurrent_cuda.py --streaming --trace --lag private, then
-# --lag all, and so on in turn, until a forward differs from its model alone, the trace
-# shows a copy out of order, or the given number of processes have run. `private` holds
-# back the layers that took memory of their own, and `all` every layer, those too. Run
-# alone on the device, from the tree this file is in.
+# Looks at two jobs that stream on one CUDA device with the device held back behind the
+# threads, with the device script's trace, a fresh process each time:
+# memory_reservations_concurrent_cuda.py --streaming --trace with
+#
+#   --lag all --one-job   once: one job alone, every layer held back;
+#   --lag all             once: both jobs, every layer held back;
+#   --lag private         for the rest: both jobs, the layers that took memory of their
+#                         own held back;
+#
+# until a process stalls, a forward differs from its model alone, the trace shows a copy
+# out of order, or the given number of processes have run. Run alone on the device, from
+# the tree this file is in.
 #
 #   memory_reservations_concurrent_cuda.sh <python> <directory for the logs> [processes at most, default and most 20]
 #
@@ -28,22 +33,29 @@
 # pairs the trace counted, or layers held back that are not the ones the process was
 # asked to hold back, each for a time that is known. It stops after a process whose
 # outputs are right and whose trace has a copy out of order. And it stops after the
-# third process where no memory a layer of one job took for itself was yet written next
-# by the other job in rounds in flight together, which is the reuse this looks at.
+# third two-job process where no memory a layer of one job took for itself was yet
+# written next by the other job in rounds in flight together, which is the reuse this
+# looks at.
 #
-# Before it ends, however it does, it says for each kind of process how often that reuse
-# was had, and how often the other job's copy was asked for before the device had done
-# the earlier layer: of that memory, in the earlier copy's stream and in another, and of
-# a stream's scratch.
+# Before it ends, however it does, it says for each kind of two-job process how often
+# that reuse was had, and how often the other job's copy was asked for before the device
+# had done the earlier layer: of that memory, in the earlier copy's stream and in
+# another, and of a stream's scratch.
 #
-# A process says how far it has come as it goes. One that has not ended after 40 s writes
-# every thread's stack and ends itself; one that is still there after 60 s is ended. Its
-# output is cut at 16 MiB. None is begun with under 60 s left of the 570 s all of them
-# have. Nothing is run twice for having failed.
+# A process says how far it has come as it goes, and writes every mark and record of its
+# trace to <log>.markers.txt as it makes them. While it runs, the device's utilization is
+# asked for four times a second, into <log>.utilization.txt. One that has not ended after
+# 32 s asks the device, without waiting, how far it got at each mark, into
+# <log>.markers.txt.stall; after 40 s it writes every thread's stack and ends itself; one
+# that is still there after 60 s is ended. That is a stall: everything stops, and what
+# the markers and the device's answers say is put here stream by stream, with the
+# utilization. Output is cut at 16 MiB. No process is begun with under 60 s left of the
+# 570 s all of them have. Nothing is run twice for having failed.
 #
 # Exit 0: a forward differed and its trace is in the log named last. 2: the processes
-# all ran and none differed. 3: nothing ran. 4: stopped. 5: stopped after three
-# processes without that reuse. 6: a copy out of order with right outputs. 7: out of time.
+# all ran and none differed. 3: nothing ran. 4: stopped. 5: stopped after three two-job
+# processes without that reuse. 6: a copy out of order with right outputs. 7: out of
+# time. 8: a process stalled.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/.." && pwd)
@@ -89,24 +101,110 @@ if [ "$(others)" != 0 ] || [ "$(free)" -lt 4096 ]; then
     echo "STOP: another process computes on the device, or under 4 GiB of it is free"; exit 3
 fi
 
-# One process, ended after the given seconds, that holds back the given layers: its output
-# to a log, then what the log says. Returns 0 where the process ran what was checked and
-# nothing differed, 10 where a forward differed, 11 where none did and a copy was out of
-# order, 4 where all stops. TALLY is then how often the process had the reuse that is
+# What a process that stalled left: its markers, what the device said of each mark, and
+# the utilization, stream by stream. Whatever goes wrong here is said and stops nothing.
+stall() {
+    "$PY" - "$LOGS/$1.markers.txt" "$LOGS/$1.utilization.txt" "$1" <<'PYEOF'
+import json, sys
+from pathlib import Path
+markers, utilization, name = sys.argv[1:]
+
+
+def lines(path):
+    """The whole lines of a file of lines, each a list."""
+    found = []
+    for line in Path(path).read_text(errors="replace").splitlines() if Path(path).exists() else []:
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            pass
+    return [line for line in found if isinstance(line, list) and line]
+
+
+try:
+    written, said = lines(markers), lines(markers + ".stall")
+    marks = {line[1]: line for line in written if line[0] == "m"}
+    records = [line for line in written if line[0] == "r"]
+    jobs = next((line[1:] for line in written if line[0] == "jobs"), [])
+    whose = {thread: f"the {label} job" for thread, label in zip(jobs, ("first", "second"))}
+    print(f"{name}: markers: {len(marks)} marks, {len(records)} records, {sum(line[0] == 'f' for line in written)} forwards begun, "
+          f"{sum(line[0] == 'l' for line in written)} layers left; jobs on {len(jobs)} thread(s)")
+    for thread in jobs:
+        begun = [line for line in written if line[0] == "f" and line[1] == thread]
+        left = [line for line in written if line[0] == "l" and line[1] == thread]
+        last = next((line for line in reversed(records) if line[3] == thread), None)
+        print(f"{name}: {whose[thread]}: {len(begun)} forwards begun, {len(left)} layers left, last left forward {left[-1][2] if left else None} layer {left[-1][3] if left else None}; "
+              f"its last record: {None if last is None else f'{last[2]} in forward {last[5]} layer {last[6]}'}")
+    # What each mark is of: a copy's beginning or end, the delay or the read of a layer, or a layer's compute done.
+    of = {}
+    for line in records:
+        for part, what in (("begun", "a copy's beginning"), ("done", "a copy's end"), ("lag", "ahead of a layer's delay"), ("first", "a layer's read")):
+            mark = line[7].get(part) if isinstance(line[7], dict) else None
+            if isinstance(mark, dict) and "m" in mark:
+                of[mark["m"]] = f"{what}, {whose.get(line[3], 'another thread')} forward {line[5]} layer {line[6]}"
+    for line in written:
+        if line[0] == "l" and isinstance(line[4], dict) and "m" in line[4]:
+            of[line[4]["m"]] = f"a layer's compute done, {whose.get(line[1], 'another thread')} forward {line[2]} layer {line[3]}"
+    turns = []
+    for line in records:
+        if line[2] == "turn" and line[7].get("stream") not in turns:
+            turns.append(line[7].get("stream"))
+    if not any(line[0] == "end" for line in said):
+        print(f"{name}: the device was not asked how far it got, or the asking did not come back: {len([line for line in said if line[0] == 'q'])} of {len(marks)} marks answered")
+    got = {line[1]: line[2] for line in said if line[0] == "q"}
+    for stream in sorted({line[2] for line in marks.values()}, key=lambda stream: (stream is not None, turns.index(stream) if stream in turns else len(turns))):
+        label = "the stream that computes" if stream is None else f"offload {turns.index(stream)}" if stream in turns else f"stream {stream}"
+        mine = sorted(number for number, line in marks.items() if line[2] == stream)
+        done = [number for number in mine if got.get(number) is True]
+        waiting = [number for number in mine if got.get(number) is False]
+        other = len(mine) - len(done) - len(waiting)
+        after = sum(number > waiting[0] for number in done) if waiting else 0
+        print(f"{name}: {label}: {len(mine)} marks, the device got to {len(done)}, not to {len(waiting)}" + (f", {other} without an answer" if other else "")
+              + (f", {after} got to that were made after one it did not get to" if after else ""))
+        if done:
+            print(f"{name}: {label}: last got to: mark {done[-1]}, {of.get(done[-1], 'of nothing written')}")
+        if waiting:
+            print(f"{name}: {label}: first not got to: mark {waiting[0]}, {of.get(waiting[0], 'of nothing written')}; "
+                  f"made {round(marks[waiting[0]][4] - marks[mine[0]][4], 3)} s after the stream's first mark")
+    samples = [line.split(", ") for line in Path(utilization).read_text(errors="replace").splitlines()] if Path(utilization).exists() else []
+    percent = [int(sample[1].split()[0]) for sample in samples if len(sample) > 1 and sample[1].split()[:1] and sample[1].split()[0].isdigit()]
+    print(f"{name}: device utilization: {len(percent)} samples, percent in the last twenty: {percent[-20:]}")
+except Exception as error:
+    print(f"{name}: what the stall left could not be read: {type(error).__name__}: {error}")
+PYEOF
+}
+
+# One process, ended after the given seconds, that holds back the given layers, of both
+# jobs or of one: its output to a log, then what the log says. Returns 0 where the process
+# ran what was checked and nothing differed, 10 where a forward differed, 11 where none
+# did and a copy was out of order, 12 where the process stalled, 4 where all stops for
+# another reason. TALLY is then how often the process had the reuse that is
 # looked at; how often the other job's copy was there asked for before the device had done
 # the earlier layer, in the earlier copy's stream and in another; and how often that was
 # so of the copies of the two jobs into a stream's scratch.
 one() {
-    name=$1 seconds=$2 lag=$3
+    name=$1 seconds=$2 lag=$3 jobs=$4
     began=$(date +%s)
-    timeout "$seconds" "$PY" -u "$SCRIPT" --rounds 12 --streaming --trace --lag "$lag" --watchdog "$WATCH" 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
+    nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used --format=csv,noheader -lms 250 > "$LOGS/$name.utilization.txt" 2>&1 &
+    sampler=$!
+    timeout "$seconds" "$PY" -u "$SCRIPT" --rounds 12 --streaming --trace --lag "$lag" --watchdog "$WATCH" --markers "$LOGS/$name.markers.txt" $( [ "$jobs" = 1 ] && echo --one-job ) 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
     code=${PIPESTATUS[0]}
+    kill "$sampler" 2>/dev/null
+    wait "$sampler" 2>/dev/null
     sleep 1
     echo "$name: exit $code, $(( $(date +%s) - began )) s, log $LOGS/$name.txt $(stat -c %s "$LOGS/$name.txt") bytes sha256 $(sha256sum "$LOGS/$name.txt" | cut -d' ' -f1), device has $(used) MiB in use ($BASE before)"
-    said=$("$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$lag" <<'PYEOF'
+    echo "$name: markers $( [ -e "$LOGS/$name.markers.txt" ] && wc -l < "$LOGS/$name.markers.txt" || echo no ) lines, utilization $(wc -l < "$LOGS/$name.utilization.txt") samples, most $(cut -d, -f2 "$LOGS/$name.utilization.txt" | tr -cd '0-9\n' | sort -n | tail -1) percent"
+    if grep -q '^Timeout (' "$LOGS/$name.txt" || [ "$code" = 124 ] || [ -e "$LOGS/$name.markers.txt.stall" ]; then
+        echo "STALLED: $name did not end; its last lines, then what it left"
+        tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -40 | cut -c1-600
+        stall "$name"
+        echo "$name: after it was ended the device has $(used) MiB in use ($BASE before) and $(others) process(es) computing on it"
+        return 12
+    fi
+    said=$("$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$lag" "$jobs" <<'PYEOF'
 import json, re, sys
-log, script, lib, libsha, torch, code, name, lag = sys.argv[1:]
-ROUNDS, LAYERS = 12, 8
+log, script, lib, libsha, torch, code, name, lag, jobs = sys.argv[1:]
+ROUNDS, LAYERS, WHOSE = 12, 8, ("first", "second")[:int(jobs)]
 lines = open(log, errors="replace").read().splitlines()
 last = max((index for index, line in enumerate(lines) if line.startswith("DISTINCT_MODELS_ONE_DEVICE_")), default=None)
 first = next((index for index, line in enumerate(lines) if line == "{"), None)
@@ -122,18 +220,18 @@ except ValueError as error:
 identity, overlap, trace = report.get("identity", {}), report.get("overlap", {}), report.get("trace")
 ran = (identity.get("script_sha256") == script and identity.get("library_modules_outside_this_tree") == [] and identity.get("native_libraries") == {lib: libsha}
        and report.get("torch") == torch and report.get("allocator") == "cudaMallocAsync")
-print(f"{name}: ran what was checked: {ran}; traced: {report.get('traced')}; lag: {report.get('lag')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
+print(f"{name}: ran what was checked: {ran}; traced: {report.get('traced')}; lag: {report.get('lag')}; one job: {report.get('one_job')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
 differing = overlap.get("forwards_that_differ_from_the_model_alone")
 print(f"{name}: forwards that differ {json.dumps(differing)}; errors the jobs ended by {overlap.get('errors_the_jobs_ended_by')}")
 print(f"{name}: streamed {overlap.get('weights_given_none_and_streamed')}, asked for scratch {overlap.get('layers_that_asked_for_a_streams_scratch')}, "
       f"found it held {overlap.get('of_them_found_it_held')}, scratch grown {overlap.get('scratch_grown_mib')} MiB, "
       f"rounds begun inside the other job's {overlap.get('rounds_begun_inside_a_round_of_the_other_job')}")
-if not ran or report.get("lag") != lag or differing is None or len(differing) != 2 or overlap.get("errors_the_jobs_ended_by"):
+if not ran or report.get("lag") != lag or report.get("one_job") != (len(WHOSE) == 1) or differing is None or len(differing) != len(WHOSE) or overlap.get("errors_the_jobs_ended_by"):
     sys.exit(4)
 # The one error that is looked for: the first job with a forward that differs, and those forwards.
 rounds = [[each.get("round") for each in mine] for mine in differing]
 looked_for = next((f"AssertionError: forwards {mine} of the {whose} job's model differ from the model alone"
-                   for mine, whose in zip(rounds, ("first", "second")) if mine), None)
+                   for mine, whose in zip(rounds, WHOSE) if mine), None)
 wrong = any(rounds)
 agrees = (code == "1" and wrong and report.get("error") == looked_for and "_FAILED " in lines[last]) or \
          (code == "0" and not wrong and "error" not in report and re.search(r"_(PASS|INCONCLUSIVE)\b", lines[last]) is not None)
@@ -150,7 +248,7 @@ def whole():
     if trace.get("errors") or "errors" not in trace:
         return f"errors {trace.get('errors')}"
     again, evidence, jobs = trace.get("memory_written_again"), trace.get("evidence"), trace.get("jobs")
-    if not isinstance(again, dict) or not isinstance(evidence, dict) or not isinstance(jobs, list) or len(jobs) != 2:
+    if not isinstance(again, dict) or not isinstance(evidence, dict) or not isinstance(jobs, list) or len(jobs) != len(WHOSE):
         return "a part of it is not there"
     for job in jobs:
         to = job.get("weights_copied_to", {})
@@ -161,9 +259,9 @@ def whole():
     if not names or len(copies) != len(evidence.get("copies", [])):
         return "a line of a copy does not have every part"
     inside = [copy for copy in copies if copy["job"] != "-"]
-    if sorted((copy["job"], int(copy["round"]), int(copy["layer"])) for copy in inside) != sorted((job, each, layer) for job in ("first", "second") for each in range(ROUNDS) for layer in range(LAYERS)):
+    if sorted((copy["job"], int(copy["round"]), int(copy["layer"])) for copy in inside) != sorted((job, each, layer) for job in WHOSE for each in range(ROUNDS) for layer in range(LAYERS)):
         return "the copies of the overlap are not one for each layer of each round of each job"
-    if len(evidence.get("rounds", [])) != 2 * ROUNDS:
+    if len(evidence.get("rounds", [])) != len(WHOSE) * ROUNDS:
         return "the rounds are not all there"
     counted = {"in_order": 0, "not_in_order": 0, "not_timed": 0}
     for index, later in enumerate(copies):
@@ -190,8 +288,8 @@ def whole():
     if not isinstance(held, dict) or held.get("way") != lag or not isinstance(held.get("repeats"), int) or held["repeats"] < 1 or not held.get("one_ms", 0) > 0:
         return f"the layers were not held back as asked: {json.dumps(held)[:300]}"
     expected = [ROUNDS * LAYERS if lag == "all" else job["weights_copied_to"].get("private memory", 0) for job in jobs]
-    slowed = [sum(copy["job"] == job and copy["lag_ms"] != "-" and (lag == "all" or copy["to"] == "private_memory") for copy in inside) for job in ("first", "second")]
-    if held.get("layers") != expected or slowed != expected or sum(copy["lag_ms"] != "-" for copy in inside) != sum(expected):
+    slowed = [sum(copy["job"] == job and copy["lag_ms"] != "-" and (lag == "all" or copy["to"] == "private_memory") for copy in inside) for job in WHOSE]
+    if held.get("layers") != expected + [0] * (2 - len(WHOSE)) or slowed != expected or sum(copy["lag_ms"] != "-" for copy in inside) != sum(expected):
         return f"the layers held back are not the ones asked for: told {held.get('layers')}, lines {slowed}, expected {expected}"
     if any(copy["read_begun_ms"] == "-" or copy["called_s"] == "-" for copy in inside) or (sum(expected) and not isinstance(held.get("ms"), dict)):
         return "a layer's read or a copy's call has no time"
@@ -224,7 +322,7 @@ for each in trace.get("wrong", []):
           f"written there before it had computed by {[copy.get('by') for copy in each.get('written_there_before_it_had_computed', [])]}, "
           f"computed with {json.dumps(each.get('computed_with'))}")
 said = [(each.get("job"), each.get("round")) for each in trace.get("wrong", []) if "error" not in each and each.get("layers_that_differ")]
-expected = [(f"the {whose} job", each) for mine, whose in zip(rounds, ("first", "second")) for each in mine[:4]]
+expected = [(f"the {whose} job", each) for mine, whose in zip(rounds, WHOSE) for each in mine[:4]]
 if said != expected:
     print(f"{name}: the trace does not say what differed: told {said}, expected {expected}")
     sys.exit(4)
@@ -251,14 +349,14 @@ PYEOF
     return "$told"
 }
 
-# What the processes that held back each kind of layers had, added up: how many there
-# were, and the four counts of TALLY.
+# What the two-job processes that held back each kind of layers had, added up: how many
+# there were, and the four counts of TALLY.
 declare -A SUM=([private]="0 0 0 0 0" [all]="0 0 0 0 0")
-TOTAL=0
+TOTAL=0 BOTH=0
 summed() {
-    for way in private all; do
+    for way in all private; do
         set -- ${SUM[$way]}
-        echo "$way: $1 processes; private memory of one job written next by the other in rounds in flight together $2 times; of that memory, the other job's copy asked for before the device had done the earlier layer $(( $3 + $4 )) times ($3 in the same stream, $4 in another); of a stream's scratch, $5 times"
+        echo "$way: $1 two-job processes; private memory of one job written next by the other in rounds in flight together $2 times; of that memory, the other job's copy asked for before the device had done the earlier layer $(( $3 + $4 )) times ($3 in the same stream, $4 in another); of a stream's scratch, $5 times"
     done
 }
 for (( number = 1; number <= MOST; number++ )); do
@@ -266,19 +364,26 @@ for (( number = 1; number <= MOST; number++ )); do
     if [ "$left" -lt "$EACH" ]; then
         summed; echo "OUT-OF-TIME $(( number - 1 )) traced processes, none differed, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 7
     fi
-    lag=$( [ $(( number % 2 )) = 1 ] && echo private || echo all )
-    one "traced-$number-$lag" "$EACH" "$lag"
-    told=$?
-    [ "$told" = 4 ] && { summed; exit 4; }
-    set -- ${SUM[$lag]} $TALLY
-    SUM[$lag]="$(( $1 + 1 )) $(( $2 + $6 )) $(( $3 + $7 )) $(( $4 + $8 )) $(( $5 + $9 ))"
-    TOTAL=$(( TOTAL + $6 ))
-    case $told in
-        10) summed; echo "TRACED-A-WRONG-OUTPUT traced-$number-$lag, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 0 ;;
-        11) summed; echo "TRACED-A-COPY-OUT-OF-ORDER traced-$number-$lag, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 6 ;;
+    case $number in
+        1) lag=all jobs=1 name=traced-1-one-job-all ;;
+        2) lag=all jobs=2 name=traced-2-all ;;
+        *) lag=private jobs=2 name=traced-$number-private ;;
     esac
-    if [ "$number" = 3 ] && [ "$TOTAL" = 0 ]; then
-        summed; echo "NO-PRIVATE-MEMORY-OF-ONE-JOB-WRITTEN-NEXT-BY-THE-OTHER 3 traced processes, none differed, $(( $(date +%s) - START )) s"; exit 5
+    one "$name" "$EACH" "$lag" "$jobs"
+    told=$?
+    [ "$told" = 12 ] && { summed; echo "STALLED $name, $(( $(date +%s) - START )) s"; exit 8; }
+    [ "$told" = 4 ] && { summed; exit 4; }
+    if [ "$jobs" = 2 ]; then
+        set -- ${SUM[$lag]} $TALLY
+        SUM[$lag]="$(( $1 + 1 )) $(( $2 + $6 )) $(( $3 + $7 )) $(( $4 + $8 )) $(( $5 + $9 ))"
+        TOTAL=$(( TOTAL + $6 )) BOTH=$(( BOTH + 1 ))
+    fi
+    case $told in
+        10) summed; echo "TRACED-A-WRONG-OUTPUT $name, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 0 ;;
+        11) summed; echo "TRACED-A-COPY-OUT-OF-ORDER $name, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 6 ;;
+    esac
+    if [ "$jobs" = 2 ] && [ "$BOTH" = 3 ] && [ "$TOTAL" = 0 ]; then
+        summed; echo "NO-PRIVATE-MEMORY-OF-ONE-JOB-WRITTEN-NEXT-BY-THE-OTHER 3 two-job processes, none differed, $(( $(date +%s) - START )) s"; exit 5
     fi
 done
 summed
