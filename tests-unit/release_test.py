@@ -193,7 +193,8 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
     newer_test = "tests-unit/comfy_test/master_only_test.py"
     if changes != "application":
         git("switch", "-c", "upstream-master", base)
-        (repo / "comfy/model.py").write_text(model.replace("TAG = 0", "TAG = 7"))
+        master_model = model.replace("TAG = 0", "TAG = 7").replace("FORK = 0", "MASTER = 1\n\nFORK = 0")
+        (repo / "comfy/model.py").write_text(master_model)
         (repo / "comfy/master_only.py").write_text("MASTER_ONLY = 11\n")
         (repo / "node_helpers.py").write_text("")
         (repo / newer_test).write_text("FIXTURE = 1\n")
@@ -202,7 +203,7 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
         (repo / "node_helpers.py").write_text("")
         (repo / "pyproject.toml").write_text('[project]\nversion = "0.1.2"\ndependencies = []\n')
         (repo / "dinkster_inference/model.py").write_text(
-            model.replace("TAG = 0", "TAG = 7").replace("FORK = 0", "FORK = 19"))
+            master_model.replace("FORK = 0", "FORK = 19"))
         (repo / "dinkster_inference/master_only.py").write_text("MASTER_ONLY = 11\n")
         (repo / newer_test).write_text("FIXTURE = 2\n")
         (repo / "tools/adapted_upstream_tests.json").write_text(json.dumps({adaptation: original, newer_test: newer_test}))

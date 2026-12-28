@@ -283,7 +283,7 @@ def transform(upstream: Path, destination: Path) -> None:
     options.write_text(strip_application_options(options.read_text(), reads, names))
 
 
-def merge_file(current: Path, baseline: Path | None, target: Path | None, relative: Path) -> None:
+def merge_file(current: Path, baseline: Path | None, target: Path | None, relative: Path, *, reverse: bool) -> None:
     if baseline is None:
         if target is None:
             return
@@ -306,12 +306,28 @@ def merge_file(current: Path, baseline: Path | None, target: Path | None, relati
     if current.read_bytes() == baseline.read_bytes():
         current.write_bytes(target.read_bytes())
         return
+    labels = ["--diff3", "-L", "fork", "-L", "base", "-L", "target"] if reverse else []
     result = subprocess.run(
-        ["git", "merge-file", "-p", str(current), str(baseline), str(target)],
+        ["git", "merge-file", "-p", *labels, str(current), str(baseline), str(target)],
         capture_output=True,
     )
     if result.returncode < 0 or result.returncode > 127:
         raise SystemExit(f"could not merge {relative}: {result.stderr.decode().strip()}")
+    if reverse and result.returncode == 1:
+        # Git groups a master-only deletion with a fork edit on the next line.
+        # Drop only a whole-line prefix unchanged in the fork, and keep its edit.
+        lines = result.stdout.splitlines(keepends=True)
+        markers = (b"<<<<<<< fork\n", b"||||||| base\n", b"=======\n", b">>>>>>> target\n")
+        if all(lines.count(marker) == 1 for marker in markers):
+            start, middle, separator, end = map(lines.index, markers)
+            fork = lines[start + 1:middle]
+            base = lines[middle + 1:separator]
+            retained = lines[separator + 1:end]
+            prefix = base[:-1]
+            if (prefix and retained == base[-1:] and fork[:len(prefix)] == prefix
+                    and len(fork) > len(prefix)):
+                current.write_bytes(b"".join(lines[:start] + fork[len(prefix):] + lines[end + 1:]))
+                return
     if result.returncode:
         raise SystemExit(f"cannot carry fork change through upstream change: {relative}")
     current.write_bytes(result.stdout)
@@ -367,7 +383,7 @@ def update_inventory(destination: Path, added: list[str], deleted: list[str]) ->
     inventory.write_text("".join(f"{category} {path}\n" for path, category in sorted(entries.items())))
 
 
-def regenerate(baseline: Path, upstream: Path, destination: Path) -> tuple[list[str], list[str]]:
+def regenerate(baseline: Path, upstream: Path, destination: Path, *, reverse: bool = False) -> tuple[list[str], list[str]]:
     with tempfile.TemporaryDirectory() as temporary:
         transformed_baseline = Path(temporary) / "baseline"
         transformed_target = Path(temporary) / "target"
@@ -381,7 +397,7 @@ def regenerate(baseline: Path, upstream: Path, destination: Path) -> tuple[list[
             source = transformed_baseline / relative
             target = transformed_target / relative
             merge_file(destination / relative, source if source.exists() else None,
-                       target if target.exists() else None, relative)
+                       target if target.exists() else None, relative, reverse=reverse)
     added = sorted(path.as_posix() for path in after - before)
     deleted = sorted(path.as_posix() for path in before - after)
     update_inventory(destination, added, deleted)
