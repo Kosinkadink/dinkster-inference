@@ -396,7 +396,10 @@ class BlockPlacement:
                 working={device: min(int(working), free) for at, (device, free) in enumerate(zip(devices, have))
                          if at == 0 or device in ranges},
                 weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - int(working)))
-                         for patcher, device, free, beside in zip(patchers, devices, have, outside)})
+                         for patcher, device, free, beside in zip(patchers, devices, have, outside)},
+                # A copy on a device that keeps no block runs nothing there, and the load of
+                # the copies takes no working memory on that device.
+                idle=[patcher for patcher, device in zip(patchers[1:], devices[1:]) if device not in ranges])
 
     def calc_cond_batch(self, executor, model, conds, x_in, timestep, model_options):
         clones = model_options.get("multigpu_clones")

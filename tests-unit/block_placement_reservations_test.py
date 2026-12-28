@@ -8,6 +8,7 @@ import contextlib
 import contextvars
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -83,16 +84,23 @@ def in_a_job(function):
 def test_a_job_that_shares_again_for_more_working_memory_moves_a_block(monkeypatch):
     placement, model = world(monkeypatch)
 
+    def runs_nothing_on():
+        copies = [model, *model.get_nested_additional_models()]
+        return memory_reservations.idle_devices([types.SimpleNamespace(model=copy, device=copy.load_device) for copy in copies])
+
     def sampling():
         with memory_reservations.job() as job:
             share(placement, model)
-            first = stated(job)
+            first = stated(job), runs_nothing_on()
             model.working = 4 * GIB
             share(placement, model)
-            return first, stated(job)
+            return first, (stated(job), runs_nothing_on())
 
-    first, second = contextvars.Context().run(sampling)
+    (first, idle_first), (second, idle_second) = contextvars.Context().run(sampling)
     assert first == ({A: 2, B: 0}, {A: 7, B: 0})
+    # The second device keeps no block and its copy runs nothing: the job says so, and a load
+    # of the copies takes no working memory there. With a block to run it no longer does.
+    assert (idle_first, idle_second) == ({B}, set())
     # 4 GiB to run a forward leave the first device room for five blocks beside the weights
     # outside them. The job states less of the model there than it did, and is admitted.
     assert fixtures.ranges(placement.spans) == [(A, 0, 5), (B, 5, 6)]
