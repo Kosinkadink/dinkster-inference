@@ -603,11 +603,19 @@ class IndexListContextHandler(ContextHandlerABC):
         for callback in dinkster_inference.patcher_extension.get_all_callbacks(IndexListCallbacks.EXECUTE_START, self.callbacks):
             callback(self, model, x_in, conds, timestep, model_options)
 
+        dispatch_options = model_options
+        if dinkster_inference.patcher_extension.get_all_wrappers(
+            dinkster_inference.patcher_extension.WrappersMP.CALC_COND_BATCH, model_options, is_model_options=True
+        ):
+            # Wrappers may change batching or depend on the preceding window's result.
+            dispatch_options = {key: value for key, value in model_options.items()
+                                if key not in ("multigpu_clones", "multigpu_thread_pool")}
+
         try:
             # accumulate results from each context window
             with closing(evaluate_window_jobs(
                 self.evaluate_context_windows, calc_cond_batch, model, conds, x_in,
-                timestep, enumerated_context_windows, model_options,
+                timestep, enumerated_context_windows, dispatch_options,
                 prepare=partial(self.prepare_context_windows, window_state=window_state, total_windows=total_windows),
                 window_state=window_state, total_windows=total_windows,
             )) as results:
@@ -825,8 +833,14 @@ class IndexListContextHandler(ContextHandlerABC):
             # if multimodal, patch latent_shapes in conds for correct unpacking in model
             window_state.patch_latent_shapes(sub_conds, sub_shapes)
 
+            batch_plan = None
+            if device is not None:
+                from dinkster_inference.samplers import prepare_cond_batch_inputs
+                plan = prepare_cond_batch_inputs(model, sub_conds, sub_x, sub_timestep, model_options)
+                # Expose batch tensors to the dispatcher's stream-lifetime traversal.
+                batch_plan = (plan, plan.batches)
             prepared.append((window_idx, window, sub_x, sub_conds, sub_timestep, model_options,
-                             sub_shapes, guide_frame_counts_per_modality, anchor_applied))
+                             sub_shapes, guide_frame_counts_per_modality, anchor_applied, batch_plan))
         return prepared
 
     def evaluate_context_windows(self, calc_cond_batch: Callable, model: BaseModel, x_in: torch.Tensor, conds,
@@ -840,10 +854,14 @@ class IndexListContextHandler(ContextHandlerABC):
                 window_state=window_state, total_windows=total_windows, device=device, first_device=first_device)
         results: list[ContextResults] = []
         for (window_idx, window, sub_x, sub_conds, sub_timestep, options,
-             sub_shapes, guide_frame_counts_per_modality, anchor_applied) in prepared_windows:
+             sub_shapes, guide_frame_counts_per_modality, anchor_applied, batch_plan) in prepared_windows:
             dinkster_inference.model_management.throw_exception_if_processing_interrupted()
             # call model on window
-            sub_conds_out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
+            if batch_plan is None:
+                sub_conds_out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
+            else:
+                from dinkster_inference.samplers import calc_cond_batch_prepared
+                sub_conds_out = calc_cond_batch_prepared(model, batch_plan[0])
 
             # unpack outputs
             out_per_modality = [dinkster_inference.utils.unpack_latents(sub_conds_out[i], sub_shapes) for i in range(len(sub_conds_out))]
