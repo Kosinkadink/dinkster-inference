@@ -187,10 +187,14 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
     for module, allocation in ((current, "current"), (candidate, "candidate")):
         module._v = allocation
         management.PREFETCHED_CASTS[module] = {"signature": "pinned", "allocation": allocation}
-    queue = prefetch._PrefetchQueue([(None, (current, [current]))])
+    queue = prefetch._PrefetchQueue([(None, (current, [current])), "tail", None])
     queue.consumer_stream = consumer
     queue.staged = (staged, (candidate, [candidate]), False)
     prefetch.PREFETCH_QUEUES.append(queue)
+    state = prefetch._graph_state()
+    graph_root = torch.nn.Module()
+    state.graphs[graph_root] = {"device": devices[0], "graph": SimpleNamespace(reset=lambda: order.append("reset"))}
+    management.PENDING_VBAR_CASTS[987] = ("orphan", (None, devices[0], 987))
     monkeypatch.setattr(torch.cuda, "synchronize", fallback)
     monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_unpin", order.append)
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
@@ -209,10 +213,17 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
     assert caught.value is error
     assert set(item for item in order if isinstance(item, torch.device)) == set(devices)
     if fallback_fails:
-        assert not {"current", "candidate", "pending-pin"}.intersection(order)
         assert state.patches[prepared_patch] == "prepared transfer views"
         for module in (current, candidate):
             assert state.prefetches[module]["completion_error"] is error
+        for _ in range(2):
+            with pytest.raises(RuntimeError) as retry:
+                release()
+            assert retry.value.__cause__ is error
+            with pytest.raises(RuntimeError):
+                management.cleanup_vbar_casts()
+        assert not {"current", "candidate", "pending-pin", "orphan", "reset"}.intersection(order)
+        assert 987 in management.PENDING_VBAR_CASTS and graph_root in state.graphs
         if failed_wait == "pending":
             assert 123 in management.PENDING_VBAR_CASTS
             with pytest.raises(RuntimeError):
@@ -229,7 +240,7 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
         with pytest.raises(RuntimeError):
             prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
         graph_memory.ensure_device_available(torch.device("cuda:2"))
-        assert not {"current", "candidate", "pending-pin"}.intersection(order)
+        assert not {"current", "candidate", "pending-pin", "orphan", "reset"}.intersection(order)
         for device in devices:
             assert reservations.quarantined(device) is error
             with reservations.job() as job:
@@ -252,8 +263,16 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
             release()
             assert order.count("pending-pin") == 1
         else:
-            assert queue.staged is None and queue[0] is None
             assert not state.patches
+            assert queue.staged is None and queue == [None, "tail", None]
+        prefetch.cleanup_prefetch_queues()
+        prefetch.cleanup_prefetch_queues()
+        assert order.count("orphan") == order.count("reset") == 1
+        assert not state.queues and not state.casts and not state.graphs
+        if failed_wait != "pending":
+            assert order.count("current") == order.count("candidate") == 1
+        for allocation in ("orphan", "reset"):
+            assert order.index(allocation) > max(order.index(device) for device in devices)
 
 
 @pytest.fixture
