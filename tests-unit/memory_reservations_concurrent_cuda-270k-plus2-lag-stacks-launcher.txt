@@ -1,0 +1,65 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag 9baaf724d57c63babe5a06d72ceed2cf5e75d6b4 changed=[]
+script 2c26dced73f594ea849e178fe824944b98d8c201174ea77a1b9a6568fceb6ccf
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+traced-1-private: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-lag-2/traced-1-private.txt 68505 bytes sha256 ab631d62a7037810c29f04134a7e74dfd686dea3b2a0c0510ab4ba5bf996308f, device has 60 MiB in use (60 before)
+traced-1-private: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+traced-1-private: ran what was checked: True; traced: True; lag: private; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-1-private: forwards that differ [[], []]; errors the jobs ended by []
+traced-1-private: streamed [96, 96], asked for scratch [96, 96], found it held [12, 14], scratch grown 64.0 MiB, rounds begun inside the other job's [10, 10]
+traced-1-private: trace records 1475, errors [], whole: True
+traced-1-private: every pair of copies to one place: between jobs {"in_order": 3417, "not_in_order": 0, "not_timed": 0}, within a job {"in_order": 3408, "not_in_order": 0, "not_timed": 0}; rounds in flight beside the other job [10, 12]; outside those rounds {"the_copy_before": {"in_order": 16, "not_in_order": 0, "not_timed": 0}, "every_earlier_copy": {"in_order": 1256, "not_in_order": 0, "not_timed": 0}}
+traced-1-private: the_copy_before: first then second | one round after the other | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 4, not in order 0, least ms between 0.8058, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: the_copy_before: first then second | one round after the other | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 4, not in order 0, least ms between 0.7431, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: the_copy_before: first then second | one round after the other | private memory then private memory | offload 1 then offload 1: in order 1, not in order 0, least ms between 44.9542, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: the_copy_before: first then second | rounds in flight together | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 8, not in order 0, least ms between 0.5834, asked before the earlier layer was done 4, asked before it read 4, begun before it read 0
+traced-1-private: the_copy_before: first then second | rounds in flight together | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 6, not in order 0, least ms between 0.0029, asked before the earlier layer was done 3, asked before it read 1, begun before it read 0
+traced-1-private: the_copy_before: first then second | rounds in flight together | private memory then private memory | offload 1 then offload 0: in order 1, not in order 0, least ms between 1.3899, asked before the earlier layer was done 1, asked before it read 1, begun before it read 0
+traced-1-private: the_copy_before: second then first | one round after the other | private memory then private memory | offload 0 then offload 0: in order 1, not in order 0, least ms between 4.0961, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: the_copy_before: second then first | rounds in flight together | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 12, not in order 0, least ms between 0.009, asked before the earlier layer was done 5, asked before it read 4, begun before it read 0
+traced-1-private: the_copy_before: second then first | rounds in flight together | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 11, not in order 0, least ms between 0.002, asked before the earlier layer was done 5, asked before it read 5, begun before it read 0
+traced-1-private: every_earlier_copy: first then second | one round after the other | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 838, not in order 0, least ms between 0.8058, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: every_earlier_copy: first then second | one round after the other | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 496, not in order 0, least ms between 0.7431, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: every_earlier_copy: first then second | one round after the other | private memory then private memory | offload 1 then offload 1: in order 3, not in order 0, least ms between 44.9542, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: every_earlier_copy: first then second | rounds in flight together | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 75, not in order 0, least ms between 0.5834, asked before the earlier layer was done 10, asked before it read 10, begun before it read 0
+traced-1-private: every_earlier_copy: first then second | rounds in flight together | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 51, not in order 0, least ms between 0.0029, asked before the earlier layer was done 4, asked before it read 2, begun before it read 0
+traced-1-private: every_earlier_copy: first then second | rounds in flight together | private memory then private memory | offload 1 then offload 0: in order 1, not in order 0, least ms between 1.3899, asked before the earlier layer was done 1, asked before it read 1, begun before it read 0
+traced-1-private: every_earlier_copy: second then first | one round after the other | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 426, not in order 0, least ms between 11.896, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: every_earlier_copy: second then first | one round after the other | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 683, not in order 0, least ms between 11.3866, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: every_earlier_copy: second then first | one round after the other | private memory then private memory | offload 0 then offload 0: in order 1, not in order 0, least ms between 4.0961, asked before the earlier layer was done 0, asked before it read 0, begun before it read 0
+traced-1-private: every_earlier_copy: second then first | rounds in flight together | a stream's scratch then a stream's scratch | offload 0 then offload 0: in order 67, not in order 0, least ms between 0.009, asked before the earlier layer was done 15, asked before it read 14, begun before it read 0
+traced-1-private: every_earlier_copy: second then first | rounds in flight together | a stream's scratch then a stream's scratch | offload 1 then offload 1: in order 120, not in order 0, least ms between 0.002, asked before the earlier layer was done 25, asked before it read 24, begun before it read 0
+traced-1-private: private memory of one job written next by the other: {"rounds_in_flight_together": 1, "one_round_after_the_other": 2, "asked_before_the_earlier_layer_was_done": 1, "of_them_in_the_same_stream": 0, "of_them_in_another_stream": 1, "asked_before_the_earlier_layer_read": 1, "not_in_order": 0}
+traced-1-private: held back: {"way": "private", "asked_ms": 10.0, "one_ms": 4.5107, "repeats": 2, "layers": [12, 14], "ms": {"least": 9.0145, "median": 9.0227, "most": 9.7644}, "copies_begun_while_another_layer_was_held_back": 10}
+traced-2-all: exit 1, 41 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-lag-2/traced-2-all.txt 4348 bytes sha256 fcc356b64054242d552a328bfc1d3a97de2906b4205c3ea5603378819c7fb3b2, device has 60 MiB in use (60 before)
+traced-2-all: no report in the log
+STOP: traced-2-all did not run what was checked, ended another way than by a wrong output, or its report or trace is not whole
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 896 in run
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 179 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 172 in _run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x0000772864ffc6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 814 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 896 in run
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 179 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 172 in _run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x0000772c47155740 (most recent call first):
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 363 in wait
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/queue.py", line 210 in get
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 182 in result
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 991 in checks
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 919 in qualify
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1179 in main
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1192 in <module>
+private: 1 processes; private memory of one job written next by the other in rounds in flight together 1 times; of that memory, the other job's copy asked for before the device had done the earlier layer 1 times (0 in the same stream, 1 in another); of a stream's scratch, 17 times
+all: 0 processes; private memory of one job written next by the other in rounds in flight together 0 times; of that memory, the other job's copy asked for before the device had done the earlier layer 0 times (0 in the same stream, 0 in another); of a stream's scratch, 0 times
