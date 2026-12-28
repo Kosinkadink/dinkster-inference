@@ -1674,3 +1674,91 @@ def test_of_jobs_that_sample_one_model_at_the_same_moment_one_is_admitted(world)
     assert [(refused.reason, refused.temporary) for refused in refusals] == [(memory_reservations.MODEL_IN_USE, True)] * 5
     for job in jobs:
         job.end()
+
+
+def test_a_clone_that_joins_a_held_model_is_not_put_on_the_model_as_a_clone_that_takes_it_over_is(world):
+    """What runs of a clone that has the same kinds of callbacks, wrappers and injections as
+    the loaded patcher, under the same keys, and other callables in them.
+
+    A load that joins a model another job holds compares the kinds and, per kind, how many
+    keys there are, and then loads nothing. The clone's wrappers and the callbacks of a run
+    are its own, and it runs on what the holder's patcher put on the model: the holder's
+    injections stay and the clone's are not made. With no job on the model the same clone
+    takes the model over from the loaded patcher, whose injections are taken off and whose
+    `ON_DETACH` runs, and the clone's injections are made. `ON_LOAD` runs for neither
+    clone: the weights are there, and it runs once weights are loaded again."""
+    base = sampled_model()
+    ran = []
+
+    def clone(name, loads=1):
+        patcher = base.clone()
+
+        def note(what):
+            def noted(*arguments, **named):
+                if f"{what} {name}" not in ran:
+                    ran.append(f"{what} {name}")
+            return noted
+
+        def loaded(patcher, *arguments):
+            note("load")()
+            patcher.model.loaded_for = name
+
+        def applied(executor, *arguments, **named):
+            note(f"apply_model on the load of {executor.class_obj.loaded_for}, by")()
+            return executor(*arguments, **named)
+
+        def sampled(executor, *arguments, **named):
+            note("outer_sample")()
+            return executor(*arguments, **named)
+
+        callbacks = patcher_extension.CallbacksMP
+        patcher.add_callback_with_key(callbacks.ON_LOAD, "probe", loaded)
+        # More callables under a key are not another count: the keys of a kind are counted.
+        for more in range(1, loads):
+            patcher.add_callback_with_key(callbacks.ON_LOAD, "probe", note(f"load {more + 1}"))
+        for kind, what in ((callbacks.ON_DETACH, "detach"), (callbacks.ON_PRE_RUN, "pre_run"), (callbacks.ON_PREPARE_STATE, "prepare_state"),
+                           (callbacks.ON_CLEANUP, "cleanup"), (callbacks.ON_INJECT_MODEL, "on_inject"), (callbacks.ON_EJECT_MODEL, "on_eject")):
+            patcher.add_callback_with_key(kind, "probe", note(what))
+        patcher.add_wrapper_with_key(patcher_extension.WrappersMP.OUTER_SAMPLE, "probe", sampled)
+        patcher.add_wrapper_with_key(patcher_extension.WrappersMP.APPLY_MODEL, "probe", applied)
+        patcher.set_injections("probe", [patcher_extension.PatcherInjection(inject=note("inject"), eject=note("eject"))])
+        return patcher
+
+    def events():
+        seen = sorted(ran)
+        ran.clear()
+        return seen
+
+    observed = {}
+    a, b = Job(), Job()
+    first = a.run(sample, clone("a"))
+    observed["the holder samples"] = events()
+    # The holder has sampled and holds the loaded model. A second job samples a clone with
+    # other callables of the same kinds under the same keys, and two where the holder has one.
+    joined = b.run(sample, clone("b", loads=2))
+    observed["a clone joins the held model"] = events()
+    a.end()
+    b.end()
+    # With no job on the model the same clone takes the model over from the holder's patcher.
+    taken = contextvars.Context().run(sample, clone("b", loads=2))
+    observed["the clone takes the model over with no job on it"] = events()
+    mm.free_memory(1e30, torch.device("cpu"))
+    observed["the model is unloaded"] = events()
+    again = contextvars.Context().run(sample, clone("c", loads=2))
+    observed["a clone loads the weights again"] = events()
+
+    def run_of(name, load):
+        return [f"apply_model on the load of {load}, by {name}", f"cleanup {name}", f"outer_sample {name}", f"pre_run {name}",
+                f"prepare_state {name}"]
+
+    assert observed == {
+        # A patcher that has injections takes them off and makes them again around its cleanup.
+        "the holder samples": sorted(run_of("a", "a") + ["load a", "inject a", "on_inject a", "eject a", "on_eject a"]),
+        "a clone joins the held model": sorted(run_of("b", "a")),
+        "the clone takes the model over with no job on it": sorted(
+            run_of("b", "a") + ["eject a", "on_eject a", "detach a", "inject b", "on_inject b", "eject b", "on_eject b"]),
+        "the model is unloaded": ["detach b", "eject b", "on_eject b"],
+        "a clone loads the weights again": sorted(
+            run_of("c", "c") + ["load c", "load 2 c", "inject c", "on_inject c", "eject c", "on_eject c"]),
+    }
+    assert all(torch.equal(result, first) for result in (joined, taken, again))
