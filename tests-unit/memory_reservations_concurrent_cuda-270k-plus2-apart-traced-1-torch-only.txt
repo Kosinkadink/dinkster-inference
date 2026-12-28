@@ -1,0 +1,80 @@
+0.868 s: the bench is made, and one product of the lag takes 4.511 ms
+1.809 s: the models are made
+2.003 s: its forward alone is done
+2.089 s: its forward alone is done
+2.091 s: the overlap begins
+3.863 s: the overlap is over, the threads gave [12, 12] forwards
+{
+ "way": "torch_only",
+ "device": "NVIDIA GeForce RTX 5070 Ti",
+ "torch": "2.15.0+cu132",
+ "allocator": "cudaMallocAsync",
+ "identity": {
+  "script_sha256": "109c1f6c061bdd682c141f8b26c054a393519cb2f5bc083c58eadde7eab39b0f",
+  "library_modules_outside_this_tree": [],
+  "native_libraries": {}
+ },
+ "overlap": {
+  "rounds": 12,
+  "seconds": 1.7724981079809368,
+  "forwards_each_thread_gave": [
+   12,
+   12
+  ],
+  "forwards_that_differ_from_the_model_alone": [
+   [
+    {
+     "round": 0,
+     "values": 2757,
+     "of": 4096
+    }
+   ],
+   []
+  ],
+  "errors_the_threads_ended_by": [],
+  "layers_left": [
+   96,
+   96
+  ],
+  "layers_that_took_memory_of_their_own": [
+   8,
+   11
+  ]
+ },
+ "trace": {
+  "records": 1059,
+  "marks": 1040,
+  "errors": [],
+  "lag": {
+   "way": "all",
+   "by": "products",
+   "cycles": null,
+   "asked_ms": 10.0,
+   "one_ms": 4.5107,
+   "repeats": 2,
+   "layers": [
+    96,
+    96
+   ],
+   "ms": {
+    "least": 7.6337890625,
+    "median": 8.396484375,
+    "most": 18.0809326171875
+   },
+   "copies_begun_while_another_layer_was_held_back": 50
+  }
+ },
+ "error": "AssertionError: forwards [0] of the first thread's model differ from the model alone"
+}
+TWO_THREADS_ONE_DEVICE_TORCH_ONLY_FAILED AssertionError: forwards [0] of the first thread's model differ from the model alone
+Traceback (most recent call last):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1550, in <module>
+    torch_only() if TORCH_ONLY else main()
+    ~~~~~~~~~~^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1499, in torch_only
+    apart(bench, rounds, report)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1131, in apart
+    assert not rounds_that_differ, f"forwards {[each['round'] for each in rounds_that_differ]} of the {whose} thread's model differ from the model alone"
+           ^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: forwards [0] of the first thread's model differ from the model alone

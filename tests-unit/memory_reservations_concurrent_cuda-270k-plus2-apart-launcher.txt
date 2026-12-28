@@ -1,0 +1,40 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag 92937c5ecd7ab3a1fab12182e0a3c3d5c7caf48f changed=[]
+script 109c1f6c061bdd682c141f8b26c054a393519cb2f5bc083c58eadde7eab39b0f
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+traced-1-torch-only: exit 1, 5 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-apart/traced-1-torch-only.txt 2556 bytes sha256 3901b634cb11ab3a91b5c2ce977eed30e895a2b7e28ce3e3764aab0bdc0ace4a, device has 60 MiB in use (60 before)
+traced-1-torch-only: markers 2334 lines, utilization 17 samples, most 100 percent
+traced-1-torch-only: TWO_THREADS_ONE_DEVICE_TORCH_ONLY_FAILED AssertionError: forwards [0] of the first thread's model differ from the model alone
+traced-1-torch-only: ran what was checked: False; modules of the library in the process: None; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-1-torch-only: forwards each thread gave [12, 12]; forwards that differ [[{"round": 0, "values": 2757, "of": 4096}], []]; errors the threads ended by []; layers left [96, 96]; layers that took memory of their own [8, 11]
+traced-1-torch-only: trace records 1059, marks 1040, errors []; held back: {"way": "all", "by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5107, "repeats": 2, "layers": [96, 96], "ms": {"least": 7.6337890625, "median": 8.396484375, "most": 18.0809326171875}, "copies_begun_while_another_layer_was_held_back": 50}
+STOP: traced-1-torch-only did not run what was checked, did not give every forward right, or its report or trace is not whole
+    96,
+    96
+   ],
+   "ms": {
+    "least": 7.6337890625,
+    "median": 8.396484375,
+    "most": 18.0809326171875
+   },
+   "copies_begun_while_another_layer_was_held_back": 50
+  }
+ },
+ "error": "AssertionError: forwards [0] of the first thread's model differ from the model alone"
+}
+TWO_THREADS_ONE_DEVICE_TORCH_ONLY_FAILED AssertionError: forwards [0] of the first thread's model differ from the model alone
+Traceback (most recent call last):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1550, in <module>
+    torch_only() if TORCH_ONLY else main()
+    ~~~~~~~~~~^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1499, in torch_only
+    apart(bench, rounds, report)
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1131, in apart
+    assert not rounds_that_differ, f"forwards {[each['round'] for each in rounds_that_differ]} of the {whose} thread's model differ from the model alone"
+           ^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: forwards [0] of the first thread's model differ from the model alone
+all: 0 two-job processes; private memory of one job written next by the other in rounds in flight together 0 times; of that memory, the other job's copy asked for before the device had done the earlier layer 0 times (0 in the same stream, 0 in another); of a stream's scratch, 0 times
+private: 0 two-job processes; private memory of one job written next by the other in rounds in flight together 0 times; of that memory, the other job's copy asked for before the device had done the earlier layer 0 times (0 in the same stream, 0 in another); of a stream's scratch, 0 times

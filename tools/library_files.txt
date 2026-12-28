@@ -563,3 +563,7 @@ tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-a
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all-markers.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all-utilization.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart-launcher.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart-traced-1-torch-only-markers.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart-traced-1-torch-only-utilization.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart-traced-1-torch-only.txt
