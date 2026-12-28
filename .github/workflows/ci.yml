@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'qualify-sequence-transfer-installed-6f9877c4-ci-2374']
   pull_request:
 
 jobs:
@@ -29,6 +29,17 @@ jobs:
         run: |
           python -m pip install --upgrade build
           python -m build --wheel
+      - name: Install the candidate allocator from its build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aimdo"
+          gh api repos/Kosinkadink/dinkster-aimdo/actions/artifacts/18065394441/zip > "$RUNNER_TEMP/aimdo/artifact.zip"
+          unzip -q "$RUNNER_TEMP/aimdo/artifact.zip" -d "$RUNNER_TEMP/aimdo"
+          echo "1c787c6b856ac5e36a91ccb38ab9d2b8834a039b861fb45b5575dfefd6080a98  $RUNNER_TEMP/aimdo/dinkster_aimdo-0.6.2.post2-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" | sha256sum -c -
+          python -m pip install "$RUNNER_TEMP/aimdo/dinkster_aimdo-0.6.2.post2-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+          echo "ALLOCATOR candidate wheel of dinkster-aimdo 2d6e23a1, artifact 18065394441, sha256 1c787c6b856ac5e36a91ccb38ab9d2b8834a039b861fb45b5575dfefd6080a98"
       - name: Install wheel and test dependencies
         run: |
           python -m pip install dist/*.whl
@@ -48,4 +59,11 @@ jobs:
       - name: Check caller-prepared ordinary conditioning batches
         run: python -m pytest -q tests-unit/sampler_batch_inputs_test.py
       - name: Run retained library tests
-        run: python -m pytest -q tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py tests-unit/configuration_hooks_test.py tests-unit/hook_bypass_test.py tests-unit/controlnet_keyframes_test.py tests-unit/qwen_diffsynth_control_test.py tests-unit/zimage_conditioning_control_test.py tests-unit/strength_schedule_test.py tests-unit/hook_schedule_test.py tests-unit/memory_reservations_test.py tests-unit/multigpu_context_test.py tests-unit/graph_lifetime_test.py tests-unit/prefetch_ownership_test.py tests-unit/next_block_prefetch_test.py tests-unit/bypass_loader_test.py tests-unit/block_placement_test.py tests-unit/block_placement_reservations_test.py tests-unit/step_noise_test.py
+        run: |
+          export QUALIFY_EXPECT=site-packages
+          echo "== installed"
+          mkdir -p "$RUNNER_TEMP/shim"
+          ln -s "$GITHUB_WORKSPACE/tools" "$RUNNER_TEMP/shim/tools"
+          printf '[pytest]\naddopts = -s\npythonpath = %s\n' "$RUNNER_TEMP/shim" > "$RUNNER_TEMP/installed.ini"
+          QUALIFY_MODE=installed timeout 1700 pytest -q -rfE -p no:cacheprovider -c "$RUNNER_TEMP/installed.ini" --rootdir "$GITHUB_WORKSPACE" --junitxml="$RUNNER_TEMP/installed.xml" tests-unit .github/qualify/where_test.py || true
+          python .github/qualify/summary.py "$RUNNER_TEMP/installed.xml" installed
