@@ -52,7 +52,7 @@ def test_combined_linear_preserves_fp8_split_forward(monkeypatch, quant_format):
         s._prefetch = {"resident": True, "signature": None}
     # Exercise the resident VBAR cast path using CPU storage and offloaded meta parameters.
     monkeypatch.setattr(dinkster_inference.model_management, "is_device_cpu", lambda device: False)
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
     combined = dinkster_inference.ops.CombinedLinear(linears)
     x = torch.randn(3, 256)
     expected = torch.cat([s(x) for s in linears], dim=-1)
@@ -138,8 +138,8 @@ def test_single_module_cast_reloads_combined_members(monkeypatch):
     for s in linears:
         s._v_weight = None
     faults = []
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_fault", lambda v: faults.append(v))
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda *args: False)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_fault", lambda v: faults.append(v))
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda *args: False)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.model_management, "get_offload_stream", lambda device: None)

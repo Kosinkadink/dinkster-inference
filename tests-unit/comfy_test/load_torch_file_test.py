@@ -3,7 +3,7 @@ import pickle
 import struct
 from unittest import mock
 
-import comfy_aimdo.model_mmap
+import dinkster_aimdo.model_mmap
 import pytest
 import safetensors.torch
 import torch
@@ -33,7 +33,7 @@ def test_safetensors_content_and_metadata(tmp_path, monkeypatch, aimdo, suffix):
     expected = torch.arange(15, dtype=torch.float32).reshape(3, 5)
     safetensors.torch.save_file({"weight": expected}, path, metadata={"source": "vault"})
     monkeypatch.setattr(memory_management, "aimdo_enabled", aimdo)
-    monkeypatch.setattr(comfy_aimdo.model_mmap, "ModelMMAP", CPUModelMMAP)
+    monkeypatch.setattr(dinkster_aimdo.model_mmap, "ModelMMAP", CPUModelMMAP)
     with mock.patch.object(storage, "annotate_state_dict", wraps=storage.annotate_state_dict) as annotate:
         state, metadata = utils.load_torch_file(path, return_metadata=True)
     assert metadata == {"source": "vault"}

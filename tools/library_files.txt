@@ -276,6 +276,7 @@ library dinkster_inference/model_sampling.py
 library dinkster_inference/model_state.py
 library dinkster_inference/multigpu.py
 library dinkster_inference/nested_tensor.py
+library dinkster_inference/offloader_writeback.py
 library dinkster_inference/ops.py
 library dinkster_inference/options.py
 library dinkster_inference/patcher_extension.py
@@ -434,6 +435,7 @@ tests tests-unit/comfy_test/model_management_test.py
 tests tests-unit/comfy_test/model_prefetch_cleanup_test.py
 tests tests-unit/comfy_test/model_prefetch_graph_test.py
 tests tests-unit/comfy_test/model_state_prompt_refs_test.py
+tests tests-unit/comfy_test/offloader_writeback_cuda.py
 tests tests-unit/comfy_test/persistent_state_cuda.py
 tests tests-unit/comfy_test/ph3_image_vae_test.py
 tests tests-unit/comfy_test/qwen21_cache_admission_test.py
@@ -481,4 +483,5 @@ tooling tools/fork_differences.txt
 tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
+tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py

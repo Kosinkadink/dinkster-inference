@@ -8,7 +8,7 @@ os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import torch
-import comfy_aimdo.control as aimdo
+import dinkster_aimdo.control as aimdo
 
 assert aimdo.init("cuda") and aimdo.init_device(0)
 from dinkster_inference import memory_management, model_management, model_patcher, model_prefetch, ops, pinned_memory, utils
