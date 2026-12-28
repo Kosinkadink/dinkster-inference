@@ -6,7 +6,7 @@ Run alone on a device nothing else is using, with the dinkster-aimdo this branch
                                                              [--trace [--lag private|all [--lag-by products|sleep] [--lag-ms N]] [--markers FILE]]
                                                              [--watchdog SECONDS] [--library TREE]
     python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--one-thread] [--allocator native] [--device N] [--rounds N]
-                                                             [--own-memory] [--drop] [--wait] [--read-back]
+                                                             [--own-memory] [--drop] [--wait] [--read-back [--no-written]]
                                                              [--lag-by products|sleep] [--lag-ms N] [--markers FILE] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
@@ -152,6 +152,9 @@ report also says what the process ran (`identity`).
              offload stream, directly behind the copy; and within the stream that
              computes, just before and just after its layer computes. No reading waits
              for anything, makes a stream wait, or allocates in an offload stream.
+             With --no-written the reading behind the copy is left out, and so are
+             the rows it would go to: the offload streams are handed the copies and
+             nothing else.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -202,7 +205,7 @@ ALLOCATOR = sys.argv[sys.argv.index("--allocator") + 1] if "--allocator" in sys.
 MARKERS = sys.argv[sys.argv.index("--markers") + 1] if "--markers" in sys.argv else None
 ONE_JOB = "--one-job" in sys.argv
 SCRATCH_HELD = "--scratch-held" in sys.argv
-OWN_MEMORY, DROP, WAIT, READ_BACK = ("--" + name in sys.argv for name in ("own-memory", "drop", "wait", "read-back"))
+OWN_MEMORY, DROP, WAIT, READ_BACK, NO_WRITTEN = ("--" + name in sys.argv for name in ("own-memory", "drop", "wait", "read-back", "no-written"))
 LIBRARY = sys.argv[sys.argv.index("--library") + 1] if "--library" in sys.argv else None
 WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
@@ -1109,16 +1112,17 @@ class TorchOnly:
     layer computes (`before`, `after`). No reading waits for anything or makes a stream
     wait. `written` goes to a row of one tensor that is made here, for `readings` layers,
     with not-a-number in every value, so that the offload streams allocate nothing and a
-    reading that was never made is told from one that read zero."""
+    reading that was never made is told from one that read zero. Without `written`
+    that reading is not made and neither is the tensor."""
 
     def __init__(self, device, trace, streams, compute, settle, width=WIDTH, layers=LAYERS, dtype=torch.float16,
-                 own=False, drop=False, wait=False, read_back=False, readings=None):
+                 own=False, drop=False, wait=False, read_back=False, readings=None, written=True):
         self.device, self.trace, self.streams, self.compute, self.settle = device, trace, streams, compute, settle
         self.width, self.layers, self.dtype = width, layers, dtype
         self.own, self.drop, self.wait, self.read_back = own, drop, wait, read_back
         self.lock, self.turn, self.held, self.kept = threading.Lock(), 0, {id(stream): object() for stream in streams} if own else {}, []
         self.scratch = {id(stream): torch.empty(width, width, dtype=dtype, device=device) for stream in streams}
-        self.written = torch.full((2 * 12 * layers if readings is None else readings, width), float("nan"), dtype=dtype, device=device) if read_back else None
+        self.written = torch.full((2 * 12 * layers if readings is None else readings, width), float("nan"), dtype=dtype, device=device) if read_back and written else None
         self.rows = itertools.count()
         self.input = torch.randn(1, width, generator=torch.Generator().manual_seed(7)).to(dtype)
 
@@ -1195,7 +1199,7 @@ class TorchOnly:
                 with stream.as_context(stream) if hasattr(stream, "as_context") else stream:
                     pin.copy_(weight)
                     into.copy_(pin, non_blocking=True)
-                    if row is not None and row < len(self.written):
+                    if row is not None and self.written is not None and row < len(self.written):
                         # Within the offload stream, behind the copy and ahead of anything
                         # this thread hands the stream next.
                         read["written"] = self.written[row].copy_(into[0])
@@ -1825,6 +1829,7 @@ def torch_only():
         return sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
 
     assert not library(), f"--torch-only is to run with nothing of the library in the process, and has {library()[:4]}"
+    assert READ_BACK or not NO_WRITTEN, "--no-written leaves a reading of --read-back out, and needs it"
     assert torch.cuda.get_allocator_backend() == ALLOCATOR, f"the allocator is {torch.cuda.get_allocator_backend()}, and {ALLOCATOR} was asked for"
     device = torch.device("cuda", INDEX)
     assert torch.cuda.mem_get_info(device)[0] > 3 * 2 ** 30, "this needs a device with 3 GiB free"
@@ -1833,12 +1838,12 @@ def torch_only():
     trace = Trace(clock, Lag(clock, "all", LAG_BY, LAG_MS), open(MARKERS, "w", buffering=1) if MARKERS else None)
     bench = TorchOnly(device, trace, [torch.cuda.Stream(device=device, priority=0) for _ in range(2)],
                       lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device),
-                      own=OWN_MEMORY, drop=DROP, wait=WAIT, read_back=READ_BACK, readings=2 * rounds * LAYERS)
+                      own=OWN_MEMORY, drop=DROP, wait=WAIT, read_back=READ_BACK, readings=2 * rounds * LAYERS, written=not NO_WRITTEN)
     come_to(f"the bench is made, and one {'product' if LAG_BY == 'products' else 'sleep'} of the lag takes {trace.lag.unit:.3f} ms")
     asks_before_the_watchdog(trace)
     report = {"way": "torch_only", "threads": 1 if ONE_THREAD else 2, "device": torch.cuda.get_device_name(device), "torch": torch.__version__,
               "allocator": torch.cuda.get_allocator_backend(), "own_memory": OWN_MEMORY, "drop": DROP, "wait": WAIT, "read_back": READ_BACK,
-              "identity": identity()}
+              "read_behind_copy": READ_BACK and not NO_WRITTEN, "identity": identity()}
     try:
         try:
             apart(bench, rounds, report, 1 if ONE_THREAD else 2)
@@ -1864,8 +1869,8 @@ def main():
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
     assert LAG is not None or not {"--lag-by", "--lag-ms"} & set(sys.argv), "--lag-by and --lag-ms say what --lag does, and need --lag"
-    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back"} & set(sys.argv), \
-        "--one-thread, --allocator, --own-memory, --drop, --wait and --read-back are of --torch-only"
+    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back", "--no-written"} & set(sys.argv), \
+        "--one-thread, --allocator, --own-memory, --drop, --wait, --read-back and --no-written are of --torch-only"
     assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
     assert not SCRATCH_HELD or ONE_JOB, "--scratch-held is of the one job, and needs --one-job"
     memory_management.aimdo_enabled = True

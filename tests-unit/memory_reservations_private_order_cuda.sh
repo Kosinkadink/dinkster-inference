@@ -30,12 +30,26 @@
 #   c-1-torch-read-back       the offload stream is not made to wait;
 #   c-2-torch-read-back-wait  it is (--wait).
 #
-# Set Z, ten pairs of set C's two processes, one after the other, for how often memory a
-# layer has taken for itself does not read as the weight that was copied there:
+# Set Z, ten pairs of processes of set C's kind, for how often memory a layer has taken
+# for itself does not read as the weight that was copied there, in four cells of five:
+# the reading behind the copy made (behind) or left out with its rows (plain,
+# --no-written), and the offload stream made to wait or not. The pairs are behind and
+# plain in turn, and which process of a pair comes first is balanced within each:
 #
-#   z-01-no-wait, z-01-wait ... z-10-no-wait, z-10-wait
+#   z-01-behind-no-wait  z-01-behind-wait     z-02-plain-wait      z-02-plain-no-wait
+#   z-03-behind-wait     z-03-behind-no-wait  z-04-plain-no-wait   z-04-plain-wait
+#   z-05-behind-no-wait  z-05-behind-wait     z-06-plain-wait      z-06-plain-no-wait
+#   z-07-behind-wait     z-07-behind-no-wait  z-08-plain-no-wait   z-08-plain-wait
+#   z-09-behind-no-wait  z-09-behind-wait     z-10-plain-wait      z-10-plain-no-wait
 #
-# Where a process that waits finds something, everything stops once its pair is done.
+# A process of set Z that stalls is counted and not run again, and the set goes on only
+# where the device came back: no process of it is left, nothing computes on the device,
+# its memory in use is within 64 MiB of what it was, a fresh process that makes a small
+# product on it and waits says so within 30 s, and the kernel log has no line of the
+# driver since this began. Everything stops at the second stall among the processes
+# that wait, or among those that do not. Where a process that waits finds something,
+# everything stops once its pair is done. The kernel log must be readable, and a line
+# of the driver in it after any process stops everything.
 #
 # Six processes at most for A, B and C and twenty for Z, each once.
 #
@@ -56,9 +70,10 @@
 # where a copy to memory an earlier copy went to began before that layer had computed,
 # or where a reading differs. No copy to memory an earlier copy went to says nothing of
 # the order. Lines that begin DENOMINATORS, at the end and wherever everything stops,
-# count the processes of PyTorch alone that ran whole, by set and by whether they waited:
-# how many had a forward that differs, how many a reading that differs, the layers read
-# and the readings that differ of each kind.
+# count the processes of PyTorch alone by set, by whether the reading behind the copy
+# was made and by whether they waited: how many were begun, ran whole and stalled, how
+# many had a forward that differs, how many a reading that differs, the layers read and
+# the readings that differ of each kind.
 #
 # EXPECT_TREE, EXPECT_SCRIPT and EXPECT_LIB are this tree's commit and the sha256 of the
 # device script and of the installed native AIMDO library; EXPECT_BASE and EXPECT_WAIT
@@ -80,9 +95,11 @@
 # 16 MiB. No process is begun with under 60 s left of the 570 s all of them have. Nothing
 # is run twice.
 #
-# Exit 0: every process of the sets ran, and something was found in the ones named last.
-# 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 5: a process
-# of set Z that waits found something. 7: out of time. 8: a process stalled.
+# Exit 0: every process of the sets was begun, and something was found in the ones named
+# last. 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 5: a
+# process of set Z that waits found something. 6: every process was begun, none found
+# anything, and one or two of set Z stalled. 7: out of time. 8: a process stalled, and
+# it was not of set Z, the device did not come back, or it was the second of its kind.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/.." && pwd)
@@ -144,7 +161,7 @@ ran() {
     began=$(date +%s)
     nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used --format=csv,noheader -lms 250 > "$LOGS/$name.utilization.txt" 2>&1 &
     sampler=$!
-    timeout "$EACH" "$PY" -u "$SCRIPT" --rounds 12 --watchdog "$WATCH" --markers "$LOGS/$name.markers.txt" "$@" 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
+    timeout -k 5 "$EACH" "$PY" -u "$SCRIPT" --rounds 12 --watchdog "$WATCH" --markers "$LOGS/$name.markers.txt" "$@" 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
     code=${PIPESTATUS[0]}
     kill "$sampler" 2>/dev/null
     wait "$sampler" 2>/dev/null
@@ -163,8 +180,8 @@ ran() {
 
 # What the log of the process just run says. The arguments are the kind (torch or
 # library), the threads or jobs, what holds the layers back (sleep or products), and
-# what the process was asked for: of PyTorch alone, own, drop, wait and read, each 1 or
-# 0; of the library, the tree. Returns 0 where the
+# what the process was asked for: of PyTorch alone, own, drop, wait, read and the reading
+# behind the copy, each 1 or 0; of the library, the tree. Returns 0 where the
 # process ran what was checked and found nothing, 13 where it found something, 4 where
 # all stops.
 looked() {
@@ -195,13 +212,13 @@ differing = overlap.get("forwards_that_differ_from_the_model_alone")
 held, again, ahead, rounds = trace.get("lag"), trace.get("given_again"), trace.get("ahead"), trace.get("rounds_ms")
 same = identity.get("script_sha256") == script and report.get("torch") == torch and report.get("allocator") == "cudaMallocAsync"
 if kind == "torch":
-    own, drop, wait, read = (each == "1" for each in asked)
+    own, drop, wait, read, behind = (each == "1" for each in asked)
     WHOSE, who = ("first", "second")[:count], "thread"
     ran = (same and report.get("way") == "torch_only" and report.get("threads") == count and identity.get("library_modules_outside_this_tree") == []
            and identity.get("native_libraries") == {} and report.get("library_modules_in_the_process") == []
-           and [report.get(each) for each in ("own_memory", "drop", "wait", "read_back")] == [own, drop, wait, read])
+           and [report.get(each) for each in ("own_memory", "drop", "wait", "read_back", "read_behind_copy")] == [own, drop, wait, read, behind])
     print(f"{name}: ran what was checked: {ran}; threads {report.get('threads')}; own memory {report.get('own_memory')}, drop {report.get('drop')}, wait {report.get('wait')}, "
-          f"read back {report.get('read_back')}; modules of the library in the process: {report.get('library_modules_in_the_process')}; "
+          f"read back {report.get('read_back')}, behind the copy {report.get('read_behind_copy')}; modules of the library in the process: {report.get('library_modules_in_the_process')}; "
           f"native AIMDO libraries: {identity.get('native_libraries')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
     took, errors = overlap.get("layers_that_took_memory_of_their_own"), overlap.get("errors_the_threads_ended_by")
     back, copies, reference = trace.get("rows_read_back"), trace.get("copies"), report.get("reference")
@@ -209,9 +226,9 @@ if kind == "torch":
     # The model alone is one: its weights read back as the host has them, and the forwards through scratch equal it.
     referred = (isinstance(reference, dict) and reference.get("way") == "resident" and reference.get("weights_read_back_as_the_host_has_them") == [True, True]
                 and reference.get("forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it") == [])
-    # Every layer on memory of its own was read at each of the four places, and has its line.
+    # Every layer on memory of its own was read at each of the places asked for, and has its line.
     readings = back.get("readings") if isinstance(back, dict) else None
-    read_whole = (isinstance(readings, dict) and all(isinstance(readings.get(when), dict) and readings[when].get("made") == rows
+    read_whole = (isinstance(readings, dict) and all(isinstance(readings.get(when), dict) and readings[when].get("made") == (rows if behind or when != "written" else 0)
                                                      and isinstance(readings[when].get("differ"), int) for when in WHENS)
                   and isinstance(back.get("lines"), list) and len(back["lines"]) == rows and isinstance(back.get("stream_ids"), dict)
                   and isinstance(back.get("differ_from_the_weight"), list)
@@ -281,7 +298,7 @@ print(f"RESULT {name}: copies to memory of a layer's own {again[counts[0]]}, of 
       + (f"; layers read {rows}, readings that differ: " + ", ".join(f"{when} {differ[when]}" for when in WHENS) if kind == "torch" else ""))
 if kind == "torch":
     with open(tally, "a") as out:
-        out.write(json.dumps({"name": name, "set": name[0], "waits": wait, "forward_differs": looked_for is not None, "layers_read": rows, "differ": differ,
+        out.write(json.dumps({"name": name, "whole": True, "forward_differs": looked_for is not None, "layers_read": rows, "differ": differ,
                               "own": again[counts[0]], "again": again[counts[1]], "early": again[counts[3]]}) + "\n")
 sys.exit(13 if looked_for is not None or again[counts[3]] or any(differ.values()) else 0)
 PYEOF
@@ -298,41 +315,80 @@ PYEOF
     return "$told"
 }
 
-# The processes of PyTorch alone that ran whole so far, by set and by whether they waited.
+# The processes of PyTorch alone so far, by set, by whether the reading behind the copy
+# was made and by whether they waited.
 counted() {
     "$PY" - "$LOGS/denominators.txt" <<'PYEOF'
 import json, sys
-arms = {}
+every, WHENS = {}, ("source", "written", "before", "after")
 for line in open(sys.argv[1]):
     each = json.loads(line)
-    arms.setdefault((each["set"], each["waits"]), []).append(each)
-for (letter, waits), mine in sorted(arms.items()):
-    kinds = ", ".join(f"{when} {sum(each['differ'][when] for each in mine)}" for when in ("source", "written", "before", "after"))
-    print(f"DENOMINATORS set {letter.upper()} {'with' if waits else 'without'} the wait: {len(mine)} processes whole, "
-          f"{sum(each['forward_differs'] for each in mine)} with a forward that differs [{' '.join(each['name'] for each in mine if each['forward_differs'])}], "
-          f"{sum(any(each['differ'].values()) for each in mine)} with a reading that differs [{' '.join(each['name'] for each in mine if any(each['differ'].values()))}]; "
-          f"{sum(each['layers_read'] for each in mine)} layers read, readings that differ: {kinds}; "
-          f"{sum(each['own'] for each in mine)} copies to memory of a layer's own, {sum(each['again'] for each in mine)} to memory an earlier copy went to, "
-          f"{sum(each['early'] for each in mine)} begun before that layer had computed")
+    every.setdefault(each["name"], {}).update(each)
+cells = {}
+for each in every.values():
+    cells.setdefault((each["set"], not each["behind"], each["waits"]), []).append(each)
+for (letter, plain, waits), mine in sorted(cells.items()):
+    whole = [each for each in mine if each.get("whole")]
+    said = lambda which: f"{len(which)} [{' '.join(each['name'] for each in which)}]"
+    print(f"DENOMINATORS set {letter.upper()}, reading behind the copy {'left out' if plain else 'made'}, {'with' if waits else 'without'} the wait: "
+          f"begun {len(mine)}, whole {len(whole)}, stalled {said([each for each in mine if each.get('stalled')])}, "
+          f"with a forward that differs {said([each for each in whole if each['forward_differs']])}, "
+          f"with a reading that differs {said([each for each in whole if any(each['differ'].values())])}; "
+          f"{sum(each['layers_read'] for each in whole)} layers read, readings that differ: " + ", ".join(f"{when} {sum(each['differ'][when] for each in whole)}" for when in WHENS)
+          + f"; {sum(each['own'] for each in whole)} copies to memory of a layer's own, {sum(each['again'] for each in whole)} to memory an earlier copy went to, "
+          f"{sum(each['early'] for each in whole)} begun before that layer had computed")
 PYEOF
 }
 
-FOUND="" RAN=0
+# The lines of the driver in the kernel log since this began.
+kernel() { journalctl -k --since "@$START" --no-pager -q -g 'NVRM|Xid' 2>/dev/null | wc -l; }
+
+# Whether the device came back after the process of that name stalled: said, and returned.
+PROBE='import time, torch; began = time.perf_counter(); made = torch.ones(1024, 1024, device="cuda"); total = float((made @ made).sum()); torch.cuda.synchronize(); assert total == 1024.0 ** 3, total; print(f"DEVICE-RESPONSIVE {time.perf_counter() - began:.3f} s")'
+recovered() {
+    local left users memory says after lines
+    left=$(pgrep -f -- "$LOGS/$1.markers.txt" | wc -l)
+    users=$(others) memory=$(used)
+    says=$(timeout -k 5 30 "$PY" -c "$PROBE" probe 2>&1 | tail -1 | tr -cd '\11\40-\176' | cut -c1-200)
+    sleep 1
+    after="$(others) process(es) computing and $(used) MiB in use"
+    lines=$(kernel)
+    echo "$1: after the stall: processes of it left $left; computing on the device $users; $memory MiB in use ($BASE before); a fresh process says: $says; after it $after; lines of the driver in the kernel log $lines"
+    [ "$left" = 0 ] && [ "$users" = 0 ] && [ "$memory" -le $(( BASE + 64 )) ] && [ "$lines" = 0 ] && [ "$(others)" = 0 ] && [ "$(used)" -le $(( BASE + 64 )) ] || return 1
+    case $says in DEVICE-RESPONSIVE*) return 0 ;; esac
+    return 1
+}
+
+FOUND="" STALLED="" RAN=0 GOES_ON=0 STALLS_0=0 STALLS_1=0
+ended() { counted; echo "$1, $RAN processes, $( [ -n "$STALLED" ] && echo "stalled [${STALLED# }], " )something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit "$2"; }
 # One process by its name, then the checker's arguments after --, then the device script's.
 step() {
-    if [ $(( ALL - ($(date +%s) - START) )) -lt "$EACH" ]; then
-        counted; echo "OUT-OF-TIME before $1, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 7
-    fi
+    [ $(( ALL - ($(date +%s) - START) )) -lt "$EACH" ] && ended "OUT-OF-TIME before $1" 7
     RAN=$(( RAN + 1 ))
-    local mine=$1 check=()
+    local mine=$1 check=() waits
     shift
     while [ "$1" != -- ]; do check+=("$1"); shift; done
     shift
-    ran "$mine" "$@" || { counted; echo "STALLED $mine, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 8; }
+    waits=${check[5]:-0}
+    [ "${check[0]}" = torch ] && echo "{\"name\": \"$mine\", \"set\": \"${mine:0:1}\", \"waits\": $( [ "$waits" = 1 ] && echo true || echo false ), \"behind\": $( [ "${check[7]}" = 1 ] && echo true || echo false )}" >> "$LOGS/denominators.txt"
+    if ! ran "$mine" "$@"; then
+        [ "${check[0]}" = torch ] && echo "{\"name\": \"$mine\", \"stalled\": true}" >> "$LOGS/denominators.txt"
+        [ "$GOES_ON" = 1 ] || ended "STALLED $mine" 8
+        STALLED="$STALLED $mine"
+        recovered "$mine" || ended "STALLED $mine, and the device did not come back" 8
+        eval "STALLS_$waits=\$(( STALLS_$waits + 1 ))"
+        [ "$(eval "echo \$STALLS_$waits")" -ge 2 ] && ended "STALLED $mine, the second that $( [ "$waits" = 1 ] && echo waits || echo "does not wait" )" 8
+        echo "WENT-ON after $mine stalled: the device came back"
+        return 0
+    fi
     looked "${check[@]}"
     told=$?
-    [ "$told" = 4 ] && { counted; echo "STOPPED at $mine, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 4; }
+    [ "$told" = 4 ] && ended "STOPPED at $mine" 4
     [ "$told" != 0 ] && FOUND="$FOUND $mine"
+    if [ "$GOES_ON" = 1 ] && [ "$(kernel)" != 0 ]; then
+        echo "STOP: the kernel log has lines of the driver since this began"; journalctl -k --since "@$START" --no-pager -q -g 'NVRM|Xid' 2>/dev/null | tail -5 | cut -c1-300
+        ended "STOPPED at $mine" 4
+    fi
     return 0
 }
 library() { step "$1" library 1 sleep "$2" -- --library "$2" --streaming --one-job --scratch-held --trace --lag all --lag-by sleep --lag-ms "$SLEEP"; }
@@ -341,23 +397,36 @@ case $SETS in *B*)
     library b-2-wait-held-lag "$WAIT_TREE" ;;
 esac
 case $SETS in *A*)
-    step a-1-torch-drop torch 1 sleep 1 1 0 0 -- --torch-only --one-thread --own-memory --drop --lag-by sleep --lag-ms "$SLEEP"
-    step a-2-torch-drop-wait torch 1 sleep 1 1 1 0 -- --torch-only --one-thread --own-memory --drop --wait --lag-by sleep --lag-ms "$SLEEP" ;;
+    step a-1-torch-drop torch 1 sleep 1 1 0 0 0 -- --torch-only --one-thread --own-memory --drop --lag-by sleep --lag-ms "$SLEEP"
+    step a-2-torch-drop-wait torch 1 sleep 1 1 1 0 0 -- --torch-only --one-thread --own-memory --drop --wait --lag-by sleep --lag-ms "$SLEEP" ;;
 esac
 case $SETS in *C*)
-    step c-1-torch-read-back torch 2 products 0 0 0 1 -- --torch-only --read-back
-    step c-2-torch-read-back-wait torch 2 products 0 0 1 1 -- --torch-only --read-back --wait ;;
+    step c-1-torch-read-back torch 2 products 0 0 0 1 1 -- --torch-only --read-back
+    step c-2-torch-read-back-wait torch 2 products 0 0 1 1 1 -- --torch-only --read-back --wait ;;
 esac
 case $SETS in *Z*)
+    if [ "$(journalctl -k -n 1 --no-pager -q 2>/dev/null | wc -l)" = 0 ]; then
+        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set Z" 4
+    fi
+    GOES_ON=1
     for pair in 01 02 03 04 05 06 07 08 09 10; do
-        step "z-$pair-no-wait" torch 2 products 0 0 0 1 -- --torch-only --read-back
-        step "z-$pair-wait" torch 2 products 0 0 1 1 -- --torch-only --read-back --wait
-        case " $FOUND " in *" z-$pair-wait "*)
-            counted; echo "WAITED-AND-FOUND at z-$pair-wait, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 5 ;;
-        esac
-    done ;;
+        number=$(( 10#$pair ))
+        if [ $(( number % 2 )) = 1 ]; then reading=behind behind=1 leaves=(); else reading=plain behind=0 leaves=(--no-written); fi
+        case $number in 1|4|5|8|9) order="0 1" ;; *) order="1 0" ;; esac
+        for waits in $order; do
+            if [ "$waits" = 1 ]; then
+                step "z-$pair-$reading-wait" torch 2 products 0 0 1 1 "$behind" -- --torch-only --read-back "${leaves[@]}" --wait
+            else
+                step "z-$pair-$reading-no-wait" torch 2 products 0 0 0 1 "$behind" -- --torch-only --read-back "${leaves[@]}"
+            fi
+        done
+        case " $FOUND " in *" z-$pair-$reading-wait "*) ended "WAITED-AND-FOUND at z-$pair-$reading-wait" 5 ;; esac
+    done
+    GOES_ON=0
+    echo "set Z: lines of the driver in the kernel log since this began: $(kernel)" ;;
 esac
 counted
-echo "PRIVATE-ORDER sets $SETS, $RAN processes, none stalled, something found in [${FOUND# }], $(( $(date +%s) - START )) s"
+echo "PRIVATE-ORDER sets $SETS, $RAN processes, $( [ -n "$STALLED" ] && echo "stalled [${STALLED# }]" || echo "none stalled" ), something found in [${FOUND# }], $(( $(date +%s) - START )) s"
 [ -n "$FOUND" ] && exit 0
+[ -n "$STALLED" ] && exit 6
 exit 2

@@ -1833,19 +1833,25 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
     assert told["the_first_of_them"]["values_as_by_the_weight"] == {"none": 1, "its own": 7}
 
 
-def test_the_device_scripts_torch_only_way_reads_behind_the_copy_only_where_it_has_a_row_for_it(monkeypatch):
+@pytest.mark.parametrize("rows", [5, 0], ids=["five rows", "left out"])
+def test_the_device_scripts_torch_only_way_reads_behind_the_copy_only_where_it_has_a_row_for_it(monkeypatch, rows):
     script = device_script()
     monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
-    clock, compute = Ticks(), Stream(DEVICE)
+    clock, compute, marks = Ticks(), Stream(DEVICE), []
     trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    monkeypatch.setattr(clock, "mark", lambda stream, mark=clock.mark: marks.append(stream) or mark(stream))
     bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32,
-                             own=True, read_back=True, readings=5)
+                             own=True, read_back=True, **({"readings": rows} if rows else {"written": False}))
     back = script.apart(bench, 3, {}, 1)["trace"]["rows_read_back"]
 
-    # Five rows were made for twelve layers: the other seven have no reading behind the copy, and say so.
-    assert back["readings"] == {when: {"made": 5 if when == "written" else 12, "differ": 0} for when in ("source", "written", "before", "after")}
-    assert [line.split()[7] for line in back["lines"]] == ["ok"] * 5 + ["none"] * 7 and [line.split()[11] for line in back["lines"]][5:] == ["none"] * 7
-    assert back["differ_from_the_weight"] == [] and bench.written.isnan().sum() == 0
+    # Five rows were made for twelve layers, or the reading was left out: a layer without
+    # a row has no reading behind the copy, and says so. The other readings are all there.
+    assert back["readings"] == {when: {"made": rows if when == "written" else 12, "differ": 0} for when in ("source", "written", "before", "after")}
+    assert [line.split()[7] for line in back["lines"]] == ["ok"] * rows + ["none"] * (12 - rows) and [line.split()[11] for line in back["lines"]][rows:] == ["none"] * (12 - rows)
+    assert back["differ_from_the_weight"] == [] and (bench.written.isnan().sum() == 0 if rows else bench.written is None)
+    # Left out, an offload stream is handed two marks a layer and nothing for a reading:
+    # the eight layers through scratch and the twelve of the thread.
+    assert sum(stream is not None for stream in marks) == 2 * (8 + 12) + rows
 
 
 @pytest.mark.parametrize("wrong", ["a forward through scratch", "a resident weight", "a thread's forward"])
