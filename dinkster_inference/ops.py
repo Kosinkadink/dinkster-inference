@@ -203,6 +203,8 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         if offload_stream is None:
             return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
 
+        if fixed_stream and (hold is None or hold.stream is not offload_stream):
+            raise RuntimeError("Prefetch requires its admitted scratch hold")
         if not fixed_stream:
             if hold is None and not claim_refused:
                 hold = dinkster_inference.model_management.claim_scratch(offload_stream, device, s)

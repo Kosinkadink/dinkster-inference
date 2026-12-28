@@ -115,7 +115,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     def stream(device):
         return next(cursor)
 
-    def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False):
+    def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False, scratch_hold=None):
         selected = offload_stream or mm.get_offload_stream(device)
         assert all(s in computed or s not in mm.PREFETCHED_CASTS for s in pending.get(selected, ()))
         pending[selected] = list(unit)
@@ -372,7 +372,8 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert all(transfer() is None for transfer in transfers)
 
 
-@pytest.mark.parametrize("boundary", [None, "refused", "error", "cancel", "watermark", "group_miss", "placement", "signature_contents"])
+@pytest.mark.parametrize("boundary", [None, "refused", "error", "cancel", "watermark", "group_miss", "placement", "signature_contents",
+                                     "scratch", "scratch_busy", "scratch_capacity", "scratch_stale", "scratch_cancel", "scratch_copy", "scratch_replaced"])
 def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins(monkeypatch, boundary):
     device = torch.device("cuda:0")
     faults, pins, copies, released = [], [], [], []
@@ -409,6 +410,12 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         module._v_signature = bytearray(b"old")
         module._pin_state = {"fast_disk": False}
         module._combined_linear = None
+    scratch = boundary is not None and boundary.startswith("scratch")
+    if scratch:
+        # The admission reader needs no scratch; the other members do. Its
+        # lifetime must transfer to those actual readers rather than leak.
+        for module in list(candidate)[1:]:
+            module.weight._model_dtype = torch.float64
     original_allocations = [module._v for module in modules]
     if boundary == "watermark":
         candidate[-1]._v = (vbar, 32 << 20, 1024)
@@ -426,6 +433,12 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 raise RuntimeError("candidate fault failed")
             if boundary == "cancel":
                 raise asyncio.CancelledError()
+            if boundary == "scratch_cancel":
+                raise asyncio.CancelledError()
+            if boundary == "scratch_stale":
+                held = mm.scratch_hold(staging, candidate[0])
+                mm.release_scratch(held, candidate[0])
+                assert mm.claim_scratch(staging, device, other_reader) is not held
         pins.append(allocation)
         return bytearray(b"old" if boundary == "group_miss" and allocation is candidate[0]._v else b"new")
 
@@ -441,10 +454,30 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         if owner is not current:
             assert current._v in pins
             assert all(module._v in pins for module in candidate)
+        if boundary == "scratch_copy" and owner is candidate[-1]:
+            raise RuntimeError("scratch copy failed")
         copies.append(owner)
         real_gather(sources, dest, **kwargs)
 
     compute, demand, staging = Stream(), Stream(), Stream()
+    other_reader = object()
+
+    class Scratch:
+        def __init__(self, stream):
+            self.stream = stream
+            self.bytes = torch.empty(4096, dtype=torch.uint8)
+
+        def size(self):
+            if scratch and self.stream is staging:
+                assert any(mm.scratch_hold(staging, module) is not None for module in candidate), "capacity read before claim"
+                assert boundary != "scratch_busy", "inspected another reader's buffer"
+            return 1 if boundary == "scratch_capacity" else self.bytes.numel()
+
+        def get(self, size, offset):
+            hold = mm.scratch_hold(self.stream, candidate[1])
+            assert hold is not None and hold.current() and hold.submitted
+            return self.bytes[offset:offset + size]
+
     monkeypatch.setattr(mm, "NUM_STREAMS", 2)
     monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
     monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
@@ -452,35 +485,52 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     monkeypatch.setattr(mm, "current_stream", lambda device: compute)
     monkeypatch.setattr(mm, "get_offload_stream", lambda device: demand)
     monkeypatch.setattr(mm, "sync_stream", lambda device, stream: stream.synchronize())
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device: None)
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
     monkeypatch.setattr(mm, "cast_to_gathered", gather)
-    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: SimpleNamespace(size=lambda: 4096) for stream in (demand, staging)})
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
     monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
     monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
     monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
-    monkeypatch.setattr(prefetch.comfy_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: torch.empty(1024, dtype=torch.uint8))
+    monkeypatch.setattr(prefetch.comfy_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: allocation if isinstance(allocation, torch.Tensor) else torch.empty(1024, dtype=torch.uint8))
     monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
     monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
 
     def run_current():
         assert torch.equal(prefetch.dinkster_inference.memory_management.interpret_gathered_like([current.weight], mm.PREFETCHED_CASTS[current]["xfer_dest"])[0], current.weight)
-        if boundary in ("refused", "error", "watermark"):
+        if boundary in ("refused", "error", "watermark", "scratch_busy", "scratch_capacity", "scratch_stale"):
             assert copies == [current] and pins == [current._v]
             assert queue.staged is None
         else:
             assert copies == modules
+            if scratch:
+                hold = mm.scratch_hold(staging, candidate[1])
+                assert hold is not None and hold.current()
+                assert hold.submitted and id(candidate[0]) not in hold.readers
+                assert all(mm.PREFETCHED_CASTS[module]["scratch"] is hold for module in list(candidate)[1:])
+                assert mm.claim_scratch(staging, device, other_reader) is None
+                if boundary == "scratch_replaced":
+                    for module in list(candidate)[1:]:
+                        mm.release_scratch(hold, module, ordered=True)
+                    replacement = mm.claim_scratch(staging, device, other_reader)
+                    assert replacement is not hold
+                    mm.STREAM_AIMDO_CAST_BUFFERS[staging].bytes.zero_()
             if boundary == "placement":
                 candidate[0]._v = (vbar, 8192, 1024)
             elif boundary == "signature_contents":
                 candidate[0]._v_signature[0] = 42
 
-    with pytest.raises(asyncio.CancelledError) if boundary == "cancel" else nullcontext():
+    expected_error = asyncio.CancelledError if boundary in ("cancel", "scratch_cancel") else RuntimeError if boundary == "scratch_copy" else None
+    with pytest.raises(expected_error) if expected_error else nullcontext():
         with prefetch.graph_execution():
+            if boundary == "scratch_busy":
+                mm.claim_scratch(staging, device, other_reader)
             queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
             prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
-            if boundary in (None, "group_miss", "placement", "signature_contents"):
+            if boundary in (None, "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced"):
                 # The current pin retires before demand casting after a discard.
 
                 def gather_candidate(sources, dest, **kwargs):
@@ -495,11 +545,12 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                         assert torch.equal(value, module.weight)
 
                 prefetch.prefetch_queue_pop(queue, device, candidate, core=run_candidate)
-                expected = modules + list(candidate) if boundary in ("placement", "signature_contents") else modules
+                expected = modules + list(candidate) if boundary in ("placement", "signature_contents", "scratch_replaced") else modules
                 assert copies == expected
     assert not pins
     assert all(module not in mm.PREFETCHED_CASTS for module in modules)
-    if boundary == "cancel":
+    assert not mm.SCRATCH_HOLDS
+    if boundary in ("cancel", "scratch_cancel"):
         assert copies == [current]
     if boundary == "placement":
         assert original_allocations[1] in released
