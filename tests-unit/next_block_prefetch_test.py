@@ -30,7 +30,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched", "graph_transition"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "capacity", "single_stream", "patched", "graph_transition", "graph_to_eager"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     pending = {}
     copied = []
@@ -91,9 +91,18 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     if stop == "patched":
         options["patches_replace"] = {"dit": {("double_block", 0): object()}}
     queue = prefetch.make_prefetch_queue(modules, "device", options)
+    released = []
+    if stop == "graph_to_eager":
+        previous = torch.nn.Module()
+        previous._v_blocks_faulted = ["previous_graph_block"]
+        queue[0] = (None, (previous, []))
+        monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def run(s):
         assert s._prefetch["ready"]
+        if stop == "graph_to_eager":
+            assert released == ["previous_graph_block"]
+            assert not hasattr(previous, "_v_blocks_faulted")
         computed.add(s)
         output.append(s._prefetch["value"].sum().item())
         if s is modules[0] and stop not in ("capacity", "single_stream", "patched"):
