@@ -1,0 +1,474 @@
+from types import SimpleNamespace
+import threading
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from dinkster_inference.cli_args import args
+
+args.cpu = True
+
+from dinkster_inference.conds import CONDNoiseShape, CONDCrossAttn, CONDConstant, CONDRegular, CONDList
+from dinkster_inference.multigpu import MultiGPUThreadPool
+from dinkster_inference.samplers import calc_cond_batch
+from dinkster_inference.spatial_windows import SpatialContextHandler
+from dinkster_inference.context_windows import (
+    ContextSchedule, IndexListContextHandler, get_matching_fuse_method,
+)
+
+
+class LocalModel:
+    """A real CPU convolution through the ordinary conditioning/model path."""
+
+    def __init__(self):
+        self.current_patcher = SimpleNamespace(
+            prepare_state=lambda *a: None, get_free_memory=lambda *a: 10**9,
+            apply_hooks=lambda **kw: {},
+        )
+
+    def memory_required(self, *a, **kw):
+        return 1
+
+    def apply_model(self, x, timestep, c_concat, c_crossattn, transformer_options):
+        kernel = x.new_tensor([[1, 2, 0], [-1, 3, 1], [0, 1, -2]])[None, None]
+        shape = x.shape
+        rows = x.reshape(-1, 1, *shape[-2:])
+        filtered = F.conv2d(rows, kernel, padding=1).reshape(shape)
+        prompt = c_crossattn.sum(dim=(1, 2)).reshape((-1,) + (1,) * (x.ndim - 1))
+        return filtered + c_concat + prompt
+
+
+@pytest.mark.parametrize("fuse", ["flat", "pyramid"])
+@pytest.mark.parametrize("wrap", [False, True])
+@pytest.mark.parametrize("video", [False, True])
+def test_spatial_model_execution_and_out_of_order_assembly(fuse, wrap, video):
+    x = torch.arange(77, dtype=torch.float32).reshape(1, 1, 7, 11) / 17
+    if video:
+        x = torch.stack((x, x + 5), dim=2)
+    spatial = x * 0.3 + 2
+    # Deliberately match the latent H/W: prompt tokens must not be cropped.
+    text = torch.full((1, 7, 11), 3.0)
+    conditions = [[{"uuid": "positive", "model_conds": {
+        "c_concat": CONDNoiseShape(spatial), "c_crossattn": CONDCrossAttn(text),
+    }}], [{"uuid": "negative", "model_conds": {
+        "c_concat": CONDNoiseShape(-spatial), "c_crossattn": CONDCrossAttn(-text),
+    }}], None]
+    handler = SpatialContextHandler(4, 5, 1, 2, wrap, wrap, fuse)
+    options = {"context_handler": handler, "transformer_options": {"keep": 7}}
+    model, sigma = LocalModel(), torch.tensor([0.5])
+    actual = calc_cond_batch(model, conditions, x, sigma, options)
+
+    # Independent scalar convolution and weighted scatter on fixed reference
+    # coordinates. Uneven edges shift back; seam windows wrap modulo the extent.
+    hs = [list(range(4)), list(range(3, 7))]
+    ws = [list(range(5)), list(range(3, 8)), list(range(6, 11))]
+    if wrap:
+        hs.append([6, 0, 1, 2])
+        ws.append([9, 10, 0, 1, 2])
+    expected = [torch.zeros_like(x, dtype=torch.float64) for _ in range(3)]
+    counts = torch.zeros((7, 11), dtype=torch.float64)
+    kernel = [[1, 2, 0], [-1, 3, 1], [0, 1, -2]]
+    for hi in hs:
+        for wi in ws:
+            for r, h in enumerate(hi):
+                for c, w in enumerate(wi):
+                    weight = 1 if fuse == "flat" else min(r + 1, 4 - r) * min(c + 1, 5 - c)
+                    conv = torch.zeros_like(x[..., h, w], dtype=torch.float64)
+                    for kr in range(3):
+                        for kc in range(3):
+                            rr, cc = r + kr - 1, c + kc - 1
+                            if 0 <= rr < 4 and 0 <= cc < 5:
+                                conv += x[..., hi[rr], wi[cc]].double() * kernel[kr][kc]
+                    for ci, sign in enumerate((1, -1)):
+                        expected[ci][..., h, w] += (conv + sign * (spatial[..., h, w].double() + 231)) * weight
+                    counts[h, w] += weight
+    for out, reference in zip(actual, expected):
+        torch.testing.assert_close(out.double(), reference / counts, atol=4e-6, rtol=2e-6)
+
+    windows = handler.get_context_windows(model, x, options)
+    assert [(list(w.height_indices), list(w.width_indices)) for w in windows] == [(h, w) for h in hs for w in ws]
+    results = handler.evaluate_context_windows(
+        lambda m, c, a, t, o: calc_cond_batch(m, c, a, t, {k: v for k, v in o.items() if k != "context_handler"}),
+        model, x, conditions, sigma, list(enumerate(windows)), options)
+    accum = [torch.zeros_like(x) for _ in conditions]
+    count = torch.zeros((7, 11))
+    for result in reversed(results):
+        handler.combine_context_window_results(result, accum, count)
+    for out, full in zip(actual, accum):
+        torch.testing.assert_close(out, full / count)
+    assert options["transformer_options"] == {"keep": 7}
+    assert conditions[0][0]["model_conds"]["c_concat"].cond is spatial
+    assert conditions[0][0]["model_conds"]["c_crossattn"].cond is text
+
+
+def test_regional_conditioning_masks_and_disabled_axes():
+    x = torch.arange(77, dtype=torch.float32).reshape(1, 1, 7, 11)
+    handler = SpatialContextHandler(4, 5, 1, 2)
+    window = handler.get_context_windows(None, x, {})[-1]
+    original = {"area": (4, 5, 2, 4), "mask": x[:, 0] + 1, "model_conds": {
+        "c_concat": CONDNoiseShape(x + 10),
+    }}
+    resized = handler.get_resized_cond([original], x, window)[0]
+    assert resized["area"] == (3, 3, 0, 0)
+    torch.testing.assert_close(resized["mask"], original["mask"][:, 3:7, 6:11])
+    processed = resized["model_conds"]["c_concat"].process_cond(1, resized["area"]).cond
+    torch.testing.assert_close(processed, x[:, :, 3:6, 6:9] + 10)
+    assert handler.get_resized_cond([{**original, "area": (1, 2, 0, 0)}], x, window) == []
+    assert original["area"] == (4, 5, 2, 4)
+    for kwargs in ({}, {"tile_h": 12, "overlap_h": 0}):
+        whole = SpatialContextHandler(**kwargs)
+        assert not whole.should_use_context(None, [], x, None, {})
+    one_axis = SpatialContextHandler(tile_w=5, overlap_w=0)
+    assert len(one_axis.get_context_windows(None, x, {})) == 3
+    # FP16 fusion accumulates in FP32, avoiding overflow from overlap sums.
+    half = torch.full_like(x, 60000, dtype=torch.float16)
+    output = handler.execute(lambda m, c, a, t, o: [a], None, [None], half, torch.ones(1), {})[0]
+    torch.testing.assert_close(output, half, rtol=0, atol=0)
+    temporal = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: [[0, 1, 2], [2, 3, 4]]),
+        get_matching_fuse_method("pyramid"), context_length=3, context_overlap=1,
+        dim=0, causal_window_fix=False,
+    )
+    composite = SpatialContextHandler(4, 5, 1, 2, temporal_handler=temporal)
+    video = half.repeat(5, 1, 1, 1)
+    model = SimpleNamespace(latent_format=SimpleNamespace(temporal_downscale_ratio=1))
+    output, = composite.execute(lambda m, c, a, t, o: [a], model, [None], video,
+                                torch.ones(1), {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}})
+    torch.testing.assert_close(output, video, rtol=0, atol=0)
+
+
+def test_spatial_invalid_geometry_and_unsupported_conditioning():
+    for kwargs in ({"tile_h": -1}, {"tile_w": 3, "overlap_w": 3}, {"fuse_method": "relative"}):
+        with pytest.raises(ValueError):
+            SpatialContextHandler(**kwargs)
+    handler = SpatialContextHandler(4, 5, 1, 2)
+    with pytest.raises(ValueError, match="BCHW or BCTHW"):
+        handler.get_context_windows(None, torch.zeros(1, 1, 20), {})
+    x = torch.zeros(1, 1, 7, 11)
+    w = handler.get_context_windows(None, x, {})[0]
+    for item, message in (({"control": object()}, "ControlNet"),
+                          ({"model_conds": {"latent_shapes": object()}}, "multimodal"),
+                          ({"mask": torch.zeros(2, 3)}, "mask must match")):
+        with pytest.raises(ValueError, match=message):
+            handler.get_resized_cond([item], x, w)
+
+
+class CountingPool(MultiGPUThreadPool):
+    def __init__(self, devices):
+        self.pending = 0
+        self.maximum = 0
+        self.lock = threading.Lock()
+        super().__init__(devices)
+
+    def submit(self, device, fn, *args, **kwargs):
+        with self.lock:
+            self.pending += 1
+            self.maximum = max(self.maximum, self.pending)
+            assert self.pending <= len(self.devices), "Recursive or unbounded pool submission"
+        super().submit(device, fn, *args, **kwargs)
+
+    def get_result(self, device):
+        result = super().get_result(device)
+        with self.lock:
+            self.pending -= 1
+        return result
+
+
+class MappingModel(LocalModel):
+    def __init__(self, full, dim, barrier=None):
+        super().__init__()
+        self.full, self.dim, self.barrier = full, dim, barrier
+        self.latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+        self.calls = []
+        self.fail = False
+
+    def resize_cond_for_context_window(self, *args, **kwargs):
+        return None
+
+    def apply_model(self, x, timestep, c_concat, c_crossattn, c_list, c_constant, transformer_options, control=None):
+        if self.barrier is not None and not self.calls:
+            self.barrier.wait()
+        assert threading.current_thread() is not threading.main_thread()
+        prompt = torch.arange(28, dtype=x.dtype).reshape(1, 7, 4).expand(x.shape[0], -1, -1)
+        torch.testing.assert_close(c_crossattn, prompt)
+        torch.testing.assert_close(c_list[0], prompt + 2)
+        torch.testing.assert_close(c_constant["tensor"], torch.tensor([11.0]))
+        torch.testing.assert_close(transformer_options["sample_sigmas"], torch.tensor([1.0, 0.0]))
+        assert transformer_options["nested"]["list"][0].item() == 3
+        # A worker callback may update its call-local inputs without poisoning
+        # the next job, another worker, or the caller's source tensors.
+        c_constant["tensor"].add_(10)
+        transformer_options["sample_sigmas"].zero_()
+        transformer_options["nested"]["list"][0].add_(10)
+        mapping, = transformer_options["context_window_mapping"]
+        assert mapping.full_shape == tuple(self.full.shape)
+        expected = self.full
+        for axis in mapping.axes:
+            assert axis.full_length == self.full.shape[axis.dim]
+            expected = expected.index_select(axis.dim, torch.tensor(axis.indices))
+        labels = transformer_options["cond_or_uncond"]
+        outputs = []
+        for label, chunk, cond in zip(labels, x.chunk(len(labels)), c_concat.chunk(len(labels))):
+            torch.testing.assert_close(chunk, expected)
+            torch.testing.assert_close(cond, (1 if label == 0 else -1) * (expected + 10))
+            top_left = chunk[..., :1, :1]
+            outputs.append(chunk * 2 + chunk.roll(1, dims=self.dim) + top_left + cond)
+        self.calls.append(mapping)
+        if self.fail:
+            self.fail = False
+            raise RuntimeError("window forward failed")
+        return torch.cat(outputs)
+
+
+@pytest.mark.parametrize("dim", [0, 2])
+@pytest.mark.parametrize("kind", ["temporal", "spatial", "composite"])
+def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
+    frames = torch.arange(75, dtype=torch.float32).reshape(5, 1, 3, 5) / 16
+    full = frames if dim == 0 else frames.permute(1, 0, 2, 3).unsqueeze(0)
+    # Reordered windows, cross-window overlap, and a repeated index within one window.
+    temporal_indices = [[3, 1, 2], [4, 0, 2], [2, 2, 0]]
+    temporal = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: temporal_indices),
+        get_matching_fuse_method("pyramid"), context_length=3, context_overlap=1,
+        dim=dim, causal_window_fix=False,
+    )
+    spatial = SpatialContextHandler(2, 3, 1, 1, temporal_handler=temporal if kind == "composite" else None)
+    handler = temporal if kind == "temporal" else spatial
+    text = torch.arange(28, dtype=full.dtype).reshape(1, 7, 4)
+    constant = {"tensor": torch.tensor([11.0])}
+    conds = [[{"uuid": str(sign), "model_conds": {
+        "c_concat": CONDNoiseShape(sign * (full + 10)),
+        "c_crossattn": CONDCrossAttn(text), "c_list": CONDList([text + 2]),
+        "c_constant": CONDConstant(constant),
+    }}]
+             for sign in (1, -1)]
+    devices = [torch.device("cpu:0"), torch.device("cpu:1")]
+    barrier = threading.Barrier(2, timeout=10)
+    models = [MappingModel(full, dim, barrier) for _ in devices]
+    primary = MappingModel(full, dim)
+    options = {"context_handler": handler, "transformer_options": {
+        "sample_sigmas": torch.tensor([1.0, 0.0]), "nested": {"list": [torch.tensor(3)]},
+    },
+               "multigpu_clones": {d: SimpleNamespace(model=m) for d, m in zip(devices, models)}}
+    pool = CountingPool(devices)
+    options["multigpu_thread_pool"] = pool
+    try:
+        if kind == "composite":
+            # An exception must drain the other worker's result before the next call.
+            models[0].fail = True
+            with pytest.raises(RuntimeError, match="window forward failed"):
+                calc_cond_batch(primary, conds, full, torch.ones(1), options)
+            assert pool.pending == 0
+        actual = calc_cond_batch(primary, conds, full, torch.ones(1), options)
+        assert pool.maximum == len(devices)
+        assert pool.pending == 0
+        assert all(m.calls for m in models)
+        assert not primary.calls
+    finally:
+        pool.shutdown()
+    # Independent scalar Cartesian reference, including context-dependent
+    # previous-frame and tile-origin terms that expose wrong window ordering.
+    tids = temporal_indices if kind != "spatial" else [list(range(5))]
+    hs = [[0, 1], [1, 2]] if kind != "temporal" else [list(range(3))]
+    ws = [[0, 1, 2], [2, 3, 4]] if kind != "temporal" else [list(range(5))]
+    expected = [torch.zeros_like(frames) for _ in conds]
+    counts = torch.zeros_like(frames)
+    for ts in tids:
+        for hi in hs:
+            for wi in ws:
+                for ti, t in enumerate(ts):
+                    prev = ts[ti - 1]
+                    for ri, h in enumerate(hi):
+                        for ci, w in enumerate(wi):
+                            tw = min(ti + 1, len(ts) - ti) if kind != "spatial" else 1
+                            sw = min(ri + 1, len(hi) - ri) * min(ci + 1, len(wi) - ci) if kind != "temporal" else 1
+                            weight = tw * sw
+                            v = 2 * frames[t, 0, h, w] + frames[prev, 0, h, w] + frames[t, 0, hi[0], wi[0]]
+                            for out, sign in zip(expected, (1, -1)):
+                                out[t, 0, h, w] += (v + sign * (frames[t, 0, h, w] + 10)) * weight
+                            counts[t, 0, h, w] += weight
+    for out, reference in zip(actual, expected):
+        wanted = reference / counts
+        if dim == 2:
+            wanted = wanted.permute(1, 0, 2, 3).unsqueeze(0)
+        torch.testing.assert_close(out, wanted)
+    torch.testing.assert_close(constant["tensor"], torch.tensor([11.0]))
+    torch.testing.assert_close(options["transformer_options"]["sample_sigmas"], torch.tensor([1.0, 0.0]))
+    assert options["transformer_options"]["nested"]["list"][0].item() == 3
+    assert set(options["transformer_options"]) == {"sample_sigmas", "nested"}
+
+
+@pytest.mark.parametrize("retain", ["", "0"])
+def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix(retain):
+    full = torch.arange(36, dtype=torch.float32).reshape(1, 1, 6, 2, 3)
+    seen = []
+
+    class Control:
+        load_device = torch.device("cpu")
+
+        def get_instance_for_device(self, device):
+            return self
+
+        def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
+            mapping, = transformer_options["context_window_mapping"]
+            axis, = mapping.axes
+            assert axis.axis == "temporal" and axis.dim == 2 and axis.full_length == 6
+            assert mapping.full_shape == tuple(full.shape)
+            assert axis.input_frame_roles == (
+                (("frame" if retain else "anchor"), "frame", "frame", "frame", "guide")
+                if len(axis.indices) == 5 else ("frame", "frame", "frame")
+            )
+            expected = full.index_select(2, torch.tensor(axis.indices))
+            assert len(transformer_options["cond_or_uncond"]) == batched_number
+            for chunk in x_noisy.chunk(batched_number):
+                torch.testing.assert_close(chunk, expected)
+            seen.append(axis.indices)
+            return None
+
+    class IdentityModel(LocalModel):
+        latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+
+        def resize_cond_for_context_window(self, *args, **kwargs):
+            return None
+
+        def apply_model(self, x, timestep, **kwargs):
+            return x
+
+    handler = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: [[2, 3, 4], [0, 1, 2]]),
+        get_matching_fuse_method("flat"), context_length=3, context_overlap=1,
+        dim=2, latent_retain_index_list=retain, causal_window_fix=True,
+    )
+    keyframes = torch.zeros((1, 3, 1, 2))
+    keyframes[0, 0, 0, 0] = 3
+    control = Control()
+    conds = [[{"uuid": "control", "control": control, "model_conds": {
+        "guide_attention_entries": CONDConstant([{"latent_shape": (1, 2, 3), "pre_filter_count": 1}]),
+        "keyframe_idxs": CONDRegular(keyframes),
+    }}]]
+    device = torch.device("cpu")
+    model = IdentityModel()
+    pool = CountingPool([device])
+    options = {"context_handler": handler, "multigpu_thread_pool": pool,
+               "multigpu_clones": {device: SimpleNamespace(model=model)},
+               "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
+    try:
+        actual, = calc_cond_batch(model, conds, full, torch.ones(1), options)
+    finally:
+        pool.shutdown()
+    torch.testing.assert_close(actual, full)
+    assert seen == [((0 if retain else 1), 2, 3, 4, 5), (0, 1, 2)]
+    assert set(options["transformer_options"]) == {"sample_sigmas"}
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_control_regional_chunk_coordinates(worker):
+    full = torch.arange(70, dtype=torch.float32).reshape(2, 1, 5, 7)
+    expected_areas = {"left": (2, 3, 0, 1), "right": (2, 3, 3, 4), "whole": None}
+    calls = []
+
+    class Control:
+        def get_instance_for_device(self, device):
+            return self
+
+        def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
+            areas = transformer_options["cond_areas"]
+            assert isinstance(areas, tuple)
+            assert transformer_options["cond_full_shape"] == (5, 7)
+            labels, uuids = transformer_options["cond_or_uncond"], transformer_options["uuids"]
+            assert len(areas) == len(labels) == len(uuids) == batched_number
+            assert x_noisy.shape[0] // batched_number == 2
+            for area, uuid, chunk in zip(areas, uuids, x_noisy.chunk(batched_number)):
+                assert area == expected_areas[uuid]
+                reference = full if area is None else full[:, :, area[2]:area[2] + area[0], area[3]:area[3] + area[1]]
+                torch.testing.assert_close(chunk, reference)
+            calls.append(tuple(uuids))
+            return None
+
+    class IdentityModel(LocalModel):
+        def apply_model(self, x, timestep, **kwargs):
+            return x
+
+    control, model = Control(), IdentityModel()
+    device = torch.device("cpu")
+    pool = CountingPool([device]) if worker else None
+    options = {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
+    if worker:
+        options.update(multigpu_clones={device: SimpleNamespace(model=model)}, multigpu_thread_pool=pool)
+    try:
+        conditions = [[{"uuid": "left", "area": (2, 3, 0, 1), "control": control, "model_conds": {}}],
+                      [{"uuid": "right", "area": (9, 8, 3, 4), "control": control, "model_conds": {}}]]
+        outputs = calc_cond_batch(model, conditions, full, torch.ones(1), options)
+        assert len(calls) == 1 and set(calls[0]) == {"left", "right"}
+        for output, uuid in zip(outputs, ("left", "right")):
+            h, w, y, x = expected_areas[uuid]
+            reference = torch.zeros_like(full)
+            reference[:, :, y:y + h, x:x + w] = full[:, :, y:y + h, x:x + w]
+            torch.testing.assert_close(output, reference)
+        output, = calc_cond_batch(model, [[{"uuid": "whole", "control": control, "model_conds": {}}]],
+                                  full, torch.ones(1), options)
+        torch.testing.assert_close(output, full)
+        assert calls[-1] == ("whole",)
+        assert set(options["transformer_options"]) == {"sample_sigmas"}
+    finally:
+        if pool is not None:
+            pool.shutdown()
+
+
+@pytest.mark.parametrize("missing_link", [False, True])
+def test_window_worker_requires_complete_device_local_control_chain(missing_link):
+    calls = []
+
+    class Control:
+        load_device = torch.device("cpu")
+        previous_controlnet = None
+        device_instance = None
+
+        def get_instance_for_device(self, device):
+            return self.device_instance or self
+
+        def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
+            if self.previous_controlnet is not None:
+                self.previous_controlnet.get_control(x_noisy, timestep, cond, batched_number, transformer_options)
+            calls.append(self)
+            return None
+
+    class IdentityModel(LocalModel):
+        latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+
+        def apply_model(self, x, timestep, **kwargs):
+            return x
+
+    handler = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: [[0, 1, 2], [2, 3, 4]]),
+        get_matching_fuse_method("flat"), context_length=3, dim=0, causal_window_fix=False,
+    )
+    device = torch.device("cpu")
+    model, head, tail = IdentityModel(), Control(), Control()
+    head.previous_controlnet = tail
+    tail.load_device = torch.device("meta")  # No device allocation or GPU use.
+    if missing_link:
+        head.device_instance, tail.device_instance = Control(), Control()
+    pool = CountingPool([device])
+    options = {"context_handler": handler, "multigpu_thread_pool": pool,
+               "multigpu_clones": {device: SimpleNamespace(model=model)},
+               "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
+    full = torch.arange(30, dtype=torch.float32).reshape(5, 1, 2, 3)
+    conditions = [[{"uuid": "chain", "control": head, "model_conds": {}}]]
+    try:
+        with pytest.raises(ValueError, match="complete device-local control chain"):
+            calc_cond_batch(model, conditions, full, torch.ones(1), options)
+        assert not calls
+        assert head.previous_controlnet is tail and tail.load_device.type == "meta"
+        if missing_link:
+            head.device_instance.previous_controlnet = tail.device_instance
+            expected = [tail.device_instance, head.device_instance] * 2
+        else:
+            tail.load_device = device
+            expected = [tail, head] * 2
+        output, = calc_cond_batch(model, conditions, full, torch.ones(1), options)
+        torch.testing.assert_close(output, full)
+        assert calls == expected
+    finally:
+        pool.shutdown()
