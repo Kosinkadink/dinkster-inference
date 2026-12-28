@@ -9,9 +9,13 @@ reference = json.loads(Path(sys.argv[2], "results.json").read_text()) if len(sys
 print("sampler", candidate["arguments"]["sampler"], "sigmas", [round(s, 5) for s in candidate["sigmas"]])
 print("LoRA layers", candidate["lora_modules"], "in", candidate["lora_blocks"], "blocks,", round(candidate["lora_mib"], 1), "MiB")
 print()
-print("== checks (candidate)")
+# Observations about the library, where neither answer is a failure of the candidate.
+OBSERVATIONS = ("stack_in_the_other_order_equals_reference_A_B", "static_bypass_loader_twice_equals_reference_stack_A_B",
+                "static_bypass_loader_twice_equals_B_alone", "hook_group_on_the_model_alone_equals_no_lora")
+print("== checks (candidate); 'note' marks an observation about the library, not a pass or fail")
 for name, value in candidate["checks"].items():
-    print(f"  {'ok  ' if value is True else 'FAIL' if value is False else '    '} {name}: {value}")
+    mark = "note" if name in OBSERVATIONS else "ok  " if value is True else "FAIL" if value is False else "    "
+    print(f"  {mark} {name}: {value}")
 
 print()
 print("== comparisons (candidate), latent rel per stream")
@@ -43,18 +47,22 @@ for label, r in candidate["runs"].items():
         "-" if start is None else round(start), round(r["peak_torch_allocated_mib"]), round(r["peak_adapter_device_mib"]),
         [round(v) for v in r["loaded_mib_after_each_step"]])))
 
-if candidate["arguments"].get("plan") == "evaluations":
+if candidate["arguments"].get("plan") in ("evaluations", "regional"):
     def on_call(c):
         """The LoRAs on the model at one call: set by the reference per call, or applied by the hook code."""
         strengths = c.get("reference_strengths")
         pairs = [[n, s] for n, s in sorted(strengths.items()) if s] if strengths is not None else c.get("loras_on_model", [])
         return "+".join(f"{n}{s:g}" for n, s in pairs) or "-"
 
+    def evaluated(c):
+        """The conditionings of one call: p positive, n negative, or the name the plan gave them."""
+        return ",".join("pn"[name] if isinstance(name, int) else name for name in c.get("labels", c["conds"]))
+
     print()
     print("== LoRAs on the model at each model call (conditioning: LoRA and strength); reference runs set them per call, hook runs schedule them")
     for label, r in candidate["runs"].items():
         if label.startswith(("reference-", "hook-")):
-            print(f"  {label}: " + " ".join(f"{''.join('pn'[w] for w in c['conds'])}:{on_call(c)}" for c in r["calls"]))
+            print(f"  {label}: " + " ".join(f"{evaluated(c)}:{on_call(c)}" for c in r["calls"]))
 
 print()
 print("== loads, unloads and hook switches: before the first model call / between model calls / after the last")

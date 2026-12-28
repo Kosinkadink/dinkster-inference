@@ -1,0 +1,54 @@
+== runs with the same final latent
+  a0fc1ee9443e base, hook-region-nothing-A, base-again, hook-on-model-only
+  0bdbe0e26472 static-A-1, hook-region-everything-A
+  35aa22fcb5dc reference-stack-A-B, hook-stack-A-B
+  c23797a13d94 reference-stack-A-B-off-on, hook-stack-A-B-off-on
+  903277e93419 reference-stack-B-A, hook-stack-B-A
+  48c6fe66ced6 reference-left-A, hook-left-A
+  7b8ed074ec18 reference-quarter-A-off-on, hook-quarter-A-off-on
+  41f376d7ee45 reference-left-A-right-B, hook-left-A-right-B
+  14af6700bb6f reference-shared-A-left-B, hook-shared-A-left-B
+  46c0651d8e17 reference-shared-A-off-on-left-B, hook-shared-A-off-on-left-B
+  f2784f0bb9b6 static-bypass-A-then-B, reference-B-1
+  distinct latents 11 of 24 runs
+
+== hooked runs: loads and unloads between model calls [0]
+
+== label | step seconds | torch peak MiB | adapter copies MiB | hook switches between model calls | loaded MiB after each step
+  base | [9.02, 7.58, 7.6, 7.61, 7.63, 7.63] | 1199 | 0 | 0 | [20001]
+  static-A-1 | [8.61, 8.37, 8.38, 8.38, 8.38, 8.39] | 2515 | 0 | 0 | [19777]
+  reference-stack-A-B | [9.35, 9.05, 9.05, 9.05, 9.04, 9.05] | 3095 | 0 | 0 | [19393]
+  hook-stack-A-B | [10.9, 9.05, 9.05, 9.05, 9.04, 9.05] | 3096 | 580 | 0 | [19361]
+  reference-stack-A-B-off-on | [8.66, 8.39, 8.39, 9.11, 9.04, 9.05] | 3096 | 0 | 0 | [19425, 19681]
+  hook-stack-A-B-off-on | [9.91, 8.39, 8.39, 9.11, 9.04, 9.04] | 3098 | 580 | 2 | [19425, 19585]
+  reference-stack-B-A | [9.37, 9.05, 9.05, 9.05, 9.06, 9.05] | 3095 | 0 | 0 | [19329]
+  hook-stack-B-A | [10.69, 9.05, 9.05, 9.04, 9.05, 9.05] | 3096 | 580 | 0 | [19361]
+  hook-region-everything-A | [9.95, 8.39, 8.39, 8.39, 8.39, 8.38] | 2842 | 290 | 0 | [19521]
+  hook-region-nothing-A | [17.61, 16.06, 16.06, 16.06, 16.05, 16.05] | 2845 | 290 | 11 | [19585]
+  reference-left-A | [16.39, 16.06, 16.04, 16.04, 16.05, 16.05] | 2844 | 0 | 0 | [19553]
+  hook-left-A | [17.58, 16.05, 16.22, 16.05, 16.06, 16.05] | 2845 | 290 | 11 | [19585]
+  reference-quarter-A-off-on | [15.6, 15.33, 15.32, 16.17, 16.07, 16.04] | 2845 | 0 | 0 | [19329, 20001]
+  hook-quarter-A-off-on | [16.58, 15.32, 15.32, 16.15, 16.06, 16.05] | 2845 | 290 | 11 | [19361, 20001]
+  reference-left-A-right-B | [24.98, 24.43, 24.44, 24.44, 24.45, 24.45] | 3175 | 0 | 0 | [19233]
+  hook-left-A-right-B | [26.17, 24.44, 24.43, 24.44, 24.43, 24.43] | 3177 | 580 | 17 | [19265]
+  reference-shared-A-left-B | [17.9, 17.41, 17.44, 17.44, 17.43, 17.43] | 3137 | 0 | 0 | [19425]
+  hook-shared-A-left-B | [19.17, 17.43, 17.43, 17.44, 17.43, 17.43] | 3137 | 580 | 11 | [19361]
+  reference-shared-A-off-on-left-B | [16.42, 16.06, 16.06, 17.49, 17.44, 17.44] | 3138 | 0 | 0 | [19393, 19649]
+  hook-shared-A-off-on-left-B | [17.63, 16.05, 16.05, 17.69, 17.44, 17.43] | 3139 | 580 | 12 | [19425, 19553]
+  static-bypass-A-then-B | [9.71, 8.38, 8.39, 8.39, 8.39, 8.39] | 2805 | 0 | 0 | [19361]
+  reference-B-1 | [9.7, 8.39, 8.39, 8.39, 8.39, 8.39] | 3096 | 0 | 0 | [19233]
+  base-again | [7.84, 7.66, 7.65, 7.65, 7.65, 7.66] | 1778 | 0 | 0 | [20001]
+  hook-on-model-only | [7.82, 7.66, 7.66, 7.66, 7.66, 7.65] | 1778 | 0 | 0 | [20001]
+
+== hooked runs: per conditioning, how many LoRA layers ran and how often each, over the calls
+  hook-stack-A-B [('p', 250, (1, 2))]
+  hook-stack-A-B-off-on [('p', 250, (1, 2))]
+  hook-stack-B-A [('p', 250, (1, 2))]
+  hook-region-everything-A [('p', 250, (1, 2))]
+  hook-region-nothing-A [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-left-A [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-quarter-A-off-on [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-left-A-right-B [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-shared-A-left-B [('p', 250, (1, 2))]
+  hook-shared-A-off-on-left-B [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-on-model-only [('p', 0, ())]

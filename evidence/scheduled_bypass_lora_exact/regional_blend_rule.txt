@@ -1,0 +1,22 @@
+ok   one region at 0.25, base prompt as default | hooks False | left 4.0000 (expected 4.0000) | right 4.0000 (expected 4.0000) | model calls 2 (expected 2) | groups applied 1
+ok   one region at 0.25, base prompt as default | hooks True | left 4.0000 (expected 4.0000) | right 4.0000 (expected 4.0000) | model calls 2 (expected 2) | groups applied 2
+ok   one region on the left half, default | hooks False | left 10.0000 (expected 10.0000) | right 2.0000 (expected 2.0000) | model calls 2 (expected 2) | groups applied 1
+ok   one region on the left half, default | hooks True | left 10.0000 (expected 10.0000) | right 2.0000 (expected 2.0000) | model calls 2 (expected 2) | groups applied 2
+ok   one region of ones, default | hooks False | left 10.0000 (expected 10.0000) | right 10.0000 (expected 10.0000) | model calls 1 (expected 1) | groups applied 1
+ok   one region of ones, default | hooks True | left 10.0000 (expected 10.0000) | right 10.0000 (expected 10.0000) | model calls 1 (expected 1) | groups applied 1
+ok   one region of zeros, default | hooks False | left 2.0000 (expected 2.0000) | right 2.0000 (expected 2.0000) | model calls 2 (expected 2) | groups applied 1
+ok   one region of zeros, default | hooks True | left 2.0000 (expected 2.0000) | right 2.0000 (expected 2.0000) | model calls 2 (expected 2) | groups applied 2
+ok   two regions of ones, default | hooks False | left 15.0000 (expected 15.0000) | right 15.0000 (expected 15.0000) | model calls 2 (expected 2) | groups applied 1
+ok   two regions of ones, default | hooks True | left 15.0000 (expected 15.0000) | right 15.0000 (expected 15.0000) | model calls 2 (expected 2) | groups applied 2
+ok   regions at 1 and 0.5, default | hooks False | left 13.3333 (expected 13.3333) | right 13.3333 (expected 13.3333) | model calls 2 (expected 2) | groups applied 1
+ok   regions at 1 and 0.5, default | hooks True | left 13.3333 (expected 13.3333) | right 13.3333 (expected 13.3333) | model calls 2 (expected 2) | groups applied 2
+ok   regions at 0.25 and 0.25, default | hooks False | left 8.5000 (expected 8.5000) | right 8.5000 (expected 8.5000) | model calls 3 (expected 3) | groups applied 1
+ok   regions at 0.25 and 0.25, default | hooks True | left 8.5000 (expected 8.5000) | right 8.5000 (expected 8.5000) | model calls 3 (expected 3) | groups applied 3
+ok   one region at 0.25, base prompt combined without default | hooks False | left 3.6000 (expected 3.6000) | right 3.6000 (expected 3.6000) | model calls 2 (expected 2) | groups applied 1
+ok   one region at 0.25, base prompt combined without default | hooks True | left 3.6000 (expected 3.6000) | right 3.6000 (expected 3.6000) | model calls 2 (expected 2) | groups applied 2
+ok   one region of ones, base prompt combined without default | hooks False | left 6.0000 (expected 6.0000) | right 6.0000 (expected 6.0000) | model calls 2 (expected 2) | groups applied 1
+ok   one region of ones, base prompt combined without default | hooks True | left 6.0000 (expected 6.0000) | right 6.0000 (expected 6.0000) | model calls 2 (expected 2) | groups applied 2
+ok   one region on the left half, no base prompt | hooks False | left 10.0000 (expected 10.0000) | right 0.0000 (expected 0.0000) | model calls 1 (expected 1) | groups applied 1
+ok   one region on the left half, no base prompt | hooks True | left 10.0000 (expected 10.0000) | right 0.0000 (expected 0.0000) | model calls 1 (expected 1) | groups applied 1
+library inference-hooks\dinkster_inference\samplers.py
+all as expected True

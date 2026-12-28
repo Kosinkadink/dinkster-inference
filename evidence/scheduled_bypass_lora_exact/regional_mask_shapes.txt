@@ -1,0 +1,7 @@
+cuda False inference-hooks\dinkster_inference\samplers.py
+packed (1, 1, 570560) dims (570560,)
+image mask [1,H,W] -> IndexError tuple index out of range
+latent mask [T,H,W] -> IndexError tuple index out of range
+packed mask [N] -> resolved mask (1, 570560)
+image mask [1,H,W] on one 5D stream -> resolved mask (1, 1, 30, 52)
+frame mask [T,H,W] on one 5D stream -> resolved mask (1, 15, 30, 52)

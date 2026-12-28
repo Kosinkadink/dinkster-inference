@@ -123,12 +123,14 @@ def main():
     parser.add_argument("--up-std", type=float, default=0.004)
     parser.add_argument("--no-chains", action="store_true", help="skip every multi-call run (a sampler that keeps history between steps has no exact chain)")
     parser.add_argument("--size", choices=("full", "small"), default="full", help="small: 320x512, 22 frames")
-    parser.add_argument("--plan", choices=("comparison", "memory", "guidance", "evaluations"), default="comparison",
+    parser.add_argument("--plan", choices=("comparison", "memory", "guidance", "evaluations", "regional"), default="comparison",
                         help="memory: hooked runs before any static bypass model exists, so no other adapter copies are on the device; "
                              "guidance: CFG 2 with a negative conditioning, hooks on both conditionings and on the positive one only; "
                              "evaluations: every reference is one uninterrupted call whose bypass strengths are fixed per model call, "
-                             "with one or two LoRAs, so samplers that keep history and hooks that differ per conditioning have one")
-    parser.add_argument("--cfg", type=float, default=1.0, help="evaluations plan only: above 1 adds a negative conditioning")
+                             "with one or two LoRAs, so samplers that keep history and hooks that differ per conditioning have one; "
+                             "regional: the same reference for two LoRAs on the model at once and for masked conditionings "
+                             "with their own LoRAs whose separate predictions the sampler blends")
+    parser.add_argument("--cfg", type=float, default=1.0, help="evaluations and regional plans: above 1 adds a negative conditioning")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     out_dir = Path(args.out)
@@ -257,11 +259,24 @@ def main():
 
     owners = {}
 
+    # A conditioning dict may carry a name under "harness_label". The sampler gives every conditioning a fresh
+    # uuid per run and passes the uuids of a model call along, so a call is matched to names through them.
+    uuid_labels = {}
+    inner_area = samplers.get_area_and_mult
+
+    def area_and_mult(conds, x_in, timestep_in):
+        if "harness_label" in conds:
+            uuid_labels[conds["uuid"]] = conds["harness_label"]
+        return inner_area(conds, x_in, timestep_in)
+
+    samplers.get_area_and_mult = area_and_mult
+
     def apply_model(self, x, t, *a, **kw):
         adapters = getattr(self, "dynamic_hook_adapters", None)
         applied = [] if adapters is None else adapters.applied
         adapter_calls.clear()
         record = {"sigma": float(t.flatten()[0]), "conds": list(kw.get("transformer_options", {}).get("cond_or_uncond", [])),
+                  "batch": int(x.shape[0]),
                   "adapters_on_model": len(applied),
                   "multipliers": sorted({round(float(adapter.multiplier), 6) for m in applied for _, adapter in m.adapters}),
                   "model_is_base": self is base_model, "input": flat(x)}
@@ -272,21 +287,25 @@ def main():
                     owners[id(source)] = (source, owner(source))
                 on_model.add((owners[id(source)][1], round(float(adapter.multiplier), 6)))
         record["loras_on_model"] = [list(pair) for pair in sorted(on_model)]
+        # Unnamed conditionings are named by their role: 0 positive, 1 negative.
+        record["labels"] = [uuid_labels.get(uuid, role) for uuid, role in
+                            zip(kw.get("transformer_options", {}).get("uuids", record["conds"]), record["conds"])]
+        # A conditioning is evaluated once per step, so its step is how many earlier calls evaluated it.
+        record["label_steps"] = [sum(1 for c in calls if label in c["labels"]) for label in record["labels"]]
         injected = []
         if evaluation["plan"] is not None:
-            # A step is one model call per conditioning, so the step of this call is how many earlier calls had its conditionings.
-            step = sum(1 for c in calls if c["conds"] == record["conds"])
-            wanted = [evaluation["plan"](which, step) for which in record["conds"]]
+            wanted = [evaluation["plan"](label, step) for label, step in zip(record["labels"], record["label_steps"])]
             if any(w != wanted[0] for w in wanted):
                 raise RuntimeError("one model call carries conditionings that need different reference strengths")
             # A LoRA at zero is left off the layers altogether, as on a model without it.
-            for name, forward_hooks in evaluation["hooks"].items():
-                strength = wanted[0].get(name, 0.0)
-                for forward_hook in forward_hooks if strength != 0.0 else ():
+            # In the order the plan names them: the first is nearest the layer, so its path is added first.
+            for name, strength in wanted[0].items():
+                for forward_hook in evaluation["hooks"][name] if strength != 0.0 else ():
                     forward_hook.adapter.multiplier = strength
                     forward_hook.inject()
                     injected.append(forward_hook)
             record["reference_strengths"] = {name: wanted[0].get(name, 0.0) for name in evaluation["hooks"]}
+            record["reference_order"] = list(wanted[0])
         try:
             out = inner_apply(self, x, t, *a, **kw)
         finally:
@@ -353,6 +372,7 @@ def main():
         check_commit()
         calls.clear()
         events.clear()
+        uuid_labels.clear()
         evaluation["hooks"], evaluation["plan"] = evaluations if evaluations is not None else (None, None)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
@@ -424,18 +444,36 @@ def main():
             "device MiB", round(peak.peak), record["sha256"][:12])
         return record
 
-    def against(label, reference):
-        """Places a difference at the first model call whose input or output is not equal."""
+    def against(label, reference, calls="index"):
+        """Places a difference at the first model call whose input or output is not equal.
+
+        `calls` pairs the model calls of the two runs by position, or by "name": the conditioning a call
+        evaluates and its step, for runs that evaluate the same conditionings in another order. None compares
+        the final latent only, for runs with different numbers of calls.
+        """
         a, b = done[label], done[reference]
         first = None
-        for index, (x, y) in enumerate(zip(a["calls"], b["calls"])):
+        if calls == "name":
+            def keyed(run):
+                return {(tuple(str(n) for n in c["labels"]), tuple(c["label_steps"])): c for c in run["calls"]}
+            ours, theirs = keyed(a), keyed(b)
+            pairs = [(ours[key], theirs[key]) for key in ours if key in theirs]
+            if ours.keys() != theirs.keys() or len(ours) != len(a["calls"]) or len(theirs) != len(b["calls"]):
+                first = {"call": -1, "side": "the two runs do not evaluate the same conditionings", "sigma": float("nan"), "difference": []}
+        elif calls == "index":
+            pairs = list(zip(a["calls"], b["calls"]))
+        else:
+            pairs = []
+        for index, (x, y) in enumerate(pairs):
             for side in ("input", "output"):
                 found = compare(x[side], y[side])
                 if first is None and not all(c["identical"] for c in found):
                     first = {"call": index, "side": side, "sigma": x["sigma"], "difference": found}
         latent = compare(a["latent"], b["latent"])
         entry = {"reference": reference, "identical": all(c["identical"] for c in latent), "latent": latent,
-                 "model_calls": [len(a["calls"]), len(b["calls"])], "first_difference": first}
+                 "model_calls": [len(a["calls"]), len(b["calls"])], "calls_paired_by": calls,
+                 "same_call_order": [c["labels"] for c in a["calls"]] == [c["labels"] for c in b["calls"]],
+                 "first_difference": first}
         results["comparisons"][label] = entry
         save()
         log(" ", label, "against", reference, "identical", entry["identical"], "rel", ["%.3g" % c["rel"] for c in latent],
@@ -466,7 +504,7 @@ def main():
         log("done")
         return
 
-    if args.plan == "evaluations":
+    if args.plan in ("evaluations", "regional"):
         import dinkster_inference.lora as lora_module
         import dinkster_inference.lora_convert as lora_convert
         import dinkster_inference.weight_adapter as weight_adapter
@@ -539,6 +577,169 @@ def main():
         even = tuple(1.0 - s for s in odd)
         first_half = tuple(1.0 if step < half else 0.0 for step in range(steps))
         second_half = tuple(1.0 - s for s in first_half)
+
+        if args.plan == "regional":
+            import dinkster_inference.utils as utils
+
+            def named(conditioning, name):
+                return [[c, dict(d, harness_label=name)] for c, d in conditioning]
+
+            # The sampler resolves a conditioning mask against the packed latent, video then audio, so the masks
+            # are built there: a weight per video latent element, and the audio left to the base conditioning.
+            video_shape, audio_shape = [tuple(part.shape) for part in empty.unbind()]
+
+            def packed_mask(fill, audio=0.0):
+                video = torch.zeros(video_shape)
+                fill(video)
+                packed, _ = utils.pack_latents([video, torch.full(audio_shape, audio)])
+                return packed[0, 0]
+
+            middle = video_shape[-1] // 2
+            masks = {
+                "full": torch.ones_like(packed_mask(lambda v: None)),
+                "zero": packed_mask(lambda v: None),
+                "left": packed_mask(lambda v: v[..., :middle].fill_(1.0)),
+                "right": packed_mask(lambda v: v[..., middle:].fill_(1.0)),
+                "quarter": packed_mask(lambda v: v.fill_(0.25)),
+            }
+            results["masks"] = {name: {"elements": mask.numel(), "sum": float(mask.sum())} for name, mask in masks.items()}
+            if negative is not None:
+                negative = named(negative, "negative")
+
+            def conditionings(regions, shared, with_loras):
+                """The library calls the conditioning nodes make: each region is the prompt with a mask and its own
+                LoRAs, and the base prompt is the default conditioning that takes what the masks leave.
+                `shared` LoRAs go on every conditioning first, as one hook group, and a region's are added after."""
+                group = group_of(shared or {}) if with_loras else hooks.HookGroup()
+                everywhere_group = group if len(group) else None
+
+                def start(conditioning, name):
+                    return hooks.set_hooks_for_conditioning(named(conditioning, name), everywhere_group)
+
+                added = []
+                for name, mask, parts in regions:
+                    own = group_of(parts or {}) if with_loras else hooks.HookGroup()
+                    added.append(hooks.set_conds_props([start(cond, name)], 1.0, "default", mask=masks[mask],
+                                                       hooks=own if len(own) else None)[0])
+                positive = hooks.set_default_conds_and_combine([hooks.combine_conditioning(added)], [start(cond, "base")])[0]
+                return positive, None if negative is None else hooks.set_hooks_for_conditioning(negative, everywhere_group)
+
+            def pair_regional(label, regions, shared=None):
+                """Reference: the same masked conditionings without hooks, the LoRAs put on per model call by name."""
+                spec = {name: dict(shared or {}, **(parts or {})) for name, _, parts in regions}
+                spec["base"] = dict(shared or {})
+                spec["negative"] = dict(shared or {})
+                positive, plain_negative = conditionings(regions, shared, False)
+                run(f"reference-{label}", whole(model, positive), plain_negative, cfg,
+                    evaluations=(forward_hooks, lambda name, step: strengths_at(spec, name, step)))
+                if not candidate:
+                    return
+                positive, hooked_negative = conditionings(regions, shared, True)
+                record = run(f"hook-{label}", whole(model, positive), hooked_negative, cfg)
+                checks[f"{label}_hook_equals_reference"] = against(f"hook-{label}", f"reference-{label}", calls="name")
+                checks[f"{label}_loras_on_the_model_per_call_as_intended"] = all(
+                    call["loras_on_model"] == [[lora_name, s] for lora_name, s in sorted(strengths_at(spec, name, step).items())]
+                    for call in record["calls"] for name, step in zip(call["labels"], call["label_steps"]))
+                checks[f"{label}_conditionings_per_step"] = sorted({str(name) for call in record["calls"] for name in call["labels"]})
+                checks[f"{label}_one_conditioning_per_model_call"] = all(call["batch"] == 1 for call in record["calls"])
+
+            off_on = SCHEDULES["off-on"]
+            run("base", whole(model), negative, cfg)
+            run("static-A-1", whole(patcher_at(1.0)), negative, cfg)
+            checks["static_A_differs_from_no_lora"] = results["runs"]["static-A-1"]["sha256"] != results["runs"]["base"]["sha256"]
+
+            # Two LoRAs on the model in the same call, on every conditioning, in stack order.
+            def stack(label, parts, reference_too=True):
+                spec = {0: parts, 1: parts if negative is not None else {}, "negative": parts}
+                if reference_too:
+                    run(f"reference-{label}", whole(model), negative, cfg,
+                        evaluations=(forward_hooks, lambda name, step: strengths_at(spec, name, step)))
+                if not candidate:
+                    return
+                group = group_of(parts)
+                run(f"hook-{label}", whole(model, hooks.set_hooks_for_conditioning(cond, group)),
+                    None if negative is None else hooks.set_hooks_for_conditioning(negative, group), cfg)
+
+            stack("stack-A-B", {"A": ones, "B": ones})
+            stack("stack-A-B-off-on", {"A": ones, "B": off_on})
+            stack("stack-B-A", {"B": ones, "A": ones})
+            if candidate:
+                checks["stack-A-B_hook_equals_reference"] = against("hook-stack-A-B", "reference-stack-A-B", calls="name")
+                checks["stack-A-B-off-on_hook_equals_reference"] = against("hook-stack-A-B-off-on", "reference-stack-A-B-off-on", calls="name")
+                checks["stack_differs_from_A_alone"] = results["runs"]["hook-stack-A-B"]["sha256"] != results["runs"]["static-A-1"]["sha256"]
+                # The same two LoRAs in the other order: equal to its own reference, and whether the order reaches the result.
+                checks["stack-B-A_hook_equals_reference"] = against("hook-stack-B-A", "reference-stack-B-A", calls="name")
+                results["comparisons"]["hook-stack-B-A against its own order"] = results["comparisons"]["hook-stack-B-A"]
+                checks["stack_in_the_other_order_equals_reference_A_B"] = against("hook-stack-B-A", "reference-stack-A-B", calls="name")
+                checks["stack_both_loras_on_every_call"] = all(
+                    call["loras_on_model"] == [["A", 1.0], ["B", 1.0]] for call in results["runs"]["hook-stack-A-B"]["calls"])
+                save()
+
+                # What a region must give with no reference machinery: a mask of ones leaves nothing to the base
+                # prompt, so the region's LoRA acts everywhere, and a mask of zeros leaves everything to it.
+                positive, hooked_negative = conditionings([("region", "full", {"A": ones})], None, True)
+                run("hook-region-everything-A", whole(model, positive), hooked_negative, cfg)
+                positive, hooked_negative = conditionings([("region", "zero", {"A": ones})], None, True)
+                run("hook-region-nothing-A", whole(model, positive), hooked_negative, cfg)
+                if negative is None:
+                    checks["region_of_ones_equals_static_A"] = against("hook-region-everything-A", "static-A-1", calls=None)
+                else:
+                    # A static LoRA changes the negative conditioning too, so here the region of ones only has to differ.
+                    checks["region_of_ones_differs_from_no_lora"] = results["runs"]["hook-region-everything-A"]["sha256"] != results["runs"]["base"]["sha256"]
+                checks["region_of_zeros_equals_no_lora"] = against("hook-region-nothing-A", "base", calls=None)
+                save()
+
+            pair_regional("left-A", [("left", "left", {"A": ones})])
+            pair_regional("quarter-A-off-on", [("quarter", "quarter", {"A": off_on})])
+            pair_regional("left-A-right-B", [("left", "left", {"A": ones}), ("right", "right", {"B": ones})])
+            pair_regional("shared-A-left-B", [("left", "left", {"B": ones})], shared={"A": ones})
+            pair_regional("shared-A-off-on-left-B", [("left", "left", {"B": ones})], shared={"A": off_on})
+
+            # The library's static bypass loader applied twice, as two bypass loader nodes in a row do: whether
+            # its second LoRA adds to the first.
+            try:
+                twice, _ = sd.load_bypass_lora_for_models(patcher_at(1.0), None, loras["B"], 1.0, 0.0)
+                run("static-bypass-A-then-B", whole(twice), negative, cfg)
+                run("reference-B-1", whole(model), negative, cfg, evaluations=(forward_hooks, lambda name, step: {"B": 1.0}))
+                checks["static_bypass_loader_twice_equals_reference_stack_A_B"] = against(
+                    "static-bypass-A-then-B", "reference-stack-A-B", calls="name")
+                results["comparisons"]["static-bypass-A-then-B against the stack"] = results["comparisons"]["static-bypass-A-then-B"]
+                checks["static_bypass_loader_twice_equals_B_alone"] = against("static-bypass-A-then-B", "reference-B-1", calls="name")
+            except Exception as error:
+                checks["static_bypass_loader_twice_error"] = f"{type(error).__name__}: {error}"
+            save()
+
+            run("base-again", whole(model), negative, cfg)
+            checks["base_repeats_at_the_end"] = against("base-again", "base")
+            distinct = {r["sha256"] for name, r in results["runs"].items() if name.startswith("reference-")}
+            checks["every_reference_has_its_own_latent"] = len(distinct) == sum(1 for name in results["runs"] if name.startswith("reference-"))
+            modules = list(base_model.modules())
+            checks["no_forward_hook_left_on_a_layer"] = all(
+                getattr(f, "__self__", None) is m and getattr(f, "__func__", None) is type(m).forward
+                for m in modules if "forward" in m.__dict__ for f in (m.__dict__["forward"],))
+            if candidate:
+                hooked_runs = [r for name, r in results["runs"].items() if name.startswith("hook-")]
+                checks["hooked_runs_stay_dynamic_on_the_loaded_model"] = all(r["stays_dynamic"] and r["sampled_on_loaded_model"] for r in hooked_runs)
+                checks["no_load_or_unload_between_model_calls"] = all(
+                    r["events"].get(name, {}).get("between_calls", 0) == 0 for r in hooked_runs
+                    for name in COUNTED_PATCHER + COUNTED_MANAGEMENT if name not in ("patch_hooks", "unpatch_hooks", "clean_hooks"))
+                checks["no_adapter_device_copies_left"] = base_model.dynamic_hook_adapters.device_bytes() == 0 and not base_model.dynamic_hook_adapters.applied
+                checks["no_hook_patches_left"] = not model.hook_patches and not model.patches
+                save()
+                # Last, because it may fail: a hook group carried by the model alone, on no conditioning.
+                carried = model.clone()
+                carried.forced_hooks = group_of({"A": ones})
+                try:
+                    run("hook-on-model-only", whole(carried), negative, cfg)
+                    checks["hook_group_on_the_model_alone_equals_no_lora"] = against("hook-on-model-only", "base")
+                    checks["hook_group_on_the_model_alone_loras_on_model"] = sorted(
+                        {str(call["loras_on_model"]) for call in results["runs"]["hook-on-model-only"]["calls"]})
+                except Exception as error:
+                    checks["hook_group_on_the_model_alone_error"] = f"{type(error).__name__}: {error}"
+            save()
+            log("checks", json.dumps(checks, indent=1, default=str))
+            log("done")
+            return
 
         # The reference itself: nothing at zero, the library's static bypass LoRA at one, and another result for B.
         run("base", whole(model), negative, cfg)
