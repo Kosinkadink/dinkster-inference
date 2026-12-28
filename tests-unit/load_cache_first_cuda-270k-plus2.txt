@@ -1,0 +1,29 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+harness 3d67110b5c3f1f57a8c8fce40e119fdb82d288f8 changed=[]
+first /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-base 57e800a6a948e8a56f5e85d143a4f3d0dd70209b changed=[]
+second /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-cf-head 806b344a17512262cb799a77851ad07517838aff changed=[]
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/dinkster-aimdo-trim-diag 19ea4d320f25124dc182e3a19e6328b0002482ca changed=[] library 7473d94dfe9f312be1dd6a38715580329f5747419d92117a215e53e572356474
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+pool-fit-57e800a6: exit 0, device has 60 MiB in use (60 before), 5 s
+pool-fit-806b344a: exit 0, device has 60 MiB in use (60 before), 11 s
+pool-partial-57e800a6: exit 0, device has 60 MiB in use (60 before), 16 s
+pool-partial-806b344a: exit 0, device has 60 MiB in use (60 before), 21 s
+vbar-fit-57e800a6: exit 0, device has 60 MiB in use (60 before), 26 s
+vbar-fit-806b344a: exit 0, device has 60 MiB in use (60 before), 31 s
+vbar-partial-57e800a6: exit 0, device has 60 MiB in use (60 before), 36 s
+vbar-partial-806b344a: exit 0, device has 60 MiB in use (60 before), 41 s
+ondemand-fit-57e800a6: exit 0, device has 60 MiB in use (60 before), 46 s
+ondemand-fit-806b344a: exit 0, device has 60 MiB in use (60 before), 51 s
+resident case    tree         ordering     trims asked>released  unloaded still-short reloaded outputs cleanup
+pool     fit     57e800a6a948 evict-first     1 256.0>256.0         352.0         0.0    352.0 equal   clean
+pool     fit     806b344a1751 cache-first     1 256.0>256.0           0.0         0.0      0.0 equal   clean
+pool     partial 57e800a6a948 evict-first     1 384.0>384.0         480.0         0.0    480.0 equal   clean
+pool     partial 806b344a1751 cache-first     1 288.0>256.0         288.0       128.0    288.0 equal   clean
+vbar     fit     57e800a6a948 evict-first     0 -                   256.0         0.0    256.0 equal   clean
+vbar     fit     806b344a1751 cache-first     1 256.0>256.0           0.0         0.0      0.0 equal   clean
+vbar     partial 57e800a6a948 evict-first     0 -                   384.0         0.0    384.0 equal   clean
+vbar     partial 806b344a1751 cache-first     1 288.0>256.0         128.0         0.0    128.0 equal   clean
+ondemand fit     57e800a6a948 evict-first     1 256.0>256.0           0.0         0.0      0.0 equal   clean
+ondemand fit     806b344a1751 cache-first     1 256.0>256.0           0.0         0.0      0.0 equal   clean
+CACHE-FIRST-DONE 10 trials, 80 KiB of logs, 51 s
+claim exit 0
