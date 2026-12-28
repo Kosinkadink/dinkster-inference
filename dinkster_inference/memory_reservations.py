@@ -8,7 +8,9 @@ job is one use of the devices by one piece of work:
         ... load_models_gpu(...), then the work that allocates ...
 
 Inside a job, a load reserves on each device it loads to the working memory the caller
-asked for and the models it loaded. Until the job ends, every other caller sees that
+asked for and the models it loaded. Beside another job's claim it reserves of that
+working memory what the device has for it once the models are loaded, and at least the
+minimum the load was admitted for. Until the job ends, every other caller sees that
 device with the reserved memory taken: its loads are sized without it, `free_memory`
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
@@ -847,9 +849,15 @@ def idle_devices(loaded_models):
                 if all(model in me.idle.get(device, ()) for model in models)}
 
 
-def reserve_loaded(devices, working, loaded_models):
+def reserve_loaded(devices, working, loaded_models, minimum=0):
     """Reserves for the calling context's job what a load took: `working` bytes on each
-    of `devices` where it runs one of the models, and the models."""
+    of `devices` where it runs one of the models, and the models.
+
+    Beside another job's claim the load was checked for `minimum` bytes only, and the
+    rest of `working` is the job's where it is there now that the models are loaded:
+    the job reserves what the device has for it, no less than the minimum and no more
+    than it asked for. A share that was never there is not one the job was admitted
+    for, and is not taken out of what the other jobs can spend."""
     with LOCK:
         me = current()
         if me is None:
@@ -857,4 +865,8 @@ def reserve_loaded(devices, working, loaded_models):
         models = [loaded.model.model for loaded in loaded_models if loaded.model is not None]
         idle = idle_devices(loaded_models)
         for device in devices:
-            _reserve(me, device, working if device.type != "cpu" and device not in idle else 0, models)
+            share = working if device.type != "cpu" and device not in idle else 0
+            admitted = me.working.get(device, 0)
+            if share > max(admitted, minimum) and _claimed(device, me):
+                share = min(share, max(admitted, minimum, _room(device, me, _kept(device, [me]))))
+            _reserve(me, device, share, models)
