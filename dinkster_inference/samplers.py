@@ -566,12 +566,17 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             # Fallback: no pool, run everything on main thread
             _handle_batch(device, batch_tuple, results)
 
-    # Collect results from pool workers
+    # Collect results from pool workers. Every device is waited for before an error is
+    # raised: the caller unloads and cleans up next, and no worker may still be running.
+    failed = None
     for device in pool_devices:
         worker_results, error = thread_pool.get_result(device)
         if error is not None:
-            raise error
+            failed = failed or error
+            continue
         results.extend(worker_results)
+    if failed is not None:
+        raise failed
 
     for output, mult, area, batch_chunks, cond_or_uncond, error in results:
         if error is not None:

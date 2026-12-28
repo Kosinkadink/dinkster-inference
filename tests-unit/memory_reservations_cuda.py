@@ -32,7 +32,7 @@ if DYNAMIC:
 
     assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops, samplers
+from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, multigpu, ops, samplers
 
 memory_management.aimdo_enabled = DYNAMIC
 
@@ -253,7 +253,18 @@ def release(report):
     else:
         a.end()
 
-    for waited in (owned, failed, named, attached):
+    # The job queues work for a device worker that is busy, and leaves without the result.
+    # The worker gets to it 200 ms later: the work is the job's until it has run.
+    a = claimed()
+    pool, busy = multigpu.MultiGPUThreadPool([device]), threading.Event()
+    pool.submit(device, busy.wait, 10)
+    a.do(pool.submit, device, spin)
+    threading.Timer(0.2, busy.set).start()
+    worker = ended("work_of_a_device_worker_the_job_did_not_wait_for", a)
+    pool.shutdown()
+    assert worker["next_job_admitted_after_ms"] > owned["next_job_admitted_after_ms"] + 100, seen
+
+    for waited in (owned, failed, named, attached, worker):
         assert waited["refused_meanwhile"] > 0 and waited["next_job_admitted_after_ms"] > 100, seen
     assert unrelated["next_job_admitted_after_ms"] < owned["next_job_admitted_after_ms"] / 4, seen
     assert unrelated["queued_work_ran_for_ms"] > 100, seen

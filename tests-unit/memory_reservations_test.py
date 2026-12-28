@@ -25,6 +25,7 @@ import comfy_aimdo.model_vbar  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
 from dinkster_inference import memory_reservations, model_patcher, samplers  # noqa: E402
+from dinkster_inference.multigpu import MultiGPUThreadPool  # noqa: E402
 
 GIB = 2 ** 30
 DEVICE = torch.device("cuda", 0)
@@ -660,3 +661,55 @@ def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(wo
     assert a.run(one_device.get_free_memory, SAMPLED) == 4 * GIB + 6 * GIB
     assert a.run(batches) == [[2], [2]]
     a.end()
+
+
+def test_work_queued_for_a_device_worker_keeps_its_job_until_it_is_done(world):
+    cpu = torch.device("cpu")
+    pool = MultiGPUThreadPool([cpu])
+    go_on = threading.Event()
+    try:
+        # The worker is busy when a job queues work for it, fails and leaves without the result.
+        pool.submit(cpu, go_on.wait, 10)
+        with pytest.raises(RuntimeError, match="failed"):
+            with memory_reservations.job() as job:
+                job.place(working={DEVICE: 4 * GIB})
+                pool.submit(cpu, memory_reservations.current)
+                raise RuntimeError("failed")
+        # The work has not begun. It is the job's, which has what it reserved until the work is done.
+        assert memory_reservations.reserved(DEVICE) == 4 * GIB
+        go_on.set()
+        assert pool.get_result(cpu) == (True, None)
+        assert pool.get_result(cpu) == (job, None)
+        assert memory_reservations.reserved(DEVICE) == 0
+    finally:
+        go_on.set()
+        pool.shutdown()
+
+
+def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world):
+    fails, slow = torch.device("cpu"), SAMPLED
+    failed, done = threading.Event(), []
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            if x.device == fails:
+                failed.set()
+                raise RuntimeError("out of memory")
+            # The other device is still at work when the first has failed.
+            failed.wait(10)
+            time.sleep(0.05)
+            done.append(x.shape[0])
+            return torch.zeros(x.shape)
+
+    model = Model(0)
+    pool = MultiGPUThreadPool([fails, slow])
+    ones = torch.ones(1)
+    options = {"multigpu_clones": {fails: model, slow: model}, "multigpu_thread_pool": pool,
+               "transformer_options": {"sample_sigmas": ones}}
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    try:
+        with pytest.raises(RuntimeError, match="out of memory"):
+            samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8), ones, options)
+        assert done == [1], "the caller cleans up next, and a device was still running the model"
+    finally:
+        pool.shutdown()

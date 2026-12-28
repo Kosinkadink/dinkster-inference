@@ -5,10 +5,13 @@
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 dinkster_inference/model_management.py
 # Persistent device workers must use the submitting job's execution context.
+# Work queued for a device worker belongs to the submitting memory job until it is done.
 dinkster_inference/multigpu.py
 # Preparing a job's noise must not reseed other jobs' random streams.
 dinkster_inference/sample.py
 # Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
+# Batches on several devices are sized without the memory other jobs reserved there.
+# A step on several devices waits for every device before it raises the error of one.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py
@@ -25,8 +28,6 @@ dinkster_inference/utils.py
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
-# Batches on several devices are sized without the memory other jobs reserved there.
-dinkster_inference/samplers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
