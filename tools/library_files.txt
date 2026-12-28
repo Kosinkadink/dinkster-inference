@@ -560,3 +560,4 @@ documentation docs/vae_tile_execution.md
 tests tests-unit/tile_execution_test.py
 tooling tools/measure_minimax_vae_context.py
 tooling tools/verify_gguf_cpu.py
+tooling tools/verify_qwen_gguf_cpu.py
