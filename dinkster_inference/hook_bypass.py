@@ -75,10 +75,7 @@ class _ModuleAdapters:
 
     def __call__(self, x, out):
         dtype = self.dtype or x.dtype
-        for source, selected in self.adapters:
-            # Copied contexts can run the same selection at once. Only this call
-            # may fill and clear the adapter's temporary converted weights.
-            adapter = copy.copy(selected)
+        for source, adapter in self.adapters:
             matrices = []
             for matrix in source.weights[:2]:
                 key = (id(matrix), x.device, dtype)
@@ -92,6 +89,8 @@ class _ModuleAdapters:
                     if version is not None:
                         self.device_weights[key] = entry
                 matrices.append(entry[2])
+            # Overlapping calls must not overwrite or clear each other's temporary weights.
+            adapter = copy.copy(adapter)
             adapter.weights = (*matrices, source.weights[2], None, None, None)
             try:
                 out = out + adapter.h(x, out)
