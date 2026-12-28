@@ -45,6 +45,12 @@ replacement patches, controls, window mappings, tiling and initialized distribut
 execution keep eager Python execution. Training and gradient-enabled calls do not
 capture. Flux2 and H3 Image retain their existing loading layouts.
 
+Direct `prefetch_queue_pop` calls without `graph_key` run their core eagerly,
+even with `enable_graph=True`. A replay caller supplies an immutable key covering
+input storage addresses, devices, dtypes, shapes, strides and captured Python
+state. The grouped runner supplies input keys through `graph_inputs`; a matching
+key does not bypass weight, placement or runtime-hook eligibility checks.
+
 Cancellation is checked before each submitted group and before capture or replay,
 and after the final group before returning. A submitted CUDA graph runs to
 completion; Python cancellation cannot interrupt its interior. Callers retain

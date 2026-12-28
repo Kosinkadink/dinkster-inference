@@ -441,11 +441,16 @@ def _graph_weights(roots):
     return tuple(weights)
 
 def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None):
+    """Replay only when the caller supplies a key for every captured input.
+
+    Without a key, execute the core eagerly even when graph execution is enabled.
+    The key must change when input storage, metadata or captured Python state does.
+    """
     _graph_state().devices.add(device)
     malloc_graph = MALLOC_GRAPHS.get(threading.get_ident())
     if malloc_graph is not None and not malloc_graph._comfy_active:
         malloc_graph = None
-    enable_graph = enable_graph and malloc_graph is not None and not args.disable_cuda_graphs and dinkster_inference.model_management.is_device_cuda(device) and getattr(module, "_v_block", None) is not None
+    enable_graph = enable_graph and graph_key is not None and malloc_graph is not None and not args.disable_cuda_graphs and dinkster_inference.model_management.is_device_cuda(device) and getattr(module, "_v_block", None) is not None
     if queue is None:
         if malloc_graph is not None and malloc_scope is not None:
             if malloc_close_scope and module is not None and malloc_graph.iterate(None):

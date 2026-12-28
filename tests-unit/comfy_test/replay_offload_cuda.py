@@ -92,9 +92,11 @@ def regression(group_size=0):
                     queue = model_prefetch.make_prefetch_queue(list(model.blocks), device, {"prefetch_dynamic_vbars": True})
                     assert queue is not None
                     for index, block in enumerate(model.blocks):
+                        key = (index, tuple((value.device, value.dtype, tuple(value.shape), value.stride(), value.data_ptr())
+                                            for value in (x, *outputs)))
                         model_prefetch.prefetch_queue_pop(queue, device, block, dtype=x.dtype,
                                                         core=lambda index=index: core(index), enable_graph=True,
-                                                        malloc_scope="block")
+                                                        malloc_scope="block", graph_key=key)
                         if cancel and index == 1:
                             raise RuntimeError("cancelled")
                     model_prefetch.prefetch_queue_pop(queue, device, None, malloc_scope="block")

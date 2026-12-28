@@ -355,19 +355,19 @@ def test_blas_workspace_is_restored_after_graph_reset(monkeypatch, recapture, co
 
     if core_error:
         with pytest.raises(ValueError, match="core failed"):
-            prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block")
+            prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block", graph_key=())
         assert events[-2:] == ["core", "capture_end"]
         assert events.count("synchronize") == 1
         assert not hasattr(module, "_comfy_graph")
         return
-    prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block")
+    prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block", graph_key=())
     assert events.count("warmup") == int(recapture)
     if recapture:
         assert events.index("reset") < events.index("pause") < events.index("warmup") < events.index("capture")
     assert events[-4:] == ["core", "pause", "capture_end", "replay"]
     assert module._comfy_graph["signatures"] == [signature]
     monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: True)
-    prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block")
+    prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block", graph_key=())
     assert events.count("warmup") == int(recapture)
     assert events.count("capture") == events.count("core") == 1
     assert events[-1] == "replay"
@@ -376,12 +376,12 @@ def test_blas_workspace_is_restored_after_graph_reset(monkeypatch, recapture, co
     other = torch.nn.Module()
     other._v_block = object()
     prefetch.GRAPH_WARMED_MODULES.add(other)
-    prefetch.prefetch_queue_pop([None, other, None], device, other, core=core, enable_graph=True, malloc_scope="block")
+    prefetch.prefetch_queue_pop([None, other, None], device, other, core=core, enable_graph=True, malloc_scope="block", graph_key=())
     assert events.count("capture") == 2
     assert events.count("synchronize") == 2
 
     malloc._comfy_cuda_graph_modules = set()
     prefetch._drop_graph(module)
     workspace["ready"] = True
-    prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block")
+    prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block", graph_key=())
     assert events.count("synchronize") == 3

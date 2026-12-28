@@ -119,7 +119,7 @@ def test_dummy_owners_warm_replay_invalidate_and_cleanup_independently(monkeypat
     def run(key):
         queue = [None, module, None]
         prefetch.prefetch_queue_pop(queue, device, owners[key], core=lambda: executed.append(key),
-                                   enable_graph=True, malloc_scope="block")
+                                   enable_graph=True, malloc_scope="block", graph_key=key)
         prefetch.prefetch_queue_pop(queue, device, None, malloc_scope="block")
         assert not hasattr(owners[key], "_v_block_faulted")
 

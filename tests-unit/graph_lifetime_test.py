@@ -184,7 +184,7 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
         with prefetch.malloc_graph_scope(device):
             queue = [None, module, None]
             prefetch.PREFETCH_QUEUES.append(queue)
-            prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True)
+            prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
             prefetch.prefetch_queue_pop(queue, device, None)
 
     with prefetch.graph_execution():
@@ -227,7 +227,8 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
     assert not hasattr(module, "_v_blocks_faulted")
 
 
-def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch):
+@pytest.mark.parametrize("keyed", [False, True])
+def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, keyed):
     backend = graph_backend
     modules = [torch.nn.Linear(1, 1, bias=False) for _ in range(3)]
     for index, (module, scale) in enumerate(zip(modules, (2, 3, 5))):
@@ -272,7 +273,7 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
         with prefetch.malloc_graph_scope(backend.device):
             queue = [None, modules, None]
             key = (tuple(id(module) for module in modules), x.device, x.dtype, tuple(x.shape), x.stride(), x.data_ptr())
-            prefetch.prefetch_queue_pop(queue, backend.device, modules[0], core=core, enable_graph=True, graph_key=key)
+            prefetch.prefetch_queue_pop(queue, backend.device, modules[0], core=core, enable_graph=True, graph_key=key if keyed else None)
             prefetch.prefetch_queue_pop(queue, backend.device, None)
         return out.clone()
 
@@ -286,7 +287,8 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
             submit([60.0, -150.0])  # warm
             submit([60.0, -150.0])  # capture in execution-owned storage
             submit([60.0, -150.0])  # reuse across worker submissions
-            assert len(calls) == 2
+            if keyed:
+                assert len(calls) == 2
             modules[1].weight_function = [lambda weight: weight * factor[0]]
             submit([120.0, -300.0])
             factor[0] = 4  # Same callable, weight tensor, resolved signatures and pages.
@@ -296,12 +298,19 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
             del modules[1].weight_function
             calls_before_recovery = len(calls)
             submit([60.0, -150.0])
-            assert len(calls) == calls_before_recovery  # removing the wrapper recovers replay
-            assert len(backend.captured) == 1
-            assert backend.captured[0].resets == 0
+            if keyed:
+                assert len(calls) == calls_before_recovery
+                assert len(backend.captured) == 1
+                assert backend.captured[0].resets == 0  # removing the wrapper recovers replay
             x = torch.tensor([7.0, -2.0])
             submit([210.0, -60.0])  # matching weights do not validate a changed input address
-            assert backend.captured[0].resets == 1
+            if keyed:
+                assert backend.captured[0].resets == 1
+            calls_before_reuse = len(calls)
+            submit([210.0, -60.0])
+            assert len(calls) == calls_before_reuse + (0 if keyed else 1)
+            assert len(calls) == (5 if keyed else 8)
+            assert len(backend.captured) == (2 if keyed else 0)
         assert all(graph.resets == 1 for graph in backend.captured)
     finally:
         pool.shutdown()
@@ -321,7 +330,7 @@ def test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue(graph
 
     def block(queue, module):
         prefetch.prefetch_queue_pop(queue, backend.device, module,
-                                    core=lambda: executed.append(module), enable_graph=True)
+                                    core=lambda: executed.append(module), enable_graph=True, graph_key=())
 
     def forward():
         with prefetch.malloc_graph_scope(backend.device):
@@ -406,7 +415,7 @@ def test_worker_completes_invocation_before_unpinning_retained_resources(graph_b
     def forward():
         with prefetch.malloc_graph_scope(backend.device):
             queue = [None, module, None]
-            prefetch.prefetch_queue_pop(queue, backend.device, module, core=lambda: None, enable_graph=enable_graph)
+            prefetch.prefetch_queue_pop(queue, backend.device, module, core=lambda: None, enable_graph=enable_graph, graph_key=())
 
     try:
         with reservations.job():

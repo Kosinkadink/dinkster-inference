@@ -74,7 +74,7 @@ def test_prefetch_replay_closes_only_one_scope(monkeypatch, close_scope):
     module = torch.nn.Module()
     module._v_block = object()
     replay = Mock()
-    module._comfy_graph = {"graph": replay, "signatures": [object()]}
+    module._comfy_graph = {"graph": replay, "signatures": [object()], "key": ()}
     monkeypatch.setattr(model_prefetch, "GRAPH_CAPTURE_STREAMS", {torch.device("cuda:0"): object()})
     monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: object())
     monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda *args: True)
@@ -82,7 +82,7 @@ def test_prefetch_replay_closes_only_one_scope(monkeypatch, close_scope):
 
     model_prefetch.prefetch_queue_pop(
         [None, module, None], torch.device("cuda:0"), module, core=core, enable_graph=True,
-        malloc_scope="block_42", malloc_close_scope=close_scope,
+        malloc_scope="block_42", malloc_close_scope=close_scope, graph_key=(),
     )
 
     graph.iterate.assert_called_once_with(None)
