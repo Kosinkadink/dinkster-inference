@@ -1714,6 +1714,33 @@ def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch)
         pool.shutdown()
 
 
+def test_retained_worker_error_does_not_keep_released_call_arguments(world):
+    device = torch.device('cpu')
+    pool = MultiGPUThreadPool([device])
+    tensor = torch.ones(1)
+    reference = weakref.ref(tensor)
+
+    def fail(payload):
+        try:
+            raise RuntimeError('evaluation failed')
+        finally:
+            payload = None
+
+    try:
+        pool.submit(device, fail, tensor)
+        del tensor
+        result, retained = pool.get_result(device)
+        assert result is None and str(retained) == 'evaluation failed'
+        assert retained.__traceback__ is not None
+        # A second call proves the worker finished its own finally, without
+        # dropping the first error or clearing the traceback the caller needs.
+        pool.submit(device, lambda: 7)
+        assert pool.get_result(device) == (7, None)
+        assert reference() is None
+    finally:
+        pool.shutdown()
+
+
 @pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")  # a join that only the collector undoes
 def test_a_call_is_wrapped_by_the_host_before_its_work_joins_the_job(world, monkeypatch):
     cpu = torch.device("cpu")
