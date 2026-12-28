@@ -18,6 +18,7 @@ from pathlib import Path
 import queue
 import sys
 import threading
+import time
 
 DYNAMIC = "--dynamic" in sys.argv
 if DYNAMIC:
@@ -88,10 +89,11 @@ class Thread:
             raise error
         return result
 
-    def end(self, error=None):
+    def end(self, error=None, wait=True):
         """Leaves the job, by `error` when given."""
         self.calls.put(error)
-        self.thread.join()
+        if wait:
+            self.thread.join()
 
 
 def scratch(size):
@@ -191,6 +193,96 @@ def attribution(free, report):
     held.clear()
     settle(a)
     report["attribution"] = seen
+
+
+SPIN = 1_500_000_000  # cycles that a kernel queued by `spin` runs for
+
+
+def spin(stream=None):
+    """Queues a kernel that runs for a while, on `stream` or the calling thread's."""
+    with torch.cuda.stream(stream) if stream is not None else contextlib.nullcontext():
+        torch.cuda._sleep(SPIN)
+
+
+def release(report):
+    """A job ends when the work it queued on the device has run, on whichever stream it
+    queued it, and does not wait for a stream that is not its own."""
+    free = mm.get_free_memory(device)
+    seen = {}
+
+    def claimed():
+        thread = Thread()
+        thread.do(lambda: memory_reservations.current().place({device: int(free - 1 * GIB)}))
+        return thread
+
+    def ended(name, a, error=None):
+        """How long the job takes to end, and how long until another job is let onto the device."""
+        started = time.perf_counter()
+        a.end(error, wait=False)
+        refused = 0
+        with memory_reservations.job() as next_job:
+            while True:
+                try:
+                    next_job.place({device: 3 * GIB})
+                    break
+                except memory_reservations.AdmissionRefused as refusal:
+                    assert refusal.temporary
+                    refused += 1
+                    time.sleep(0.0005)
+            admitted = (time.perf_counter() - started) * 1e3
+        a.thread.join()
+        torch.cuda.synchronize(device)
+        seen[name] = {"next_job_admitted_after_ms": admitted, "refused_meanwhile": refused,
+                      "queued_work_ran_for_ms": (time.perf_counter() - started) * 1e3}
+        if error is not None:
+            assert a.ended_by is error
+        return seen[name]
+
+    a = claimed()
+    a.do(spin)
+    owned = ended("work_on_the_job_thread_stream", a)
+
+    a = claimed()
+    a.do(spin)
+    failed = ended("the_same_and_the_job_fails", a, RuntimeError("the job failed"))
+
+    a = claimed()
+    spin(torch.cuda.Stream(device))
+    unrelated = ended("work_on_a_stream_that_is_not_the_job_s", a)
+
+    a = claimed()
+    peer = torch.cuda.Stream(device)
+    a.do(lambda: memory_reservations.current().queues_on(peer))
+    a.do(spin, peer)
+    named = ended("work_on_a_stream_the_job_named", a)
+
+    a = claimed()
+    job = a.do(memory_reservations.current)
+
+    def rank():
+        with torch.cuda.stream(torch.cuda.Stream(device)), job.attach():
+            spin()
+
+    joined = threading.Thread(target=rank)
+    joined.start()
+    joined.join()
+    attached = ended("work_of_a_thread_that_joined_and_left", a)
+
+    a = claimed()
+    offload = mm.get_offload_stream(device)
+    if offload is not None:
+        spin(offload)
+        library = ended("work_on_a_library_offload_stream", a)
+        assert library["refused_meanwhile"] > 0, seen
+    else:
+        a.end()
+
+    for waited in (owned, failed, named, attached):
+        assert waited["refused_meanwhile"] > 0 and waited["next_job_admitted_after_ms"] > 100, seen
+    assert unrelated["next_job_admitted_after_ms"] < owned["next_job_admitted_after_ms"] / 4, seen
+    assert unrelated["queued_work_ran_for_ms"] > 100, seen
+    settle()
+    report["release"] = seen
 
 
 def forward(patcher):
@@ -347,6 +439,9 @@ def main():
 
     # 5. Only scratch a job says is its own is taken out of what it reserved.
     attribution(mm.get_free_memory(device), report)
+
+    # 6. The end of a job waits for the job's own device work.
+    release(report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 

@@ -10,6 +10,7 @@ import contextvars
 import math
 import threading
 import time
+import types
 import weakref
 
 import pytest
@@ -427,17 +428,28 @@ def test_jobs_that_load_at_the_same_moment_do_not_take_the_same_memory(world):
             thread.join()
 
 
-def test_a_job_lasts_until_every_block_that_joined_it_is_left(world, monkeypatch):
-    seen = {}
-    # Queued device work is waited for while the job still has what it reserved.
-    monkeypatch.setattr(memory_reservations, "device_work_done",
-                        lambda devices: seen.update(waited=(devices, memory_reservations.reserved(DEVICE))))
-    joined, leave = threading.Event(), threading.Event()
+def test_a_job_lasts_until_its_blocks_are_left_and_its_device_work_has_run(world, monkeypatch):
+    seen, waits = {}, []
+    joined, leave, draining, finish = (threading.Event() for _ in range(4))
+    # Streams and events are stood in for by their keys.
+    monkeypatch.setattr(memory_reservations, "thread_streams",
+                        lambda devices: {(device, threading.get_ident()): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {(device, "library"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: dict.fromkeys(streams, "queued"))
+
+    def work_done(marks):
+        if marks:
+            waits.append((sorted(marks, key=str), memory_reservations.reserved(DEVICE)))
+            draining.set()
+            finish.wait(10)
+
+    monkeypatch.setattr(memory_reservations, "work_done", work_done)
 
     def rank(job):
         seen["apart"] = memory_reservations.reserved(DEVICE)
         with job.attach():
             seen["joined"] = memory_reservations.reserved(DEVICE)
+            job.queues_on(types.SimpleNamespace(device=DEVICE, cuda_stream="peer"))
             joined.set()
             leave.wait()
 
@@ -456,20 +468,38 @@ def test_a_job_lasts_until_every_block_that_joined_it_is_left(world, monkeypatch
             return job, thread, contextvars.copy_context()
 
     job, thread, context = asyncio.run(stage())
-    # The block that opened the job is left; device work that joined it is still running.
-    assert memory_reservations.reserved(DEVICE) == 4 * GIB
-    leave.set()
-    thread.join()
-    assert seen == {"apart": 4 * GIB, "joined": 0, "waited": ([DEVICE], 4 * GIB)}
+    try:
+        # The block that opened the job is left; a thread that joined it is still in it.
+        assert memory_reservations.reserved(DEVICE) == 4 * GIB and not waits
+        leave.set()
+        assert draining.wait(10)
+        # Every block has left. The job waits for what each block queued on its thread's stream, and
+        # for the library's streams and the stream it named, and has what it reserved meanwhile.
+        streams = [(DEVICE, threading.get_ident()), (DEVICE, thread.ident), (DEVICE, "library"), (DEVICE, "peer")]
+        assert waits == [(sorted(streams, key=str), 4 * GIB)]
+        assert seen == {"apart": 4 * GIB, "joined": 0}
+
+        # Nothing joins it while it waits, so no work is queued for it that the wait has missed. A
+        # context that still carries it opens a job of its own.
+        def later():
+            with memory_reservations.job() as mine:
+                return mine
+
+        with pytest.raises(RuntimeError, match="ended"):
+            job.attach().__enter__()
+        with pytest.raises(RuntimeError, match="ended"):
+            job.place(working={DEVICE: GIB})
+        assert context.run(memory_reservations.current) is None and context.run(later) is not job
+        assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    finally:
+        leave.set()
+        finish.set()
+        thread.join()
     assert memory_reservations.reserved(DEVICE) == 0
 
-    with pytest.raises(RuntimeError, match="ended"):
-        job.attach().__enter__()
-    with pytest.raises(RuntimeError, match="ended"):
-        job.place(working={DEVICE: GIB})
-
-    def later():
-        with memory_reservations.job() as mine:
-            return mine
-
-    assert context.run(memory_reservations.current) is None and context.run(later) is not job
+    # A job that fails keeps what it reserved until its work has run, too.
+    with pytest.raises(RuntimeError, match="failed"):
+        with memory_reservations.job() as failing:
+            failing.place(working={DEVICE: 2 * GIB})
+            raise RuntimeError("failed")
+    assert waits[1] == (sorted(streams[::2], key=str), 2 * GIB) and memory_reservations.reserved(DEVICE) == 0
