@@ -5196,3 +5196,27 @@ def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_
     state_of_the_model, done = cleanup.since_the_load()
     assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
     assert not memory_reservations._LEFT
+
+
+def test_probe_work_of_a_patcher_beside_a_trim_entered_outside_a_call_that_loads_or_frees(world, monkeypatch, request):
+    """Not a retained test. `pool_trim` is entered under the lock by itself, as no caller in
+    the library does: nothing counts a load or an unload as under way. Shows whether the
+    work of a patcher whose model is placed on the trimmed device starts beside it."""
+    cleanup = Cleanup(monkeypatch)
+    placed_on(monkeypatch, cleanup, OTHER)
+    request.getfixturevalue("async_pool")
+    with memory_reservations.LOCK:
+        trim = memory_reservations.pool_trim(OTHER)
+        assert trim.__enter__()
+    try:
+        dropping = dropped_on_a_thread(cleanup.loading)
+        dropping.start()
+        dropping.join(10)
+        assert not dropping.is_alive()
+        beside = cleanup.since_the_load()
+    finally:
+        with memory_reservations.LOCK:
+            trim.__exit__(None, None, None)
+    memory_reservations.settle()
+    print("beside a trim entered by itself:", beside, "afterwards:", cleanup.since_the_load())
+    assert beside == (("flipped", 1), [])
