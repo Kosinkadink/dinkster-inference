@@ -490,6 +490,13 @@ tests tests-unit/comfy_test/grouped_diffusion_test.py
 tests tests-unit/comfy_test/scoped_reset_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/memory_reservations_concurrent_cuda.py
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-as-run.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-as-run-identity.json
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-streaming.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-streaming-identity.json
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-launcher.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-run.sh
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-identity-hook.py
 tests tests-unit/memory_reservations_cuda.py
 tests tests-unit/memory_reservations_writable_cuda.py
 tests tests-unit/memory_reservations_writeback_flip_cuda.py

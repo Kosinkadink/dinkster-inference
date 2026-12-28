@@ -1,0 +1,30 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs 1c6824e438b10ccaa6bb860de2e1e19e83dbb0a9 changed=[]
+script 9ba1c0a0f75ac98b25795a2d256b3b386c678c5443fadd89d783f373ec6c60ee
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+as-run: exit 0, 7 s, log 1855 bytes sha256 2714f68238887e45, device has 60 MiB in use (60 before), mapped []
+as-run: DISTINCT_MODELS_ONE_DEVICE_AS_RUN_INCONCLUSIVE the model nobody holds had no pinned memory to give
+identity: 169 dinkster_inference modules, outside the tree []; dinkster_aimdo from /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/control.py; mapped at exit ['/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so']; one-job rule in the process False; alloc conf backend:cudaMallocAsync; error None
+streaming: exit 1, 7 s, log 1364 bytes sha256 dfb2cb78e0d73c5b, device has 60 MiB in use (60 before), mapped []
+streaming: 
+identity: 169 dinkster_inference modules, outside the tree []; dinkster_aimdo from /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/control.py; mapped at exit ['/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so']; one-job rule in the process False; alloc conf backend:cudaMallocAsync; error None
+STOP: streaming did not exit 0
+Traceback (most recent call last):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 562, in <module>
+    main()
+    ~~~~^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 555, in main
+    report.update(qualify(bench, rounds))
+                  ~~~~~~~^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 344, in qualify
+    return checks(bench, rounds, jobs, *waits)
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 403, in checks
+    exact(outputs[0], first, "the first job's")
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 369, in exact
+    assert not wrong, f"forwards {wrong} of {whose} model differ from the model alone"
+           ^^^^^^^^^
+AssertionError: forwards [10] of the first job's model differ from the model alone
+claim exit 4

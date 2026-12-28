@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 562, in <module>
+    main()
+    ~~~~^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 555, in main
+    report.update(qualify(bench, rounds))
+                  ~~~~~~~^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 344, in qualify
+    return checks(bench, rounds, jobs, *waits)
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 403, in checks
+    exact(outputs[0], first, "the first job's")
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs/tests-unit/memory_reservations_concurrent_cuda.py", line 369, in exact
+    assert not wrong, f"forwards {wrong} of {whose} model differ from the model alone"
+           ^^^^^^^^^
+AssertionError: forwards [10] of the first job's model differ from the model alone
