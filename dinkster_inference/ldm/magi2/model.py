@@ -1,7 +1,7 @@
 """Single-sequence MAGI-2 transformer. Routed weights belong to the caller."""
 
 from dataclasses import dataclass
-from typing import ContextManager, Protocol
+from typing import Callable, ContextManager, Protocol
 
 import torch
 from torch import nn
@@ -11,14 +11,17 @@ from dinkster_inference import model_management, model_prefetch, ops
 from dinkster_inference.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, attention_pytorch
 
 
+ExpertProjection = Callable[[torch.Tensor, int], torch.Tensor]
+
+
 class ExpertSource(Protocol):
     def acquire(self, layer: int, start: int, stop: int, *, device: torch.device,
-                dtype: torch.dtype) -> ContextManager[tuple[torch.Tensor, torch.Tensor]]:
+                dtype: torch.dtype) -> ContextManager[tuple[ExpertProjection, ExpertProjection]]:
         """Lease [start, stop) within one head of absolute layer 2..37.
 
-        Row = head * 256 + expert. At most 16 rows, one live lease. Return
-        [rows,4096,512] (gate half then up half) and [rows,512,2048] in
-        compute precision. The provider fences reuse against the compute stream.
+        Yield gate_up (512 -> 4096, gate first) and down (2048 -> 512).
+        Both take (values, head * 256 + expert - start) within this scope.
+        At most 16 experts, one live lease. The provider fences stream reuse.
         """
         ...
 
@@ -126,17 +129,17 @@ class RoutedExperts(nn.Module):
                     continue
                 ops.run_every_op()
                 lo, hi = active[0], active[-1] + 1
-                with source.acquire(self.layer, base + lo, base + hi, device=x.device, dtype=x.dtype) as (pair, down):
+                with source.acquire(self.layer, base + lo, base + hi, device=x.device, dtype=x.dtype) as (gate_up, down):
                     for i in active:
                         end = cursor + counts[i]
                         while cursor < end:
                             batch = slice(cursor, min(end, cursor + 4096))
                             rows = tokens[batch]
-                            hidden = _activate(F.linear(inputs[rows], pair[i - lo]))
-                            value = F.linear(hidden, down[i - lo])
+                            hidden = _activate(gate_up(inputs[rows], i - lo))
+                            value = down(hidden, i - lo)
                             acc.index_add_(0, rows, value.float() * factors[batch])
                             cursor = batch.stop
-                del pair, down
+                del gate_up, down
             output[:, h] = acc
         return output.flatten(1)
 
