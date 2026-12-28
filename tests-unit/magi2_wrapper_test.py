@@ -7,7 +7,7 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import model_patcher, supported_models
+from dinkster_inference import memory_management, model_patcher, sd, supported_models
 from dinkster_inference.ldm.magi2 import model as magi2
 
 
@@ -75,3 +75,59 @@ def test_ordinary_dense_residency_and_prefetch_traversal_exclude_expert_banks(wr
 def test_wrapper_requires_scoped_source(wrapper):
     with pytest.raises(ValueError, match="per-call magi2_source"):
         wrapper.apply_model(torch.zeros(1, 64), None)
+
+
+@pytest.mark.parametrize("aimdo", [False, True])
+@pytest.mark.parametrize("invalid", [None, "missing_dense", "missing_bank", "extra", "shape", "precision", "bank_precision"])
+def test_native_state_dict_loading_validates_before_model_allocation(monkeypatch, aimdo, invalid):
+    monkeypatch.setattr(memory_management, "aimdo_enabled", aimdo)
+
+    class Transformer(torch.nn.Module):
+        def __init__(self, *, device, dtype, operations):
+            super().__init__()
+            if invalid and operations is not torch.nn:
+                pytest.fail("Invalid checkpoint reached execution model construction")
+            self.dtype = dtype
+            self.adapter = torch.nn.Parameter(torch.empty(2, device=device, dtype=torch.float32))
+            self.projection = operations.Linear(1, 1, bias=False, device=device, dtype=dtype)
+
+    monkeypatch.setattr(magi2, "Magi2Transformer", Transformer)
+    monkeypatch.setattr(sd.model_detection, "model_config_from_unet",
+                        lambda *args, **kwargs: supported_models.MAGI2({"image_model": "magi2"}))
+    state = {
+        "adapter": torch.tensor([1.00390625, -3.125], dtype=torch.float32),
+        "projection.weight": torch.tensor([[2.5]], dtype=torch.bfloat16),
+    }
+    for layer in range(2, 38):
+        for bank, shape in (("W_gate_up", (4096, 4096, 512)), ("W_down", (4096, 512, 2048))):
+            # Meta banks cannot be copied, cast to CPU, or expanded for loading.
+            state[f"block.layers.{layer}.mlp.moe_mlp.{bank}"] = torch.empty(shape, device="meta", dtype=torch.bfloat16)
+    if invalid == "missing_dense":
+        state.pop("projection.weight")
+    elif invalid == "missing_bank":
+        state.pop("block.layers.37.mlp.moe_mlp.W_down")
+    elif invalid == "extra":
+        state["unexpected"] = torch.ones(1)
+    elif invalid == "shape":
+        state["projection.weight"] = torch.ones(2, 1, dtype=torch.bfloat16)
+    elif invalid == "precision":
+        state["adapter"] = state["adapter"].to(torch.bfloat16)
+    elif invalid == "bank_precision":
+        state["block.layers.37.mlp.moe_mlp.W_down"] = torch.empty(4096, 512, 2048, device="meta", dtype=torch.float32)
+    if invalid:
+        with pytest.raises(ValueError, match="MAGI-2"):
+            sd.load_diffusion_model_state_dict(state, disable_dynamic=True)
+        return
+    original = state.copy()
+    patcher = sd.load_diffusion_model_state_dict(state, disable_dynamic=True)
+    dense = patcher.model.diffusion_model.state_dict()
+    assert set(dense) == {"adapter", "projection.weight"}
+    assert dense["adapter"].dtype == torch.float32
+    assert dense["projection.weight"].dtype == torch.bfloat16
+    for key in dense:
+        torch.testing.assert_close(dense[key], original[key], rtol=0, atol=0)
+        assert dense[key].data_ptr() == original[key].data_ptr()
+    assert state.keys() == original.keys()
+    assert all(state[key] is original[key] for key in original)
+    assert not patcher.attachments
+    assert not any("W_gate_up" in name or "W_down" in name for name, _ in patcher.model.named_buffers())

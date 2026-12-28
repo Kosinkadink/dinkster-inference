@@ -2658,6 +2658,45 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     load_device = model_options.get("load_device", model_management.get_torch_device())
     model_config = model_detection.model_config_from_unet(sd, "", metadata=metadata)
 
+    if model_config is not None and model_config.unet_config.get("image_model") == "magi2":
+        from dinkster_inference.ldm.magi2.model import Magi2Transformer
+
+        if dtype not in (None, torch.bfloat16) or model_options.get("fp8_optimizations", False):
+            raise ValueError("MAGI-2 requires BF16 compute and source-precision dense weights")
+        # Execution operations may omit unbound AIMDO weights. An independent
+        # metadata-only model describes the complete source schema instead.
+        expected = Magi2Transformer(device="meta", dtype=torch.bfloat16, operations=torch.nn).state_dict()
+        banks = {
+            f"block.layers.{layer}.mlp.moe_mlp.{name}": shape
+            for layer in range(2, 38)
+            for name, shape in (("W_gate_up", (4096, 4096, 512)), ("W_down", (4096, 512, 2048)))
+        }
+        if sd.keys() != expected.keys() | banks.keys():
+            raise ValueError("MAGI-2 requires the complete released dense and expert tensor set")
+        for key, weight in expected.items():
+            if sd[key].shape != weight.shape or sd[key].dtype != weight.dtype:
+                raise ValueError(f"Invalid MAGI-2 dense shape or precision: {key}")
+        for key, shape in banks.items():
+            if tuple(sd[key].shape) != shape or sd[key].dtype != torch.bfloat16:
+                raise ValueError(f"Invalid MAGI-2 expert shape or precision: {key}")
+
+        offload_device = model_options.get("offload_device", model_management.unet_offload_device())
+        model_config.set_inference_dtype(torch.bfloat16, None, device=load_device)
+        if custom_operations is not None:
+            model_config.custom_operations = custom_operations
+        model = model_config.get_model({}, device=torch.device("meta"))
+        dense = {key: sd[key] for key in expected}
+        model.diffusion_model.load_state_dict(dense, strict=True, assign=True)
+        model_management.archive_model_dtypes(model.diffusion_model)
+        model.device = offload_device
+        if not model_management.is_device_cpu(offload_device):
+            model.to(offload_device)
+        patcher_class = dinkster_inference.model_patcher.ModelPatcher if disable_dynamic else dinkster_inference.model_patcher.CoreModelPatcher
+        # Caller-owned expert storage is never registered or attached here.
+        # Its shared execution source is supplied only to each forward call.
+        return patcher_class(model, load_device=load_device, offload_device=offload_device,
+                             fast_disk=dinkster_inference.storage.state_dict_fast_disk(dense))
+
     if model_config is not None:
         new_sd = sd
     else:
