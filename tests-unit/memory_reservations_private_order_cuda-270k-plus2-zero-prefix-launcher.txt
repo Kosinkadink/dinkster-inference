@@ -1,0 +1,44 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag 15fdd851cfc37f0b58481765352f454641fe0b2c changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-private-base 91744fbb69cdfe27b6b8b9e8145f560a07d82524 changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-private-wait 7b805336a7ad33ff560cdbe48251e9b8074b4c99 changed=[]
+script 57c86c04052d80ff1d99c7138147e62ae9c279c65d4e9d6e5de3c290adbd3f77
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+sets Z
+z-01-no-wait: exit 1, 41 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-zero-prefix/z-01-no-wait.txt 3296 bytes sha256 ff9006d46b3423968f9878100d1eca223fb9a5590a330f3b943e30d99f26932a, device has 60 MiB in use (60 before)
+z-01-no-wait: markers 936 lines, utilization 161 samples, most 100 percent
+STALLED: z-01-no-wait did not end; its last lines
+0.863 s: the bench is made, and one product of the lag takes 4.510 ms
+1.798 s: the models are made
+1.988 s: its forward alone is done
+2.073 s: its forward alone is done
+2.075 s: the overlap begins
+Timeout (0:00:40)!
+Thread 0x00007435717fd6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1835 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1230 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1412 in job
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x0000743569ffe6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1835 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1230 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1412 in job
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x00007438ec8bc740 (most recent call first):
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1095 in join
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1425 in apart
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1844 in torch_only
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1901 in <module>
+z-01-no-wait: what the device said of its marks: 429 lines in /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-zero-prefix/z-01-no-wait.markers.txt.stall
+z-01-no-wait: after it was ended the device has 60 MiB in use (60 before) and 0 process(es) computing on it
+STALLED z-01-no-wait, 1 processes, something found in [], 42 s

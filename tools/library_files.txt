@@ -609,3 +609,8 @@ tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart2-traced-6-
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart2-traced-7-torch-only-native-allocator-markers.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart2-traced-7-torch-only-native-allocator-utilization.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-apart2-traced-7-torch-only-native-allocator.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-zero-prefix-launcher.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-zero-prefix-z-01-no-wait-markers-stall.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-zero-prefix-z-01-no-wait-markers.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-zero-prefix-z-01-no-wait.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-zero-prefix-z-01-no-wait-utilization.txt
