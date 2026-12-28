@@ -6,6 +6,7 @@ evaluation remains the supplied calc_cond_batch call, including its worker pools
 """
 
 from dataclasses import dataclass
+from contextlib import closing
 
 import torch
 
@@ -13,6 +14,7 @@ from dinkster_inference import conds, model_management
 from dinkster_inference.context_windows import (
     ContextHandlerABC, ContextWindowABC, ContextResults, create_weights_pyramid,
 )
+from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, evaluate_window_jobs
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class SpatialContextHandler(ContextHandlerABC):
     """
 
     def __init__(self, tile_h=0, tile_w=0, overlap_h=16, overlap_w=16,
-                 wrap_h=False, wrap_w=False, fuse_method="pyramid"):
+                 wrap_h=False, wrap_w=False, fuse_method="pyramid", temporal_handler=None):
         for tile, overlap in ((tile_h, overlap_h), (tile_w, overlap_w)):
             if not isinstance(tile, int) or not isinstance(overlap, int) or tile < 0 or overlap < 0:
                 raise ValueError("Tile sizes and overlaps must be nonnegative integers")
@@ -51,10 +53,13 @@ class SpatialContextHandler(ContextHandlerABC):
                 raise ValueError("Overlap must be smaller than the enabled tile size")
         if fuse_method not in ("flat", "pyramid"):
             raise ValueError("Spatial fusion must be flat or pyramid")
+        if temporal_handler is not None and temporal_handler.sequential_steps > 0:
+            raise ValueError("Sequential temporal warmup requires a spatial sampling adapter")
         self.tile_h, self.tile_w = tile_h, tile_w
         self.overlap_h, self.overlap_w = overlap_h, overlap_w
         self.wrap_h, self.wrap_w = wrap_h, wrap_w
         self.fuse_method = fuse_method
+        self.temporal_handler = temporal_handler
 
     def get_context_windows(self, model, x_in, model_options):
         if x_in.ndim not in (4, 5) or min(x_in.shape[-2:]) < 1:
@@ -77,7 +82,10 @@ class SpatialContextHandler(ContextHandlerABC):
         return [SpatialContextWindow(h, w) for h in axes[0] for w in axes[1]]
 
     def should_use_context(self, model, conds, x_in, timestep, model_options):
-        return len(self.get_context_windows(model, x_in, model_options)) > 1
+        spatial = len(self.get_context_windows(model, x_in, model_options)) > 1
+        temporal = self.temporal_handler is not None and self.temporal_handler.should_use_context(
+            model, conds, x_in, timestep, model_options)
+        return spatial or temporal
 
     def get_resized_cond(self, cond_in, x_in, window, device=None):
         if cond_in is None:
@@ -130,10 +138,22 @@ class SpatialContextHandler(ContextHandlerABC):
         """
         results = []
         for window_idx, window in enumerated_context_windows:
+            model_management.throw_exception_if_processing_interrupted()
             sub_x = window.get_tensor(x_in, device)
             sub_conds = [self.get_resized_cond(c, x_in, window, device) for c in conds]
+            previous = model_options.get("transformer_options", {})
+            mappings = previous.get("context_window_mapping", (WindowMapping(tuple(x_in.shape), ()),))
+            if len(mappings) != 1:
+                raise ValueError("Spatial composition requires a single unpacked modality")
+            mapping = mappings[0]
+            axes = mapping.axes + (
+                WindowAxisMapping("height", x_in.ndim - 2, window.height_indices, mapping.full_shape[-2]),
+                WindowAxisMapping("width", x_in.ndim - 1, window.width_indices, mapping.full_shape[-1]),
+            )
             options = {**model_options, "transformer_options": {
-                **model_options.get("transformer_options", {}), "context_window": window,
+                **previous, "context_window": previous.get("context_window", window),
+                "spatial_context_window": window,
+                "context_window_mapping": (WindowMapping(mapping.full_shape, axes),),
             }}
             out = calc_cond_batch(model, sub_conds, sub_x, timestep.to(device), options)
             if len(out) != len(conds) or any(t.shape != sub_x.shape for t in out):
@@ -152,18 +172,46 @@ class SpatialContextHandler(ContextHandlerABC):
             w = torch.tensor(create_weights_pyramid(len(window.width_indices)), dtype=counts.dtype, device=counts.device)
             weights = h[:, None] * w
         for full, part in zip(accum, result.sub_conds_out):
-            window.add_window(full, part[0].to(device=full.device, dtype=full.dtype) * weights)
+            # Transfer the model's output dtype, then promote for fusion on the accumulator device.
+            window.add_window(full, part[0].to(full.device).to(full.dtype) * weights)
         window.add_window(counts, weights)
 
     def execute(self, calc_cond_batch, model, conds, x_in, timestep, model_options):
+        temporal = self.temporal_handler
+        if temporal is not None and temporal.should_use_context(model, conds, x_in, timestep, model_options):
+            if temporal.dim not in (0, 2) or (temporal.dim == 2 and x_in.ndim != 5):
+                raise ValueError("Spatial composition requires batch-axis or BCTHW temporal windows")
+            # The temporal loop assembles on the caller; only spatial jobs enter
+            # the pool. A worker never submits nested CFG or window jobs to itself.
+            dispatch = {key: model_options[key] for key in ("multigpu_clones", "multigpu_thread_pool") if key in model_options}
+            outer_options = {key: value for key, value in model_options.items() if key not in dispatch}
+
+            def evaluate_spatial(m, c, x, t, options):
+                return self._execute_spatial(calc_cond_batch, m, c, x, t,
+                                             {**options, **dispatch}, preserve_precision=True)
+
+            return temporal.execute(evaluate_spatial, model, conds, x_in, timestep, outer_options)
+        return self._execute_spatial(calc_cond_batch, model, conds, x_in, timestep, model_options)
+
+    def _execute_spatial(self, calc_cond_batch, model, conds, x_in, timestep, model_options, preserve_precision=False):
         windows = self.get_context_windows(model, x_in, model_options)
         device = model_management.intermediate_device()
         dtype = torch.float64 if x_in.dtype == torch.float64 else torch.float32
         accum = [torch.zeros_like(x_in, device=device, dtype=dtype) for _ in conds]
         counts = torch.zeros(x_in.shape[-2:], device=device, dtype=dtype)
-        for indexed_window in enumerate(windows):
-            results = self.evaluate_context_windows(
-                calc_cond_batch, model, x_in, conds, timestep, [indexed_window], model_options)
+        with closing(evaluate_window_jobs(
+            self.evaluate_context_windows, calc_cond_batch, model, conds, x_in,
+            timestep, enumerate(windows), model_options,
+        )) as results:
             for result in results:
                 self.combine_context_window_results(result, accum, counts)
-        return [(full / counts).to(device=x_in.device, dtype=x_in.dtype) for full in accum]
+                del result
+        output = []
+        for full in accum:
+            full.div_(counts)
+            # Cast on the accumulator device so the final transfer uses the
+            # requested output dtype, not an extra full FP32 device temporary.
+            # Temporal assembly consumes intermediate FP32 buffers here without
+            # a full-window round trip through the model's device.
+            output.append(full if preserve_precision else full.to(dtype=x_in.dtype).to(x_in.device))
+        return output

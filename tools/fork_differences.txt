@@ -3,6 +3,10 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 dinkster_inference/model_management.py
+# Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
+dinkster_inference/context_windows.py
+# Pool queues, rather than worker locals, own completed outputs while awaiting assembly.
+dinkster_inference/multigpu.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.

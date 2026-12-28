@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import threading
 
 import pytest
 import torch
@@ -8,10 +9,13 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference.conds import CONDNoiseShape, CONDCrossAttn
+from dinkster_inference.conds import CONDNoiseShape, CONDCrossAttn, CONDConstant, CONDRegular
 from dinkster_inference.multigpu import MultiGPUThreadPool
 from dinkster_inference.samplers import calc_cond_batch
 from dinkster_inference.spatial_windows import SpatialContextHandler
+from dinkster_inference.context_windows import (
+    ContextSchedule, IndexListContextHandler, get_matching_fuse_method,
+)
 
 
 class LocalModel:
@@ -84,17 +88,9 @@ def test_spatial_model_execution_and_out_of_order_assembly(fuse, wrap, video):
 
     windows = handler.get_context_windows(model, x, options)
     assert [(list(w.height_indices), list(w.width_indices)) for w in windows] == [(h, w) for h in hs for w in ws]
-    # Use the existing worker pool on CPU, then assemble in reverse order.
-    device = torch.device("cpu")
-    pool = MultiGPUThreadPool([device])
-    try:
-        pool.submit(device, handler.evaluate_context_windows,
-                    lambda m, c, a, t, o: calc_cond_batch(m, c, a, t, {k: v for k, v in o.items() if k != "context_handler"}),
-                    model, x, conditions, sigma, list(enumerate(windows)), options, device)
-        results, error = pool.get_result(device)
-        assert error is None, error
-    finally:
-        pool.shutdown()
+    results = handler.evaluate_context_windows(
+        lambda m, c, a, t, o: calc_cond_batch(m, c, a, t, {k: v for k, v in o.items() if k != "context_handler"}),
+        model, x, conditions, sigma, list(enumerate(windows)), options)
     accum = [torch.zeros_like(x) for _ in conditions]
     count = torch.zeros((7, 11))
     for result in reversed(results):
@@ -129,6 +125,17 @@ def test_regional_conditioning_masks_and_disabled_axes():
     half = torch.full_like(x, 60000, dtype=torch.float16)
     output = handler.execute(lambda m, c, a, t, o: [a], None, [None], half, torch.ones(1), {})[0]
     torch.testing.assert_close(output, half, rtol=0, atol=0)
+    temporal = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: [[0, 1, 2], [2, 3, 4]]),
+        get_matching_fuse_method("pyramid"), context_length=3, context_overlap=1,
+        dim=0, causal_window_fix=False,
+    )
+    composite = SpatialContextHandler(4, 5, 1, 2, temporal_handler=temporal)
+    video = half.repeat(5, 1, 1, 1)
+    model = SimpleNamespace(latent_format=SimpleNamespace(temporal_downscale_ratio=1))
+    output, = composite.execute(lambda m, c, a, t, o: [a], model, [None], video,
+                                torch.ones(1), {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}})
+    torch.testing.assert_close(output, video, rtol=0, atol=0)
 
 
 def test_spatial_invalid_geometry_and_unsupported_conditioning():
@@ -145,3 +152,182 @@ def test_spatial_invalid_geometry_and_unsupported_conditioning():
                           ({"mask": torch.zeros(2, 3)}, "mask must match")):
         with pytest.raises(ValueError, match=message):
             handler.get_resized_cond([item], x, w)
+
+
+class CountingPool(MultiGPUThreadPool):
+    def __init__(self, devices):
+        self.pending = 0
+        self.maximum = 0
+        self.lock = threading.Lock()
+        super().__init__(devices)
+
+    def submit(self, device, fn, *args, **kwargs):
+        with self.lock:
+            self.pending += 1
+            self.maximum = max(self.maximum, self.pending)
+            assert self.pending <= len(self.devices), "Recursive or unbounded pool submission"
+        super().submit(device, fn, *args, **kwargs)
+
+    def get_result(self, device):
+        result = super().get_result(device)
+        with self.lock:
+            self.pending -= 1
+        return result
+
+
+class MappingModel(LocalModel):
+    def __init__(self, full, dim, barrier=None):
+        super().__init__()
+        self.full, self.dim, self.barrier = full, dim, barrier
+        self.latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+        self.calls = []
+        self.fail = False
+
+    def resize_cond_for_context_window(self, *args, **kwargs):
+        return None
+
+    def apply_model(self, x, timestep, c_concat, transformer_options, control=None):
+        if self.barrier is not None and not self.calls:
+            self.barrier.wait()
+        assert threading.current_thread() is not threading.main_thread()
+        mapping, = transformer_options["context_window_mapping"]
+        assert mapping.full_shape == tuple(self.full.shape)
+        expected = self.full
+        for axis in mapping.axes:
+            assert axis.full_length == self.full.shape[axis.dim]
+            expected = expected.index_select(axis.dim, torch.tensor(axis.indices))
+        labels = transformer_options["cond_or_uncond"]
+        outputs = []
+        for label, chunk, cond in zip(labels, x.chunk(len(labels)), c_concat.chunk(len(labels))):
+            torch.testing.assert_close(chunk, expected)
+            torch.testing.assert_close(cond, (1 if label == 0 else -1) * (expected + 10))
+            top_left = chunk[..., :1, :1]
+            outputs.append(chunk * 2 + chunk.roll(1, dims=self.dim) + top_left + cond)
+        self.calls.append(mapping)
+        if self.fail:
+            self.fail = False
+            raise RuntimeError("window forward failed")
+        return torch.cat(outputs)
+
+
+@pytest.mark.parametrize("dim", [0, 2])
+@pytest.mark.parametrize("kind", ["temporal", "spatial", "composite"])
+def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
+    frames = torch.arange(75, dtype=torch.float32).reshape(5, 1, 3, 5) / 16
+    full = frames if dim == 0 else frames.permute(1, 0, 2, 3).unsqueeze(0)
+    # Reordered windows, cross-window overlap, and a repeated index within one window.
+    temporal_indices = [[3, 1, 2], [4, 0, 2], [2, 2, 0]]
+    temporal = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: temporal_indices),
+        get_matching_fuse_method("pyramid"), context_length=3, context_overlap=1,
+        dim=dim, causal_window_fix=False,
+    )
+    spatial = SpatialContextHandler(2, 3, 1, 1, temporal_handler=temporal if kind == "composite" else None)
+    handler = temporal if kind == "temporal" else spatial
+    conds = [[{"uuid": str(sign), "model_conds": {"c_concat": CONDNoiseShape(sign * (full + 10))}}]
+             for sign in (1, -1)]
+    devices = [torch.device("cpu:0"), torch.device("cpu:1")]
+    barrier = threading.Barrier(2, timeout=10)
+    models = [MappingModel(full, dim, barrier) for _ in devices]
+    primary = MappingModel(full, dim)
+    options = {"context_handler": handler, "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])},
+               "multigpu_clones": {d: SimpleNamespace(model=m) for d, m in zip(devices, models)}}
+    pool = CountingPool(devices)
+    options["multigpu_thread_pool"] = pool
+    try:
+        if kind == "composite":
+            # An exception must drain the other worker's result before the next call.
+            models[0].fail = True
+            with pytest.raises(RuntimeError, match="window forward failed"):
+                calc_cond_batch(primary, conds, full, torch.ones(1), options)
+            assert pool.pending == 0
+        actual = calc_cond_batch(primary, conds, full, torch.ones(1), options)
+        assert pool.maximum == len(devices)
+        assert pool.pending == 0
+        assert all(m.calls for m in models)
+        assert not primary.calls
+    finally:
+        pool.shutdown()
+    # Independent scalar Cartesian reference, including context-dependent
+    # previous-frame and tile-origin terms that expose wrong window ordering.
+    tids = temporal_indices if kind != "spatial" else [list(range(5))]
+    hs = [[0, 1], [1, 2]] if kind != "temporal" else [list(range(3))]
+    ws = [[0, 1, 2], [2, 3, 4]] if kind != "temporal" else [list(range(5))]
+    expected = [torch.zeros_like(frames) for _ in conds]
+    counts = torch.zeros_like(frames)
+    for ts in tids:
+        for hi in hs:
+            for wi in ws:
+                for ti, t in enumerate(ts):
+                    prev = ts[ti - 1]
+                    for ri, h in enumerate(hi):
+                        for ci, w in enumerate(wi):
+                            tw = min(ti + 1, len(ts) - ti) if kind != "spatial" else 1
+                            sw = min(ri + 1, len(hi) - ri) * min(ci + 1, len(wi) - ci) if kind != "temporal" else 1
+                            weight = tw * sw
+                            v = 2 * frames[t, 0, h, w] + frames[prev, 0, h, w] + frames[t, 0, hi[0], wi[0]]
+                            for out, sign in zip(expected, (1, -1)):
+                                out[t, 0, h, w] += (v + sign * (frames[t, 0, h, w] + 10)) * weight
+                            counts[t, 0, h, w] += weight
+    for out, reference in zip(actual, expected):
+        wanted = reference / counts
+        if dim == 2:
+            wanted = wanted.permute(1, 0, 2, 3).unsqueeze(0)
+        torch.testing.assert_close(out, wanted)
+    assert set(options["transformer_options"]) == {"sample_sigmas"}
+
+
+def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix():
+    full = torch.arange(36, dtype=torch.float32).reshape(1, 1, 6, 2, 3)
+    seen = []
+
+    class Control:
+        def get_instance_for_device(self, device):
+            return self
+
+        def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
+            mapping, = transformer_options["context_window_mapping"]
+            axis, = mapping.axes
+            assert axis.axis == "temporal" and axis.dim == 2 and axis.full_length == 6
+            assert mapping.full_shape == tuple(full.shape)
+            expected = full.index_select(2, torch.tensor(axis.indices))
+            assert len(transformer_options["cond_or_uncond"]) == batched_number
+            for chunk in x_noisy.chunk(batched_number):
+                torch.testing.assert_close(chunk, expected)
+            seen.append(axis.indices)
+            return None
+
+    class IdentityModel(LocalModel):
+        latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+
+        def resize_cond_for_context_window(self, *args, **kwargs):
+            return None
+
+        def apply_model(self, x, timestep, **kwargs):
+            return x
+
+    handler = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: [[2, 3, 4], [0, 1, 2]]),
+        get_matching_fuse_method("flat"), context_length=3, context_overlap=1,
+        dim=2, latent_retain_index_list="0", causal_window_fix=True,
+    )
+    keyframes = torch.zeros((1, 3, 1, 2))
+    keyframes[0, 0, 0, 0] = 3
+    control = Control()
+    conds = [[{"uuid": "control", "control": control, "model_conds": {
+        "guide_attention_entries": CONDConstant([{"latent_shape": (1, 2, 3), "pre_filter_count": 1}]),
+        "keyframe_idxs": CONDRegular(keyframes),
+    }}]]
+    device = torch.device("cpu")
+    model = IdentityModel()
+    pool = CountingPool([device])
+    options = {"context_handler": handler, "multigpu_thread_pool": pool,
+               "multigpu_clones": {device: SimpleNamespace(model=model)},
+               "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
+    try:
+        actual, = calc_cond_batch(model, conds, full, torch.ones(1), options)
+    finally:
+        pool.shutdown()
+    torch.testing.assert_close(actual, full)
+    assert seen == [(0, 2, 3, 4, 5), (0, 1, 2)]
+    assert set(options["transformer_options"]) == {"sample_sigmas"}

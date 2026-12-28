@@ -5,11 +5,13 @@ import numpy as np
 import collections
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
+from contextlib import closing
 import logging
 import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
 import dinkster_inference.utils
 import dinkster_inference.conds
+from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, evaluate_window_jobs
 if TYPE_CHECKING:
     from dinkster_inference.model_base import BaseModel
     from dinkster_inference.model_patcher import ModelPatcher
@@ -85,8 +87,8 @@ class IndexListContextWindow(ContextWindowABC):
     def add_window(self, full: torch.Tensor, to_add: torch.Tensor, dim=None) -> torch.Tensor:
         if dim is None:
             dim = self.dim
-        idx = tuple([slice(None)] * dim + [self.index_list])
-        full[idx] += to_add
+        indices = torch.tensor(self.index_list, device=full.device)
+        full.index_add_(dim, indices, to_add)
         return full
 
     def get_region_index(self, num_regions: int) -> int:
@@ -475,13 +477,12 @@ class IndexListContextHandler(ContextHandlerABC):
         return False
 
     def prepare_control_objects(self, control: ControlBase, device=None) -> ControlBase:
-        if control.previous_controlnet is not None:
-            self.prepare_control_objects(control.previous_controlnet, device)
-        return control
+        return control.get_instance_for_device(device) if device is not None else control
 
-    def get_resized_cond(self, cond_in: list[dict], x_in: torch.Tensor, window: IndexListContextWindow, device=None) -> list:
+    def get_resized_cond(self, cond_in: list[dict], x_in: torch.Tensor, window: IndexListContextWindow, device=None, model=None) -> list:
         if cond_in is None:
             return None
+        model = model if model is not None else getattr(self, "_model", None)
         # reuse or resize cond items to match context requirements
         resized_cond = []
         # if multiple conds, split based on primary region
@@ -521,8 +522,8 @@ class IndexListContextHandler(ContextHandlerABC):
                                     new_cond_item[cond_key] = result
                                     handled = True
                                     break
-                            if not handled and self._model is not None:
-                                result = self._model.resize_cond_for_context_window(
+                            if not handled and model is not None:
+                                result = model.resize_cond_for_context_window(
                                     cond_key, cond_value, window, x_in, device,
                                     retain_index_list=self.cond_retain_index_list)
                                 if result is not None:
@@ -589,7 +590,7 @@ class IndexListContextHandler(ContextHandlerABC):
 
         # Initialize per-modality accumulators (length 1 for single-modality)
         accum_device = dinkster_inference.model_management.intermediate_device()
-        accum = [[torch.zeros_like(m, device=accum_device) for _ in conds] for m in window_state.latents]
+        accum = [[torch.zeros_like(m, device=accum_device, dtype=torch.float64 if m.dtype == torch.float64 else torch.float32) for _ in conds] for m in window_state.latents]
         modalities = list(zip(window_state.latents, window_state.modality_dims))
         if self.fuse_method.name == ContextFuseMethods.RELATIVE:
             counts = [[torch.ones(get_shape_for_dim(m, d), device=accum_device) for _ in conds] for m, d in modalities]
@@ -601,10 +602,11 @@ class IndexListContextHandler(ContextHandlerABC):
             callback(self, model, x_in, conds, timestep, model_options)
 
         # accumulate results from each context window
-        for enum_window in enumerated_context_windows:
-            results = self.evaluate_context_windows(
-                calc_cond_batch, model, x_in, conds, timestep, [enum_window],
-                model_options, window_state=window_state, total_windows=total_windows)
+        with closing(evaluate_window_jobs(
+            self.evaluate_context_windows, calc_cond_batch, model, conds, x_in,
+            timestep, enumerated_context_windows, model_options,
+            window_state=window_state, total_windows=total_windows,
+        )) as results:
             for result in results:
                 # result.sub_conds_out is per-cond, per-modality: list[list[Tensor]]
                 for mod_idx in range(num_modalities):
@@ -614,6 +616,8 @@ class IndexListContextHandler(ContextHandlerABC):
                         window_state.latents[mod_idx], mod_out, result.sub_conds, modality_window,
                         result.window_idx, total_windows, timestep,
                         accum[mod_idx], counts[mod_idx], biases[mod_idx])
+                    del mod_out
+                del result
 
         # fuse accumulated results into final conds
         try:
@@ -623,7 +627,7 @@ class IndexListContextHandler(ContextHandlerABC):
                 for mod_idx in range(num_modalities):
                     if self.fuse_method.name != ContextFuseMethods.RELATIVE:
                         accum[mod_idx][ci] /= counts[mod_idx][ci]
-                    f = accum[mod_idx][ci].to(x_in.device)
+                    f = accum[mod_idx][ci].to(dtype=x_in.dtype).to(x_in.device)
 
                     # if guide frames were injected, append them to the end of the fused latents for the next step
                     if window_state.guide_latents[mod_idx] is not None:
@@ -792,9 +796,31 @@ class IndexListContextHandler(ContextHandlerABC):
                 sub_x, sub_shapes = sliced[0], [sliced[0].shape]
 
             # get resized conds for window
-            model_options["transformer_options"]["context_window"] = window
+            mappings = []
+            for mod_idx, latent in enumerate(window_state.latents):
+                mw = window.get_window_for_modality(mod_idx)
+                indices = list(mw.index_list)
+                anchor = getattr(mw, "causal_anchor_index", None)
+                if anchor is not None and anchor >= 0:
+                    indices.insert(0, anchor)
+                if mod_idx == 0:
+                    for retained in self.latent_retain_index_list:
+                        indices[retained] = retained
+                shape = list(latent.shape)
+                guides = window_state.guide_latents[mod_idx]
+                if guides is not None:
+                    indices.extend(shape[mw.dim] + i for i in mw.guide_frames_indices)
+                    shape[mw.dim] += guides.shape[mw.dim]
+                mappings.append(WindowMapping(tuple(shape), (
+                    WindowAxisMapping("temporal", mw.dim, tuple(indices), shape[mw.dim]),
+                )))
+            model_options = {**model_options, "transformer_options": {
+                **model_options.get("transformer_options", {}),
+                "context_window": window, "context_window_mapping": tuple(mappings),
+            }}
             sub_timestep = window.get_tensor(timestep, dim=0)
-            sub_conds = [self.get_resized_cond(cond, x, window) for cond in conds]
+            sub_timestep = sub_timestep.to(device)
+            sub_conds = [self.get_resized_cond(cond, x, window, device=device, model=model) for cond in conds]
 
             # if multimodal, patch latent_shapes in conds for correct unpacking in model
             window_state.patch_latent_shapes(sub_conds, sub_shapes)
@@ -856,13 +882,19 @@ def _prepare_sampling_wrapper(executor, model, noise_shape: torch.Tensor, conds,
     handler: IndexListContextHandler = model_options.get("context_handler", None)
     if handler is not None:
         noise_shape = list(noise_shape)
+        temporal = getattr(handler, "temporal_handler", handler)
         is_packed = len(noise_shape) == 3 and noise_shape[1] == 1
         if is_packed:
             # TODO: latent_shapes cond isn't attached yet at this point, so we can't compute a
             # per-window flat latent here. Skipping the clamp over-estimates but prevents immediate OOM.
             pass
-        elif handler.dim < len(noise_shape) and noise_shape[handler.dim] > handler.context_length:
-            noise_shape[handler.dim] = min(noise_shape[handler.dim], handler.context_length)
+        else:
+            if temporal is not None and temporal.dim < len(noise_shape):
+                noise_shape[temporal.dim] = min(noise_shape[temporal.dim], temporal.context_length + int(temporal.causal_window_fix))
+            if len(noise_shape) >= 4:
+                for dim, tile in ((-2, getattr(handler, "tile_h", 0)), (-1, getattr(handler, "tile_w", 0))):
+                    if tile:
+                        noise_shape[dim] = min(noise_shape[dim], tile)
     return executor(model, noise_shape, conds, *args, **kwargs)
 
 
@@ -881,6 +913,9 @@ def _sampler_sample_wrapper(executor, guider, sigmas, extra_args, callback, nois
     handler: IndexListContextHandler = model_options.get("context_handler", None)
     if handler is None:
         raise Exception("context_handler not found in sampler_sample_wrapper; this should never happen, something went wrong.")
+    handler = getattr(handler, "temporal_handler", handler)
+    if handler is None:
+        return executor(guider, sigmas, extra_args, callback, noise, *args, **kwargs)
     if handler.sequential_steps > 0:
         # windows continue each other through the carry, FreeNoise would only repeat noise between them
         return handler.sample_sequential(executor, guider, sigmas, extra_args, callback, noise, *args, **kwargs)
