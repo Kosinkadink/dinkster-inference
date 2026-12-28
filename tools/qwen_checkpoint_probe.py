@@ -62,7 +62,11 @@ def qwen_model(config, dtype, device):
 
 
 def checkpoint_inventory(directory, capacity=640, batch=1):
-    """Validate all keys/shapes/index entries using headers, without loading weights."""
+    """Validate headers without loading weights; the loader checks tied equality.
+
+    weight_bytes counts resident weights once. checkpoint_weight_bytes also
+    includes an optional serialized copy of the tied vocabulary projection.
+    """
     import torch
     from safetensors import safe_open
 
@@ -76,6 +80,7 @@ def checkpoint_inventory(directory, capacity=640, batch=1):
         )
         for name, value in model.state_dict().items()
     }
+    tied = not model.model.config.lm_head
     if (
         type(capacity) is not int
         or capacity < 1
@@ -102,6 +107,7 @@ def checkpoint_inventory(directory, capacity=640, batch=1):
     else:
         files = ["model.safetensors"]
     seen, layers, outside, dtypes = {}, [0] * config["num_hidden_layers"], 0, set()
+    redundant = 0
     for name in files:
         with safe_open(directory / name, framework="pt", device="cpu") as shard:
             for key in shard.keys():
@@ -111,9 +117,13 @@ def checkpoint_inventory(directory, capacity=640, batch=1):
                     raise ValueError(f"index does not assign {key} to {name}")
                 view = shard.get_slice(key)
                 shape, dtype = tuple(view.get_shape()), view.get_dtype()
-                if key not in expected or shape != expected[key]:
+                redundant_head = tied and key == "lm_head.weight"
+                expected_shape = expected.get(
+                    "model.embed_tokens.weight" if redundant_head else key
+                )
+                if expected_shape is None or shape != expected_shape:
                     raise ValueError(
-                        f"unexpected tensor or shape: {key} {shape}, expected {expected.get(key)}"
+                        f"unexpected tensor or shape: {key} {shape}, expected {expected_shape}"
                     )
                 if dtype not in {"BF16", "F16", "F32"}:
                     raise ValueError(
@@ -122,7 +132,9 @@ def checkpoint_inventory(directory, capacity=640, batch=1):
                 size = math.prod(shape) * {"BF16": 2, "F16": 2, "F32": 4}[dtype]
                 seen[key] = name
                 dtypes.add(dtype)
-                if key.startswith("model.layers."):
+                if redundant_head:
+                    redundant += size
+                elif key.startswith("model.layers."):
                     layers[int(key.split(".")[2])] += size
                 else:
                     outside += size
@@ -148,6 +160,8 @@ def checkpoint_inventory(directory, capacity=640, batch=1):
         "tensor_count": len(seen),
         "dtype": next(iter(dtypes)),
         "weight_bytes": sum(layers) + outside,
+        "checkpoint_weight_bytes": sum(layers) + outside + redundant,
+        "redundant_tied_weight_bytes": redundant,
         "layer_weight_bytes": layers,
         "outside_layer_weight_bytes": outside,
         "batch": batch,
@@ -168,10 +182,14 @@ def load_checkpoint(report):
         report["dtype"]
     ]
     model = qwen_model(report["config"], dtype, "meta")
+    redundant_head = None
     for name in report["shards"]:
         weights = load_file(Path(report["checkpoint"]) / name, device="cpu")
         if "lm_head.weight" in weights:
-            weights["model.lm_head.weight"] = weights.pop("lm_head.weight")
+            if model.model.config.lm_head:
+                weights["model.lm_head.weight"] = weights.pop("lm_head.weight")
+            else:
+                redundant_head = weights.pop("lm_head.weight")
         result = model.load_state_dict(weights, strict=False, assign=True)
         if result.unexpected_keys:
             raise ValueError(
@@ -181,6 +199,14 @@ def load_checkpoint(report):
         raise ValueError(
             "checkpoint changed after validation; some model tensors remain unfilled"
         )
+    # Some tied HF checkpoints serialize both keys. Validate the supplied copy
+    # even across shards, but register only the embedding used by shared logits.
+    if redundant_head is not None:
+        embedding = model.model.embed_tokens.weight
+        if redundant_head.dtype != embedding.dtype or not torch.equal(
+            redundant_head, embedding
+        ):
+            raise ValueError("tied lm_head.weight must equal model.embed_tokens.weight")
     return model
 
 
