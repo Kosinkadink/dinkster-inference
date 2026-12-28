@@ -2316,3 +2316,43 @@ def test_a_pool_thread_takes_no_pinned_memory_from_the_model_its_jobs_other_thre
     finally:
         go_on.set()
         pool.shutdown()
+
+
+def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_model_there(world, monkeypatch):
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    here, there = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True)
+    a, taking, handed, seen = Job(), threading.Event(), threading.Event(), {}
+
+    def meanwhile():
+        # On the thread for DEVICE, inside its claim on the job's model on OTHER.
+        there.while_pins_are_taken = None
+        taking.set()
+        handed.wait(10)
+
+    def works():
+        # On the thread for OTHER, which adds to the stack of the job's model there.
+        return id(there.model) in memory_reservations._TAKING_PINS
+
+    try:
+        a.run(mm.load_models_gpu, [here, there])
+        here.pinned = there.pinned = GIB
+        there.while_pins_are_taken = meanwhile
+        # The thread for DEVICE is short of pinned memory while OTHER has no work, so it
+        # takes from the job's model on OTHER.
+        a.run(pool.submit, DEVICE, take_pins)
+        assert taking.wait(10)
+        # Work handed to OTHER meanwhile is either refused or does not run beside the claim.
+        try:
+            a.run(pool.submit, OTHER, works)
+            seen["work on OTHER ran beside the claim"] = pool.get_result(OTHER)
+        except memory_reservations.AdmissionRefused as refused:
+            seen["refused"] = (refused.reason, refused.temporary)
+        handed.set()
+        seen["taken"] = pool.get_result(DEVICE)
+        a.end()
+    finally:
+        handed.set()
+        pool.shutdown()
+    assert seen.pop("taken") == (2 * GIB, None)
+    assert seen in ({"refused": (memory_reservations.MODEL_IN_USE, True)}, {"work on OTHER ran beside the claim": (False, None)})
