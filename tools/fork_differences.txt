@@ -48,6 +48,7 @@ dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
 # Work queued for a device worker belongs to the submitting memory job until it is done.
 # A device worker that waits for work keeps no result of the work before.
+# Retained worker errors do not keep argument tuples from the graph execution wrapper.
 # While AIMDO places a device's memory, work is not handed to a device's thread while another job or another pool's thread is on the device.
 # Work handed to a device's thread says which device it is for, so the job's other threads take no pinned memory from its models there.
 dinkster_inference/multigpu.py

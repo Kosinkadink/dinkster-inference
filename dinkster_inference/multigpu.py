@@ -40,6 +40,12 @@ class MultiGPUThreadPool:
             self._workers.append(t)
 
     def _worker_loop(self, device: torch.device, work_q: queue.Queue, result_q: queue.Queue):
+        def execute():
+            # A decorator frame would keep its argument tuple in a retained
+            # error traceback after this worker releases the submitted call.
+            with dinkster_inference.model_prefetch.graph_execution():
+                return fn(*args, **kwargs)
+
         try:
             dinkster_inference.model_management.set_torch_device(device)
         except Exception as e:
@@ -60,7 +66,7 @@ class MultiGPUThreadPool:
                 context, joined, done, fn, args, kwargs = item
                 try:
                     try:
-                        result = context.run(dinkster_inference.model_prefetch.graph_execution()(fn), *args, **kwargs)
+                        result = context.run(execute)
                     finally:
                         # Left on this thread: what it queued on its stream is the job's.
                         try:
