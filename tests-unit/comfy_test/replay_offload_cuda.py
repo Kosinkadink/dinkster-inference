@@ -65,7 +65,7 @@ def regression():
                 for index, block in enumerate(model.blocks):
                     model_prefetch.prefetch_queue_pop(queue, device, block, dtype=x.dtype,
                                                     core=lambda index=index: core(index), enable_graph=True,
-                                                    malloc_scope=f"block_{index}")
+                                                    malloc_scope="block")
                     if cancel and index == 1:
                         raise RuntimeError("cancelled")
                 model_prefetch.prefetch_queue_pop(queue, device, None, malloc_scope="block")
