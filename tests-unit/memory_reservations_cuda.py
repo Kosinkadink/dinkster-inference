@@ -41,14 +41,14 @@ device = torch.device("cuda", 0)
 cpu = torch.device("cpu")
 
 
-def patcher_of(size):
+def patcher_of(size, dynamic=DYNAMIC):
     memory_management.aimdo_enabled = False
     layers = [ops.manual_cast.Linear(8192, 8192, bias=False, dtype=torch.float16, device=cpu) for _ in range(round(size / LAYER))]
     memory_management.aimdo_enabled = DYNAMIC
     if DYNAMIC:
         for layer in layers:
             torch.nn.init.zeros_(layer.weight)
-    patcher = (model_patcher.ModelPatcherDynamic if DYNAMIC else model_patcher.ModelPatcher)(torch.nn.Sequential(*layers), device, cpu)
+    patcher = (model_patcher.ModelPatcherDynamic if dynamic else model_patcher.ModelPatcher)(torch.nn.Sequential(*layers), device, cpu)
     patcher.detached = 0
     detach = patcher.detach
 
@@ -65,7 +65,7 @@ class Thread:
 
     def __init__(self, in_job=True):
         self.calls, self.results = queue.Queue(), queue.Queue()
-        self.thread = threading.Thread(target=self._run, args=(in_job,))
+        self.thread = threading.Thread(target=self._run, args=(in_job,), daemon=True)
         self.thread.start()
 
     def _run(self, in_job):
@@ -229,6 +229,24 @@ def dynamic(free, report):
     settle(a, b)
 
 
+def beside_a_running_model(report):
+    """A load beside a running dynamic model takes its room from a model nobody holds,
+    and not from the running one."""
+    free = mm.get_free_memory(device)
+    bystander = patcher_of(3 * GIB, dynamic=False)
+    mm.load_models_gpu([bystander])
+    first, second = patcher_of(2 * GIB), patcher_of(1 * GIB)
+    a, b = Thread(), Thread()
+    a.do(mm.load_models_gpu, [first], memory_required=int(free - 6.5 * GIB))
+    a.do(forward, first)
+    loaded = bystander.loaded_size()
+    b.do(mm.load_models_gpu, [second], memory_required=2 * GIB)
+    report["unloaded_of_a_model_nobody_holds_gib"] = (loaded - bystander.loaded_size()) / GIB
+    assert loaded == bystander.model_size() and bystander.loaded_size() < loaded
+    assert first.loaded_size() == first.model_size()
+    settle(a, b)
+
+
 def keeping(report):
     """Two jobs that each say what they keep on the device: the second is placed only
     where nothing of the first has to give way, and then nothing does."""
@@ -261,6 +279,7 @@ def main():
     report = {"device": torch.cuda.get_device_name(device), "free_gib": free / GIB, "torch": torch.__version__}
     if DYNAMIC:
         dynamic(free, report)
+        beside_a_running_model(report)
         keeping(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return

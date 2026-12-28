@@ -279,6 +279,22 @@ def test_a_load_unloads_what_nobody_holds_before_it_is_refused(world):
     b.end()
 
 
+def test_weights_a_running_job_has_on_the_device_are_not_what_a_load_frees(world):
+    running, bystander = Patcher(world, 4 * GIB, dynamic=True), Patcher(world, 4 * GIB)
+    mm.load_models_gpu([bystander])
+    a, b = Job(), Job()
+    a.run(mm.load_models_gpu, [running], memory_required=1 * GIB)
+    running.model.staged = 4 * GIB
+    running.model.dynamic_pins[DEVICE]["active"] = True  # as a load of a dynamic model leaves it
+
+    # The running model stays, so the room comes from the model nobody holds.
+    b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB, dynamic=True)], memory_required=2 * GIB)
+    assert running.loaded_size() == 4 * GIB and bystander.loaded_size() < 4 * GIB
+    assert world.free() - 1 * GIB >= 2 * GIB + mm.extra_reserved_memory()
+    a.end()
+    b.end()
+
+
 def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world):
     first, second = Patcher(world, 6 * GIB), Patcher(world, 6 * GIB)
     a, b = Job(), Job()
