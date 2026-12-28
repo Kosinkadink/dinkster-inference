@@ -89,6 +89,10 @@ def step_noise_sampler(model, seed=None):
     which preparing the initial noise used to seed: a non-CPU stream started at the seed, and the CPU
     stream had produced the initial noise first. When the initial noise is not that first CPU draw,
     its position in the stream is unknown and the CPU stream gets a seed offset of its own.
+
+    That is CPU sampling with noise taken by batch index, or with a latent of several tensors. Every
+    draw of such a call then differs from the value the global stream gave. The initial noise is not
+    drawn here and is the same in every case, and so are the steps before the first draw.
     """
     generator = None
 
