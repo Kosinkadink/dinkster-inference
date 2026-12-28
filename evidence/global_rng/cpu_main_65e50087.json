@@ -1,0 +1,1078 @@
+{
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-sampling\\dinkster_inference\\samplers.py",
+ "library_head": "492e9d1f2eca76f08f860c677e1e5bb28a89305d",
+ "device": "cpu",
+ "torch": "2.15.0+cpu",
+ "cases": [
+  {
+   "sampler": "euler",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler_ancestral",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler_ancestral",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler_ancestral_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler_ancestral_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heun",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heun",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heunpp2",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heunpp2",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "exp_heun_2_x0",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "exp_heun_2_x0",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "exp_heun_2_x0_sde",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "exp_heun_2_x0_sde",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_2",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_2",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_2_ancestral",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_2_ancestral",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "lms",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "lms",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ab3",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ab3",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_fast",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_fast",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_adaptive",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_adaptive",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2s_ancestral",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2s_ancestral",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2s_ancestral_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2s_ancestral_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_sde",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_sde",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_sde_gpu",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_sde_gpu",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde_gpu",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde_gpu",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde_heun",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde_heun",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde_heun_gpu",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_2m_sde_heun_gpu",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_3m_sde",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_3m_sde",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_3m_sde_gpu",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpmpp_3m_sde_gpu",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ddpm",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ddpm",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "lcm",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "lcm",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ipndm",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ipndm",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ipndm_v",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ipndm_v",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "deis",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "deis",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "cfgpp_ud10_ab",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "cfgpp_ud10_ab",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep_ancestral",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep_ancestral",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep_ancestral_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "res_multistep_ancestral_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "gradient_estimation",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "gradient_estimation",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "gradient_estimation_cfg_pp",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "gradient_estimation_cfg_pp",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "er_sde",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "er_sde",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "seeds_2",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "seeds_2",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "seeds_3",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "seeds_3",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "sa_solver",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "sa_solver",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "sa_solver_pece",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "sa_solver_pece",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ddim",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "ddim",
+   "seed": "seed None",
+   "error": "TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'"
+  },
+  {
+   "sampler": "uni_pc",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "uni_pc",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "uni_pc_bh2",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "uni_pc_bh2",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler s_churn=3",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler s_churn=3",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heun s_churn=3",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heun s_churn=3",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_2 s_churn=3",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "dpm_2 s_churn=3",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heunpp2 s_churn=3",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "heunpp2 s_churn=3",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler, inpaint option random, masked",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler, inpaint option random, masked",
+   "seed": "seed None",
+   "error": "TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'"
+  },
+  {
+   "sampler": "euler, masked",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "euler, masked",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "Sampler LCM Upscale node (scale 1.0)",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "Sampler LCM Upscale node (scale 1.0)",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "Sampler LCM node",
+   "seed": "seed passed",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": true,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  },
+  {
+   "sampler": "Sampler LCM node",
+   "seed": "seed None",
+   "finite": true,
+   "repeatable": true,
+   "same_when_disturbed": false,
+   "same_for_other_prior_state": true,
+   "noise_same_for_other_prior_state": true,
+   "noise_sum": -10.583501267712563
+  }
+ ]
+}
