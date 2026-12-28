@@ -5,6 +5,7 @@ import threading
 import pytest
 import torch
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from dinkster_inference.cli_args import args
 
@@ -586,4 +587,50 @@ def test_ordered_device_jobs_drains_before_exit_and_reuses_pool(failure):
     finally:
         release.set()
         consumer.join(5)
+        pool.shutdown()
+
+
+def test_spatial_workers_never_allocate_from_foreign_noncontiguous_sources():
+    # CPU indices stand for two worker owners; all real operations remain on CPU.
+    full = torch.arange(77.0).reshape(1, 1, 11, 7).transpose(-1, -2)
+    spatial, control_view = full + 10, full + 100
+    assert all(not t.is_contiguous() for t in (full, spatial, control_view))
+    sources = {t.untyped_storage().data_ptr() for t in (full, spatial, control_view)}
+    allocating = {torch.ops.aten.index.Tensor, torch.ops.aten._to_copy.default,
+                  torch.ops.aten.clone.default, torch.ops.aten.cat.default}
+    devices = [torch.device("cpu:0"), torch.device("cpu:1")]
+
+    class ForeignSourceGuard(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            flat, _ = torch.utils._pytree.tree_flatten((args, kwargs or {}))
+            if func in allocating and any(isinstance(t, torch.Tensor) and t.untyped_storage().data_ptr() in sources for t in flat):
+                raise RuntimeError("worker allocated from another owner's source storage")
+            return func(*args, **(kwargs or {}))
+
+    class GuardedPool(CountingPool):
+        def _worker_loop(self, device, work_q, result_q):
+            if device == devices[1]:
+                with ForeignSourceGuard():
+                    return super()._worker_loop(device, work_q, result_q)
+            return super()._worker_loop(device, work_q, result_q)
+
+    class Model(LocalModel):
+        def apply_model(self, x, timestep, c_concat, c_view, transformer_options):
+            return x + c_concat + c_view.mean() + transformer_options["control_view"].mean()
+
+    model = Model()
+    handler = SpatialContextHandler(4, 5, 1, 2)
+    conditions = [[{"uuid": "view", "model_conds": {
+        "c_concat": CONDNoiseShape(spatial), "c_view": CONDRegular(control_view),
+    }}]]
+    pool = GuardedPool(devices)
+    options = {"context_handler": handler, "multigpu_thread_pool": pool,
+               "multigpu_clones": {device: SimpleNamespace(model=Model()) for device in devices},
+               "transformer_options": {"control_view": control_view}}
+    try:
+        output, = calc_cond_batch(model, conditions, full, torch.tensor([0.5]), options)
+        torch.testing.assert_close(output, 2 * full + 286, rtol=0, atol=0)
+        assert pool.pending == 0 and pool.maximum == 2
+        torch.testing.assert_close(control_view, full + 100, rtol=0, atol=0)
+    finally:
         pool.shutdown()

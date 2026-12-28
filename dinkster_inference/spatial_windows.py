@@ -136,16 +136,11 @@ class SpatialContextHandler(ContextHandlerABC):
             resized.append(item)
         return resized
 
-    def evaluate_context_windows(self, calc_cond_batch, model, x_in, conds, timestep,
-                                 enumerated_context_windows, model_options,
-                                 device=None, first_device=None):
-        """Evaluate assigned windows without choosing a device or owning a pool.
-
-        Results carry their window identity, so callers may deliver them in any
-        completion order to combine_context_window_results.
-        """
+    def prepare_context_windows(self, model, x_in, conds, timestep,
+                                enumerated_context_windows, model_options, device=None):
+        """Slice and transfer window payloads on the caller before worker execution."""
         model_options = copy_window_value(model_options, device)
-        results = []
+        prepared = []
         for window_idx, window in enumerated_context_windows:
             model_management.throw_exception_if_processing_interrupted()
             sub_x = window.get_tensor(x_in, device)
@@ -165,8 +160,21 @@ class SpatialContextHandler(ContextHandlerABC):
                 "spatial_context_window": window,
                 "context_window_mapping": (WindowMapping(mapping.full_shape, axes),),
             }}
-            out = calc_cond_batch(model, sub_conds, sub_x, timestep.to(device), options)
-            if len(out) != len(conds) or any(t.shape != sub_x.shape for t in out):
+            prepared.append((window_idx, window, sub_x, sub_conds, timestep.to(device), options))
+        return prepared
+
+    def evaluate_context_windows(self, calc_cond_batch, model, x_in, conds, timestep,
+                                 enumerated_context_windows, model_options,
+                                 device=None, first_device=None, prepared_windows=None):
+        """Evaluate prepared windows, retaining their identity for ordered assembly."""
+        if prepared_windows is None:
+            prepared_windows = self.prepare_context_windows(
+                model, x_in, conds, timestep, enumerated_context_windows, model_options, device)
+        results = []
+        for window_idx, window, sub_x, sub_conds, sub_timestep, options in prepared_windows:
+            model_management.throw_exception_if_processing_interrupted()
+            out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
+            if len(out) != len(sub_conds) or any(t.shape != sub_x.shape for t in out):
                 raise ValueError("Spatial model outputs must match the input window and conditioning count")
             # ContextResults keeps the temporal path's per-cond, per-modality layout.
             results.append(ContextResults(window_idx, [[t] for t in out], sub_conds, window))
@@ -211,7 +219,7 @@ class SpatialContextHandler(ContextHandlerABC):
         counts = torch.zeros(x_in.shape[-2:], device=device, dtype=dtype)
         with closing(evaluate_window_jobs(
             self.evaluate_context_windows, calc_cond_batch, model, conds, x_in,
-            timestep, enumerate(windows), model_options,
+            timestep, enumerate(windows), model_options, prepare=self.prepare_context_windows,
         )) as results:
             for result in results:
                 self.combine_context_window_results(result, accum, counts)

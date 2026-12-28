@@ -158,7 +158,7 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
 
 
 def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep,
-                         enumerated_windows, model_options, **kwargs):
+                         enumerated_windows, model_options, *, prepare=None, **kwargs):
     """Prepare complete windows without re-entering the CFG worker pool."""
     pool = model_options.get("multigpu_thread_pool")
     clones = model_options.get("multigpu_clones")
@@ -174,12 +174,18 @@ def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep
     options = {key: value for key, value in model_options.items()
                if key not in ("multigpu_clones", "multigpu_thread_pool")}
 
-    def evaluate_job(device, window):
+    def prepare_job(device, window):
         job_options = {**options, "transformer_options": dict(options.get("transformer_options", {}))}
-        return evaluate(calc_cond_batch, clones[device].model, x_in, conds,
-                        timestep, [window], job_options, device=device, **kwargs)
+        prepared = {} if prepare is None else {"prepared_windows": prepare(
+            clones[device].model, x_in, conds, timestep, [window], job_options, device=device)}
+        return window, job_options, prepared
 
-    with closing(ordered_device_jobs(pool, devices, enumerated_windows, evaluate_job)) as results:
+    def evaluate_job(device, job):
+        window, job_options, prepared = job
+        return evaluate(calc_cond_batch, clones[device].model, x_in, conds,
+                        timestep, [window], job_options, device=device, **kwargs, **prepared)
+
+    with closing(ordered_device_jobs(pool, devices, enumerated_windows, evaluate_job, prepare=prepare_job)) as results:
         for result in results:
             yield from result
             del result
