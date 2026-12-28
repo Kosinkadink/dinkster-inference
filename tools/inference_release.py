@@ -91,7 +91,7 @@ def stable_source(source, baseline, tag, upstream, version):
                         if not (tag_tree / original).is_file()}
             for path in excluded:
                 (fork / path).unlink(missing_ok=True)
-            regenerate(recorded_tree, base_tree, fork)
+            regenerate(recorded_tree, base_tree, fork, reverse=True)
             regenerate(base_tree, tag_tree, fork)
             update_inventory(fork, [], list(excluded))
             identity["excludedAdaptedTests"] = excluded
