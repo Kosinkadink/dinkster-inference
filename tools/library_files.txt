@@ -499,6 +499,7 @@ tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_diffsynth_control_test.py
 tests tests-unit/multigpu_context_test.py
 tests tests-unit/next_block_prefetch_test.py
+tests tests-unit/pin_claims_beside_finalizer_cuda.py
 tests tests-unit/prefetch_ownership_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
