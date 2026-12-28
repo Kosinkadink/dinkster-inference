@@ -107,9 +107,12 @@ forward, so final immutable prefixes provide these comparisons without keeping
 all intermediate caches. Position here is prompt length plus output step:
 output step zero follows the prompt prefill.
 
-The resident candidate is checked against the saved history. A mismatch there
-means the diagnostic resident control differs from the retained control; it
-does not establish a placement bug. The attention helper and FP16 KV used by
+Only original/restored resident candidates are checked against the saved
+history. Changed/short prompts force that continuation to compare paths,
+but their candidate outputs are not expected to match the original history.
+A mismatch for original/restored means the diagnostic resident control differs
+from the retained control; it does not establish a placement bug.
+The attention helper and FP16 KV used by
 the earlier phase-aware experiment are preserved. This is not the separate
 shared-adapter BF16-KV experiment. Copies and synchronization invalidate timing;
 the result explicitly records `performance_measured=false`.

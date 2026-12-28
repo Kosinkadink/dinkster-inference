@@ -76162,7 +76162,6 @@
         6546
       ],
       "full_divergence_logits": "/mnt/data2/agent-lanes/work-2374-qwen-python-20261227T2354/evidence/hybrid-fidelity-changed-divergence-logits.pt",
-      "resident_matches_saved_history": false,
       "changed_first_logit_max_abs": {
         "resident": 40.46484375,
         "resident-prefill-cpu-decode": 40.46484375,
@@ -113381,7 +113380,6 @@
         6546
       ],
       "full_divergence_logits": "/mnt/data2/agent-lanes/work-2374-qwen-python-20261227T2354/evidence/hybrid-fidelity-short-divergence-logits.pt",
-      "resident_matches_saved_history": false,
       "changed_first_logit_max_abs": {
         "resident": 46.71875,
         "resident-prefill-cpu-decode": 46.71875,

@@ -409,7 +409,8 @@ def main():
             logits_path = args.output.with_name(args.output.stem + f"-{case}-divergence-logits.pt")
             torch.save(divergence_logits, logits_path)
             case_data["full_divergence_logits"] = str(logits_path)
-            case_data["resident_matches_saved_history"] = case_data["paths"]["resident"]["argmax_tokens"] == history
+            if case in ("original", "restored"):
+                case_data["resident_matches_saved_history"] = case_data["paths"]["resident"]["argmax_tokens"] == history
             if case == "original":
                 original_scores = scores_by_path
             elif case == "restored":
