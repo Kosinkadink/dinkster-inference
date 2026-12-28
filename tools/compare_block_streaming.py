@@ -265,7 +265,9 @@ def main():
             raise RuntimeError("Paired output contracts differ")
         max_error = 0.0
         for name in left.files:
-            np.testing.assert_allclose(left[name], right[name], rtol=0.01, atol=0.01)
+            if not np.isfinite(left[name]).all() or not np.isfinite(right[name]).all():
+                raise RuntimeError("Non-finite paired output")
+            np.testing.assert_allclose(left[name], right[name], rtol=0.01, atol=0.01, equal_nan=False)
             max_error = max(max_error, float(np.abs(left[name] - right[name]).max()))
         normal = json.loads((options.output_dir / f"{family}-normal.json").read_text())
         candidate = json.loads((options.output_dir / f"{family}-candidate.json").read_text())

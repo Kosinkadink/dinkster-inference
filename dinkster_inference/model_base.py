@@ -27,6 +27,7 @@ import dinkster_inference.ldm.ace.music_flash
 import dinkster_inference.ldm.minimax_music.dit
 import dinkster_inference.ldm.yue2.model
 import dinkster_inference.nested_tensor
+import dinkster_inference.model_prefetch
 import dinkster_inference.ldm.lightricks.symmetric_patchifier
 import dinkster_inference.context_windows
 from dinkster_inference.ldm.modules.diffusionmodules.openaimodel import UNetModel, Timestep
@@ -1009,6 +1010,11 @@ class Flux(BaseModel):
     def __init__(self, model_config, model_type=ModelType.FLUX, device=None, unet_model=dinkster_inference.ldm.flux.model.Flux):
         super().__init__(model_config, model_type, device=device, unet_model=unet_model)
         self.memory_usage_factor_conds = ("ref_latents",)
+
+    def get_dynamic_vram__units(self):
+        if type(self) is not Flux or not dinkster_inference.model_prefetch.diffusion_graphs_enabled():
+            return [], []
+        return list(self.diffusion_model.double_blocks) + list(self.diffusion_model.single_blocks), []
 
     def concat_cond(self, **kwargs):
         try:
@@ -2269,6 +2275,11 @@ class MiniMaxH3Payload(dinkster_inference.conds.CONDConstant):
 class MiniMaxH3(BaseModel):
     def __init__(self, model_config, model_type=ModelType.FLOW_AV, device=None, unet_model=dinkster_inference.ldm.minimax.model.MiniMaxH3Model):
         super().__init__(model_config, model_type, device=device, unet_model=unet_model)
+
+    def get_dynamic_vram__units(self):
+        if type(self) is not MiniMaxH3 or not dinkster_inference.model_prefetch.diffusion_graphs_enabled():
+            return [], []
+        return list(self.diffusion_model.blocks), []
 
     def audio_scale(self):
         """Scale the sampler carries the audio stream at, 1.0 when not sampling the packed latent."""
