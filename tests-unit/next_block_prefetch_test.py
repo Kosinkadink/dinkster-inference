@@ -505,7 +505,10 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     monkeypatch.setattr(mm, "cast_to_gathered", gather)
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
-    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
+    def pin_host(module, *a, **kw):
+        assert not mm.PREFETCHED_CASTS.get(module, {}).get("planned_scratch"), "planned scratch must not grow host pins"
+
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", pin_host)
     monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", fault)
     monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
@@ -527,6 +530,11 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 assert (id(candidate[0]) in hold.readers) == (boundary == "watermark_all")
                 assert all(mm.PREFETCHED_CASTS[module]["scratch"] is hold for module in list(candidate)[1:])
                 assert mm.claim_scratch(staging, device, other_reader) is None
+                if planned:
+                    with pytest.raises(RuntimeError, match="admitted fixed-stream destination"):
+                        ops.cast_modules_with_vbar(list(candidate), None, device, None, True,
+                                                   offload_stream=staging, prefaulted=True, scratch_hold=hold)
+                    assert copies == modules
                 if boundary == "scratch_replaced":
                     for module in list(candidate)[1:]:
                         mm.release_scratch(hold, module, ordered=True)
@@ -564,6 +572,13 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                             if boundary == "watermark_cast" and module is not candidate[0]:
                                 assert mm.PREFETCHED_CASTS[module]["cast_dest"] is not None
                                 assert weight.untyped_storage().data_ptr() == mm.STREAM_AIMDO_CAST_BUFFERS[staging].bytes.untyped_storage().data_ptr()
+                                record = mm.PREFETCHED_CASTS[module]
+                                destination, record["cast_dest"] = record["cast_dest"], None
+                                try:
+                                    with pytest.raises(RuntimeError, match="missing its admitted destination"):
+                                        ops.resolve_cast_module_with_vbar(module, torch.float64, device, torch.float64, None, False)
+                                finally:
+                                    record["cast_dest"] = destination
                                 kept, _ = ops.cast_bias_weight(module, dtype=torch.float64, device=device, bias_dtype=torch.float64, offloadable=False)
                                 retained.append((kept, module.weight.to(torch.float64)))
 
