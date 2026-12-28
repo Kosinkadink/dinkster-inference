@@ -474,6 +474,7 @@ tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/workflow_comparison_test.py
+tests tests-unit/zimage_conditioning_control_test.py
 tooling tools/adapted_upstream_tests.json
 tooling tools/check_dependencies.py
 tooling tools/check_library_files.py

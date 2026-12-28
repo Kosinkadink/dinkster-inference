@@ -111,12 +111,45 @@ mask input channels. Its VAE is a deterministic tensor fixture, not a checkpoint
 VAE. These CPU checks do not establish real-checkpoint image quality or GPU and
 offloading behavior.
 
+## Z-Image inference adapter
+
+`controlnet_patches.ZImageControl(model_patch)` wraps the existing
+`ZImage_Control` checkpoint model in the same conditioning lifecycle. Set an
+optional channel-first inpaint image with `set_inpaint_image`, an optional source
+mask with `set_source_mask`, and a channel-first guide (or `None` for inpaint-only
+checkpoints) with `set_cond_hint(..., vae=vae)`. Source masks retain Fun node
+semantics: invert the incoming mask, neutralize removed inpaint pixels to 0.5,
+then encode the inverted mask as a checkpoint channel. No mask supplies a zero
+mask channel. No inpaint image supplies neutral pixels. This differs from Qwen's
+direct source mask and unit default; neither convention is an effect mask.
+
+The adapter preserves Flux normalization, refiner hooks, the existing 30-block
+injection spacing and the checkpoint's broken-refiner path. Its `input` weights
+index control layers in forward order; refiner residuals use scalar scheduled
+strength. Each evaluation owns its encoded inputs and recurrent state. The first
+refiner block resets that state on every forward. Odd spatial sizes use the same
+patch padding as the base model. Single source images repeat across all samples
+in each CFG chunk, without making callbacks or hints model-global.
+
+`tests-unit/zimage_conditioning_control_test.py` compares real control-block
+residuals at schedule boundaries for ordinary, controlled and broken refiners.
+It also runs real small NextDiT forwards through `samplers.calc_cond_batch` with
+distinct controls and a repeated-control branch, two samples per chunk, reused
+options and a subsequent uncontrolled run. Direct forward expectations use the
+same batch shapes to keep CPU kernel rounding separate from isolation behavior.
+
+Z-Image checkpoint detection and node/import changes remain a wiring proposal;
+the existing MODEL_PATCH route is unchanged. The proposed CONTROL_NET loader can
+reuse Apply ControlNet's positive/negative outputs, adding optional inpaint input
+and optional guide input rather than another Apply node. Existing identity
+replacements retain MODEL sockets; legacy workflows need an explicit graph
+migration, not an identity swap. Context windows, regional conditioning and
+multi-device clones are not supported by this adapter. It does not advertise
+spatial-mapping capability. Real-checkpoint quality and GPU/offload behavior have
+not been validated.
+
 ### Other control-style model patches need family-specific adapters
 
-- Z-Image injects at noise-refiner and transformer blocks, carries recurrent
-  control state, and builds Flux-normalized control/inpaint latent channels.
-  Its mask changes checkpoint inputs. A conversion must retain those hooks and
-  make the recurrent state local to each evaluation.
 - Wan Uni3C advances a control hidden state across blocks and injects at an image
   token offset. Its rendered-video encoding depends on full temporal geometry.
   A conversion must use global frame mappings rather than resize each window as
@@ -125,4 +158,4 @@ offloading behavior.
   Its mask also supplies checkpoint input channels. It needs execution-local
   attention and MLP callbacks, not a Qwen-style post-block residual adapter.
 
-Those existing node routes are not migrated by this Qwen library slice.
+Those existing node routes are not migrated by these inference adapters.

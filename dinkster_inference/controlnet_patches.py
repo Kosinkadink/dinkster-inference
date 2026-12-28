@@ -5,6 +5,9 @@ import torch
 from dinkster_inference import model_management, model_patcher, ops, storage, utils
 from dinkster_inference.controlnet import ControlBase, StrengthType, broadcast_image_to
 from dinkster_inference.ldm.qwen_image.diffsynth import QwenImageBlockWiseControlNet
+from dinkster_inference.ldm.lumina.controlnet import ZImage_Control
+from dinkster_inference.ldm.common_dit import pad_to_patch_size
+from dinkster_inference.latent_formats import Flux
 
 
 def load_qwen_diffsynth_control(state_dict, model_options):
@@ -145,7 +148,7 @@ class QwenDiffSynthControl(ControlBase):
                 else:
                     raise ValueError(f"Unsupported Qwen DiffSynth window axis: {axis.axis}")
         rows = x_noisy.shape[0] // batched_number
-        latent = broadcast_image_to(latent, rows, 1)
+        latent = utils.repeat_to_batch_size(latent, rows)
         areas = transformer_options.get('cond_areas', (None,) * batched_number)
         if len(areas) != batched_number:
             raise ValueError("cond_areas must match conditioning chunk order")
@@ -176,5 +179,149 @@ class QwenDiffSynthControl(ControlBase):
 
         patches = dict(transformer_options.get('patches', {}))
         patches['double_block'] = [*patches.get('double_block', ()), inject]
+        transformer_options['patches'] = patches
+        return previous
+
+
+class ZImageControl(ControlBase):
+    """Z-Image's recurrent block control with evaluation-local encoded inputs.
+
+    The source mask follows the existing Fun node: white pixels are removed
+    from the inpaint image, and the checkpoint receives the inverted mask.
+    It is not a mask on the injected residual.
+    """
+    def __init__(self, model_patch, inpaint_image=None, source_mask=None):
+        super().__init__()
+        if not isinstance(model_patch.model, ZImage_Control):
+            raise ValueError("Z-Image control requires a Z-Image control checkpoint")
+        self.model_patch = model_patch
+        self.inpaint_image = inpaint_image
+        self.source_mask = source_mask
+
+    def set_source_mask(self, source_mask):
+        self.source_mask = source_mask
+        return self
+
+    def set_inpaint_image(self, inpaint_image):
+        self.inpaint_image = inpaint_image
+        return self
+
+    def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
+        if vae is None:
+            raise ValueError("Z-Image control requires a VAE")
+        super().set_cond_hint(cond_hint, strength, timestep_percent_range, vae, extra_concat)
+        self.vae = vae
+        return self
+
+    def copy(self):
+        copied = ZImageControl(self.model_patch, self.inpaint_image, self.source_mask)
+        self.copy_to(copied)
+        return copied
+
+    def get_models(self):
+        return super().get_models() + [self.model_patch]
+
+    def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+        previous = None
+        if self.previous_controlnet is not None:
+            previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+        if not self.control_is_active(t):
+            return previous
+        scheduled, weights = self.control_keyframe_values(t)
+        model = self.model_patch.model
+        count = model.n_control_layers
+        for key, values in weights.items():
+            expected = count if key == 'input' else 0
+            if len(values) != expected:
+                raise ValueError(f"Z-Image {key} weights require {expected} values, got {len(values)}")
+        strengths = tuple((self.strength ** (count - i) if self.strength_type == StrengthType.LINEAR_UP else self.strength)
+                          * scheduled * (weights['input'][i] if 'input' in weights else 1.0) for i in range(count))
+        refiner_strength = self.strength * scheduled
+        if not any(strengths) and (not model.refiner_control or refiner_strength == 0):
+            return previous
+        if x_noisy.ndim != 4:
+            raise ValueError("Z-Image control supports image latents only")
+        if any(key in transformer_options for key in ('context_window_mapping', 'context_window', 'spatial_context_window')):
+            raise ValueError("Z-Image control does not yet support context-window mappings")
+        if any(area is not None for area in transformer_options.get('cond_areas', ())):
+            raise ValueError("Z-Image control does not yet support regional conditioning")
+        if batched_number < 1 or x_noisy.shape[0] % batched_number:
+            raise ValueError("Control batch must contain equal conditioning chunks")
+        if self.vae is None or (self.cond_hint_original is None and self.inpaint_image is None):
+            raise ValueError("Z-Image control requires a source image or inpaint image and VAE")
+        if self.cond_hint_original is None and model.additional_in_dim == 0:
+            raise ValueError("This Z-Image checkpoint requires a control image")
+        compression = self.vae.spacial_compression_encode()
+        height, width = (size * compression for size in x_noisy.shape[-2:])
+        image = self.cond_hint_original
+        inpaint = self.inpaint_image
+        if image is not None:
+            image = utils.common_upscale(image, width, height, 'area', 'center').movedim(1, -1)
+        if inpaint is not None:
+            inpaint = utils.common_upscale(inpaint, width, height, 'area', 'center').movedim(1, -1)
+        loaded = model_management.loaded_models(only_currently_used=True)
+        try:
+            latent = None if image is None else Flux().process_in(self.vae.encode(image))
+            if model.additional_in_dim > 0:
+                if inpaint is None:
+                    inpaint = torch.full_like(image, 0.5)
+                mask = None
+                if self.source_mask is not None:
+                    source = 1.0 - self.source_mask.to(device=inpaint.device, dtype=inpaint.dtype)
+                    source = source.reshape(source.shape[0], -1, *source.shape[-2:]).mean(dim=1, keepdim=True)
+                    mask = utils.common_upscale(source, width, height, 'bilinear', 'center')
+                    batch = max(inpaint.shape[0], mask.shape[0])
+                    inpaint = inpaint[[min(i, inpaint.shape[0] - 1) for i in range(batch)]]
+                    mask = mask[[min(i, mask.shape[0] - 1) for i in range(batch)]]
+                    inpaint = (inpaint - 0.5) * mask.movedim(1, -1).round() + 0.5
+                inpaint_latent = Flux().process_in(self.vae.encode(inpaint))
+                if mask is None:
+                    mask = torch.zeros_like(inpaint_latent)[:, :1]
+                else:
+                    mask = utils.common_upscale(source.to(device=inpaint_latent.device),
+                                                inpaint_latent.shape[-1], inpaint_latent.shape[-2], 'nearest', 'center')
+                if latent is None:
+                    latent = Flux().process_in(self.vae.encode(torch.full_like(inpaint, 0.5)))
+                batch = max(latent.shape[0], mask.shape[0], inpaint_latent.shape[0])
+                latent = torch.cat(tuple(value[[min(i, value.shape[0] - 1) for i in range(batch)]]
+                                         for value in (latent, mask, inpaint_latent)), dim=1)
+        finally:
+            model_management.load_models_gpu(loaded)
+        rows = x_noisy.shape[0] // batched_number
+        encoded = pad_to_patch_size(utils.repeat_to_batch_size(latent, rows).repeat(batched_number, 1, 1, 1).to(device=x_noisy.device))
+        last, residual, hidden = -1, None, None
+
+        def inject(kwargs):
+            nonlocal last, residual, hidden
+            block = kwargs['block_index']
+            noise = kwargs.get('block_type') == 'noise_refiner'
+            image = kwargs['img']
+            text, pe, vec = kwargs['txt'], kwargs['pe'], kwargs['vec']
+            if (noise and block == 0) or hidden is None or (not noise and block == 0 and last >= 0):
+                hidden = model(text, encoded.to(dtype=image.dtype), pe, vec)
+                last, residual = -1, None
+            img_input = kwargs['img_input'][:, :hidden.shape[1]]
+            if noise:
+                residual, hidden = model.forward_noise_refiner_block(block, hidden, img_input, None, pe, vec)
+                strength = refiner_strength
+            else:
+                divisor = round(30 / count)
+                index, fractional = block // divisor, block / divisor
+                if fractional > count - 1:
+                    return kwargs
+                while last < index and last + 1 < count:
+                    last += 1
+                    residual, hidden = model.forward_control_block(last, hidden, img_input, None, pe, vec)
+                if fractional != last:
+                    return kwargs
+                strength = strengths[last]
+            if residual is not None:
+                tokens = residual.shape[1]
+                kwargs['img'] = torch.cat((image[:, :tokens] + residual * strength, image[:, tokens:]), dim=1)
+            return kwargs
+
+        patches = dict(transformer_options.get('patches', {}))
+        for kind in ('noise_refiner', 'double_block'):
+            patches[kind] = [*patches.get(kind, ()), inject]
         transformer_options['patches'] = patches
         return previous

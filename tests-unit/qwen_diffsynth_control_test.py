@@ -165,6 +165,14 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
         control.get_control(x, torch.tensor([0.5]), {}, 2, {
             'context_window_mapping': (SimpleNamespace(full_shape=(2, 16, 2, 3, 4), axes=()),),
         })
+    single = control.copy().set_cond_hint(hint[:1, :, :2, :2], vae=ImageVAE())
+    single.pre_run(None, lambda p: 1 - p)
+    options = {}
+    single.get_control(x, torch.tensor([0.5]), {}, 2, options)
+    actual = options['patches']['double_block'][0]({'img': activations.clone(), 'block_index': 0})['img']
+    expected = reference_patch(patcher.model, hint[:1, :, :2, :2].repeat(4, 1, 1, 1), (1, 1))(
+        {'img': activations.clone(), 'block_index': 0})['img']
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize('supplied_mask', [False, True])
