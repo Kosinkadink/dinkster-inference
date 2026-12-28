@@ -1,0 +1,98 @@
+sampler euler sigmas [1.0, 0.98368, 0.96006, 0.92308, 0.85751, 0.70638, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate); 'note' marks an observation about the library, not a pass or fail
+  ok   zero-A_hook_equals_the_run_with_every_evaluation: True
+       zero-A_model_calls: {'hook': 6, 'every_call': 12}
+       zero-A_conditionings_evaluated: ['base']
+  ok   zero-A_equals_no_lora: True
+  ok   zero-A_makes_the_calls_of_a_plain_prompt: True
+  ok   quarter-A-off-on_hook_equals_reference: True
+  ok   quarter-A-off-on_hook_equals_the_run_with_every_evaluation: True
+       quarter-A-off-on_model_calls: {'hook': 9, 'reference': 12, 'every_call': 12}
+       quarter-A-off-on_conditionings_evaluated: ['base', 'quarter']
+  ok   quarter-A-off-on_skips_the_three_steps_at_zero: True
+  ok   shared-A-left-B-off-on_hook_equals_reference: True
+  ok   shared-A-left-B-off-on_hook_equals_the_run_with_every_evaluation: True
+       shared-A-left-B-off-on_model_calls: {'hook': 9, 'reference': 12, 'every_call': 12}
+       shared-A-left-B-off-on_conditionings_evaluated: ['base', 'left']
+  ok   shared-A-left-B-off-on_skips_the_three_steps_at_zero: True
+  ok   picture-left-A_hook_equals_reference: True
+       picture-left-A_model_calls: {'hook': 12, 'reference': 12}
+       picture-left-A_conditionings_evaluated: ['base', 'left']
+  ok   frames-A_hook_equals_reference: True
+       frames-A_model_calls: {'hook': 12, 'reference': 12}
+       frames-A_conditionings_evaluated: ['base', 'frames']
+  ok   overlap-A-B_hook_equals_reference: True
+       overlap-A-B_model_calls: {'hook': 18, 'reference': 18}
+       overlap-A-B_conditionings_evaluated: ['base', 'half', 'uneven']
+  ok   windows-frames-A_hook_equals_reference: True
+  ok   windows-frames-A_hook_equals_the_run_with_every_evaluation: True
+       windows-frames-A_model_calls: {'hook': 18, 'reference': 24, 'every_call': 24}
+       windows-frames-A_conditionings_evaluated: ['base', 'frames']
+  ok   windows-frames-A_skips_the_region_outside_its_window: True
+  ok   base_repeats_at_the_end: True
+  ok   no_forward_hook_left_on_a_layer: True
+  ok   hooked_runs_stay_dynamic_on_the_loaded_model: True
+  ok   no_load_or_unload_between_model_calls: True
+  ok   no_adapter_device_copies_left: True
+  ok   no_hook_patches_left: True
+
+== comparisons (candidate), latent rel per stream
+  hook-zero-A against base: identical True, rel ['0', '0'], first difference None
+  hook-quarter-A-off-on against hook-quarter-A-off-on-every-call: identical True, rel ['0', '0'], first difference None
+  hook-quarter-A-off-on against its reference against reference-quarter-A-off-on: identical True, rel ['0', '0'], first difference None
+  hook-shared-A-left-B-off-on against hook-shared-A-left-B-off-on-every-call: identical True, rel ['0', '0'], first difference None
+  hook-shared-A-left-B-off-on against its reference against reference-shared-A-left-B-off-on: identical True, rel ['0', '0'], first difference None
+  hook-picture-left-A against reference-picture-left-A: identical True, rel ['0', '0'], first difference None
+  hook-picture-left-A against its reference against reference-picture-left-A: identical True, rel ['0', '0'], first difference None
+  hook-frames-A against reference-frames-A: identical True, rel ['0', '0'], first difference None
+  hook-frames-A against its reference against reference-frames-A: identical True, rel ['0', '0'], first difference None
+  hook-overlap-A-B against reference-overlap-A-B: identical True, rel ['0', '0'], first difference None
+  hook-overlap-A-B against its reference against reference-overlap-A-B: identical True, rel ['0', '0'], first difference None
+  hook-windows-frames-A against hook-windows-frames-A-every-call: identical True, rel ['0', '0'], first difference None
+  hook-windows-frames-A against its reference against reference-windows-frames-A: identical True, rel ['0', '0'], first difference None
+  base-again against base: identical True, rel ['0', '0'], first difference None
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  base | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [5.27, 3.71, 3.72, 3.72, 3.73, 3.73] | 22529 | 0 | 758 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-zero-A-every-call | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [9.51, 7.98, 7.99, 7.99, 8.0, 8.0] | 23345 | 1 | 1725 | 290 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-zero-A | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [5.28, 3.77, 3.76, 3.76, 3.77, 3.77] | 23320 | 1 | 790 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-quarter-A-off-on | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [7.76, 7.54, 7.55, 8.08, 8.02, 8.03] | 23469 | 1 | 1725 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-quarter-A-off-on-every-call | 1 | [0, 0, 0, 0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 0, 0, 0, 250, 0, 250, 0, 250, 0] | [8.93, 7.55, 7.55, 8.1, 8.03, 8.03] | 23468 | 1 | 1726 | 290 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-quarter-A-off-on | 1 | [0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 250, 0, 250, 0, 250, 0] | [5.16, 3.77, 3.77, 8.1, 8.03, 8.02] | 23450 | 1 | 1726 | 290 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-shared-A-left-B-off-on | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [8.81, 8.5, 8.5, 9.03, 8.93, 8.93] | 23856 | 1 | 2016 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-shared-A-left-B-off-on-every-call | 1 | [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0] | [250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250] | [10.12, 8.51, 8.52, 8.99, 8.93, 8.93] | 23867 | 1 | 2016 | 580 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-shared-A-left-B-off-on | 1 | [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0] | [250, 250, 250, 250, 250, 250, 250, 250, 250] | [5.89, 4.25, 4.25, 8.99, 8.93, 8.93] | 23888 | 1 | 2016 | 580 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-picture-left-A | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [8.33, 8.03, 8.02, 8.03, 8.02, 8.03] | 23858 | 1 | 1725 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-picture-left-A | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [9.74, 8.03, 8.02, 8.03, 8.03, 8.02] | 23329 | 1 | 1725 | 290 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-frames-A | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [8.33, 8.02, 8.03, 8.02, 8.02, 8.02] | 23343 | 1 | 1725 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-frames-A | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [9.58, 8.03, 8.03, 8.03, 8.02, 8.02] | 23345 | 1 | 1725 | 290 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-overlap-A-B | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [12.78, 12.27, 12.27, 12.27, 12.27, 12.28] | 23657 | 1 | 2049 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  hook-overlap-A-B | 1 | [1.0, 1.0, 0, 1.0, 1.0, 0, 1.0, 1.0, 0, 1.0, 1.0, 0, 1.0, 1.0, 0, 1.0, 1.0, 0] | [250, 250, 0, 250, 250, 0, 250, 250, 0, 250, 250, 0, 250, 250, 0, 250, 250, 0] | [14.02, 12.28, 12.28, 12.28, 12.29, 12.29] | 23661 | 1 | 2049 | 580 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-windows-frames-A | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [15.45, 15.11, 15.11, 15.1, 15.11, 15.11] | 24231 | 1 | 1677 | 0 | [19809, 19809, 19809, 19809, 19809, 19809]
+  hook-windows-frames-A-every-call | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [16.69, 15.1, 15.1, 15.09, 15.1, 15.1] | 24222 | 1 | 1677 | 290 | [19809, 19809, 19809, 19809, 19809, 19809]
+  hook-windows-frames-A | 1 | [1.0, 0, 0, 1.0, 0, 0, 1.0, 0, 0, 1.0, 0, 0, 1.0, 0, 0, 1.0, 0, 0] | [250, 0, 0, 250, 0, 0, 250, 0, 0, 250, 0, 0, 250, 0, 0, 250, 0, 0] | [12.63, 11.05, 11.04, 11.05, 11.04, 11.03] | 24192 | 1 | 1650 | 290 | [20001, 20001, 20001, 20001, 20001, 20001]
+  base-again | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [5.22, 3.77, 3.77, 3.77, 3.77, 3.77] | 23634 | 1 | 758 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  base: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-zero-A-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  hook-zero-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-quarter-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-quarter-A-off-on-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  hook-quarter-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  reference-shared-A-left-B-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-shared-A-left-B-off-on-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  hook-shared-A-left-B-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  reference-picture-left-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-picture-left-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  reference-frames-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-frames-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  reference-overlap-A-B: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-overlap-A-B: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/17/1, patch_model 1/0/0, unpatch_hooks 2/17/2, unpatch_model 1/0/0
+  reference-windows-frames-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-windows-frames-A-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/23/1, patch_model 1/0/0, unpatch_hooks 2/23/2, unpatch_model 1/0/0
+  hook-windows-frames-A: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  base-again: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0

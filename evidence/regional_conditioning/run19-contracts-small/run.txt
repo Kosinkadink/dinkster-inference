@@ -1,0 +1,236 @@
+2026-12-28 04:46:54,939 INFO Found comfy_kitchen backend ascend: {'available': False, 'disabled': False, 'unavailable_reason': "torch-npu is not installed: No module named 'torch_npu'", 'capabilities': []}
+2026-12-28 04:46:54,939 INFO Found comfy_kitchen backend tilelang: {'available': False, 'disabled': False, 'unavailable_reason': 'TileLang is not installed', 'capabilities': []}
+2026-12-28 04:46:54,939 INFO Found comfy_kitchen backend hip: {'available': False, 'disabled': False, 'unavailable_reason': 'PyTorch ROCm/HIP runtime not available', 'capabilities': []}
+2026-12-28 04:46:54,939 INFO Found comfy_kitchen backend eager: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'channel_scale', 'channel_scale_backward', 'convrot_w4a4_linear', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_embedding', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_mxfp8', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'int8_linear_modulated', 'int8_linear_rms_modulated', 'loha_bypass', 'loha_bypass_backward', 'loha_merge', 'loha_merge_backward', 'lokr_bypass', 'lokr_bypass_backward', 'lokr_merge', 'lokr_merge_backward', 'lora_bypass', 'lora_bypass_backward', 'lora_merge', 'lora_merge_backward', 'na3d', 'oft_apply', 'oft_apply_backward', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_gated_residual', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_mxfp8', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'weight_decompose', 'weight_decompose_backward', 'window_attention']}
+2026-12-28 04:46:54,939 INFO Found comfy_kitchen backend cuda: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'closest_hit_on_mesh', 'closest_point_on_mesh', 'connected_components', 'convrot_w4a4_linear', 'delaunay3d', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'edge_collapse_checks', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'mesh_bvh', 'min_cut', 'na3d', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'window_attention']}
+2026-12-28 04:46:54,939 INFO Found comfy_kitchen backend triton: {'available': False, 'disabled': True, 'unavailable_reason': "ImportError: No module named 'triton'", 'capabilities': []}
+2026-12-28 04:46:54,967 INFO Checkpoint files will always be loaded safely.
+2026-12-28 04:46:55,039 INFO Total VRAM 24576 MB, total RAM 63093 MB
+2026-12-28 04:46:55,039 INFO pytorch version: 2.16.0+cu132
+2026-12-28 04:46:55,039 INFO Set vram state to: NORMAL_VRAM
+2026-12-28 04:46:55,039 INFO Device: cuda:0 NVIDIA GeForce RTX 3090 : native
+2026-12-28 04:46:55,051 INFO Using async weight offloading with 2 streams
+2026-12-28 04:46:55,051 INFO Enabled pinned memory 25237.0
+2026-12-28 04:46:55,093 INFO Using pytorch attention
+2026-12-28 04:46:56,514 INFO aimdo: src-win/cuda-detour.c:38:INFO:aimdo_setup_hooks: installing 6 hooks
+2026-12-28 04:46:56,516 INFO aimdo: src-win/shmem-detect.c:76:INFO:comfy-aimdo DXCore adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8
+2026-12-28 04:46:56,521 INFO aimdo: src-win/shmem-detect.c:112:INFO:comfy-aimdo WDDM adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8 dxgi_luid=00000000:000149d8
+2026-12-28 04:46:56,521 INFO aimdo: src/control.c:284:INFO:comfy-aimdo inited for GPU: NVIDIA GeForce RTX 3090 (VRAM: 24575 MB)
+2026-12-28 04:46:56,529 INFO Found quantization metadata version 1
+2026-12-28 04:46:56,529 INFO Detected mixed precision quantization
+2026-12-28 04:46:56,529 INFO Using mixed precision operations
+2026-12-28 04:46:56,529 INFO Native ops: w5a8_int8, w3a8_int8, convrot_w4a4, int8_tensorwise, asym_w4a8_int8, w6a8_int8 , emulated ops: float8_e4m3fn, float8_e5m2, nvfp4, mxfp8
+2026-12-28 04:46:56,539 INFO model weight dtype torch.bfloat16, manual cast: torch.bfloat16
+2026-12-28 04:46:56,540 INFO model_type FLOW_AV
+2026-12-28 04:46:56,541 INFO Model storage policy: fast_disk=True paths=['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\models\\diffusion_models\\minimax_h3_ref2va_pruned_int8_convrot.safetensors']
+04:46:56 DiT ModelPatcherDynamic dynamic True
+04:46:57 LoRA modules 250 blocks 50 MiB 579.7
+04:46:57 sampler euler sigmas [1.0, 0.9836838841438293, 0.9600575566291809, 0.9230769276618958, 0.8575096726417542, 0.7063800096511841, 0.0]
+2026-12-28 04:46:58,397 INFO Requested to load MiniMaxH3
+2026-12-28 04:46:58,433 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:47:22 base sampling calls 1 model calls 6 seconds 23.9 device MiB 22529 d0e0c1b166eb
+2026-12-28 04:47:22,361 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:48:11 hook-zero-A-every-call sampling calls 1 model calls 12 seconds 49.5 device MiB 23345 d0e0c1b166eb
+2026-12-28 04:48:11,979 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:48:35 hook-zero-A sampling calls 1 model calls 6 seconds 24.1 device MiB 23320 d0e0c1b166eb
+04:48:35   hook-zero-A against hook-zero-A-every-call identical True rel ['0', '0'] first difference None
+04:48:35   hook-zero-A against base identical True rel ['0', '0'] first difference None
+2026-12-28 04:48:35,916 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:49:22 reference-quarter-A-off-on sampling calls 1 model calls 12 seconds 47.0 device MiB 23469 2d39c2499805
+2026-12-28 04:49:22,951 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:50:11 hook-quarter-A-off-on-every-call sampling calls 1 model calls 12 seconds 48.2 device MiB 23468 2d39c2499805
+2026-12-28 04:50:11,138 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:50:47 hook-quarter-A-off-on sampling calls 1 model calls 9 seconds 36.8 device MiB 23450 2d39c2499805
+04:50:47   hook-quarter-A-off-on against reference-quarter-A-off-on identical True rel ['0', '0'] first difference None
+04:50:47   hook-quarter-A-off-on against hook-quarter-A-off-on-every-call identical True rel ['0', '0'] first difference None
+2026-12-28 04:50:47,962 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:51:40 reference-shared-A-left-B-off-on sampling calls 1 model calls 12 seconds 52.7 device MiB 23856 5afb32e6f8dd
+2026-12-28 04:51:40,774 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:52:34 hook-shared-A-left-B-off-on-every-call sampling calls 1 model calls 12 seconds 54.0 device MiB 23867 5afb32e6f8dd
+2026-12-28 04:52:34,791 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:53:15 hook-shared-A-left-B-off-on sampling calls 1 model calls 9 seconds 41.2 device MiB 23888 5afb32e6f8dd
+04:53:15   hook-shared-A-left-B-off-on against reference-shared-A-left-B-off-on identical True rel ['0', '0'] first difference None
+04:53:15   hook-shared-A-left-B-off-on against hook-shared-A-left-B-off-on-every-call identical True rel ['0', '0'] first difference None
+2026-12-28 04:53:15,960 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:54:04 reference-picture-left-A sampling calls 1 model calls 12 seconds 48.5 device MiB 23858 9992e71e1aef
+2026-12-28 04:54:04,462 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:54:54 hook-picture-left-A sampling calls 1 model calls 12 seconds 49.9 device MiB 23329 9992e71e1aef
+04:54:54   hook-picture-left-A against reference-picture-left-A identical True rel ['0', '0'] first difference None
+2026-12-28 04:54:54,321 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:55:42 reference-frames-A sampling calls 1 model calls 12 seconds 48.5 device MiB 23343 5cb9394ce32b
+2026-12-28 04:55:42,826 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:56:32 hook-frames-A sampling calls 1 model calls 12 seconds 49.7 device MiB 23345 5cb9394ce32b
+04:56:32   hook-frames-A against reference-frames-A identical True rel ['0', '0'] first difference None
+2026-12-28 04:56:32,516 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:57:46 reference-overlap-A-B sampling calls 1 model calls 18 seconds 74.1 device MiB 23657 963a418fb54d
+2026-12-28 04:57:46,748 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+04:59:02 hook-overlap-A-B sampling calls 1 model calls 18 seconds 75.4 device MiB 23661 963a418fb54d
+04:59:02   hook-overlap-A-B against reference-overlap-A-B identical True rel ['0', '0'] first difference None
+2026-12-28 04:59:02,079 INFO Requested to load MiniMaxH3
+2026-12-28 04:59:02,144 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 04:59:02,316 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 04:59:02,327 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 04:59:09,842 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 04:59:17,529 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 04:59:17,530 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 04:59:24,974 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 04:59:32,634 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 04:59:32,635 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 04:59:40,076 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 04:59:47,742 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 04:59:47,743 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 04:59:55,180 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:00:02,844 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:00:02,845 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:00:10,288 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:00:17,957 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:00:17,958 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:00:25,400 INFO Context window 2/2: frames 3-6 of 7
+05:00:33 reference-windows-frames-A sampling calls 1 model calls 24 seconds 91.0 device MiB 24231 3bc5883230ee
+2026-12-28 05:00:33,184 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 05:00:33,458 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:00:33,459 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:00:42,089 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:00:49,769 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:00:49,770 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:00:57,209 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:01:04,867 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:01:04,868 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:01:12,308 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:01:19,970 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:01:19,971 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:01:27,406 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:01:35,064 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:01:35,065 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:01:42,504 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:01:50,165 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:01:50,166 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:01:57,603 INFO Context window 2/2: frames 3-6 of 7
+05:02:05 hook-windows-frames-A-every-call sampling calls 1 model calls 24 seconds 92.2 device MiB 24222 3bc5883230ee
+2026-12-28 05:02:05,385 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 05:02:05,655 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:02:05,656 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:02:14,304 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:02:17,917 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:02:17,918 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:02:25,360 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:02:28,963 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:02:28,964 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:02:36,409 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:02:40,007 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:02:40,008 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:02:47,453 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:02:51,057 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:02:51,058 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:02:58,495 INFO Context window 2/2: frames 3-6 of 7
+2026-12-28 05:03:02,095 INFO 
+Using context windows: Context length 4 with overlap 1 for 7 frames.
+2026-12-28 05:03:02,097 INFO Context window 1/2: frames 0-3 of 7
+2026-12-28 05:03:09,532 INFO Context window 2/2: frames 3-6 of 7
+05:03:13 hook-windows-frames-A sampling calls 1 model calls 18 seconds 67.8 device MiB 24192 3bc5883230ee
+05:03:13   hook-windows-frames-A against reference-windows-frames-A identical True rel ['0', '0'] first difference None
+05:03:13   hook-windows-frames-A against hook-windows-frames-A-every-call identical True rel ['0', '0'] first difference None
+2026-12-28 05:03:13,176 INFO Requested to load MiniMaxH3
+2026-12-28 05:03:13,233 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+05:03:37 base-again sampling calls 1 model calls 6 seconds 24.1 device MiB 23634 d0e0c1b166eb
+05:03:37   base-again against base identical True rel ['0', '0'] first difference None
+05:03:37 checks {
+ "zero-A_hook_equals_the_run_with_every_evaluation": true,
+ "zero-A_model_calls": {
+  "hook": 6,
+  "every_call": 12
+ },
+ "zero-A_conditionings_evaluated": [
+  "base"
+ ],
+ "zero-A_equals_no_lora": true,
+ "zero-A_makes_the_calls_of_a_plain_prompt": true,
+ "quarter-A-off-on_hook_equals_reference": true,
+ "quarter-A-off-on_hook_equals_the_run_with_every_evaluation": true,
+ "quarter-A-off-on_model_calls": {
+  "hook": 9,
+  "reference": 12,
+  "every_call": 12
+ },
+ "quarter-A-off-on_conditionings_evaluated": [
+  "base",
+  "quarter"
+ ],
+ "quarter-A-off-on_skips_the_three_steps_at_zero": true,
+ "shared-A-left-B-off-on_hook_equals_reference": true,
+ "shared-A-left-B-off-on_hook_equals_the_run_with_every_evaluation": true,
+ "shared-A-left-B-off-on_model_calls": {
+  "hook": 9,
+  "reference": 12,
+  "every_call": 12
+ },
+ "shared-A-left-B-off-on_conditionings_evaluated": [
+  "base",
+  "left"
+ ],
+ "shared-A-left-B-off-on_skips_the_three_steps_at_zero": true,
+ "picture-left-A_hook_equals_reference": true,
+ "picture-left-A_model_calls": {
+  "hook": 12,
+  "reference": 12
+ },
+ "picture-left-A_conditionings_evaluated": [
+  "base",
+  "left"
+ ],
+ "frames-A_hook_equals_reference": true,
+ "frames-A_model_calls": {
+  "hook": 12,
+  "reference": 12
+ },
+ "frames-A_conditionings_evaluated": [
+  "base",
+  "frames"
+ ],
+ "overlap-A-B_hook_equals_reference": true,
+ "overlap-A-B_model_calls": {
+  "hook": 18,
+  "reference": 18
+ },
+ "overlap-A-B_conditionings_evaluated": [
+  "base",
+  "half",
+  "uneven"
+ ],
+ "windows-frames-A_hook_equals_reference": true,
+ "windows-frames-A_hook_equals_the_run_with_every_evaluation": true,
+ "windows-frames-A_model_calls": {
+  "hook": 18,
+  "reference": 24,
+  "every_call": 24
+ },
+ "windows-frames-A_conditionings_evaluated": [
+  "base",
+  "frames"
+ ],
+ "windows-frames-A_skips_the_region_outside_its_window": true,
+ "base_repeats_at_the_end": true,
+ "no_forward_hook_left_on_a_layer": true,
+ "hooked_runs_stay_dynamic_on_the_loaded_model": true,
+ "no_load_or_unload_between_model_calls": true,
+ "no_adapter_device_copies_left": true,
+ "no_hook_patches_left": true
+}
+05:03:37 done

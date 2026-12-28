@@ -1,0 +1,45 @@
+== runs with the same final latent
+  d0e0c1b166eb base, hook-zero-A-every-call, hook-zero-A, base-again
+  2d39c2499805 reference-quarter-A-off-on, hook-quarter-A-off-on-every-call, hook-quarter-A-off-on
+  5afb32e6f8dd reference-shared-A-left-B-off-on, hook-shared-A-left-B-off-on-every-call, hook-shared-A-left-B-off-on
+  9992e71e1aef reference-picture-left-A, hook-picture-left-A
+  5cb9394ce32b reference-frames-A, hook-frames-A
+  963a418fb54d reference-overlap-A-B, hook-overlap-A-B
+  3bc5883230ee reference-windows-frames-A, hook-windows-frames-A-every-call, hook-windows-frames-A
+  distinct latents 7 of 19 runs
+
+== hooked runs: loads and unloads between model calls [0]
+
+== label | step seconds | torch peak MiB | adapter copies MiB | hook switches between model calls | loaded MiB after each step
+  base | [5.27, 3.71, 3.72, 3.72, 3.73, 3.73] | 758 | 0 | 0 | [20001]
+  hook-zero-A-every-call | [9.51, 7.98, 7.99, 7.99, 8.0, 8.0] | 1725 | 290 | 11 | [20001]
+  hook-zero-A | [5.28, 3.77, 3.76, 3.76, 3.77, 3.77] | 790 | 0 | 0 | [20001]
+  reference-quarter-A-off-on | [7.76, 7.54, 7.55, 8.08, 8.02, 8.03] | 1725 | 0 | 0 | [20001]
+  hook-quarter-A-off-on-every-call | [8.93, 7.55, 7.55, 8.1, 8.03, 8.03] | 1726 | 290 | 11 | [20001]
+  hook-quarter-A-off-on | [5.16, 3.77, 3.77, 8.1, 8.03, 8.02] | 1726 | 290 | 7 | [20001]
+  reference-shared-A-left-B-off-on | [8.81, 8.5, 8.5, 9.03, 8.93, 8.93] | 2016 | 0 | 0 | [20001]
+  hook-shared-A-left-B-off-on-every-call | [10.12, 8.51, 8.52, 8.99, 8.93, 8.93] | 2016 | 580 | 11 | [20001]
+  hook-shared-A-left-B-off-on | [5.89, 4.25, 4.25, 8.99, 8.93, 8.93] | 2016 | 580 | 7 | [20001]
+  reference-picture-left-A | [8.33, 8.03, 8.02, 8.03, 8.02, 8.03] | 1725 | 0 | 0 | [20001]
+  hook-picture-left-A | [9.74, 8.03, 8.02, 8.03, 8.03, 8.02] | 1725 | 290 | 11 | [20001]
+  reference-frames-A | [8.33, 8.02, 8.03, 8.02, 8.02, 8.02] | 1725 | 0 | 0 | [20001]
+  hook-frames-A | [9.58, 8.03, 8.03, 8.03, 8.02, 8.02] | 1725 | 290 | 11 | [20001]
+  reference-overlap-A-B | [12.78, 12.27, 12.27, 12.27, 12.27, 12.28] | 2049 | 0 | 0 | [20001]
+  hook-overlap-A-B | [14.02, 12.28, 12.28, 12.28, 12.29, 12.29] | 2049 | 580 | 17 | [20001]
+  reference-windows-frames-A | [15.45, 15.11, 15.11, 15.1, 15.11, 15.11] | 1677 | 0 | 0 | [19809]
+  hook-windows-frames-A-every-call | [16.69, 15.1, 15.1, 15.09, 15.1, 15.1] | 1677 | 290 | 23 | [19809]
+  hook-windows-frames-A | [12.63, 11.05, 11.04, 11.05, 11.04, 11.03] | 1650 | 290 | 11 | [20001]
+  base-again | [5.22, 3.77, 3.77, 3.77, 3.77, 3.77] | 758 | 0 | 0 | [20001]
+
+== hooked runs: per conditioning, how many LoRA layers ran and how often each, over the calls
+  hook-zero-A-every-call [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-zero-A [('p', 0, ())]
+  hook-quarter-A-off-on-every-call [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-quarter-A-off-on [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-shared-A-left-B-off-on-every-call [('p', 250, (1, 2))]
+  hook-shared-A-left-B-off-on [('p', 250, (1, 2))]
+  hook-picture-left-A [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-frames-A [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-overlap-A-B [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-windows-frames-A-every-call [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-windows-frames-A [('p', 0, ()), ('p', 250, (1, 2))]

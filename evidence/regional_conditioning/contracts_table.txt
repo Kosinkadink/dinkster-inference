@@ -1,0 +1,33 @@
+== run19-contracts-small: size small, cfg 1.0, latent [320, 512, 22], source frames 22, context windows {'latent_frames': 7, 'context_length': 4, 'context_overlap': 1}
+   checks passed 21, failed 0; no LoRA: 6 calls, 23.9 s
+   case | candidate | every evaluation made | reference | candidate latent equals: every evaluation, reference
+   zero-A | 6 calls, 24.1 s | 12 calls, 49.5 s | - | True, None | d0e0c1b166eb
+   quarter-A-off-on | 9 calls, 36.8 s | 12 calls, 48.2 s | 12 calls, 47.0 s | True, True | 2d39c2499805
+   shared-A-left-B-off-on | 9 calls, 41.2 s | 12 calls, 54.0 s | 12 calls, 52.7 s | True, True | 5afb32e6f8dd
+   picture-left-A | 12 calls, 49.9 s | - | 12 calls, 48.5 s | None, True | 9992e71e1aef
+   frames-A | 12 calls, 49.7 s | - | 12 calls, 48.5 s | None, True | 5cb9394ce32b
+   overlap-A-B | 18 calls, 75.4 s | - | 18 calls, 74.1 s | None, True | 963a418fb54d
+   windows-frames-A | 18 calls, 67.8 s | 24 calls, 92.2 s | 24 calls, 91.0 s | True, True | 3bc5883230ee
+
+== run20-contracts: size full, cfg 1.0, latent [480, 832, 56], source frames 56, context windows {'latent_frames': 17, 'context_length': 9, 'context_overlap': 1}
+   checks passed 21, failed 0; no LoRA: 6 calls, 47.1 s
+   case | candidate | every evaluation made | reference | candidate latent equals: every evaluation, reference
+   zero-A | 6 calls, 47.4 s | 12 calls, 97.8 s | - | True, None | a0fc1ee9443e
+   quarter-A-off-on | 9 calls, 72.5 s | 12 calls, 95.5 s | 12 calls, 94.4 s | True, True | 7b8ed074ec18
+   shared-A-left-B-off-on | 9 calls, 79.2 s | 12 calls, 104.3 s | 12 calls, 103.0 s | True, True | 7fdfc0e526e5
+   picture-left-A | 12 calls, 97.9 s | - | 12 calls, 96.5 s | None, True | 48c6fe66ced6
+   frames-A | 12 calls, 97.9 s | - | 12 calls, 96.6 s | None, True | 9fa8b9d48764
+   overlap-A-B | 18 calls, 148.4 s | - | 18 calls, 147.1 s | None, True | 34bdc7304372
+   windows-frames-A | 18 calls, 75.0 s | 24 calls, 103.4 s | 24 calls, 102.2 s | True, True | 2e6b3086c22e
+
+== run21-contracts-guidance-small: size small, cfg 2.0, latent [320, 512, 22], source frames 22, context windows {'latent_frames': 7, 'context_length': 4, 'context_overlap': 1}
+   checks passed 21, failed 0; no LoRA: 12 calls, 46.7 s
+   case | candidate | every evaluation made | reference | candidate latent equals: every evaluation, reference
+   zero-A | 12 calls, 46.9 s | 18 calls, 72.5 s | - | True, None | 7a36af9f39fe
+   quarter-A-off-on | 15 calls, 59.6 s | 18 calls, 70.9 s | 18 calls, 69.8 s | True, True | 2b3a3b11a166
+   shared-A-left-B-off-on | 15 calls, 66.9 s | 18 calls, 79.6 s | 18 calls, 78.4 s | True, True | 0d22d345033f
+   picture-left-A | 18 calls, 72.7 s | - | 18 calls, 71.2 s | None, True | 806d460fcb66
+   frames-A | 18 calls, 72.5 s | - | 18 calls, 71.2 s | None, True | 28cf8b2252de
+   overlap-A-B | 24 calls, 98.2 s | - | 24 calls, 96.9 s | None, True | 75e728d94ed7
+   windows-frames-A | 30 calls, 110.5 s | 36 calls, 135.0 s | 36 calls, 133.7 s | True, True | a941fe6defb9
+
