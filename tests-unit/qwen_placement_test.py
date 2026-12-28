@@ -36,6 +36,76 @@ def test_range_evidence_matches_independent_full_forward(model):
     assert not result["performance_measured"]
 
 
+@pytest.mark.parametrize("tied", [False, True])
+def test_checkpoint_generation_has_one_weight_owner_and_detaches(tied):
+    torch.set_num_threads(1)
+    with smoke_checkpoint(tied=tied) as directory:
+        inventory = checkpoint_inventory(directory, capacity=16)
+        model = load_checkpoint(inventory)
+    original = {name: value.clone() for name, value in model.state_dict().items()}
+    prompt = [3, 11, 5, 23]
+    reference = cpu_forward_check(model, prompt)
+    # Independent fixture arithmetic: one embedding, one final norm, and an
+    # additional vocab projection only for untied checkpoints.
+    embedding, norm = 67 * 32 * 4, 32 * 4
+    layer = (2 * 32 + 2 * 128 + 32 * (256 + 128 + 128) + 256 * 32 + 3 * 32 * 48) * 4
+    kv = 2 * 16 * 128 * 4
+    assert (
+        inventory["outside_layer_weight_bytes"] == embedding * (1 if tied else 2) + norm
+    )
+    for devices, counts, owner in (
+        ([A], [3], A),
+        ([A, B], [1, 2], A),
+        ([A, B], [0, 3], A),
+        ([A, B], [2, 1], B),
+    ):
+        head_owner = owner if tied else devices[-1]
+        outside = [
+            (embedding if rank == owner else 0)
+            + ((norm + (0 if tied else embedding)) if rank == head_owner else 0)
+            for rank in devices
+        ]
+        room = [extra + count * (layer + kv) for extra, count in zip(outside, counts)]
+        with place_qwen_ranges(
+            model, devices, 16, counts=counts, embedding_device=owner, room=room
+        ) as (placed, placement):
+            assert placement.head_device == head_owner
+            assert placement.outside_bytes == outside
+            assert (
+                sum(
+                    value.numel() * value.element_size()
+                    for group in placement.groups
+                    for value in group.parameters()
+                )
+                == inventory["weight_bytes"]
+            )
+            assert placed.get_input_embeddings() is model.get_input_embeddings()
+            assert hasattr(placement, "lm_head") == (not tied)
+            assert cpu_forward_check(placed, prompt)["tokens"] == reference["tokens"]
+            with torch.inference_mode():
+                for ids in (prompt, [3], [3, 12, 5, 23, 9]):
+                    tokens = torch.tensor([ids])
+                    torch.testing.assert_close(
+                        placed.logits(placed(tokens)[0]), model.logits(model(tokens)[0])
+                    )
+        assert not placement.active
+        with pytest.raises(PlacementRefused, match="execution scope"):
+            placed(torch.tensor([[3]]))
+    with pytest.raises(RuntimeError, match="interrupted generation"):
+        with place_qwen_ranges(model, [A, B], 16, counts=[1, 2]) as (_, placement):
+            raise RuntimeError("interrupted generation")
+    assert not placement.active
+    assert all(parameter.device.type == "cpu" for parameter in model.parameters())
+    assert model.state_dict().keys() == original.keys()
+    for name, value in model.state_dict().items():
+        torch.testing.assert_close(value, original[name], rtol=0, atol=0)
+    assert cpu_forward_check(model, prompt)["tokens"] == reference["tokens"]
+    if tied:
+        with pytest.raises(PlacementRefused, match="share one device owner"):
+            QwenRanges(model, [A, B], 16, embedding_device=A, head_device=B)
+    assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize("policy", ["counts", "shares", "automatic"])
 def test_asymmetric_ranges_keep_outputs_kv_and_real_boundary_copies(model, policy):
     reference = cpu_forward_check(model, [3, 11, 5, 23])

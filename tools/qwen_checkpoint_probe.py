@@ -29,12 +29,14 @@ def qwen_model(config, dtype, device):
         "rope_scaling": None,
         "sliding_window": None,
         "use_sliding_window": False,
-        "tie_word_embeddings": False,
         "quantization_config": None,
     }
     for name, expected in unsupported.items():
         if config.get(name, expected) != expected:
             raise ValueError(f"unsupported Qwen3 {name}: {config[name]!r}")
+    tied = config.get("tie_word_embeddings", False)
+    if type(tied) is not bool:
+        raise ValueError("Qwen3 tie_word_embeddings must be a boolean")
     fields = (
         "vocab_size",
         "hidden_size",
@@ -52,7 +54,7 @@ def qwen_model(config, dtype, device):
     values.update(
         rms_norm_eps=config["rms_norm_eps"],
         rope_theta=config["rope_theta"],
-        lm_head=True,
+        lm_head=not tied,
     )
     # The wrapper's name describes its defaults, not a restriction on dimensions.
     # All math, cache construction and generation remain in the shared implementation.
@@ -170,7 +172,11 @@ def load_checkpoint(report):
         weights = load_file(Path(report["checkpoint"]) / name, device="cpu")
         if "lm_head.weight" in weights:
             weights["model.lm_head.weight"] = weights.pop("lm_head.weight")
-        model.load_state_dict(weights, strict=False, assign=True)
+        result = model.load_state_dict(weights, strict=False, assign=True)
+        if result.unexpected_keys:
+            raise ValueError(
+                f"checkpoint changed after validation; unexpected tensors: {result.unexpected_keys}"
+            )
     if any(value.is_meta for value in model.state_dict().values()):
         raise ValueError(
             "checkpoint changed after validation; some model tensors remain unfilled"
@@ -261,7 +267,7 @@ def cpu_forward_check(model, prompt, outputs=3):
 
 
 @contextlib.contextmanager
-def smoke_checkpoint():
+def smoke_checkpoint(tied=False):
     import torch
     from safetensors.torch import save_file
 
@@ -276,6 +282,7 @@ def smoke_checkpoint():
         max_position_embeddings=64,
         rms_norm_eps=1e-6,
         rope_theta=1000000.0,
+        tie_word_embeddings=tied,
     )
     model = qwen_model(config, torch.float32, "meta")
     generator = torch.Generator(device="cpu").manual_seed(2374)

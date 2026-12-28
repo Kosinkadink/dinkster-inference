@@ -213,7 +213,11 @@ class _RangeReplay:
 
 
 class QwenRanges(torch.nn.Module):
-    """Orchestrates shallow views; each view runs Llama2_.forward unchanged."""
+    """Orchestrates shallow views; each view runs Llama2_.forward unchanged.
+
+    A tied vocabulary projection shares the embedding owner's one weight.
+    Its head owner defaults to that device; a conflicting owner is refused.
+    """
 
     def __init__(
         self,
@@ -235,10 +239,11 @@ class QwenRanges(torch.nn.Module):
                 "range execution supports dense text Qwen3 wrappers only"
             )
         core = model.model
-        if not hasattr(core, "lm_head") or core.norm is None:
+        if core.norm is None or hasattr(core, "lm_head") != core.config.lm_head:
             raise PlacementRefused(
-                "range execution requires an untied head and final norm"
+                "range execution requires a final norm and a head matching config.lm_head"
             )
+        tied = not core.config.lm_head
         if core.graph_dynamic_vbar_blocks:
             raise PlacementRefused(
                 "range execution does not accept an already graphed model"
@@ -266,7 +271,11 @@ class QwenRanges(torch.nn.Module):
             else self.devices[0]
         )
         self.head_device = (
-            torch.device(head_device) if head_device is not None else self.devices[-1]
+            torch.device(head_device)
+            if head_device is not None
+            else self.embedding_device
+            if tied
+            else self.devices[-1]
         )
         if (
             self.embedding_device not in self.devices
@@ -274,6 +283,10 @@ class QwenRanges(torch.nn.Module):
         ):
             raise PlacementRefused(
                 "embedding and head owners must be participating devices"
+            )
+        if tied and self.head_device != self.embedding_device:
+            raise PlacementRefused(
+                "tied embeddings and head must share one device owner"
             )
         if (
             type(batch) is not int
@@ -322,7 +335,11 @@ class QwenRanges(torch.nn.Module):
         )
         outside[self.devices.index(self.head_device)] += model_management.module_size(
             core.norm
-        ) + model_management.module_size(core.lm_head)
+        )
+        if not tied:
+            outside[self.devices.index(self.head_device)] += (
+                model_management.module_size(core.lm_head)
+            )
         # Reserve the small shared fixed-KV counters even when the CPU fallback uses tuples.
         if self.fixed_kv:
             outside = [value + batch * 12 for value in outside]
@@ -366,14 +383,15 @@ class QwenRanges(torch.nn.Module):
             view.layers = torch.nn.ModuleList(core.layers[span.first : span.last])
             view.norm = None
             del view._modules["embed_tokens"]
-            del view._modules["lm_head"]
+            view._modules.pop("lm_head", None)
             self.groups[self.devices.index(span.device)].body = view
             self.ranges.append((span, view))
         self.groups[
             self.devices.index(self.embedding_device)
         ].embed_tokens = core.embed_tokens
         self.groups[self.devices.index(self.head_device)].norm = core.norm
-        self.groups[self.devices.index(self.head_device)].lm_head = core.lm_head
+        if not tied:
+            self.groups[self.devices.index(self.head_device)].lm_head = core.lm_head
         self.patchers = [
             model_patcher.ModelPatcher(
                 group,
