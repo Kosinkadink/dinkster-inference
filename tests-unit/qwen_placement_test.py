@@ -4,7 +4,9 @@ import asyncio
 import contextlib
 import contextvars
 import copy
+import gc
 import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -508,6 +510,7 @@ def test_asymmetric_device_admission_is_atomic_and_room_only_caps(model, monkeyp
     "order", ["capture-first", "trim-first", "capture-error", "capture-cancel"]
 )
 def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, order):
+    from dinkster_inference import graph_memory
     from dinkster_inference import memory_reservations as reservations
     from dinkster_inference import qwen_placement
     from dinkster_inference.text_encoders.llama import FixedKV
@@ -580,6 +583,11 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
             raise failure
         return (kwargs["embeds"] + 2,)
 
+    module = torch.nn.Module()
+    module.forward = view
+    view = module
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: Stream())
     monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
@@ -645,10 +653,18 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
         worker.join(5)
     assert not worker.is_alive()
     expected_errors = (
-        [refusal] if order == "trim-first" else [failure] if order == "capture-cancel" else []
+        [refusal] if order == "trim-first" else [failure] if order in ("capture-error", "capture-cancel") else []
     )
     assert errors == expected_errors
     assert stats["live_graphs"] == 0
+    if order in ("capture-error", "capture-cancel"):
+        assert reservations.quarantined(device) is failure
+        assert reservations.quarantined(other) is None
+        assert graphs[0].resets == graphs[0].replays == 0
+        assert cache.index == 1
+        other_device_progresses()
+        assert not torch.cuda.is_initialized()
+        return
     assert all(graph.resets == 1 for graph in graphs)
     assert cache.index == (2 if order == "capture-first" else 1)
     assert cache.seqlen.item() == cache.index
@@ -674,6 +690,7 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
     (0, "enqueue-cancel"), (1, "enqueue-cancel"),
 ])
 def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner):
+    from dinkster_inference import graph_memory
     from dinkster_inference import memory_reservations as reservations
     from dinkster_inference import memory_management
     from dinkster_inference import qwen_placement
@@ -759,6 +776,11 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
         cache.prepare(1)
         return (kwargs["embeds"] + 2,)
 
+    module = torch.nn.Module()
+    module.forward = view
+    view = module
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: Stream())
     monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
@@ -817,7 +839,9 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
     assert len(results) == completed
     expected_captures = 0 if winner == "capture-cancel" or (winner == "trim" and enqueue == 0) else 1
     assert stats["replays"] == completed and stats["captures"] == expected_captures
-    assert cache.index == cache.seqlen.item() == 1 + completed
+    assert cache.index == 1 + completed
+    if winner != "capture-cancel":
+        assert cache.seqlen.item() == cache.index
     for result in results:
         torch.testing.assert_close(result[0], embeds + 2)
     if winner == "trim":
@@ -830,9 +854,147 @@ def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner)
         assert errors == [failure]
     else:
         assert not errors
-    assert stats["live_graphs"] == 0 and all(graph.resets == 1 for graph in graphs)
+    retained = winner in ("capture-cancel", "enqueue-error", "enqueue-cancel")
+    assert stats["live_graphs"] == (expected_captures if retained else 0)
+    assert all(graph.resets == (0 if retained else 1) for graph in graphs)
     assert sum(graph.replays for graph in graphs) == completed
+    assert reservations.quarantined(device) is (failure if retained else None)
+    assert reservations.quarantined(other) is None
     with reservations.LOCK:
         with reservations.pool_trim(device) as admitted:
-            assert admitted
+            assert admitted is not retained
+    assert not torch.cuda.is_initialized()
+
+
+@pytest.mark.parametrize("failure_at", [
+    "warmup-sync", "capture-sync", "close-setup", "close-current",
+    "copy", "enqueue", "reset",
+])
+def test_unproven_replay_retains_storage_and_only_quarantines_its_device(monkeypatch, failure_at):
+    from dinkster_inference import graph_memory, memory_reservations as reservations, qwen_placement
+    from dinkster_inference.text_encoders.llama import FixedKV
+
+    device, neighbor = torch.device("cuda:0"), torch.device("cuda:1")
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    failure = RuntimeError("completion is unknown")
+    stats = dict(captures=0, replays=0, live_graphs=0, capture_failures=0,
+                 setup_forwards=0, warmup_seconds=0.0, capture_seconds=0.0,
+                 captures_by_device={}, replays_by_device={}, fallbacks={})
+    placement = SimpleNamespace(replay_enabled=True, replay_stats=stats)
+    cache = FixedKV(torch.zeros(1, 5, 2), torch.zeros(1, 5, 2),
+                    1, torch.tensor(0), torch.tensor(1))
+    embeds = torch.ones(1, 1, 2, dtype=torch.bfloat16)
+    graphs, inputs, waits = [], [], []
+    closing = False
+    faulted = False
+
+    def fail():
+        nonlocal faulted
+        faulted = True
+        raise failure
+
+    class Stream:
+        def __init__(self, setup):
+            self.setup, self.waits = setup, 0
+
+        def synchronize(self):
+            self.waits += 1
+            waits.append((self.setup, self.waits))
+            if ((self.setup and self.waits == 1 and failure_at == "warmup-sync")
+                    or (self.setup and self.waits == 2 and failure_at == "capture-sync")
+                    or (closing and failure_at == ("close-setup" if self.setup else "close-current"))):
+                fail()
+
+        def wait_stream(self, stream):
+            pass
+
+    setup_stream, current_stream = Stream(True), Stream(False)
+
+    class Graph:
+        def __init__(self):
+            self.resets = self.launches = 0
+            graphs.append(self)
+
+        def reset(self):
+            self.resets += 1
+            if failure_at == "reset":
+                fail()
+
+        def replay(self):
+            self.launches += 1
+            cache.prepare(1)
+            if failure_at == "enqueue":
+                fail()
+
+    view = torch.nn.Module()
+    view.register_parameter("weight", torch.nn.Parameter(torch.tensor([7.0])))
+    weight_pointer = view.weight.data_ptr()
+
+    def forward(*args, **kwargs):
+        inputs.append(kwargs["embeds"])
+        cache.prepare(1)
+        return (kwargs["embeds"],)
+
+    view.forward = forward
+    copy_ = torch.Tensor.copy_
+
+    def copy_tensor(target, source, *args, **kwargs):
+        assert not faulted, "cleanup submitted a counter restore after unknown completion"
+        if failure_at == "copy" and stats["captures"] and target is inputs[0]:
+            fail()
+        return copy_(target, source, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "copy_", copy_tensor)
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: setup_stream)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: current_stream)
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(torch.cuda, "graph", lambda *args, **kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(reservations.MemoryJob, "queues_on", lambda self, *streams: None)
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+
+    request = qwen_placement._StepReplay(placement)
+    with reservations.job(), torch.inference_mode(), pytest.raises(RuntimeError) as raised:
+        try:
+            request.run_range(SimpleNamespace(first=0, device=device), view,
+                              embeds, [cache], None, None)
+        finally:
+            closing = True
+            request.close()
+    assert raised.value is failure
+    assert reservations.quarantined(device) is failure
+    assert reservations.quarantined(neighbor) is None
+    assert len(graph_memory._QUARANTINED) == 1
+    state, devices, error, (_, owned) = graph_memory._QUARANTINED[0]
+    assert devices == {device} and error is failure
+    owner = owned[0]
+    assert owner.source is embeds and owner.caches == (cache,)
+    assert owner.stream is setup_stream and owner.saved_counters is not None
+    assert owner.input is inputs[0]
+    assert owner.graph is (graphs[0] if graphs else None)
+    assert sum(graph.resets for graph in graphs) == (failure_at == "reset")
+    assert sum(graph.launches for graph in graphs) == (failure_at in ("close-setup", "close-current", "enqueue", "reset"))
+    assert stats["replays"] == (failure_at in ("close-setup", "close-current", "reset"))
+    assert cache.index == 1 + stats["replays"]
+    assert not stats["fallbacks"]
+    before = list(waits)
+    owner.close()
+    assert waits == before
+    view.weight.data = torch.tensor([13.0])
+    assert owner.retained_weights[0].data_ptr() == weight_pointer
+    assert owner.retained_weights[0].item() == 7.0
+    # Retention must survive the request and error traceback, not depend on them.
+    reference = weakref.ref(owner)
+    failure.__traceback__ = None
+    del owner, request, owned, state, raised
+    gc.collect()
+    assert reference() is not None and reference().input is inputs[0]
+    with pytest.raises(reservations.AdmissionRefused) as refused:
+        with reservations.cuda_graph_replay(device):
+            pytest.fail("a quarantined device must not admit another replay")
+    assert refused.value.reason == reservations.DEVICE_UNPROVEN
+    with reservations.cuda_graph_replay(neighbor):
+        pass
     assert not torch.cuda.is_initialized()

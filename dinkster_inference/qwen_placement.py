@@ -14,7 +14,7 @@ import time
 
 import torch
 
-from dinkster_inference import memory_reservations, model_management, model_patcher
+from dinkster_inference import graph_memory, memory_reservations, model_management, model_patcher
 from dinkster_inference.block_placement import PlacementRefused, plan_spans
 from dinkster_inference.text_encoders import llama
 
@@ -53,7 +53,9 @@ class _StepReplay:
                 self.failed = True
                 self.close()
             return result
-        except BaseException:
+        except BaseException as error:
+            if replay.graph is not None and not isinstance(error, memory_reservations.AdmissionRefused):
+                replay._quarantine(error)
             self.failed = True
             self.close()
             raise
@@ -65,19 +67,46 @@ class _RangeReplay:
     def __init__(self, placement, device, view):
         self.placement, self.device, self.view = placement, device, view
         self.graph = self.input = self.output = self.caches = self.signature = None
+        self.stream = self.source = self.saved_counters = None
+        self.completion_error = self.retained_weights = None
         self.failed = False
 
-    def close(self):
+    def _quarantine(self, error):
+        if self.completion_error is None:
+            self.completion_error = error
+            self.failed = True
+            graph_memory.quarantine(graph_memory.GraphState(), [self.device], error, modules=[self])
+            # Keep storage, not only Parameters whose .data an unload can replace.
+            self.retained_weights = tuple(parameter.detach() for parameter in self.view.parameters())
+
+    def _wait(self, stream):
         try:
+            stream.synchronize()
+        except BaseException as error:
+            self._quarantine(error)
+            raise
+
+    def close(self):
+        if self.completion_error is not None:
+            return
+        error = memory_reservations.quarantined(self.device)
+        if error is not None and (self.input is not None or self.graph is not None):
+            self._quarantine(error)
+            return
+        try:
+            if self.stream is not None:
+                self._wait(self.stream)
+            if self.input is not None or self.graph is not None:
+                self._wait(torch.cuda.current_stream(self.device))
             if self.graph is not None:
-                try:
-                    torch.cuda.current_stream(self.device).synchronize()
-                finally:
-                    self.graph.reset()
-        finally:
-            if self.graph is not None and self.signature is not None:
-                self.placement.replay_stats["live_graphs"] -= 1
-            self.graph = self.input = self.output = self.caches = self.signature = None
+                self.graph.reset()
+        except BaseException as error:
+            self._quarantine(error)
+            raise
+        if self.graph is not None and self.signature is not None:
+            self.placement.replay_stats["live_graphs"] -= 1
+        self.graph = self.input = self.output = self.caches = self.signature = None
+        self.stream = self.source = self.saved_counters = None
 
     def run(self, embeds, caches, attention_mask, position_ids):
         placement = self.placement
@@ -138,12 +167,14 @@ class _RangeReplay:
         ):
             if self.graph is not None and signature != self.signature:
                 self.close()
+            self.source = embeds
             if self.graph is None:
                 # Setup may write the next, unconsumed KV slot, but never a prefix
-                # slot. Restore both host indices and device counters before the
-                # real step, including on a failed capture followed by eager.
+                # slot. Restore host indices and device counters before the real
+                # step, only while completion remains proven.
                 indices = [cache.index for cache in caches]
                 position, seqlen = caches[0].position.clone(), caches[0].seqlen.clone()
+                self.saved_counters = position, seqlen
                 stream = None
                 started = time.perf_counter()
 
@@ -155,9 +186,9 @@ class _RangeReplay:
 
                 try:
                     self.input = torch.empty_like(embeds)
-                    self.input.copy_(embeds)
                     self.caches = tuple(caches)
-                    stream = torch.cuda.Stream(device=self.device)
+                    self.input.copy_(embeds)
+                    self.stream = stream = torch.cuda.Stream(device=self.device)
                     # A failed setup may leave work off the calling stream.
                     memory_reservations.current().queues_on(stream)
                     stream.wait_stream(torch.cuda.current_stream())
@@ -171,7 +202,7 @@ class _RangeReplay:
                             )
                             placement.replay_stats["setup_forwards"] += 1
                             restore()
-                    stream.synchronize()
+                    self._wait(stream)
                     placement.replay_stats["warmup_seconds"] += (
                         time.perf_counter() - started
                     )
@@ -189,7 +220,7 @@ class _RangeReplay:
                             past_key_values=caches,
                             position_ids=caches[0].seqlen.view(1, 1),
                         )[0]
-                    stream.synchronize()
+                    self._wait(stream)
                     placement.replay_stats["capture_seconds"] += (
                         time.perf_counter() - started
                     )
@@ -199,24 +230,35 @@ class _RangeReplay:
                     counts = placement.replay_stats["captures_by_device"]
                     counts[str(self.device)] = counts.get(str(self.device), 0) + 1
                 except memory_reservations.AdmissionRefused:
-                    # Target exclusion also forbids eager fallback. The request
-                    # owner releases every shard graph before propagating it.
+                    # Clean admission refusal never becomes eager fallback.
                     raise
-                except RuntimeError as error:
-                    # No replay has run. Roll back setup, release the graph, and
-                    # let the unchanged eager forward consume this token once.
+                except BaseException as error:
+                    # A failed capture has no qualified disposal path, even if
+                    # no replay was launched. Never replay it just to free it.
+                    if self.graph is not None or self.completion_error is not None:
+                        self._quarantine(error)
+                        raise
                     if stream is not None:
-                        stream.synchronize()
+                        self._wait(stream)
+                    if not isinstance(error, RuntimeError):
+                        raise
+                    # Setup failed before capture and completion is proven.
                     self.failed = True
                     placement.replay_stats["capture_failures"] += 1
                     placement.replay_stats["capture_error"] = str(error)
                     self.close()
                 finally:
-                    restore()
+                    if self.completion_error is None:
+                        restore()
                 if self.failed:
                     return None
-            self.input.copy_(embeds)
-            self.graph.replay()
+            try:
+                self.input.copy_(embeds)
+                self.graph.replay()
+            except BaseException as error:
+                # An exception does not prove that no work was submitted.
+                self._quarantine(error)
+                raise
             # The captured kernels prepared device counters. Python advance()
             # did not replay, so account for this token exactly once here.
             for cache in caches:
@@ -723,7 +765,8 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
     """An exclusive execution scope returning (ordinary Qwen wrapper, placement).
 
     Supply an unpatched CPU model. ModelPatcher owns all weight movement and
-    unloads to CPU on exit. KV belongs to each generation, never this adapter.
+    unloads to CPU after proven completion. Unproven owners and their storage
+    remain quarantined until process exit. KV belongs to each generation.
     The original wrapper, block list and state-dict keys remain unchanged.
 
     `workspace` is a per-device byte allowance for prefill/decode activations,
@@ -732,7 +775,7 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
     Callers must size it for their workload; no graph fit is promised. `room`
     caps weights plus KV/counters after workspace, never unreserved capacity.
     Reservations join an outer job and last until that job ends, including
-    after a failed generation; this scope always tears down its own resources.
+    after a failed generation. Cleanup leaves quarantined shards untouched.
     """
     if type(model) not in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
         raise PlacementRefused(
@@ -785,6 +828,8 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
         with contextlib.ExitStack() as cleanup:
 
             def detach(patcher):
+                if memory_reservations.quarantined(patcher.load_device) is not None:
+                    return
                 if patcher in model_management.loaded_models():
                     model_management.unload_model_and_clones(
                         patcher, unload_additional_models=False, all_devices=True
