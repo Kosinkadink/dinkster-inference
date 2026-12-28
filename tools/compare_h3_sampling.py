@@ -86,6 +86,8 @@ def require_preflight(options, source):
         raise RuntimeError("Child preflight differs from the approved aggregate")
     if approved.get("harness") != source:
         raise RuntimeError("Retained preflight harness HEAD/tree/digest changed")
+    if approved.get("staging_rejection_probe", False) != options.staging_rejection_probe:
+        raise RuntimeError("Staging probe mode differs from the approved preflight")
     for path, expected in approved["identity"]["files"].items():
         if digest(path) != expected:
             raise RuntimeError("Retained preflight binary identity changed")
@@ -323,6 +325,115 @@ def prepare_flux_conditioning(modules, assets, encoders):
     return inputs(modules, assets, "flux")[-1]
 
 
+def staging_key_fields(key, modules, names):
+    """Label the existing key without reading weights or making a second key."""
+    fields = {"device": key[0], "roots": key[1]}
+    cursor = 0
+    for index, module in enumerate(modules):
+        prefix = names.get(id(module), "unknown")
+        fields[prefix + ".allocation_identity"] = key[2][cursor][0]
+        fields[prefix + ".signature_identity"] = key[2][cursor][1]
+        cursor += 1
+        for name in sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys()):
+            row = key[2][cursor]
+            if row[0] != name:
+                raise RuntimeError("Staging diagnostic key layout changed")
+            for field, value in zip(("identity", "version", "placement", "functions"), row[1:]):
+                fields[f"{prefix}.{name}.{field}"] = value
+            cursor += 1
+        for offset, name in enumerate(("weight", "bias")):
+            for field, value in zip(("signature", "lowvram_function", "model_dtype", "combined_linear"), key[3][2 * index + offset]):
+                fields[f"{prefix}.{name}.{field}"] = value
+    return fields
+
+
+@contextmanager
+def observe_staged_validation(prefetch, diagnostics, rows):
+    """Observe the real consume decision during the profiled pass only."""
+    mm = prefetch.dinkster_inference.model_management
+    original_pop, original_key = prefetch.prefetch_queue_pop, prefetch._staging_key
+    original_stage, original_pin = prefetch._stage_next, prefetch.pin_modules
+    original_resolve = prefetch.resolve_pinned_modules
+    active = []
+    staging = []
+    stages = {}
+
+    def scratch(modules):
+        result = []
+        for module in modules:
+            record = mm.PREFETCHED_CASTS.get(module)
+            hold = None if record is None else record.get("scratch")
+            result.append({"module": diagnostics.names.get(id(module), "unknown"),
+                           "record": None if record is None else id(record),
+                           "scratch": None if hold is None else id(hold),
+                           "scratch_current": hold is None or mm.scratch_hold(hold.stream, module) is hold})
+        return result
+
+    def stage(queue, device):
+        staging.append(True)
+        try:
+            result = original_stage(queue, device)
+            if result == "staged":
+                roots = queue[1] if isinstance(queue[1], (list, tuple)) else (queue[1],)
+                modules = tuple(s for root in roots for s in root.modules() if hasattr(s, "_v"))
+                stages[id(queue)] = (diagnostics.scopes[-1]["id"] if diagnostics.scopes else None,
+                                     staging_key_fields(queue.staged_key, modules, diagnostics.names))
+            return result
+        finally:
+            staging.pop()
+
+    def key(roots, device):
+        result = original_key(roots, device)
+        if active and not staging:
+            queue, modules, row, before = active[-1]
+            row["key_equal"] = queue.staged_key == result
+            keyed_modules = tuple(s for root in roots for s in root.modules() if hasattr(s, "_v"))
+            after = staging_key_fields(result, keyed_modules, diagnostics.names)
+            changes = [{"field": name, "before": str(before.get(name)), "after": str(after.get(name)),
+                        "unversioned": type(before.get(name)) is object or type(after.get(name)) is object}
+                       for name in dict.fromkeys((*before, *after)) if before.get(name) != after.get(name)]
+            row["key_changes"] = changes[:64]
+            row["key_change_count"] = len(changes)
+            row["at_validation"] = scratch(modules)
+        return result
+
+    def pin(modules, *args, **kwargs):
+        if active and not staging:
+            active[-1][2]["demand_pin"] = True
+        return original_pin(modules, *args, **kwargs)
+
+    def resolve(modules, *args, **kwargs):
+        if active and not active[-1][2]["demand_pin"] and tuple(modules) == tuple(active[-1][1]) and not staging:
+            active[-1][2]["resolved_staged_modules"] = True
+        return original_resolve(modules, *args, **kwargs)
+
+    def pop(queue, *args, **kwargs):
+        staged = getattr(queue, "staged", None)
+        if staged is None:
+            return original_pop(queue, *args, **kwargs)
+        if len(rows) >= 192:
+            raise RuntimeError("Staged validation diagnostic exceeded its profile bound")
+        modules = staged[1][1]
+        saved = stages.pop(id(queue), None)
+        scope, before = saved if saved is not None else (None, staging_key_fields(queue.staged_key, modules, diagnostics.names))
+        row = {"stage_scope": scope, "before_retirement": scratch(modules),
+               "demand_pin": False, "resolved_staged_modules": False}
+        rows.append(row)
+        active.append((queue, modules, row, before))
+        try:
+            return original_pop(queue, *args, **kwargs)
+        except BaseException as error:
+            row["error"] = type(error).__name__
+            raise
+        finally:
+            active.pop()
+
+    with patch.object(prefetch, "_stage_next", stage), patch.object(prefetch, "_staging_key", key), \
+            patch.object(prefetch, "prefetch_queue_pop", pop), patch.object(prefetch, "pin_modules", pin), \
+            patch.object(prefetch, "resolve_pinned_modules", resolve):
+        yield
+
+
 @contextmanager
 def observe(modules, model, side, state):
     """Observe existing calls; never create queues, pins, slots or enable flags."""
@@ -463,12 +574,13 @@ def child(options):
     checkpoint_stat = options.checkpoint.stat()
     record = {"side": options.child, "identity": identity, "inputs": manifest, "harness": source,
               "product": STOCK if stock else PRODUCT,
+              "staging_rejection_probe": options.staging_rejection_probe,
               "checkpoint": {"path": str(options.checkpoint), "bytes": checkpoint_stat.st_size,
                              "mtime_ns": checkpoint_stat.st_mtime_ns},
               "cpu_preflight": cpu, "budget_bytes": BUDGET,
               "config": {"family": options.family, "seed": 1064,
                          "geometry": [1344, 768, 56] if options.family == "h3" else [1024, 1024, 1], "cfg": 1.0,
-                         "steps": 20, "samplings": 2,
+                         "steps": 20, "samplings": 1 if options.staging_rejection_probe else 2,
                          "sampler": "res_multistep" if options.family == "h3" else "euler", "scheduler": "simple",
                          "compute": "bfloat16", "attention": "CK INT8", "graphs": False, "compiler": False,
                          "cpu_import_attention": "pytorch" if cpu else None},
@@ -550,6 +662,9 @@ def child(options):
                     torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]))
                 if diagnostics is not None:
                     stack.enter_context(diagnostics.install())
+                    if options.staging_rejection_probe:
+                        from dinkster_inference import model_prefetch
+                        stack.enter_context(observe_staged_validation(model_prefetch, diagnostics, state.setdefault("staged_validation", [])))
                 result = original_forward(*args, **kwargs)
                 torch.cuda.synchronize()
             measured.export_chrome_trace(str(trace))
@@ -557,7 +672,7 @@ def child(options):
             return result
 
         with patch.object(model.model, "_apply_model", forward):
-            for iteration in range(2):
+            for iteration in range(record["config"]["samplings"]):
                 state["forward_limit"] = (iteration + 1) * 20
                 state["admission"].clear()
                 state["attention"].clear()
@@ -610,6 +725,7 @@ def child(options):
                 del result, tensor
         if "diagnostics" in state:
             record["source_attribution"] = state["diagnostics"].report()
+            record["staged_validation"] = state.get("staged_validation", [])
     record["mapped_native_end"] = mapped_native_identity(identity)
     if record["mapped_native_end"] != record["mapped_native_start"]:
         raise RuntimeError("Mapped AIMDO/Kitchen identity changed during sampling")
@@ -673,6 +789,7 @@ def main(stops):
     parser.add_argument("--approved-head", required=True, help="Exact reviewed 40-hex harness commit, for preflight and execution")
     parser.add_argument("--approved-preflight-sha256", help="Reviewed aggregate preflight.json digest, required for --run")
     parser.add_argument("--family", choices=("h3", "flux"), default="h3")
+    parser.add_argument("--staging-rejection-probe", action="store_true", help="One packed sampling with profile-only key/scratch receipts; no comparison or timing claim")
     parser.add_argument("--prepare-flux-conditioning", action="store_true", help="CPU-only saved-prompt preparation, no diffusion model")
     parser.add_argument("--encoders", type=Path, help="Existing local CLIP-L and T5 FP16 directory for preparation")
     parser.add_argument("--run", action="store_true", help="GPU execution requires separate coordinator clearance")
@@ -681,8 +798,10 @@ def main(stops):
     parser.add_argument("--output-lock-fd", type=int)
     options = parser.parse_args()
     if options.prepare_flux_conditioning and (options.run or options.family != "flux" or options.encoders is None
-                                             or options.child not in (None, "normal")):
+                                             or options.child not in (None, "normal") or options.staging_rejection_probe):
         parser.error("Conditioning preparation requires --family flux --encoders and forbids --run or other rows")
+    if options.staging_rejection_probe and options.child not in (None, "packed"):
+        parser.error("Staging rejection probe runs only the packed row")
     if options.child:
         child(options)
         return
@@ -700,10 +819,12 @@ def main(stops):
 
 
 def parent(options, source, stops, output_lock_fd):
+    sides = ("packed",) if options.staging_rejection_probe else ("normal", "packed", "stock")
     if options.run:
-        for side in ("normal", "packed", "stock"):
+        for side in sides:
             require_preflight(argparse.Namespace(output_dir=options.output_dir, child=side,
-                                                approved_preflight_sha256=options.approved_preflight_sha256), source)
+                                                approved_preflight_sha256=options.approved_preflight_sha256,
+                                                staging_rejection_probe=options.staging_rejection_probe), source)
         # Exclusive creation also prevents retry after a child fails before its receipt.
         with (options.output_dir / "run-started.json").open("x") as marker:
             json.dump({"product": PRODUCT, "stock": STOCK, "harness": source}, marker)
@@ -719,7 +840,7 @@ def parent(options, source, stops, output_lock_fd):
     outer_deadline = time.monotonic() + 10800
     checkpoint_stat = options.checkpoint.stat()
     records = {}
-    for side in (("normal",) if options.prepare_flux_conditioning else ("normal", "packed", "stock")):
+    for side in (("normal",) if options.prepare_flux_conditioning else sides):
         now = options.checkpoint.stat()
         if (now.st_size, now.st_mtime_ns) != (checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns):
             raise RuntimeError("Checkpoint changed between rows")
@@ -736,19 +857,21 @@ def parent(options, source, stops, output_lock_fd):
                    "--checkpoint", str(options.checkpoint.resolve()), "--output-dir", str(options.output_dir.resolve())]
         if options.run:
             command.extend(["--run", "--approved-preflight-sha256", options.approved_preflight_sha256])
+        if options.staging_rejection_probe:
+            command.append("--staging-rejection-probe")
         if options.prepare_flux_conditioning:
             command.extend(["--prepare-flux-conditioning", "--encoders", str(options.encoders.resolve())])
         suffix = "" if options.run else "-preflight"
         checked_process(command, environment, options.output_dir / f"{side}{suffix}.log",
                         min(outer_deadline, time.monotonic() + 3600), stops, output_lock_fd)
         records[side] = json.loads((options.output_dir / f"{side}{suffix}.json").read_text())
-        if records[side]["inputs"] != records["normal"]["inputs"]:
+        if "normal" in records and records[side]["inputs"] != records["normal"]["inputs"]:
             raise RuntimeError("Initial noise, sigmas or saved inputs differ")
-        if side == "packed" and records[side]["identity"] != records["normal"]["identity"]:
+        if "normal" in records and side == "packed" and records[side]["identity"] != records["normal"]["identity"]:
             raise RuntimeError("Normal and packed binary identities differ")
-        if options.run and side == "packed" and records[side]["mapped_native_start"] != records["normal"]["mapped_native_start"]:
+        if "normal" in records and options.run and side == "packed" and records[side]["mapped_native_start"] != records["normal"]["mapped_native_start"]:
             raise RuntimeError("Normal and packed mapped AIMDO/Kitchen identities differ")
-        if options.run and side != "normal":
+        if options.run and not options.staging_rejection_probe and side != "normal":
             import numpy as np
             differences = {}
             for iteration in range(2):
