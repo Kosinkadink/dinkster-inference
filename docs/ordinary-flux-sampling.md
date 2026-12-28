@@ -1,6 +1,6 @@
 # Ordinary Flux sampling preflight
 
-`tools/compare_h3_sampling.py --family flux` uses the existing H3 supervisor for three sequential rows: normal, packed and clean stock. The library remains frozen at 1d36d9751a9e39899d7ed22c96a846055c9ad5f2. This document authorizes no hardware execution.
+`tools/compare_h3_sampling.py --family flux` uses the existing H3 supervisor for three sequential rows: normal, packed and clean stock. The library remains frozen at 2b0a833fe71ff26100e7d480525cff6dc6329882. This document authorizes no hardware execution.
 
 ## Keep the model assets on X570
 
