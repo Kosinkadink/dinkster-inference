@@ -19,10 +19,13 @@ middle of a forward takes nothing from the forward.
 The job is the calling context's: code after an await, and a thread or task that runs
 in a copy of the context, are in it. A job ends when the block that opened it and every
 block that joined it, with `job()` or `MemoryJob.attach`, have been left, by return,
-error or cancellation alike, and the work those blocks had queued on the job's devices
-has run. Work that other streams of a device have queued is not waited for. A thread
-that works for the job after the opening block is left joins the job, which keeps what
-it reserved until the thread is done.
+error or cancellation alike, and the work the job queued on its devices has run: what
+each of those blocks had queued on its thread's streams when it left, what is queued on
+the streams the library keeps for those devices, and what is queued on streams the job
+named with `MemoryJob.queues_on`. Work other streams queued is not the job's and is not
+waited for. A thread that works for the job joins it before the opening block is left
+and stays in it while it uses the devices: once the last block has left, nothing joins
+the job, and a context that still carries it opens a job of its own.
 
 Memory is counted once. A job that loads a model another job holds, as the same patcher
 or as a clone that would leave the model exactly as it is, joins the loaded model: it is
@@ -48,6 +51,7 @@ for an allocation that goes beyond what a job reserved.
 import contextlib
 import contextvars
 import functools
+import sys
 import threading
 import weakref
 
@@ -104,11 +108,25 @@ class MemoryJob:
         self.weights = {}
         self.scratch = weakref.WeakValueDictionary()
         self.users = 0
-        # The end of the work that each block that left the job had queued on its devices.
+        # Set when the last block has left: the job keeps what it reserved while the
+        # work it queued runs, and nothing joins it any more.
+        self.ending = False
+        # Streams the job said it queues work on, and the end of the work that each block
+        # that left had queued, both by device and stream.
+        self.streams = {}
         self.queued = {}
 
     def active(self):
-        return any(self is active for active in _JOBS)
+        return not self.ending and any(self is active for active in _JOBS)
+
+    def queues_on(self, *streams):
+        """Says that the job queues work on `streams` besides the streams its threads
+        work on: the job does not end before the work queued there has run."""
+        with LOCK:
+            if not self.active():
+                raise RuntimeError("this memory job has ended")
+            for stream in streams:
+                self.streams[stream.device, stream.cuda_stream] = stream
 
     def unspent(self, device):
         """Bytes of working memory the job reserved on `device` and has not said it
@@ -201,39 +219,78 @@ def _joined(joined, or_new=False):
             _CURRENT.reset(token)
             with LOCK:
                 devices = list(joined.working)
-            marks = queued_work(devices)
+            # What this block queued, on the streams its thread works on.
+            marks = marked(thread_streams(devices))
         finally:
-            with LOCK:
-                joined.queued.update(marks)
-                joined.users -= 1
-                queued = dict(joined.queued) if joined.users == 0 else None
-            if queued is not None:
-                # Work the job queued on its devices still uses its models and memory. It
-                # is waited for outside the lock, and the job ends whatever comes of it.
-                try:
-                    work_done(queued)
-                finally:
-                    with LOCK:
-                        if joined.users == 0:
-                            _JOBS[:] = [active for active in _JOBS if active is not joined]
-                            joined.working.clear()
-                            joined.models.clear()
-                            joined.weights.clear()
-                            joined.scratch.clear()
-                            joined.queued.clear()
+            _left(joined, marks)
 
 
-def queued_work(devices):
-    """Marks the end of the work the calling thread has queued so far on each of
-    `devices`: an event on the thread's stream there, by device and stream. Work that
-    other streams of a device have queued is not the job's and is not marked."""
-    marks = {}
+def _left(left, marks):
+    """Takes a block out of the job `left`, and ends the job with the last one.
+
+    The work the job queued on its devices still uses its models and memory. From the
+    moment the last block leaves, nothing joins the job, so one caller waits for all of
+    that work, outside the lock, and the job keeps what it reserved until the wait is
+    over, whatever comes of it."""
+    with LOCK:
+        left.queued.update(marks)
+        left.users -= 1
+        if left.users > 0:
+            return
+        left.ending = True
+        devices, streams, queued = list(left.working), dict(left.streams), dict(left.queued)
+    try:
+        streams.update(shared_streams(devices))
+        queued.update(marked(streams))
+        work_done(queued)
+    finally:
+        with LOCK:
+            _JOBS[:] = [active for active in _JOBS if active is not left]
+            left.working.clear()
+            left.models.clear()
+            left.weights.clear()
+            left.scratch.clear()
+            left.streams.clear()
+            left.queued.clear()
+
+
+def thread_streams(devices):
+    """The stream the calling thread queues work on, on each of `devices`, by device and
+    stream."""
+    streams = {}
     for device in devices:
         if device.type == "cuda" and torch.cuda.is_initialized():
             stream = torch.cuda.current_stream(device)
-            event = torch.cuda.Event()
-            event.record(stream)
-            marks[device, stream.cuda_stream] = event
+            streams[device, stream.cuda_stream] = stream
+    return streams
+
+
+def shared_streams(devices):
+    """The streams the library keeps for each of `devices`, by device and stream: those
+    for casting weights ahead of their use, for data copies and for captured graphs.
+    Every job on a device queues on them, and a forward that fails can leave work there
+    that its thread's stream never waited for."""
+    management = dinkster_inference.model_management
+    prefetch = sys.modules.get("dinkster_inference.model_prefetch")
+    streams = {}
+    for device in devices:
+        if device.type != "cuda":
+            continue
+        kept = list(management.STREAMS.get(device, ())) + [management.DATA_STREAMS.get(device)]
+        if prefetch is not None:
+            kept.append(prefetch.GRAPH_CAPTURE_STREAMS.get(device))
+        for stream in kept:
+            if stream is not None:
+                streams[device, stream.cuda_stream] = stream
+    return streams
+
+
+def marked(streams):
+    """An event at the end of what is queued now on each of `streams`, under its key."""
+    marks = {}
+    for key, stream in streams.items():
+        marks[key] = torch.cuda.Event()
+        marks[key].record(stream)
     return marks
 
 

@@ -89,10 +89,11 @@ class Thread:
             raise error
         return result
 
-    def end(self, error=None):
+    def end(self, error=None, wait=True):
         """Leaves the job, by `error` when given."""
         self.calls.put(error)
-        self.thread.join()
+        if wait:
+            self.thread.join()
 
 
 def scratch(size):
@@ -194,27 +195,93 @@ def attribution(free, report):
     report["attribution"] = seen
 
 
+SPIN = 1_500_000_000  # cycles that a kernel queued by `spin` runs for
+
+
+def spin(stream=None):
+    """Queues a kernel that runs for a while, on `stream` or the calling thread's."""
+    with torch.cuda.stream(stream) if stream is not None else contextlib.nullcontext():
+        torch.cuda._sleep(SPIN)
+
+
 def release(report):
-    """A job that ends waits for the work it queued on the device, and not for work that
-    another stream has queued there."""
-    spin = 1_500_000_000  # cycles a kernel spins for
+    """A job ends when the work it queued on the device has run, on whichever stream it
+    queued it, and does not wait for a stream that is not its own."""
+    free = mm.get_free_memory(device)
     seen = {}
-    for queued_by in ("the_job", "another_stream"):
-        a = Thread()
-        a.do(mm.load_models_gpu, [patcher_of(1 * GIB)], memory_required=1 * GIB)
-        if queued_by == "the_job":
-            a.do(torch.cuda._sleep, spin)
-        else:
-            with torch.cuda.stream(torch.cuda.Stream(device)):
-                torch.cuda._sleep(spin)
+
+    def claimed():
+        thread = Thread()
+        thread.do(lambda: memory_reservations.current().place({device: int(free - 1 * GIB)}))
+        return thread
+
+    def ended(name, a, error=None):
+        """How long the job takes to end, and how long until another job is let onto the device."""
         started = time.perf_counter()
-        a.end()
-        seen[f"release_ms_with_work_of_{queued_by}"] = (time.perf_counter() - started) * 1e3
-        assert memory_reservations.reserved(device) == 0
+        a.end(error, wait=False)
+        refused = 0
+        with memory_reservations.job() as next_job:
+            while True:
+                try:
+                    next_job.place({device: 3 * GIB})
+                    break
+                except memory_reservations.AdmissionRefused as refusal:
+                    assert refusal.temporary
+                    refused += 1
+                    time.sleep(0.0005)
+            admitted = (time.perf_counter() - started) * 1e3
+        a.thread.join()
         torch.cuda.synchronize(device)
-        seen[f"work_ms_of_{queued_by}"] = (time.perf_counter() - started) * 1e3
-        settle()
-    assert seen["release_ms_with_work_of_another_stream"] < seen["release_ms_with_work_of_the_job"] / 4, seen
+        seen[name] = {"next_job_admitted_after_ms": admitted, "refused_meanwhile": refused,
+                      "queued_work_ran_for_ms": (time.perf_counter() - started) * 1e3}
+        if error is not None:
+            assert a.ended_by is error
+        return seen[name]
+
+    a = claimed()
+    a.do(spin)
+    owned = ended("work_on_the_job_thread_stream", a)
+
+    a = claimed()
+    a.do(spin)
+    failed = ended("the_same_and_the_job_fails", a, RuntimeError("the job failed"))
+
+    a = claimed()
+    spin(torch.cuda.Stream(device))
+    unrelated = ended("work_on_a_stream_that_is_not_the_job_s", a)
+
+    a = claimed()
+    peer = torch.cuda.Stream(device)
+    a.do(lambda: memory_reservations.current().queues_on(peer))
+    a.do(spin, peer)
+    named = ended("work_on_a_stream_the_job_named", a)
+
+    a = claimed()
+    job = a.do(memory_reservations.current)
+
+    def rank():
+        with torch.cuda.stream(torch.cuda.Stream(device)), job.attach():
+            spin()
+
+    joined = threading.Thread(target=rank)
+    joined.start()
+    joined.join()
+    attached = ended("work_of_a_thread_that_joined_and_left", a)
+
+    a = claimed()
+    offload = mm.get_offload_stream(device)
+    if offload is not None:
+        spin(offload)
+        library = ended("work_on_a_library_offload_stream", a)
+        assert library["refused_meanwhile"] > 0, seen
+    else:
+        a.end()
+
+    for waited in (owned, failed, named, attached):
+        assert waited["refused_meanwhile"] > 0 and waited["next_job_admitted_after_ms"] > 100, seen
+    assert unrelated["next_job_admitted_after_ms"] < owned["next_job_admitted_after_ms"] / 4, seen
+    assert unrelated["queued_work_ran_for_ms"] > 100, seen
+    settle()
     report["release"] = seen
 
 
