@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import torch
 
 from dinkster_inference.conds import CONDRegular, CONDKVCache
+from dinkster_inference import memory_reservations
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,8 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
     or failing drains submitted work before returning; it does not cancel it.
     When supplied, ``prepare(device, job)`` runs on the caller before enqueue,
     so workers need not allocate on a payload's source device.
+    CUDA events order preparation, evaluation and consumption across their
+    actual streams; allocator records keep tensors alive on consuming streams.
     """
     devices = tuple(devices)
     if not devices or len(set(devices)) != len(devices) or not set(devices).issubset(pool.devices):
@@ -80,13 +83,33 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
     pending = deque()
     exhausted = object()
 
+    def record_tensors(value, stream):
+        if isinstance(value, torch.Tensor):
+            if value.device == stream.device:
+                value.record_stream(stream)
+        elif isinstance(value, dict):
+            for item in value.values():
+                record_tensors(item, stream)
+        elif isinstance(value, (tuple, list)):
+            for item in value:
+                record_tensors(item, stream)
+
+    def evaluate_ready(device, job, ready):
+        for stream in memory_reservations.thread_streams([device]).values():
+            for event in ready:
+                stream.wait_event(event)
+            record_tensors(job, stream)
+        result = evaluate(device, job)
+        return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
+
     def submit(device):
         job = next(jobs, exhausted)
         if job is exhausted:
             return
         if prepare is not None:
             job = prepare(device, job)
-        pool.submit(device, evaluate, device, job)
+        ready = memory_reservations.marked(memory_reservations.thread_streams([device]))
+        pool.submit(device, evaluate_ready, device, job, ready)
         pending.append(device)
 
     try:
@@ -94,9 +117,15 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
             submit(device)
         while pending:
             device = pending.popleft()
-            result, error = pool.get_result(device)
+            completed, error = pool.get_result(device)
             if error is not None:
                 raise error
+            result, ready = completed
+            for stream in memory_reservations.thread_streams([device]).values():
+                for event in ready:
+                    stream.wait_event(event)
+                record_tensors(result, stream)
+            del completed
             yield result
             del result
             submit(device)

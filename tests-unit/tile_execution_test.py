@@ -17,6 +17,7 @@ args.disable_xformers = True
 from dinkster_inference import utils, sd, model_patcher, memory_reservations
 from dinkster_inference.ldm.minimax.vae import ViT3DDecoder, MiniMaxH3VideoVAE
 from dinkster_inference.multigpu import MultiGPUThreadPool
+from dinkster_inference.window_dispatch import ordered_device_jobs
 
 
 @pytest.fixture
@@ -26,6 +27,99 @@ def pool():
         yield workers
     finally:
         workers.shutdown()
+
+
+def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool, monkeypatch):
+    streams, records, prepared = {}, [], []
+    caller = threading.get_ident()
+
+    class Stream:
+        device = torch.device("cpu")
+
+        def __init__(self):
+            self.work = []
+
+        def wait_event(self, event):
+            event.complete()
+
+        def synchronize(self):
+            pytest.fail("handoff synchronized a stream on the host")
+
+    class Event:
+        def record(self, stream):
+            self.work = list(stream.work)
+
+        def complete(self):
+            for work in self.work:
+                work()
+
+    def current(device):
+        key = device, threading.get_ident()
+        return streams.setdefault(key, Stream())
+
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {
+        (device, threading.get_ident()): current(device) for device in devices
+    })
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda tensor, stream: records.append((tensor, stream)))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: pytest.fail("device-wide synchronization"))
+
+    def prepare(device, value):
+        tensor = torch.zeros(1)
+        prepared.append((device, tensor))
+        current(device).work.append(lambda: tensor.fill_(value))
+        return {"input": (tensor,)}
+
+    def evaluate(device, item):
+        tensor, = item["input"]
+        output = torch.zeros(1)
+        # Reading now needs the preparation wait; returning needs the output wait.
+        value = tensor.item() * 3
+        current(device).work.append(lambda: output.fill_(value))
+        return [output]
+
+    output = list(ordered_device_jobs(pool, pool.devices, [2, 5, 7], evaluate, prepare=prepare))
+    assert [item[0].item() for item in output] == [6, 15, 21]
+    assert all(any(tensor is item[0] and stream is current(device) for tensor, stream in records)
+               for item, device in zip(output, [*pool.devices, pool.devices[0]]))
+    assert all(any(recorded is tensor and stream is worker
+                   for recorded, stream in records
+                   for (stream_device, thread), worker in streams.items()
+                   if stream_device == device and thread != caller)
+               for device, tensor in prepared)
+
+    entered, release, draining = (threading.Event() for _ in range(3))
+    get_result = pool.get_result
+
+    def held(device, item):
+        entered.set()
+        assert release.wait(30)
+        return evaluate(device, item)
+
+    def fail_second(device, value):
+        if device == pool.devices[1]:
+            assert entered.wait(30)
+            raise RuntimeError("second device preparation failed")
+        return prepare(device, value)
+
+    def result(device):
+        draining.set()
+        return get_result(device)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pool, "get_result", result)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(lambda: list(ordered_device_jobs(
+                pool, pool.devices, [11, 13], held, prepare=fail_second)))
+            try:
+                assert draining.wait(30)
+                assert not pending.done()
+            finally:
+                release.set()
+            with pytest.raises(RuntimeError, match="second device preparation failed"):
+                pending.result(timeout=30)
+    reused = list(ordered_device_jobs(pool, pool.devices, [17, 19], evaluate, prepare=prepare))
+    assert [item[0].item() for item in reused] == [51, 57]
 
 
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
