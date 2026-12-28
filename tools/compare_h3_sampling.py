@@ -1,0 +1,522 @@
+"""Bounded ordinary H3 sampling diagnostics; default to CPU preflight, never CUDA.
+
+Run with the retained X570 interpreter and rolling post2 overlay. --run belongs
+only to the exclusively claimed machine worker after coordinator clearance.
+No encoder, decoder, node host, placement or sequence adapter is imported.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import ExitStack, contextmanager
+import hashlib
+import importlib
+import importlib.machinery
+import importlib.metadata
+import importlib.util
+import json
+import os
+from pathlib import Path
+import resource
+import signal
+import subprocess
+import sys
+import time
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+PRODUCT = "1d36d9751a9e39899d7ed22c96a846055c9ad5f2"
+STOCK = "798b234e81e0ef4de497c88937c9bacc536d6986"
+BUDGET = 10 << 30
+EVIDENCE = 1 << 30
+CHECKPOINT_SHA = "7ad4c73e6e378b822ffd1629f27f632d3787d95f5e468e3af958f98c58df96a5"
+WORKFLOW_SHA = "c5611d3f5862f5a2cbf5d05dc0eacaf91ae0c1684390a683b66380faa6ec4641"
+CONDITIONING_SHA = "6f9a4c909a0d55d3128ffec492c5eb9b74fd916e7a4c214bc30e0c1cea1e7513"
+CONTROL_SHA = "f7e597e5e6938161fd59ea7d4a7612e4c836587b721542f313c5c3ec08863deb"
+SHAPES = ((1, 24, 17, 48, 84), (1, 32, 2, 93))
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        for block in iter(lambda: source.read(8 << 20), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+def headroom(total):
+    if total < BUDGET:
+        raise ValueError("Physical memory is smaller than the frozen 10 GiB budget")
+    return total - BUDGET
+
+
+def binary_identity(side):
+    package = "comfy_aimdo" if side == "stock" else "dinkster_aimdo"
+    control = importlib.import_module(package + ".control")
+    kitchen = importlib.import_module("comfy_kitchen")
+    import torch
+
+    files = [Path(control.__file__), Path(control.__file__).with_name("aimdo.so"),
+             Path(kitchen.__file__).parent / "backends/cuda/_C.abi3.so", Path(torch._C.__file__)]
+    return {"torch": torch.__version__, "cuda": torch.version.cuda,
+            "aimdo": importlib.metadata.version(package.replace("_", "-")),
+            "kitchen": importlib.metadata.version("comfy-kitchen"),
+            "files": {str(path.resolve()): digest(path) for path in files}}
+
+
+def load_modules(stock, cpu):
+    if stock:
+        # A site-installed regular alias would otherwise beat stock's namespace.
+        sys.path.insert(0, str(stock))
+        spec = importlib.machinery.PathFinder.find_spec("comfy", [str(stock)])
+        sys.modules["comfy"] = importlib.util.module_from_spec(spec)
+        package = "comfy"
+    else:
+        sys.path.insert(0, str(ROOT))
+        package = "dinkster_inference"
+    cli = importlib.import_module(package + ".cli_args")
+    args = cli.args
+    args.cpu = cpu
+    # CK correctly refuses a GPU-less process. CPU checks certify inputs and
+    # imports only; the claimed child must pass the real CK availability gate.
+    args.use_ck_attention = not cpu
+    args.use_pytorch_cross_attention = cpu
+    args.disable_xformers = True
+    args.disable_comfy_compiler = True
+    args.disable_cuda_graphs = True
+    args.fast.discard(cli.PerformanceFeature.DiffusionGraphs)
+    args.async_offload = 2
+    args.deterministic = True
+    args.force_non_blocking = True
+    # Reserve before model_management caches EXTRA_RESERVED_VRAM at import.
+    import torch
+    total = 24 << 30 if cpu else torch.cuda.get_device_properties(0).total_memory
+    args.reserve_vram = headroom(total) / (1 << 30)
+    names = ("model_base", "model_sampling", "supported_models", "sample", "samplers",
+             "nested_tensor", "model_management", "model_patcher", "memory_management", "sd")
+    modules = {name: importlib.import_module(package + "." + name) for name in names}
+    for module in modules.values():
+        if not Path(module.__file__).resolve().is_relative_to(stock or ROOT):
+            raise RuntimeError(f"Wrong source imported: {module.__file__}")
+    if stock and any(name.startswith("dinkster_inference") for name in sys.modules):
+        raise RuntimeError("Stock process imported the inference alias")
+    return modules
+
+
+def inputs(modules, assets):
+    import torch
+
+    workflow = assets / "inputs/workflow.json"
+    conditioning = assets / "text/71ebb3cceec81f5d.pt"
+    if digest(workflow) != WORKFLOW_SHA or digest(conditioning) != CONDITIONING_SHA:
+        raise RuntimeError("Workflow or conditioning identity changed")
+    rows = json.loads(workflow.read_text())
+    if (rows["noise"]["inputs"]["noise_seed"] != 1064
+            or rows["sigmas"]["inputs"] != {"model": ["unet", 0], "scheduler": "simple", "steps": 20, "denoise": 1.0}
+            or rows["sampler_select"]["inputs"]["sampler_name"] != "res_multistep"):
+        raise RuntimeError("Saved workflow no longer matches the frozen sampler")
+    conds = torch.load(conditioning, map_location="cpu", weights_only=True)
+    if len(conds) != 1 or tuple(conds[0][0].shape) != (1, 256, 5120):
+        raise RuntimeError("Unexpected conditioning geometry")
+    tensor, meta = conds[0]
+    if (not torch.isfinite(tensor).all() or set(meta) != {"pooled_output", "minimax_token_tags"}
+            or meta["pooled_output"] is not None or tuple(meta["minimax_token_tags"].shape) != (256,)
+            or not bool((meta["minimax_token_tags"] == 1).all())):
+        raise RuntimeError("Conditioning is not the finite saved text-only prompt")
+    latent = modules["nested_tensor"].NestedTensor([torch.zeros(shape) for shape in SHAPES])
+    noise = modules["sample"].prepare_noise(latent, 1064)
+    config = modules["supported_models"].MiniMaxH3({})
+    sampling = modules["model_base"].model_sampling(config, modules["model_base"].ModelType.FLOW_AV)
+    sigmas = modules["samplers"].calculate_sigmas(sampling, "simple", 20).cpu()
+    manifest = {"workflow_sha256": WORKFLOW_SHA, "conditioning_sha256": CONDITIONING_SHA,
+                "noise": [{"shape": list(t.shape), "dtype": str(t.dtype),
+                           "sha256": hashlib.sha256(t.numpy().tobytes()).hexdigest()} for t in noise.unbind()],
+                "sigmas": sigmas.tolist(), "sampling_settings": config.sampling_settings}
+    return conds, latent, noise, sigmas, manifest
+
+
+@contextmanager
+def observe(modules, model, side, state):
+    """Observe existing calls; never create queues, pins, slots or enable flags."""
+    import torch
+
+    units = list(model.blocks)
+    if len(units) != 50:
+        raise RuntimeError("The frozen H3 checkpoint must have 50 blocks")
+    indices = {id(unit): index for index, unit in enumerate(units)}
+    with ExitStack() as stack:
+        kitchen = importlib.import_module("comfy_kitchen")
+        for name in ("int8_attention", "prequantize_int8_attention", "int8_attention_from_prequantized"):
+            original = getattr(kitchen, name)
+
+            def counted(*args, original=original, name=name, **kwargs):
+                state["attention"][name] += 1
+                return original(*args, **kwargs)
+
+            stack.enter_context(patch.object(kitchen, name, counted))
+        if side != "stock":
+            from compare_block_streaming import SourceDiagnostics
+            from dinkster_inference import graph_memory, model_prefetch as prefetch
+
+            diagnostics = SourceDiagnostics(model, units)
+            state["diagnostics"] = diagnostics
+            original_stage = prefetch._stage_next
+
+            def stage(queue, device):
+                owner = graph_memory.graph_state()
+                state["owners"][id(owner)] = owner
+                roots = queue[1] if len(queue) > 1 else None
+                root = roots[0] if isinstance(roots, (tuple, list)) else roots
+                target = indices.get(id(root), -1)
+                children = [s for r in (roots if isinstance(roots, (tuple, list)) else (roots,))
+                            if r is not None for s in r.modules() if hasattr(s, "_v")]
+                before = getattr(queue, "staged", None)
+                with diagnostics.scope("stage", target, children) as row:
+                    with torch.profiler.record_function(f"next_block_transfer_{target}"):
+                        reason = original_stage(queue, device) if side == "packed" else "disabled_control"
+                    admitted = before is None and getattr(queue, "staged", None) is not None
+                    if row is not None:
+                        row.update(reason=reason, has_next=roots is not None, admitted=admitted)
+                state["admission"][reason] += 1
+                if admitted:
+                    records = [modules["model_management"].PREFETCHED_CASTS[s] for s in queue.staged[1][1]]
+                    state["planned_packed"] += sum(bool(r.get("planned_scratch") and r.get("packed_source")) for r in records)
+                return reason
+
+            stack.enter_context(patch.object(prefetch, "_stage_next", stage))
+        for index, unit in enumerate(units):
+            ranges = []
+
+            def begin(module, values, index=index, ranges=ranges):
+                usage = state["control"].get_total_vram_usage()
+                state["peak"] = max(state["peak"], usage)
+                if usage > BUDGET or torch.cuda.max_memory_allocated() > BUDGET:
+                    raise RuntimeError("Block usage exceeded the frozen 10 GiB effective budget")
+                if state["profiling"]:
+                    scope = torch.profiler.record_function(f"diffusion_block_{index}")
+                    scope.__enter__()
+                    ranges.append(scope)
+
+            def end(module, values, result, ranges=ranges):
+                if ranges:
+                    ranges.pop().__exit__(None, None, None)
+
+            stack.callback(unit.register_forward_pre_hook(begin).remove)
+            stack.callback(unit.register_forward_hook(end, always_call=True).remove)
+        yield
+
+
+def child(options):
+    # Bound a single trace/log write as well as the parent's aggregate watchdog.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (256 << 20, 256 << 20))
+    cpu = not options.run
+    if cpu:
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        os.environ["DINKSTER_ACCELERATOR"] = "cpu"
+    else:
+        if os.environ.get("DINKSTER_ACCELERATOR") == "cpu" or not os.environ.get("CUDA_VISIBLE_DEVICES"):
+            raise RuntimeError("Only the exclusively claimed machine worker may execute CUDA")
+        limits = subprocess.check_output(["nvidia-smi", "--query-gpu=index,enforced.power.limit",
+                                          "--format=csv,noheader,nounits"], text=True)
+        rows = [line.split(",") for line in limits.strip().splitlines()]
+        if sorted(int(row[0]) for row in rows) != [0, 1] or any(not 0 < float(row[1]) <= 350 for row in rows):
+            raise RuntimeError("Both X570 GPU power limits must be readable and at most 350 W")
+    os.environ["PYTORCH_ALLOC_CONF"] = "backend:cudaMallocAsync"
+    stock = options.stock if options.child == "stock" else None
+    # AIMDO precedes Torch/allocator initialization, as in the retained small run.
+    control = importlib.import_module(("comfy_aimdo" if stock else "dinkster_aimdo") + ".control")
+    if not cpu and not control.init("cuda"):
+        raise RuntimeError("AIMDO initialization failed")
+    import torch
+
+    if cpu and (torch.cuda.device_count() != 0 or torch.cuda.is_available()):
+        raise RuntimeError("CPU preflight exposed CUDA")
+    if not cpu and (not torch.cuda.is_available() or torch.cuda.device_count() != 1):
+        raise RuntimeError("Expose exactly one claimed CUDA device")
+    modules = load_modules(stock, cpu)
+    identity = binary_identity(options.child)
+    if identity["torch"] != "2.16.0+cu132" or identity["kitchen"] != "0.2.45":
+        raise RuntimeError("Retained Torch/Kitchen versions changed")
+    if identity["aimdo"] != ("0.6.2" if stock else "0.6.2.post2"):
+        raise RuntimeError("Retained AIMDO version changed")
+    if not stock and digest(control.__file__) != CONTROL_SHA:
+        raise RuntimeError("Rolling AIMDO control identity changed")
+    conds, latent, noise, sigmas, manifest = inputs(modules, options.assets)
+    checkpoint_stat = options.checkpoint.stat()
+    record = {"side": options.child, "identity": identity, "inputs": manifest,
+              "product": STOCK if stock else PRODUCT,
+              "checkpoint": {"path": str(options.checkpoint), "bytes": checkpoint_stat.st_size,
+                             "mtime_ns": checkpoint_stat.st_mtime_ns},
+              "cpu_preflight": cpu, "budget_bytes": BUDGET,
+              "config": {"seed": 1064, "geometry": [1344, 768, 56], "cfg": 1.0,
+                         "steps": 20, "samplings": 2, "sampler": "res_multistep", "scheduler": "simple",
+                         "compute": "bfloat16", "attention": "CK INT8", "graphs": False, "compiler": False,
+                         "cpu_import_attention": "pytorch" if cpu else None},
+              "budget_policy": "AIMDO simple headroom and model-management reserve; not a hard Torch allocation cap",
+              "source": {name: str(module.__file__) for name, module in modules.items()}}
+    output = options.output_dir / (options.child + ("-preflight.json" if cpu else ".json"))
+    if cpu:
+        # Exercise the exact budget arithmetic without device initialization.
+        if (headroom(24 << 30) != 14 << 30 or headroom(BUDGET) != 0
+                or modules["model_management"].extra_reserved_memory() != 14 << 30):
+            raise RuntimeError("Budget arithmetic failed")
+        try:
+            headroom(BUDGET - 1)
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError("Oversized budget accepted")
+        record["cuda_devices"] = 0
+        record["cuda_available"] = False
+        record["cpu_budget_control"] = {"hypothetical_total_bytes": 24 << 30,
+                                       "model_management_reserve_bytes": 14 << 30,
+                                       "aimdo_device_initialized": False,
+                                       "native_headroom_readback": "pending claimed-device execution"}
+        write_json(output, record)
+        return
+    approved = json.loads((options.output_dir / (options.child + "-preflight.json")).read_text())
+    if (approved["identity"] != identity or approved["inputs"] != manifest
+            or approved["checkpoint"] != record["checkpoint"]):
+        raise RuntimeError("CPU-preflight binary or input identities changed")
+    total = torch.cuda.get_device_properties(0).total_memory
+    reserve = headroom(total)
+    if not control.init_device(0):
+        raise RuntimeError("AIMDO device initialization failed")
+    control.set_simple_vram_headroom(reserve)
+    mm = modules["model_management"]
+    if control.get_simple_vram_headroom() != reserve or mm.extra_reserved_memory() != reserve:
+        raise RuntimeError("10 GiB budget was not applied to both memory owners")
+    if mm.NUM_STREAMS != 2 or not mm.device_supports_non_blocking(torch.device("cuda:0")):
+        raise RuntimeError("Ordinary sampling requires the frozen two nonblocking streams")
+    modules["memory_management"].aimdo_enabled = True
+    modules["model_patcher"].CoreModelPatcher = modules["model_patcher"].ModelPatcherDynamic
+    torch.manual_seed(1064)
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
+    torch.backends.cudnn.benchmark = False
+    record["headroom_bytes"] = reserve
+    record["nvml_pressure"] = False  # Same default init policy as the retained small run.
+    record["power_limits"] = limits
+    model = modules["sd"].load_diffusion_model(str(options.checkpoint), model_options={"dtype": torch.bfloat16})
+    if not model.is_dynamic() or model.model.get_dtype_inference() != torch.bfloat16:
+        raise RuntimeError("Expected dynamic BF16 model")
+    actual_sigmas = modules["samplers"].calculate_sigmas(model.get_model_object("model_sampling"), "simple", 20).cpu()
+    if not torch.equal(sigmas, actual_sigmas):
+        raise RuntimeError("Loaded checkpoint sigmas differ from CPU preflight")
+    guider = modules["samplers"].CFGGuider(model)
+    guider.inner_set_conds({"positive": conds})
+    guider.set_cfg(1.0)
+    sampler = modules["samplers"].sampler_object("res_multistep")
+    state = {"profiling": False, "owners": {}, "admission": Counter(), "planned_packed": 0,
+             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20}
+    trace = options.output_dir / (options.child + "-trace.json")
+    record["passes"] = []
+    with observe(modules, model.model.diffusion_model, options.child, state), torch.inference_mode():
+        original_forward = model.model._apply_model
+        forward_count = [0]
+
+        def forward(*args, **kwargs):
+            if forward_count[0] >= state["forward_limit"]:
+                raise RuntimeError("Refusing a denoiser call beyond the frozen invocation bound")
+            forward_count[0] += 1
+            profiling = forward_count[0] == 2
+            if not profiling:
+                return original_forward(*args, **kwargs)
+            state["profiling"] = True
+            diagnostics = state.get("diagnostics")
+            with ExitStack() as stack:
+                measured = stack.enter_context(torch.profiler.profile(activities=[
+                    torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]))
+                if diagnostics is not None:
+                    stack.enter_context(diagnostics.install())
+                result = original_forward(*args, **kwargs)
+                torch.cuda.synchronize()
+            measured.export_chrome_trace(str(trace))
+            state["profiling"] = False
+            return result
+
+        with patch.object(model.model, "_apply_model", forward):
+            for iteration in range(2):
+                state["forward_limit"] = (iteration + 1) * 20
+                state["admission"].clear()
+                state["attention"].clear()
+                state["planned_packed"] = 0
+                state["peak"] = 0
+                torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
+                marks = []
+                peaks = []
+
+                def step_done(step, x0, x, total_steps):
+                    torch.cuda.synchronize()
+                    marks.append(time.perf_counter())
+                    usage = control.get_total_vram_usage()
+                    peaks.append(usage)
+                    if usage > BUDGET or torch.cuda.max_memory_allocated() > BUDGET:
+                        raise RuntimeError("Observed usage exceeded the frozen 10 GiB effective budget")
+
+                start_count = forward_count[0]
+                started = time.perf_counter()
+                result = guider.sample(noise, latent, sampler, actual_sigmas, callback=step_done,
+                                       disable_pbar=True, seed=1064)
+                torch.cuda.synchronize()
+                elapsed = time.perf_counter() - started
+                if any(hasattr(unit, "_comfy_graph") for unit in model.model.diffusion_model.modules()):
+                    raise RuntimeError("Unexpected graph capture in ordinary sampling")
+                if len(marks) != 20 or forward_count[0] - start_count != 20:
+                    raise RuntimeError("Sampler exceeded the frozen 20-forward invocation bound")
+                if options.child == "packed" and not state["planned_packed"]:
+                    raise RuntimeError("Ordinary sampling admitted no planned packed stages")
+                if not state["attention"]:
+                    raise RuntimeError("Sampling did not execute CK INT8 attention")
+                if any(len(getattr(owner, field)) for owner in state["owners"].values()
+                       for field in ("queues", "prefetches", "casts")):
+                    raise RuntimeError("Sampling retained invocation-owned work after return")
+                for name, tensor, shape in zip(("video", "audio"), result.unbind(), SHAPES):
+                    if tuple(tensor.shape) != shape or not bool(torch.isfinite(tensor).all()):
+                        raise RuntimeError("Unexpected or nonfinite sampled latent")
+                    import numpy as np
+                    np.save(options.output_dir / f"{options.child}-{iteration}-{name}.npy", tensor.float().cpu().numpy())
+                record["passes"].append({"profiled_forward": 2 if iteration == 0 else None,
+                                         "seconds": elapsed, "step_seconds": [b - a for a, b in zip([started, *marks], marks)],
+                                         "forwards": forward_count[0] - start_count,
+                                         "admission": dict(state["admission"]), "planned_packed": state["planned_packed"],
+                                         "ck_calls": dict(state["attention"]),
+                                         "torch_peak_bytes": torch.cuda.max_memory_allocated(),
+                                         "aimdo_block_and_step_sampled_peak_bytes": max(state["peak"], *peaks)})
+                state["owners"].clear()
+                del result, tensor
+        if "diagnostics" in state:
+            record["source_attribution"] = state["diagnostics"].report()
+    record["trace_scope"] = "warm sampling forward 2 only; not full-sampling transfer totals"
+    record["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    write_json(output, record)
+
+
+def checked_process(command, environment, output, deadline):
+    with output.open("w") as log:
+        process = subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            while True:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Diagnostic deadline exceeded; no retries")
+                if sum(path.stat().st_size for path in output.parent.rglob("*") if path.is_file()) > EVIDENCE - (64 << 20):
+                    raise RuntimeError("Evidence approached the 1 GiB ceiling; no retries")
+                try:
+                    result = process.wait(timeout=0.2)
+                    if result:
+                        raise RuntimeError(f"Diagnostic child exited {result}; see {output}")
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--stock", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--run", action="store_true", help="GPU execution requires separate coordinator clearance")
+    parser.add_argument("--child", choices=("normal", "packed", "stock"))
+    options = parser.parse_args()
+    if options.child:
+        child(options)
+        return
+    if subprocess.check_output(["git", "-C", str(options.stock), "rev-parse", "HEAD"], text=True).strip() != STOCK:
+        raise RuntimeError("Wrong stock source pin")
+    if subprocess.check_output(["git", "-C", str(options.stock), "status", "--porcelain"], text=True).strip():
+        raise RuntimeError("Stock source must stay clean")
+    if subprocess.check_output(["git", "-C", str(ROOT), "diff", PRODUCT, "--", "dinkster_inference", "comfy", "pyproject.toml"], text=True):
+        raise RuntimeError("Product differs from the frozen source")
+    if not options.output_dir.exists():
+        options.output_dir.mkdir(parents=True)
+    if options.run:
+        # Exclusive creation also prevents retry after a child fails before its receipt.
+        with (options.output_dir / "run-started.json").open("x") as marker:
+            json.dump({"product": PRODUCT, "stock": STOCK, "harness_sha256": digest(__file__)}, marker)
+        if digest(options.checkpoint) != CHECKPOINT_SHA:
+            raise RuntimeError("Checkpoint identity changed")
+    else:
+        if any(options.output_dir.iterdir()):
+            raise RuntimeError("Preflight output must be a new empty directory")
+        if options.checkpoint.stat().st_size != 34038892334:
+            raise RuntimeError("Checkpoint size changed")
+    outer_deadline = time.monotonic() + 10800
+    checkpoint_stat = options.checkpoint.stat()
+    records = {}
+    for side in ("normal", "packed", "stock"):
+        now = options.checkpoint.stat()
+        if (now.st_size, now.st_mtime_ns) != (checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns):
+            raise RuntimeError("Checkpoint changed between rows")
+        environment = dict(os.environ)
+        if not options.run:
+            environment.update(CUDA_VISIBLE_DEVICES="", DINKSTER_ACCELERATOR="cpu")
+        if side == "stock":
+            environment.pop("PYTHONPATH", None)
+        command = [sys.executable, str(Path(__file__).resolve()), "--child", side,
+                   "--assets", str(options.assets.resolve()), "--stock", str(options.stock.resolve()),
+                   "--checkpoint", str(options.checkpoint.resolve()), "--output-dir", str(options.output_dir.resolve())]
+        if options.run:
+            command.append("--run")
+        suffix = "" if options.run else "-preflight"
+        checked_process(command, environment, options.output_dir / f"{side}{suffix}.log",
+                        min(outer_deadline, time.monotonic() + 3600))
+        records[side] = json.loads((options.output_dir / f"{side}{suffix}.json").read_text())
+        if records[side]["inputs"] != records["normal"]["inputs"]:
+            raise RuntimeError("Initial noise, sigmas or saved inputs differ")
+        if side == "packed" and records[side]["identity"] != records["normal"]["identity"]:
+            raise RuntimeError("Normal and packed binary identities differ")
+        if options.run and side != "normal":
+            import numpy as np
+            differences = {}
+            for iteration in range(2):
+                for name in ("video", "audio"):
+                    left = np.load(options.output_dir / f"normal-{iteration}-{name}.npy")
+                    right = np.load(options.output_dir / f"{side}-{iteration}-{name}.npy")
+                    exact = left.dtype == right.dtype and left.shape == right.shape and np.array_equal(left, right)
+                    if not np.isfinite(left).all() or not np.isfinite(right).all() or (side == "packed" and not exact):
+                        raise RuntimeError("Normal/packed output mismatch or nonfinite stock output; no retries")
+                    error = left.astype(np.float64) - right.astype(np.float64)
+                    differences[f"{iteration}-{name}"] = {"exact": exact, "max_error": float(np.max(np.abs(error))),
+                                                           "rms_error": float(np.sqrt(np.mean(error ** 2)))}
+            records[side]["normal_output_comparison"] = differences
+        if options.run:
+            from compare_block_streaming import trace_summary
+            records[side]["trace"] = trace_summary(options.output_dir / f"{side}-trace.json")
+            if not records[side]["trace"]["trace_has_cuda_evidence"]:
+                raise RuntimeError("Missing physical CUDA trace coverage")
+            if side == "packed" and (not records[side]["trace"]["staged_h2d_events"]
+                                     or not records[side]["trace"]["staged_h2d_overlapping_current_block_us"]):
+                raise RuntimeError("No correlated next-block transfer overlap")
+            if side == "packed":
+                scopes = records[side]["source_attribution"]["scopes"]
+                packed_gathers = {(row["id"], gather["id"]) for row in scopes
+                                  if row["phase"] == "stage" and row.get("admitted")
+                                  for gather in row["gathers"]
+                                  if any(source["category"] == "existing_registered_packed" for source in gather["sources"])}
+                copied = sum(row["h2d_bytes"] for row in records[side]["trace"]["source_gather_h2d"]
+                             if (row["scope_id"], row["gather_id"]) in packed_gathers)
+                records[side]["existing_packed_stage_h2d_bytes"] = copied
+                if not copied:
+                    raise RuntimeError("No physical H2D linked to existing registered packed stages")
+        write_json(options.output_dir / ("summary.json" if options.run else "preflight.json"), records)
+
+
+if __name__ == "__main__":
+    main()

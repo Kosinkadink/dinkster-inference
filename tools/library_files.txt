@@ -512,6 +512,7 @@ tooling tools/check_dependencies.py
 tooling tools/check_library_files.py
 tooling tools/check_upstream_parity.py
 tooling tools/compare_block_streaming.py
+tooling tools/compare_h3_sampling.py
 tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
 tooling tools/inference_release.py
