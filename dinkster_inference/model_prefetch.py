@@ -710,14 +710,20 @@ def _graph_weights(roots, *, recurse=True, copied_only=False):
             names = ("bias", "weight") if copied_only else sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys())
             for name in names:
                 value = getattr(module, name, None)
-                try:
-                    version = value._version if isinstance(value, torch.Tensor) else None
-                except RuntimeError:
-                    # A caller supplied an inference tensor with no version counter.
-                    # Its unchanged contents cannot be established, so do not reuse.
-                    version = object()
-                placement = (value.device, value.dtype, tuple(value.shape), value.data_ptr()) if isinstance(value, torch.Tensor) else None
-                weights.append((name, id(value), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
+                components = [(name, value)]
+                if isinstance(value, QuantizedTensor):
+                    # Packed data and embedded scales have independent version
+                    # counters. Their mutations do not update the wrapper.
+                    inner, _ = value.__tensor_flatten__()
+                    components.extend((name + "." + field, getattr(value, field)) for field in inner)
+                for component, tensor in components:
+                    try:
+                        version = tensor._version if isinstance(tensor, torch.Tensor) else None
+                    except RuntimeError:
+                        # Versionless copied bytes cannot be established unchanged.
+                        version = object()
+                    placement = (tensor.device, tensor.dtype, tuple(tensor.shape), tensor.data_ptr()) if isinstance(tensor, torch.Tensor) else None
+                    weights.append((component, id(tensor), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
     return tuple(weights)
 
 def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None):

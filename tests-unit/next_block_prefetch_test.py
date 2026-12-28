@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import nullcontext
 import gc
+import json
 from types import SimpleNamespace
 import threading
 import weakref
@@ -279,6 +280,125 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
             adapters.release()
     assert all(s not in mm.PREFETCHED_CASTS for s in modules)
     assert prefetch.PREFETCH_QUEUES == []
+
+
+@pytest.mark.parametrize("changed", [None, "input_scale", "pre_quant_scale", "weight_data", "weight_scale", "bias"])
+def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, changed):
+    from dinkster_inference import memory_management as memory
+    from dinkster_inference.quant_ops import QuantizedTensor
+
+    device = torch.device("cuda:0")
+    head = torch.nn.Linear(4, 2)
+    layer = ops.mixed_precision_ops({}, compute_dtype=torch.float32).Linear(4, 2, dtype=torch.float32, device="cpu")
+    layer.load_state_dict({
+        "weight": torch.tensor([[1.0, -2.0, 0.5, 3.0], [-0.25, 2.0, 4.0, -1.0]]).to(torch.float8_e4m3fn),
+        "bias": torch.tensor([0.5, -1.25]), "weight_scale": torch.tensor(0.75),
+        "input_scale": torch.tensor(0.25),
+        "comfy_quant": torch.tensor(list(json.dumps({"format": "float8_e4m3fn"}).encode()), dtype=torch.uint8),
+    }, strict=False)
+    layer.register_parameter("pre_quant_scale", torch.nn.Parameter(torch.ones(4), requires_grad=False))
+    inputs = torch.tensor([[1.13, -2.31, 3.77, -4.93], [-5.17, 6.27, 7.39, 8.41]])
+
+    class VBar:
+        base_addr = 0
+
+        def get_watermark(self):
+            return 4
+
+        def get_residency(self):
+            return [1] * 4
+
+    class Stream:
+        def __init__(self):
+            self.device = device
+
+        def wait_stream(self, other):
+            pass
+
+        def synchronize(self):
+            pass
+
+        def as_context(self, other):
+            return nullcontext()
+
+    vbar = VBar()
+    destinations = {}
+    for index, module in enumerate((head, layer)):
+        module._v = (vbar, index * 1024, 1024)
+        module._v_signature = None
+        module._pin_state = {"fast_disk": False}
+        module._combined_linear = None
+        destinations[id(module._v)] = torch.zeros(memory.vram_aligned_size([module.weight, module.bias]), dtype=torch.uint8)
+    compute, demand, staging = Stream(), Stream(), Stream()
+    monkeypatch.setattr(mm, "NUM_STREAMS", 2)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(mm, "current_stream", lambda device: compute)
+    monkeypatch.setattr(mm, "get_offload_stream", lambda device: demand)
+    monkeypatch.setattr(mm, "sync_stream", lambda device, stream: stream.synchronize() if stream else None)
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: nullcontext())
+    monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {staging: SimpleNamespace(size=lambda: 4096)})
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda allocation: b"new")
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda allocation: None)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: destinations[id(allocation)])
+    monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
+    monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
+    copies = []
+    gather = mm.cast_to_gathered
+
+    def copy(sources, destination, **kwargs):
+        copies.append(sources[0] is layer.weight)
+        return gather(sources, destination, **kwargs)
+
+    monkeypatch.setattr(mm, "cast_to_gathered", copy)
+    # CPU storage stands in for CUDA transport. Resolve the real staged bytes
+    # inside the real mixed-precision Linear instead of its CPU bypass path.
+    def cast(module, input=None, **kwargs):
+        weight, bias = ops.resolve_cast_module_with_vbar(module, input.dtype, torch.device("cpu"), torch.float32,
+                                                       kwargs.get("compute_dtype"), kwargs.get("want_requant", False))
+        return weight, bias, (None, None, None)
+
+    monkeypatch.setattr(ops, "cast_bias_weight", cast)
+
+    def expected():
+        activation = QuantizedTensor.from_float(inputs * layer.pre_quant_scale, layer.layout_type, scale=layer.input_scale)
+        return torch.nn.functional.linear(activation.dequantize(), layer.weight.dequantize(), layer.bias)
+
+    before = expected()
+
+    def change_after_staging():
+        assert copies == [False, True]
+        assert queue.staged is not None
+        graph_before = prefetch._graph_weights((layer,))
+        with torch.no_grad():
+            if changed == "input_scale":
+                layer.input_scale.fill_(0.3)
+            elif changed == "pre_quant_scale":
+                layer.pre_quant_scale.copy_(torch.tensor([1.0, 2.0, 0.5, 3.0]))
+            elif changed == "weight_data":
+                layer.weight._qdata.copy_(torch.full((2, 4), 2.0, dtype=torch.float8_e4m3fn))
+            elif changed == "weight_scale":
+                layer.weight._params.scale.mul_(2)
+            elif changed == "bias":
+                layer.bias.add_(3)
+        assert (prefetch._graph_weights((layer,)) != graph_before) == (changed is not None)
+
+    with prefetch.graph_execution(), torch.inference_mode():
+        queue = prefetch.make_prefetch_queue([head, layer], device, {"prefetch_dynamic_vbars": True})
+        prefetch.prefetch_queue_pop(queue, device, head, core=change_after_staging)
+        after = expected()
+        outputs = []
+        prefetch.prefetch_queue_pop(queue, device, layer, core=lambda: outputs.append(layer(inputs)))
+        prefetch.prefetch_queue_pop(queue, device, None)
+        torch.testing.assert_close(outputs[0], after, rtol=1e-6, atol=1e-6)
+        assert copies == ([False, True, True] if changed in ("weight_data", "weight_scale", "bias") else [False, True])
+        if changed:
+            assert not torch.equal(before, after)
+    assert not mm.PREFETCHED_CASTS
 
 
 @pytest.mark.parametrize("jobbed", [False, True])
