@@ -36,6 +36,7 @@ import dinkster_inference.hooks
 import dinkster_inference.lora
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
+import dinkster_inference.offloader_writeback
 import dinkster_inference.ops
 import dinkster_inference.patcher_extension
 import dinkster_inference.storage
@@ -1949,6 +1950,9 @@ class ModelPatcherDynamic(ModelPatcher):
                             m._v_signature = None
 
             vbar = dinkster_aimdo.model_vbar.ModelVBAR(size, self.load_device.index, pageout_callback=pageout)
+            if pageout is not None:
+                # offloader_writeback registers every device copy this callback would save.
+                vbar.set_writeback_complete()
             self.model.dynamic_vbars[self.load_device] = vbar
         return vbar
 
@@ -2024,6 +2028,7 @@ class ModelPatcherDynamic(ModelPatcher):
             if modules != pin_state["load_modules"] and self._vbar_get() is not None:
                 dinkster_inference.model_management.synchronize()
                 dinkster_inference.model_prefetch.cleanup_prefetch_queues()
+                dinkster_inference.offloader_writeback.discard(self.model.modules())
                 for m in self.model.modules():
                     for name in ("_v", "_v_block", "_v_signature", "_v_weight", "_v_bias"):
                         m.__dict__.pop(name, None)
@@ -2280,6 +2285,7 @@ class ModelPatcherDynamic(ModelPatcher):
             while len(stack) > 0:
                 module, offset = stack[-1]
                 module_pin = module._pins[subset]
+                dinkster_inference.offloader_writeback.release_pin(module, subset)
                 dinkster_inference.pinned_memory.flush_pin(module, module_pin)
                 stack.pop()
                 pin = module_pin["pin"]
