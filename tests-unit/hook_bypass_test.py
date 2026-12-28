@@ -153,6 +153,58 @@ def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monke
     assert first.weights[0] is up and second.weights[1] is down
 
 
+@pytest.mark.parametrize("second_fails", [False, True])
+def test_overlapping_calls_do_not_share_temporary_adapter_weights(monkeypatch, second_fails):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    model = torch.nn.Sequential(network()[0])
+    first_input, second_input = torch.randn(4, 12), torch.randn(2, 12)
+    base = model(first_input)
+    source = lora(20, 12)
+    up, down, alpha = source.weights[:3]
+    expected = base + torch.nn.functional.linear(
+        torch.nn.functional.linear(first_input, down), up
+    ) * (alpha / down.shape[0] * 0.75)
+    manager = dinkster_inference.hook_bypass.HookAdapters()
+    manager.apply(model, {"0.weight": [(0.75, source, 1.0, None, None)]})
+    first_entered, second_finished = Event(), Event()
+    original_h = LoRAAdapter.h
+
+    def overlap(adapter, x, out):
+        if x is first_input:
+            first_entered.set()
+            assert second_finished.wait(5), "second forward did not finish"
+        else:
+            assert first_entered.wait(5), "first forward did not enter"
+            if second_fails:
+                raise RuntimeError("second adapter failed")
+        return original_h(adapter, x, out)
+
+    def second():
+        try:
+            return model(second_input)
+        finally:
+            second_finished.set()
+
+    try:
+        model(first_input)  # Warm shared immutable matrices before overlapping the forwards.
+        monkeypatch.setattr(LoRAAdapter, "h", overlap)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(model, first_input)
+            other = pool.submit(second)
+            if second_fails:
+                with pytest.raises(RuntimeError, match="second adapter failed"):
+                    other.result(timeout=10)
+            else:
+                other.result(timeout=10)
+            torch.testing.assert_close(first.result(timeout=10), expected, rtol=0, atol=0)
+        monkeypatch.setattr(LoRAAdapter, "h", original_h)
+        torch.testing.assert_close(model(first_input), expected, rtol=0, atol=0)
+    finally:
+        manager.release()
+
+
 def test_only_plain_linear_loras_run_as_adapters(monkeypatch):
     model = network()
     model.conv = dinkster_inference.ops.manual_cast.Conv2d(4, 4, 1)
