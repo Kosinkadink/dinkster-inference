@@ -235,6 +235,8 @@ def low_vram_patch_estimate_vram(model, key, intermediate_dtype=None):
         model_dtype = intermediate_dtype
 
     if dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+        if not model_dtype.is_floating_point:
+            model_dtype = torch.float32
         return weight.shape.numel() * model_dtype.itemsize * LOWVRAM_PATCH_ESTIMATE_MATH_FACTOR
     return weight.numel() * model_dtype.itemsize * LOWVRAM_PATCH_ESTIMATE_MATH_FACTOR
 
@@ -1035,10 +1037,11 @@ class ModelPatcher:
                             return low_vram_patch_estimate_vram(self.model, key, self._gguf_patch_options(key).get("dtype"))
                         model_dtype = getattr(self.model, "manual_cast_dtype", None)
                         weight, _, _ = get_key_weight(self.model, key)
+                        if dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
+                            model_dtype = getattr(m, key.rsplit('.', 1)[-1] + "_comfy_model_dtype", None) or model_dtype
+                            return weight.shape.numel() * (model_dtype or torch.float32).itemsize
                         if model_dtype is None or weight is None:
                             return 0
-                        if dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
-                            return weight.shape.numel() * model_dtype.itemsize
                         if (weight.dtype != model_dtype or isinstance(weight, QuantizedTensor)):
                             return weight.numel() * model_dtype.itemsize
                         return 0
@@ -2081,6 +2084,11 @@ class ModelPatcherDynamic(ModelPatcher):
 
             for x in loading:
                 *_, module_mem, n, m, params, end_of_block = x
+                packed_module = any(dinkster_inference.gguf.is_encoded_gguf_tensor(p) for p in params.values())
+                resizing_module = packed_module and any(
+                    key_param_name_to_key(n, name) in self.patches
+                    and dinkster_inference.lora.calculate_shape(self.patches[key_param_name_to_key(n, name)], p, key_param_name_to_key(n, name)) != p.shape
+                    for name, p in params.items())
 
                 def set_dirty(item, dirty):
                     if dirty or not hasattr(item, "_v_signature"):
@@ -2095,10 +2103,10 @@ class ModelPatcherDynamic(ModelPatcher):
                     weight, _, _ = get_key_weight(self.model, key)
                     if weight is None:
                         return (False, 0)
-                    if key in self.patches:
-                        if dinkster_inference.lora.calculate_shape(self.patches[key], weight, key) != weight.shape:
-                            return (True, 0)
-                        lowvram_patch = LowVramPatch(key, self.patches)
+                    resizing = key in self.patches and dinkster_inference.lora.calculate_shape(self.patches[key], weight, key) != weight.shape
+                    if key in self.patches and not resizing:
+                        _, set_func, convert_func = get_key_weight(self.model, key)
+                        lowvram_patch = self._lowvram_patch(key, convert_func, set_func)
                         lowvram_patch._pin_state = pin_state
                         setattr(m, param_key + "_lowvram_function", lowvram_patch)
                         num_patches += 1
@@ -2108,8 +2116,10 @@ class ModelPatcherDynamic(ModelPatcher):
                     if key in self.weight_wrapper_patches:
                         weight_function.extend(self.weight_wrapper_patches[key])
                     setattr(m, param_key + "_function", weight_function)
+                    if resizing:
+                        return (True, 0)
                     geometry = weight
-                    if not isinstance(weight, QuantizedTensor):
+                    if not isinstance(weight, QuantizedTensor) and not dinkster_inference.gguf.is_encoded_gguf_tensor(weight):
                         model_dtype = getattr(m, param_key + "_comfy_model_dtype", None) or weight.dtype
                         weight._model_dtype = model_dtype
                         geometry = dinkster_inference.memory_management.TensorGeometry(shape=weight.shape, dtype=model_dtype)
@@ -2122,7 +2132,17 @@ class ModelPatcherDynamic(ModelPatcher):
                         return
                     if key in self.backup:
                         dinkster_inference.utils.set_attr_param(self.model, key, self.backup[key].weight)
-                    self.patch_weight_to_device(key, device_to=device_to, force_cast=True)
+                        weight, _, _ = get_key_weight(self.model, key)
+                    encoded_gguf = dinkster_inference.gguf.is_encoded_gguf_tensor(weight)
+                    resizing = key in self.patches and dinkster_inference.lora.calculate_shape(self.patches[key], weight, key) != weight.shape
+                    if (encoded_gguf or packed_module and param_key in ("weight", "bias")) and not resizing and not resizing_module:
+                        if key not in self.backup:
+                            self.backup[key] = collections.namedtuple('Dimension', ['weight', 'inplace_update'])(weight, False)
+                        dinkster_inference.utils.set_attr_param(self.model, key, weight.to(device=device_to))
+                    else:
+                        self.patch_weight_to_device(key, device_to=device_to, force_cast=True)
+                        # Eager patches must not run again in the operation.
+                        setattr(m, param_key + "_lowvram_function", None)
                     weight, _, _ = get_key_weight(self.model, key)
                     if weight is not None:
                         self.model.model_loaded_weight_memory += weight.numel() * weight.element_size()
@@ -2135,13 +2155,13 @@ class ModelPatcherDynamic(ModelPatcher):
 
                     #Models that mix tiny and giant weights can causing lopsided stream buffer
                     #rotations and stall. force the tinys over.
-                    if module_mem > 16 * 1024 or self.model.comfy_writable:
+                    if module_mem > 16 * 1024 or self.model.comfy_writable or packed_module:
                         force_load, v_weight_size = setup_param(self, m, n, "weight")
                         force_load_bias, v_weight_bias = setup_param(self, m, n, "bias")
                         force_load = force_load or force_load_bias
                         v_weight_size += v_weight_bias
                         if force_load:
-                            logging.info(f"Module {n} has resizing Lora - force loading")
+                            logging.info(f"Module {n} requires preloading")
                     else:
                         force_load=True
 
@@ -2314,6 +2334,10 @@ class ModelPatcherDynamic(ModelPatcher):
             self.partially_unload(None, 1e32)
             self.partially_unload_ram(1e32)
             for m in self.model.modules():
+                if any(dinkster_inference.gguf.is_encoded_gguf_tensor(p) for p in m.parameters(recurse=False)):
+                    m.weight_lowvram_function = None
+                    m.bias_lowvram_function = None
+                    wipe_lowvram_weight(m)
                 move_weight_functions(m, device_to)
 
     def partially_load(self, device_to, extra_memory=0, force_patch_weights=False):

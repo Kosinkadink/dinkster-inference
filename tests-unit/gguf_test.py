@@ -15,6 +15,85 @@ from dinkster_inference.model_patcher import ModelPatcher
 from dinkster_inference.weight_adapter.lora import LoRAAdapter
 
 
+def test_packed_gguf_gather_preserves_decode_and_dense_companion():
+    from dinkster_inference import memory_management, model_management
+    from dinkster_inference.gguf import GGUFWeightTensor, decode_gguf_tensor
+
+    values = torch.arange(-16, 48, dtype=torch.int8).reshape(2, 32)
+    packed = torch.cat((torch.tensor(list(struct.pack("<e", 0.5)), dtype=torch.uint8).expand(2, 2), values.view(torch.uint8)), dim=1)
+    weight = GGUFWeightTensor(packed, ggml_type=gguf.GGMLQuantizationType.Q8_0, tensor_shape=(2, 32), dequant_dtype=torch.float32)
+    bias = torch.tensor([3.0, -4.0])
+    geometries = memory_management.tensors_to_geometries([weight, bias], dtype=torch.float32)
+    gathered = torch.empty(memory_management.vram_aligned_size(geometries), dtype=torch.uint8)
+    model_management.cast_to_gathered([weight, bias], gathered)
+    actual_weight, actual_bias = memory_management.interpret_gathered_like(geometries, gathered)
+    assert actual_weight.numel() == 68
+    assert actual_weight.dequant_dtype == torch.float32
+    torch.testing.assert_close(decode_gguf_tensor(actual_weight), values.float() * 0.5, rtol=0, atol=0)
+    torch.testing.assert_close(actual_bias, bias, rtol=0, atol=0)
+    inputs = torch.arange(32, dtype=torch.float32).reshape(1, 32) / 16
+    layer = GGUFOps.Linear(32, 2, dtype=torch.float32)
+    layer.load_state_dict({"weight": actual_weight, "bias": actual_bias})
+    torch.testing.assert_close(layer(inputs), torch.nn.functional.linear(inputs, values.float() * 0.5, bias))
+
+
+@pytest.mark.parametrize("operation", ["linear", "embedding"])
+def test_packed_gguf_lowvram_callback_restores_bytes_after_failure(operation):
+    from dinkster_inference.gguf import GGUFWeightTensor
+    from dinkster_inference.model_patcher import LowVramPatch
+
+    values = torch.arange(-16, 48, dtype=torch.int8).reshape(2, 32)
+    packed = torch.cat((torch.tensor(list(struct.pack("<e", 0.5)), dtype=torch.uint8).expand(2, 2), values.view(torch.uint8)), dim=1)
+    weight = GGUFWeightTensor(packed, ggml_type=gguf.GGMLQuantizationType.Q8_0, tensor_shape=(2, 32))
+    layer = GGUFOps.Linear(32, 2, bias=False, dtype=torch.float32) if operation == "linear" else GGUFOps.Embedding(2, 32, dtype=torch.float32)
+    layer.load_state_dict({"weight": weight})
+    model = torch.nn.Sequential(layer)
+    patcher = ModelPatcher(model, load_device=torch.device("cpu"), offload_device=torch.device("cpu"))
+    assert patcher.model_size() == 68
+    patched = patcher.clone()
+    delta = torch.arange(64, dtype=torch.float32).reshape(2, 32) / 8
+    patched.add_patches({"0.weight": ("diff", (delta,))})
+    inputs = torch.arange(32, dtype=torch.float32).reshape(1, 32) / 16 if operation == "linear" else torch.tensor([[1, 0, 1]])
+
+    def run():
+        return layer(inputs) if operation == "linear" else layer(inputs, out_dtype=torch.float32)
+
+    def expected(w):
+        return torch.nn.functional.linear(inputs, w) if operation == "linear" else w[inputs]
+
+    decoded = values.float() * 0.5
+    torch.testing.assert_close(run(), expected(decoded))
+    layer.weight_lowvram_function = LowVramPatch("0.weight", patched.patches)
+    torch.testing.assert_close(run(), expected(decoded + delta))
+    layer.weight_function = [lambda w: w * 2]
+    for _ in range(2):
+        torch.testing.assert_close(run(), expected((decoded + delta) * 2))
+
+    def fail(w):
+        w.add_(100)
+        raise RuntimeError("patch failed")
+
+    layer.weight_lowvram_function = fail
+    with pytest.raises(RuntimeError, match="patch failed"):
+        run()
+    layer.weight_lowvram_function = None
+    layer.weight_function = []
+    torch.testing.assert_close(run(), expected(decoded))
+    torch.testing.assert_close(layer.weight.as_subclass(torch.Tensor), packed, rtol=0, atol=0)
+    if operation == "linear":
+        layer.bias = torch.nn.Parameter(torch.tensor([3.0, -4.0]), requires_grad=False)
+        layer.bias_lowvram_function = fail
+        with pytest.raises(RuntimeError, match="patch failed"):
+            run()
+        layer.bias_lowvram_function = None
+        layer.bias_function = [lambda value: value.add_(2)]
+        for _ in range(2):
+            torch.testing.assert_close(run(), expected(decoded) + torch.tensor([5.0, -2.0]))
+        layer.bias_function = []
+        torch.testing.assert_close(run(), expected(decoded) + torch.tensor([3.0, -4.0]))
+    assert patcher.patches == {}
+
+
 @pytest.mark.parametrize("mode,budget", [("memory", None), ("balanced", 128), ("eager", None)])
 def test_gguf_linear_and_embedding_preserve_values_after_cast_and_clone(tmp_path, mode, budget):
     values = np.arange(-32, 32, dtype=np.int8).reshape(2, 32)

@@ -1,5 +1,7 @@
 """Comfy operations for encoded GGUF weights."""
 
+import contextlib
+
 import torch
 
 from . import model_management, ops
@@ -53,14 +55,19 @@ class GGUFLayer:
         if self.weight is None and isinstance(self, torch.nn.Linear):
             missing_keys.append(prefix + "weight")
 
-    def _gguf_weight(self, tensor, dtype, device, functions):
+    def _gguf_weight(self, tensor, dtype, device, functions, lowvram_function=None):
         if tensor is None:
             return None
         tensor = tensor.to(device=device, non_blocking=model_management.device_supports_non_blocking(device))
         if is_encoded_gguf_tensor(tensor):
             tensor = decode_gguf_tensor(tensor, dtype=dtype)
+        elif lowvram_function is not None or functions:
+            # Patches and wrappers may write in place; retain dense backing too.
+            tensor = tensor.to(dtype=dtype, copy=True)
         elif tensor.dtype != dtype:
             tensor = tensor.to(dtype=dtype)
+        if lowvram_function is not None:
+            tensor = lowvram_function(tensor)
         for function in _active(functions):
             tensor = function(tensor)
         return tensor
@@ -73,9 +80,21 @@ class GGUFLayer:
                 bias_dtype = dtype
             if device is None:
                 device = input.device
-        weight = self._gguf_weight(self.weight, dtype, device, self.weight_function)
-        bias = self._gguf_weight(self.bias, bias_dtype, device, self.bias_function)
+        weight = self._gguf_weight(
+            self.weight, dtype, device, self.weight_function,
+            getattr(self, "weight_lowvram_function", None),
+        )
+        bias = self._gguf_weight(
+            self.bias, bias_dtype, device, self.bias_function,
+            getattr(self, "bias_lowvram_function", None),
+        )
         return weight, bias
+
+    def _gguf_cast_context(self, input=None, dtype=None, device=None):
+        device = input.device if input is not None else device
+        if hasattr(self, "_v") and not model_management.is_device_cpu(device):
+            return ops.CastBiasWeightContext(self, input, dtype=dtype, device=device, offloadable=True)
+        return contextlib.nullcontext(self.cast_bias_weight(input, dtype=dtype, device=device))
 
     def forward(self, *args, **kwargs):
         ops.run_every_op()
@@ -102,19 +121,19 @@ class GGUFOps(ops.manual_cast):
             self.bias_function = []
 
         def forward_gguf(self, input):
-            weight, bias = self.cast_bias_weight(input)
-            return torch.nn.functional.linear(input, weight, bias)
+            with self._gguf_cast_context(input) as (weight, bias):
+                return torch.nn.functional.linear(input, weight, bias)
 
     class Conv2d(GGUFLayer, ops.manual_cast.Conv2d):
         def forward_gguf(self, input):
-            weight, bias = self.cast_bias_weight(input)
-            return self._conv_forward(input, weight, bias)
+            with self._gguf_cast_context(input) as (weight, bias):
+                return self._conv_forward(input, weight, bias)
 
     class Embedding(GGUFLayer, ops.manual_cast.Embedding):
         def forward_gguf(self, input, out_dtype=None):
             output_dtype = out_dtype
             functions = _active(self.weight_function)
-            if is_encoded_gguf_tensor(self.weight) and not functions:
+            if is_encoded_gguf_tensor(self.weight) and not functions and getattr(self, "weight_lowvram_function", None) is None and not hasattr(self, "_v"):
                 weight = self.weight.to(
                     device=input.device,
                     non_blocking=model_management.device_supports_non_blocking(input.device),
@@ -134,27 +153,27 @@ class GGUFOps(ops.manual_cast):
                 ).to(dtype=output_dtype)
             if self.weight.dtype in (torch.float16, torch.bfloat16):
                 out_dtype = None
-            weight, _ = self.cast_bias_weight(dtype=out_dtype, device=input.device)
-            return torch.nn.functional.embedding(
-                input,
-                weight,
-                self.padding_idx,
-                self.max_norm,
-                self.norm_type,
-                self.scale_grad_by_freq,
-                self.sparse,
-            ).to(dtype=output_dtype)
+            with self._gguf_cast_context(dtype=out_dtype, device=input.device) as (weight, _):
+                return torch.nn.functional.embedding(
+                    input,
+                    weight,
+                    self.padding_idx,
+                    self.max_norm,
+                    self.norm_type,
+                    self.scale_grad_by_freq,
+                    self.sparse,
+                ).to(dtype=output_dtype)
 
     class LayerNorm(GGUFLayer, ops.manual_cast.LayerNorm):
         def forward_gguf(self, input):
-            weight, bias = self.cast_bias_weight(input)
-            return torch.nn.functional.layer_norm(
-                input, self.normalized_shape, weight, bias, self.eps
-            )
+            with self._gguf_cast_context(input) as (weight, bias):
+                return torch.nn.functional.layer_norm(
+                    input, self.normalized_shape, weight, bias, self.eps
+                )
 
     class GroupNorm(GGUFLayer, ops.manual_cast.GroupNorm):
         def forward_gguf(self, input):
-            weight, bias = self.cast_bias_weight(input)
-            return torch.nn.functional.group_norm(
-                input, self.num_groups, weight, bias, self.eps
-            )
+            with self._gguf_cast_context(input) as (weight, bias):
+                return torch.nn.functional.group_norm(
+                    input, self.num_groups, weight, bias, self.eps
+                )

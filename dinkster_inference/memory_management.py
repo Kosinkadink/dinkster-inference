@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import comfy_aimdo.host_buffer
 from dinkster_inference.quant_ops import QuantizedTensor, ck
+import dinkster_inference.gguf
 
 
 class TensorFileSlice(NamedTuple):
@@ -130,7 +131,7 @@ class TensorGeometry(NamedTuple):
 def tensors_to_geometries(tensors, dtype=None):
     geometries = []
     for t in tensors:
-        if t is None or isinstance(t, QuantizedTensor):
+        if t is None or isinstance(t, QuantizedTensor) or dinkster_inference.gguf.is_encoded_gguf_tensor(t):
             geometries.append(t)
             continue
         tdtype = t.dtype
@@ -172,6 +173,8 @@ def interpret_gathered_like(tensors, gathered):
         if isinstance(tensor, QuantizedTensor):
             inner_tensors, qt_ctx = tensor.__tensor_flatten__()
             templates = { attr: getattr(tensor, attr) for attr in inner_tensors }
+        elif dinkster_inference.gguf.is_encoded_gguf_tensor(tensor):
+            templates = { "data": tensor.as_subclass(torch.Tensor) }
         else:
             templates = { "data": tensor }
 
@@ -185,6 +188,9 @@ def interpret_gathered_like(tensors, gathered):
 
         if isinstance(tensor, QuantizedTensor):
             dest_views.append(QuantizedTensor.__tensor_unflatten__(actuals, qt_ctx, 0, 0))
+        elif dinkster_inference.gguf.is_encoded_gguf_tensor(tensor):
+            dest_views.append(dinkster_inference.gguf.GGUFWeightTensor(actuals["data"], ggml_type=tensor.ggml_type,
+                                                                    tensor_shape=tensor.tensor_shape, dequant_dtype=tensor.dequant_dtype))
         else:
             dest_views.append(actuals["data"])
 
