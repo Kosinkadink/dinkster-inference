@@ -16,7 +16,12 @@ import asyncio
 import contextlib
 import contextvars
 import gc
+import importlib.util
+import itertools
+import json
+from pathlib import Path
 import threading
+import time
 import weakref
 from types import SimpleNamespace
 
@@ -1016,3 +1021,117 @@ def test_scratch_cleanup_proves_completion_before_retiring_invocation_records(st
     assert before == (hold.stream.waited, waited)
     assert hold.current() and state.prefetches[module] is record and patch in state.patches
     assert not cleared and not unpinned
+
+
+class Ticks:
+    """The device's time for the two-job device script's trace: the order of the marks."""
+
+    compute = None
+
+    def __init__(self):
+        self.marks = itertools.count(1)
+
+    def key(self, stream):
+        return None if stream is None else id(stream)
+
+    def mark(self, stream):
+        return next(self.marks)
+
+    def settle(self):
+        pass
+
+    def at(self, mark):
+        return float(mark)
+
+    def when(self, milliseconds):
+        return time.perf_counter()
+
+
+@pytest.mark.parametrize("streams", [1], indirect=True)
+@pytest.mark.parametrize("torn", [False, True], ids=["overwritten", "torn"])
+def test_the_two_job_device_scripts_trace_tells_whose_weight_a_layer_computed_with(streams, monkeypatch, torn):
+    path = Path(__file__).parents[1] / "memory_reservations_concurrent_cuda.py"
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    trace = script.Trace(Ticks())
+    trace.install(monkeypatch.setattr)
+
+    def model(*values):
+        layers = [Missed(value) for value in values]
+        for layer in layers:
+            layer.bias = None
+        return SimpleNamespace(model=layers)
+
+    first, second, given = model(1, 2), model(5, 6), torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+    threads = {}
+
+    def forward(patcher, name=None, before_the_second_layer_computes=None):
+        threads[name] = threading.get_ident()
+        trace.forward(patcher)
+        entered = given
+        for index, layer in enumerate(patcher.model):
+            trace.begins(index)
+            weight, bias, state = cast(layer)
+            if index and before_the_second_layer_computes is not None:
+                before_the_second_layer_computes(weight)
+            entered = torch.nn.functional.linear(entered, weight, bias)
+            ops.uncast_bias_weight(layer, weight, bias, state)
+            trace.ended(index, entered)
+            del weight
+        return entered
+
+    # Another thread holds the one stream's scratch, so every layer of both jobs takes
+    # memory of its own. Each model alone, then the first job's forward; before its second
+    # layer computes, the allocator gives that layer's memory to the first layer of the
+    # second job, which copies its weight there and is done.
+    holder = Missed(9)
+    held = cast(holder)
+    alone = forward(first), forward(second)
+    since, empty = time.perf_counter(), torch.empty
+
+    def the_other_job_gets_this_memory(weight):
+        block = [torch.empty(0, dtype=torch.uint8).set_(weight.untyped_storage())]
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", lambda *given, **named: block.pop() if block and named.get("dtype") == torch.uint8 else empty(*given, **named))
+            in_another_thread(forward, second, "second")
+        if torn:
+            weight[2:] = first.model[1].weight[2:]
+
+    outputs = []
+    in_another_thread(lambda: outputs.append(forward(first, "first", the_other_job_gets_this_memory)))
+    assert not torch.equal(outputs[0], alone[0])
+    told = trace.told([(threads["first"], first), (threads["second"], second)], [("the first job's model", first), ("the second job's model", second)],
+                      given, since, time.perf_counter(), [], [[0], []])
+    ops.uncast_bias_weight(holder, *held)
+
+    assert told["errors"] == [] and json.loads(json.dumps(told)) == told
+    for job in told["jobs"]:
+        assert job["forwards"] == 1 and job["layers_left"] == 2 and job["weights_copied_to"] == {"private memory": 2}
+        assert job["scratch_claims"] == {"given": 0, "refused_held_by_another_thread": 2, "refused_held_by_this_thread": 0, "refused_held_by_nobody_seen": 0}
+    again = told["memory_written_again"]
+    assert again["between_jobs"]["not_in_order"] == 1 and again["within_a_job"]["not_in_order"] == 0
+    assert [(each["first"]["by"], each["then"]["by"]) for each in again["not_in_order_first"]] == [("the first job, round 0, layer 1", "the second job, round 0, layer 0")]
+    (wrong,) = told["wrong"]
+    assert (wrong["job"], wrong["round"], wrong["layers_that_differ"]) == ("the first job", 0, [1])
+    assert wrong["what_the_first_of_them_did"] == ["fault not placed", "turn", "claim refused", "private", "copy", "sync", "release"]
+    (copied,), (meanwhile,) = wrong["its_weight_was_copied"], wrong["written_there_before_it_had_computed"]
+    assert copied["to"] == meanwhile["to"] == "private memory" and copied["address"] == meanwhile["address"]
+    assert meanwhile["by"] == "the second job, round 0, layer 0" and copied["copy_done_ms"] < meanwhile["copy_begun_ms"] < copied["layer_done_ms"]
+    theirs = {"weight": "the second job's model, layer 0", "rows": 2 if torn else 4, "first_row": 0, "last_row": 1 if torn else 3}
+    assert wrong["computed_with"] == {"rows": 4, "compared": "exactly", "rows_of_its_own_weight": 2 if torn else 0, "rows_of_another_weight": [theirs], "rows_of_no_weight": 0}
+
+    # A layer of a model says what it gave, and a mark the device refuses is counted and
+    # ends the writing after a few; the cast goes on as it would.
+    layer = torch.nn.Linear(4, 4)
+    broken = script.Trace(Ticks())
+    broken.watch([layer])
+    broken.forward(None)
+    assert broken.local.forward["layers"] == {} and layer(given) is broken.local.forward["layers"][0]["output"]
+    broken.clock.mark = lambda stream: (_ for _ in ()).throw(RuntimeError("no mark"))
+    broken.install(monkeypatch.setattr)
+    for value in range(10, 16):
+        used(Missed(value))
+    assert not broken.on and broken.errors == ["RuntimeError: no mark"] * 8
+    used(Missed(16))
+    assert not mm.SCRATCH_HOLDS

@@ -2,7 +2,7 @@
 
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
-    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming]
+    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming] [--trace]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
@@ -60,6 +60,23 @@ each job where it happens: at the model's VBAR, which gives a weight its place o
 and at the stream's scratch. A wrong output, a pin taken from a held model, or a refusal
 that did not come is an error. A pass of one way says nothing about the other.
 
+What the overlap measured is put in the report before anything about it is asserted: each
+job's rounds that differ from the model alone, with how many values and by how much, an
+error either job ended by, and every count. Where a check fails, the report as far as it
+got is printed with the error, then DISTINCT_MODELS_ONE_DEVICE_AS_RUN_FAILED or
+DISTINCT_MODELS_ONE_DEVICE_STREAMING_FAILED, and the process ends with the error. The
+report also says what the process ran (`identity`).
+
+  --trace    Writes down what each layer of both jobs did until the overlap is over, and
+             waits for the device nowhere to do it (`Trace`). After the overlap it says,
+             for a round that differs, the first layer that does, where that layer's
+             weight was copied to, who else wrote there before the layer had read it, and
+             which weight the layer computed with. For the whole overlap it counts the
+             memory one layer's weight was copied to and another's after it, and how often
+             the second copy began before the first weight's layer was done. Off unless
+             asked for, and then none of it runs. memory_reservations_concurrent_cuda.sh
+             looks for a wrong output of the streaming way with it.
+
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
     the devices it is to be relied on and the rule is taken out by a change of its own.
@@ -84,7 +101,9 @@ Where containment stays on, whatever this prints:
 """
 
 import faulthandler
+import hashlib
 import importlib.metadata
+import itertools
 import json
 import os
 from pathlib import Path
@@ -93,9 +112,11 @@ import re
 import sys
 import threading
 import time
+import traceback
 
 ON_DEVICE = __name__ == "__main__"
 STREAMING = "--streaming" in sys.argv
+TRACE = "--trace" in sys.argv
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
 ROOT = Path(__file__).resolve().parents[1]
 if ON_DEVICE:
@@ -188,13 +209,377 @@ class Watch:
         return [call for call in self.calls if call[0] is patcher and call[1] != thread.thread.ident and since <= call[2] <= until]
 
 
+def place(tensor):
+    """Where a tensor's bytes are: the kind of device, the address, and how many."""
+    return (tensor.device.type, tensor.data_ptr(), tensor.numel() * tensor.element_size())
+
+
+def meet(one, other):
+    """Whether two places have a byte in common."""
+    return one[0] == other[0] and one[1] < other[1] + other[2] and other[1] < one[1] + one[2]
+
+
+def named(thing):
+    return None if thing is None else id(thing)
+
+
+class Clock:
+    """The device's own time for a point in the work of one of its streams. `mark` asks the
+    device to note when the stream gets that far, and does not wait for it. `at` reads a
+    mark in milliseconds since the clock was made, once the device has been waited for
+    (`settle`), and `when` is about when that was by the time of this process."""
+
+    def __init__(self, device):
+        self.device = device
+        torch.cuda.synchronize(device)
+        self.base = self.mark(None)
+        torch.cuda.synchronize(device)
+        self.began = time.perf_counter()
+        self.compute = self.key(torch.cuda.current_stream(device))
+
+    def key(self, stream):
+        return None if stream is None else stream.cuda_stream
+
+    def mark(self, stream):
+        """A mark in `stream`, or in the stream the calling thread computes in."""
+        event = torch.cuda.Event(enable_timing=True)
+        event.record(torch.cuda.current_stream(self.device) if stream is None else stream)
+        return event
+
+    def settle(self):
+        torch.cuda.synchronize(self.device)
+
+    def at(self, mark):
+        return self.base.elapsed_time(mark)
+
+    def when(self, milliseconds):
+        return self.began + milliseconds / 1000
+
+
+class Trace:
+    """What each layer of every forward did, written down as it happens and read when the
+    overlap is over (`told`). Writing waits for the device nowhere: a record is the
+    thread, the time, the forward and the layer the thread is in, addresses, and marks of
+    the device's own time. A record that cannot be written is counted, and after a few
+    nothing more is written; the run goes on as it would."""
+
+    def __init__(self, clock):
+        self.clock, self.on, self.errors = clock, True, []
+        self.records, self.forwards, self.local, self.order = [], [], threading.local(), itertools.count()
+
+    def failed(self, error):
+        self.errors.append(f"{type(error).__name__}: {error}")
+        self.on = self.on and len(self.errors) < 8
+
+    def note(self, kind, what=dict):
+        """Writes one record of the calling thread. `what` gives the rest of it, and is not
+        called where nothing is written."""
+        if self.on:
+            try:
+                self.records.append({"kind": kind, "seq": next(self.order), "thread": threading.get_ident(), "when": time.perf_counter(),
+                                     "forward": getattr(self.local, "forward", None), "layer": getattr(self.local, "layer", None), **what()})
+            except Exception as error:
+                self.failed(error)
+
+    def mark(self, stream):
+        if self.on:
+            try:
+                return self.clock.mark(stream)
+            except Exception as error:
+                self.failed(error)
+        return None
+
+    def forward(self, patcher):
+        """The calling thread begins a forward of `patcher`."""
+        self.local.layer = None
+        self.local.forward = {"thread": threading.get_ident(), "patcher": patcher, "when": time.perf_counter(), "layers": {}}
+        if self.on:
+            self.forwards.append(self.local.forward)
+
+    def begins(self, layer):
+        self.local.layer = layer
+
+    def computed(self):
+        """The calling thread's layer has computed with its weight and gives it back: the
+        mark is put in the stream that computed, behind that work and before an offload
+        stream is made to wait for it. A stream that waits for the layer so begins
+        nothing before this mark, by the device's time."""
+        if self.on and getattr(self.local, "layer", None) is not None:
+            self.local.read = self.mark(None)
+
+    def ended(self, layer, output):
+        """The calling thread leaves a layer with what it gave, which is kept as it is, on
+        the device. A layer that gave no weight back is marked here."""
+        forward, read = getattr(self.local, "forward", None), self.local.__dict__.pop("read", None)
+        if self.on and forward is not None:
+            forward["layers"][layer] = {"output": output, "read": read if read is not None else self.mark(None), "seq": next(self.order), "when": time.perf_counter()}
+        self.local.layer = None
+
+    def watch(self, layers):
+        """Has every layer of a model say when a thread enters and leaves it."""
+        for index, layer in enumerate(layers):
+            layer.register_forward_pre_hook(lambda module, given, index=index: self.begins(index))
+            layer.register_forward_hook(lambda module, given, output, index=index: self.ended(index, output))
+
+    def install(self, put=setattr):
+        """Records the library's calls that say where a weight that is copied goes: whether
+        its model's VBAR gave it its place, a turn at the offload streams, a claim of a
+        stream's scratch and whose hold a refused one found, memory a layer takes for
+        itself, every copy, the compute stream's wait for a copy, the weight given back
+        when the layer has computed, and scratch given back."""
+        turn, private, copy, sync, release = mm.get_offload_stream, mm.allocate_private_cast, mm.cast_to_gathered, mm.sync_stream, mm.release_scratch
+        uncast = mm.uncast_weights
+        vbar, fault, claim = ops.dinkster_aimdo.model_vbar, ops.dinkster_aimdo.model_vbar.vbar_fault, mm.claim_scratch
+        key = self.clock.key
+
+        def faulted(allocation):
+            signature = fault(allocation)
+            self.note("fault", lambda: {"placed": signature is not None})
+            return signature
+
+        def claimed(offload_stream, device, reader):
+            hold = claim(offload_stream, device, reader)
+            self.note("claim", lambda: {"stream": key(offload_stream), "hold": named(hold),
+                                        "found": named(hold if hold is not None else mm.SCRATCH_HOLDS.get(id(offload_stream)))})
+            return hold
+
+        def turned(device):
+            stream = turn(device)
+            self.note("turn", lambda: {"stream": key(stream)})
+            return stream
+
+        def allocated(size, device, prefetch, stream=None):
+            tensor = private(size, device, prefetch, stream)
+            self.note("private", lambda: {"stream": key(stream), "at": place(tensor)})
+            return tensor
+
+        def copied(tensors, r, non_blocking=False, stream=None, r2=None):
+            begun = self.mark(stream)
+            try:
+                return copy(tensors, r, non_blocking=non_blocking, stream=stream, r2=r2)
+            finally:
+                # Of two destinations the first is pinned host memory and the second the device's.
+                to = r if r2 is None else r2
+                self.note("copy", lambda: {"stream": key(stream), "begun": begun, "done": self.mark(stream),
+                                           "from": [place(tensor) for tensor in tensors if torch.is_tensor(tensor)],
+                                           "host": None if r2 is None or r is None else place(r), "at": None if to is None else place(to)})
+
+        def synced(device, stream):
+            sync(device, stream)
+            self.note("sync", lambda: {"stream": key(stream)})
+
+        def given_back(offload_state):
+            self.computed()
+            return uncast(offload_state)
+
+        def released(hold, reader, ordered=False):
+            try:
+                return release(hold, reader, ordered)
+            finally:
+                self.note("release", lambda: {"hold": named(hold), "ordered": ordered, "kept": hold is not None and hold.current()})
+
+        for name, call in (("get_offload_stream", turned), ("claim_scratch", claimed), ("allocate_private_cast", allocated),
+                           ("cast_to_gathered", copied), ("sync_stream", synced), ("uncast_weights", given_back), ("release_scratch", released)):
+            put(mm, name, call)
+        put(vbar, "vbar_fault", faulted)
+
+    def told(self, jobs, models, given, since, until, takes, wrong):
+        """Ends the writing and says what was written. `jobs` are the threads of the jobs
+        that overlapped, each with its model; `models` every model with its name; `given`
+        what a forward is given; `takes` every call that took pinned memory
+        (`Watch.calls`); `wrong` each job's rounds that differ from its model alone.
+        Whatever goes wrong here is said in `errors` and is nobody else's error."""
+        self.on = False
+        try:
+            return {**self.read(jobs, models, given, since, until, takes, wrong), "errors": self.errors}
+        except Exception as error:
+            return {"errors": self.errors + [f"{type(error).__name__}: {error}", *traceback.format_exc().splitlines()[-4:]]}
+
+    def read(self, jobs, models, given, since, until, takes, wrong):
+        clock = self.clock
+        clock.settle()
+
+        def at(mark):
+            return None if mark is None else round(clock.at(mark), 4)
+
+        names = {thread: f"the {whose} job" for (thread, _), whose in zip(jobs, ("first", "second"))}
+        rounds = {thread: [forward for forward in self.forwards if forward["thread"] == thread and since <= forward["when"] <= until]
+                  for thread, _ in jobs}
+        number = {id(forward): index for mine in rounds.values() for index, forward in enumerate(mine)}
+        records = sorted(self.records, key=lambda record: record["seq"])
+        # A copy with no offload stream is in the stream its thread computes in.
+        streams = {None: "compute", clock.compute: "compute"}
+        for record in records:
+            if record["kind"] == "turn":
+                streams.setdefault(record["stream"], f"offload {sum(name != 'compute' for name in streams.values())}")
+
+        def who(forward, layer):
+            which = number.get(id(forward))
+            return f"{names.get(forward['thread'], 'another thread')}, {'outside the overlap' if which is None else f'round {which}'}, layer {layer}"
+
+        # Every copy to the device, with what its layer did around it: where the copy went
+        # and when, by the device's time, it began, was done, and the layer had computed.
+        steps = {}
+        for record in records:
+            if record["forward"] is not None and record["layer"] is not None:
+                steps.setdefault((id(record["forward"]), record["layer"]), []).append(record)
+        writes = []
+        for (_, layer), mine in steps.items():
+            forward = mine[0]["forward"]
+            use = forward["layers"].get(layer)
+            placed = any(record["kind"] == "fault" and record["placed"] for record in mine)
+            private = [record["at"][1] for record in mine if record["kind"] == "private"]
+            claimed = any(record["kind"] == "claim" and record["hold"] is not None for record in mine)
+            for record in mine:
+                if record["kind"] == "copy" and record["at"] is not None:
+                    to = "private memory" if record["at"][1] in private else "its place in the VBAR" if placed else "a stream's scratch" if claimed else "unknown"
+                    writes.append({"forward": forward, "layer": layer, "seq": record["seq"], "when": record["when"], "at": record["at"], "host": record["host"],
+                                   "from": record["from"], "to": to, "stream": streams.get(record["stream"], str(record["stream"])),
+                                   "begun": at(record["begun"]), "done": at(record["done"]), "read": at(use["read"]) if use else None,
+                                   "ended": use["seq"] if use else None, "left": use["when"] if use else None})
+        writes.sort(key=lambda write: write["seq"])
+
+        def of(write):
+            return {"by": who(write["forward"], write["layer"]), "to": write["to"], "address": hex(write["at"][1]), "bytes": write["at"][2], "stream": write["stream"],
+                    "copy_begun_ms": write["begun"], "copy_done_ms": write["done"], "layer_done_ms": write["read"]}
+
+        told = {"records": len(records), "streams": sorted(streams.values()), "jobs": []}
+        holders = {}
+        found_held = {thread: {"given": 0, "refused_held_by_another_thread": 0, "refused_held_by_this_thread": 0, "refused_held_by_nobody_seen": 0} for thread, _ in jobs}
+        for record in records:
+            if record["kind"] == "claim" and record["thread"] in found_held and number.get(id(record["forward"])) is not None:
+                if record["hold"] is not None:
+                    holders[record["hold"]] = record["thread"]
+                    found_held[record["thread"]]["given"] += 1
+                else:
+                    holder = holders.get(record["found"])
+                    found_held[record["thread"]]["refused_held_by_" + ("nobody_seen" if holder is None else "this_thread" if holder == record["thread"] else "another_thread")] += 1
+            elif record["kind"] == "claim" and record["hold"] is not None:
+                holders[record["hold"]] = record["thread"]
+        for thread, _ in jobs:
+            mine = [write for write in writes if write["forward"]["thread"] == thread and number.get(id(write["forward"])) is not None]
+            told["jobs"].append({
+                "forwards": len(rounds[thread]), "layers_left": sum(len(forward["layers"]) for forward in rounds[thread]),
+                "weights_copied_to": {to: sum(write["to"] == to for write in mine) for to in sorted({write["to"] for write in mine})},
+                "bytes_of_private_memory": sum(write["at"][2] for write in mine if write["to"] == "private memory"),
+                "copies_in_each_stream": {stream: sum(write["stream"] == stream for write in mine) for stream in sorted({write["stream"] for write in mine})},
+                "scratch_claims": found_held[thread]})
+
+        # Memory one layer's weight was copied to, and another's after it. In order is
+        # where the later copy began, by the device's time, when the earlier weight's
+        # layer had computed (`computed`). A copy in a stream that was made to wait for
+        # that layer is always in order. One that is not in order began before the
+        # compute stream got to the layer's mark; where the other job's work came
+        # between the layer's compute and its mark, it may still have begun after the
+        # compute itself.
+        reuse = {which: {"in_order": 0, "not_in_order": 0, "not_timed": 0} for which in ("between_jobs", "within_a_job")}
+        reuse["not_in_order_first"] = []
+        for index, later in enumerate(writes):
+            for earlier in writes[:index]:
+                if (earlier["forward"] is later["forward"] and earlier["layer"] == later["layer"]) or not meet(earlier["at"], later["at"]):
+                    continue
+                order = "not_timed" if later["begun"] is None or earlier["read"] is None else "in_order" if later["begun"] >= earlier["read"] else "not_in_order"
+                reuse["within_a_job" if earlier["forward"]["thread"] == later["forward"]["thread"] else "between_jobs"][order] += 1
+                if order == "not_in_order" and len(reuse["not_in_order_first"]) < 8:
+                    reuse["not_in_order_first"].append({"first": of(earlier), "then": of(later)})
+        told["memory_written_again"] = reuse
+
+        # A round that differs: the first layer whose output does, and what happened to
+        # the memory its weight was copied to and from before it had computed.
+        told["wrong"] = []
+        labels = {id(patcher): name for name, patcher in models}
+        for (thread, patcher), differing in zip(jobs, wrong):
+            alone = next((forward for forward in self.forwards if forward["patcher"] is patcher and forward["layers"]), None)
+            for which in differing[:4]:
+                found = {"job": names[thread], "round": which}
+                told["wrong"].append(found)
+                if alone is None or which >= len(rounds[thread]):
+                    found["error"] = "the forward, or the model's forward alone, was not written down"
+                    continue
+                forward = rounds[thread][which]
+
+                def same(layer):
+                    return torch.equal(forward["layers"][layer]["output"].float().cpu(), alone["layers"][layer]["output"].float().cpu())
+
+                differs = [layer for layer in sorted(forward["layers"]) if layer in alone["layers"] and not same(layer)]
+                found["layers_that_differ"] = differs
+                if not differs:
+                    continue
+                layer = differs[0]
+                mine = [write for write in writes if write["forward"] is forward and write["layer"] == layer]
+                found["what_the_first_of_them_did"] = [record["kind"] + {"fault": " placed" if record.get("placed") else " not placed",
+                                                                        "claim": " given" if record.get("hold") is not None else " refused"}.get(record["kind"], "")
+                                                      for record in steps.get((id(forward), layer), [])]
+                found["its_weight_was_copied"] = [{**of(write), "from": [hex(source[1]) for source in write["from"]]} for write in mine]
+
+                def meanwhile(other, write):
+                    if other is write or not meet(other["at"], write["at"]):
+                        return False
+                    if None in (other["begun"], other["done"], write["begun"], write["read"]):
+                        return write["seq"] < other["seq"] < (write["ended"] if write["ended"] is not None else float("inf"))
+                    return other["done"] > write["begun"] and other["begun"] < write["read"]
+
+                found["written_there_before_it_had_computed"] = [of(other) for write in mine for other in writes if meanwhile(other, write)]
+                if mine:
+                    done = [write["done"] for write in mine if write["done"] is not None]
+                    window = (min(write["when"] for write in mine), max([forward["layers"][layer]["when"], *(clock.when(each) for each in done)]))
+                    sources = [source for write in mine for source in write["from"]]
+                    found["host_memory_it_copied_from_written_meanwhile"] = [
+                        of(other) for other in writes if other["host"] is not None and not any(other is write for write in mine)
+                        and window[0] <= other["when"] <= window[1] and any(meet(other["host"], source) for source in sources)]
+                    found["pinned_memory_taken_meanwhile"] = [
+                        {"from": labels.get(id(taken), "another model"), "by": names.get(taker, "another thread"), "bytes": freed}
+                        for taken, taker, when, freed in list(takes) if window[0] <= when <= window[1]]
+                found["computed_with"] = self.weights(models, given, alone, forward, layer, patcher)
+        return told
+
+    def weights(self, models, given, alone, forward, layer, patcher):
+        """Which weight a layer computed with. What entered the layer goes through every
+        layer's weight of every model, and each row of what the layer gave is whose it
+        equals: a copy that another overtook shows as rows of two weights."""
+        actual = forward["layers"][layer]["output"]
+        entered = alone["layers"][layer - 1]["output"] if layer else given.to(actual.device)
+
+        def through(module):
+            bias = getattr(module, "bias", None)
+            return torch.nn.functional.linear(entered, module.weight.to(entered.device, entered.dtype),
+                                              None if bias is None else bias.to(entered.device, entered.dtype)).flatten().float().cpu()
+
+        with torch.inference_mode():
+            gave, expected, own = actual.flatten().float().cpu(), alone["layers"][layer]["output"].flatten().float().cpu(), through(patcher.model[layer])
+            exactly = torch.equal(own, expected)
+
+            def like(rows):
+                return gave == rows if exactly else torch.isclose(gave, rows, rtol=2e-3, atol=1e-3)
+
+            mine = like(own)
+            others = []
+            for name, model in models:
+                for index, module in enumerate(model.model):
+                    if module is not patcher.model[layer]:
+                        rows = like(through(module)) & ~mine
+                        if rows.any():
+                            others.append((int(rows.sum()), f"{name}, layer {index}", rows))
+        others.sort(key=lambda other: -other[0])
+        explained, found = mine.clone(), []
+        for count, name, rows in others[:3]:
+            where = rows.nonzero().flatten()
+            found.append({"weight": name, "rows": count, "first_row": int(where[0]), "last_row": int(where[-1])})
+            explained |= rows
+        return {"rows": gave.numel(), "compared": "exactly" if exactly else "nearly: its own weight does not give the output alone exactly here",
+                "rows_of_its_own_weight": int(mine.sum()), "rows_of_another_weight": found, "rows_of_no_weight": int((~explained).sum())}
+
+
 class Device:
     """Models whose weights AIMDO places, on the device."""
 
     working = 256 * MIB
 
-    def __init__(self, index, streaming=False):
+    def __init__(self, index, streaming=False, trace=False):
         self.device, self.cpu, self.streaming = torch.device("cuda", index), torch.device("cpu"), streaming
+        self.trace = Trace(Clock(self.device)) if trace else None
+        if self.trace is not None:
+            self.trace.install()
         self.input = torch.randn(1, WIDTH, generator=torch.Generator().manual_seed(7)).to(torch.float16)
         import dinkster_aimdo.model_vbar
 
@@ -225,6 +610,8 @@ class Device:
         values = torch.Generator().manual_seed(seed)
         for layer in layers:
             layer.weight.data.copy_(torch.randn(layer.weight.shape, generator=values) / WIDTH ** 0.5)
+        if self.trace is not None:
+            self.trace.watch(layers)
         return model_patcher.ModelPatcherDynamic(torch.nn.Sequential(*layers), self.device, self.cpu)
 
     def forward(self, patcher, fails=False):
@@ -233,6 +620,8 @@ class Device:
         def failing(module, arguments):
             raise RuntimeError("the forward failed")
 
+        if self.trace is not None:
+            self.trace.forward(patcher)
         hook = patcher.model[LAYERS // 2].register_forward_pre_hook(failing) if fails else None
         try:
             with torch.inference_mode():
@@ -335,13 +724,14 @@ def described(refusal, seconds):
     return {"reason": refusal.reason, "temporary": refusal.temporary, "seconds": seconds, "message": str(refusal)}
 
 
-def qualify(bench, rounds=12):
+def qualify(bench, rounds=12, report=None):
     """Runs every check on the models of `bench` and returns what it measured, with
     `doubts`: what was not shown, where nothing was wrong. Raises where something was,
-    with every job it started ended."""
+    with every job it started ended; a `report` the caller gave then has what was
+    measured until then."""
     jobs, waits = [], [threading.Event() for _ in range(2)]
     try:
-        return checks(bench, rounds, jobs, *waits)
+        return checks(bench, rounds, jobs, *waits, {} if report is None else report)
     finally:
         for wait in waits:
             wait.set()
@@ -351,8 +741,8 @@ def qualify(bench, rounds=12):
                 job.thread.join(LIMIT)
 
 
-def checks(bench, rounds, jobs, proceed, leave):
-    report, doubts = {}, []
+def checks(bench, rounds, jobs, proceed, leave, report):
+    doubts = []
 
     def Job():
         jobs.append(Thread())
@@ -364,8 +754,14 @@ def checks(bench, rounds, jobs, proceed, leave):
     def load(patcher):
         mm.load_models_gpu([patcher], memory_required=bench.working)
 
+    def differing(outputs, patcher):
+        """The forwards that differ from the model alone: which, in how many values, and by how much at most."""
+        return [{"round": index, "values": int((output != alone[id(patcher)]).sum()), "of": output.numel(),
+                 "largest": float((output - alone[id(patcher)]).abs().max())}
+                for index, output in enumerate(outputs) if not torch.equal(output, alone[id(patcher)])]
+
     def exact(outputs, patcher, whose):
-        wrong = [index for index, output in enumerate(outputs) if not torch.equal(output, alone[id(patcher)])]
+        wrong = [each["round"] for each in differing(outputs, patcher)]
         assert not wrong, f"forwards {wrong} of {whose} model differ from the model alone"
 
     def refused(attempt, what):
@@ -398,28 +794,34 @@ def checks(bench, rounds, jobs, proceed, leave):
     start, spans = threading.Barrier(2), ([], [])
     a.start(run, bench, first, rounds, spans[0], start)
     b.start(run, bench, second, rounds, spans[1], start)
-    outputs = a.result(), b.result()
+    # What both jobs gave, or ended by, and everything counted, before anything is asserted.
+    outputs, errors = [], []
+    for job in (a, b):
+        try:
+            outputs.append(job.result())
+        except Exception as error:
+            outputs.append([])
+            errors.append(error)
     ended = time.perf_counter()
-    exact(outputs[0], first, "the first job's")
-    exact(outputs[1], second, "the second job's")
-    for patcher, thread, whose in ((first, a, "first"), (second, b, "second")):
-        foreign = watch.by_others(patcher, thread, held_since, ended)
-        assert not foreign, f"another thread took pinned memory from the model the {whose} job holds and runs, {len(foreign)} time(s)"
     inside = [overlapping(spans[0], spans[1]), overlapping(spans[1], spans[0])]
     during = [call for call in watch.calls if held_since <= call[2] <= ended]
+    foreign = [watch.by_others(patcher, thread, held_since, ended) for patcher, thread in ((first, a), (second, b))]
+    wrong = [differing(mine, patcher) for mine, patcher in zip(outputs, (first, second))]
     report["overlap"] = {
-        "rounds": rounds, "seconds": [mine[-1][1] - mine[0][0] for mine in spans],
+        "rounds": rounds, "seconds": [mine[-1][1] - mine[0][0] if mine else None for mine in spans],
         "rounds_begun_inside_a_round_of_the_other_job": inside,
+        "forwards_each_job_gave": [len(mine) for mine in outputs],
+        "forwards_that_differ_from_the_model_alone": wrong,
+        "errors_the_jobs_ended_by": [f"{type(error).__name__}: {error}" for error in errors],
+        "times_another_thread_took_pins_from_a_jobs_model": [len(each) for each in foreign],
         "pin_bytes_each_job_took_from_its_own_model": [sum(call[3] for call in during if call[0] is patcher and call[1] == thread.thread.ident)
                                                        for patcher, thread in ((first, a), (second, b))],
         "pin_bytes_taken_from_the_model_nobody_holds": sum(call[3] for call in during if call[0] is idle)}
-    if not all(inside):
-        doubts.append("no round of one job began while a round of the other was in flight")
     # What each job's forwards did, counted: a weight given its place in the model's VBAR
     # after the place was empty was brought back to it, and one given none was streamed.
     counts = [bench.counted(thread.thread.ident, held_since, ended) for thread in (a, b)]
-    stayed = [max(each[2] for each in mine) for mine in spans]
-    left = [min(each[3] for each in mine) for mine in spans]
+    stayed = [max((each[2] for each in mine), default=0) for mine in spans]
+    left = [min((each[3] for each in mine), default=0) for mine in spans]
     grown = bench.scratch() - scratch
     report["overlap"].update({
         "weights_given_their_place_in_the_vbar": [count[0] for count in counts],
@@ -429,6 +831,19 @@ def checks(bench, rounds, jobs, proceed, leave):
         "most_that_stayed_when_the_weights_had_left_mib": [most / MIB for most in stayed],
         "least_a_forward_left_on_the_device_mib": [least / MIB for least in left],
         "scratch_grown_mib": grown / MIB})
+    if getattr(bench, "trace", None) is not None:
+        report["trace"] = bench.trace.told(
+            [(a.thread.ident, first), (b.thread.ident, second)],
+            [("the first job's model", first), ("the second job's model", second), ("the model nobody holds", idle)],
+            bench.input, held_since, ended, watch.calls, [[each["round"] for each in mine] for mine in wrong])
+    if errors:
+        raise errors[0]
+    exact(outputs[0], first, "the first job's")
+    exact(outputs[1], second, "the second job's")
+    for each, whose in zip(foreign, ("first", "second")):
+        assert not each, f"another thread took pinned memory from the model the {whose} job holds and runs, {len(each)} time(s)"
+    if not all(inside):
+        doubts.append("no round of one job began while a round of the other was in flight")
     for whose, (placed, streamed, asked, _), most, least in zip(("first", "second"), counts, stayed, left):
         if most:
             doubts.append(f"weights of the {whose} job's model stayed on the device when they had left, so its forwards did not have to bring them all")
@@ -538,6 +953,17 @@ def checks(bench, rounds, jobs, proceed, leave):
     return report
 
 
+def identity():
+    """What this process runs: this script, the library's modules that are not this tree's,
+    and every native AIMDO library the process has mapped, each by its hash."""
+    strays = sorted(name for name, module in list(sys.modules.items())
+                    if name.split(".")[0] == "dinkster_inference" and getattr(module, "__file__", None) and ROOT not in Path(module.__file__).resolve().parents)
+    maps = Path("/proc/self/maps")
+    mapped = sorted({line.split()[-1] for line in maps.read_text().splitlines() if "aimdo" in line and line.endswith((".so", ".dll"))}) if maps.exists() else []
+    return {"script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "library_modules_outside_this_tree": strays,
+            "native_libraries": {path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in mapped}}
+
+
 def main():
     pinned = re.search(r'"dinkster-aimdo==([^"]+)"', (ROOT / "pyproject.toml").read_text()).group(1)
     version = importlib.metadata.version("dinkster-aimdo")
@@ -545,14 +971,22 @@ def main():
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
-    bench = Device(INDEX, streaming=STREAMING)
+    bench = Device(INDEX, streaming=STREAMING, trace=TRACE)
     free = mm.get_free_memory(bench.device)
     assert free > 3 * 2 ** 30, "this needs a device with 3 GiB free"
     way = "STREAMING" if STREAMING else "AS_RUN"
     report = {"way": way.lower(), "device": torch.cuda.get_device_name(bench.device), "free_gib": free / 2 ** 30, "torch": torch.__version__,
               "dinkster_aimdo": version, "allocator": torch.cuda.get_allocator_backend()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
-    report.update(qualify(bench, rounds))
+    report["traced"], report["identity"] = getattr(bench, "trace", None) is not None, identity()
+    try:
+        qualify(bench, rounds, report)
+    except BaseException as error:
+        report["error"] = f"{type(error).__name__}: {error}"
+        sys.stdout.write(json.dumps(report, indent=1, default=str) + "\n")
+        sys.stdout.write(f"DISTINCT_MODELS_ONE_DEVICE_{way}_FAILED " + " ".join(report["error"].split()) + "\n")
+        sys.stdout.flush()
+        raise
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
     sys.stdout.write(f"DISTINCT_MODELS_ONE_DEVICE_{way}_" + ("INCONCLUSIVE " + "; ".join(report["doubts"]) if report["doubts"] else "PASS") + "\n")
     faulthandler.cancel_dump_traceback_later()

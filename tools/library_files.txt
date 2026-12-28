@@ -490,6 +490,7 @@ tests tests-unit/comfy_test/grouped_diffusion_test.py
 tests tests-unit/comfy_test/scoped_reset_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/memory_reservations_concurrent_cuda.py
+tests tests-unit/memory_reservations_concurrent_cuda.sh
 tests tests-unit/memory_reservations_cuda.py
 tests tests-unit/memory_reservations_writable_cuda.py
 tests tests-unit/memory_reservations_writeback_flip_cuda.py

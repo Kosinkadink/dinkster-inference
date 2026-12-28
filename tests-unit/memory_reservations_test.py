@@ -9,10 +9,13 @@ import contextlib
 import ctypes
 import contextvars
 import gc
+import hashlib
 import importlib.util
 import itertools
+import json
 import math
 from pathlib import Path
+import re
 import threading
 import time
 import types
@@ -3856,7 +3859,7 @@ class Rehearsal:
     device, working = DEVICE, GIB
 
     def __init__(self, world, streaming=False, held=True):
-        self.world, self.wrong, self.streaming, self.held = world, None, streaming, held
+        self.world, self.wrong, self.breaks, self.streaming, self.held = world, None, None, streaming, held
         self.faults, self.asked, self.grown = [], [], 0
 
     def model(self, seed):
@@ -3869,6 +3872,8 @@ class Rehearsal:
         if fails:
             raise RuntimeError("the forward failed")
         patcher.forwards += 1
+        if (patcher.seed, patcher.forwards) == self.breaks:
+            raise RuntimeError("the device failed")
         patcher.pinned = GIB // 4
         patcher.in_place = GIB if patcher.loads > getattr(patcher, "left_at", -1) else 0
         self.faults.append((threading.get_ident(), time.perf_counter(), bool(patcher.in_place)))
@@ -3901,7 +3906,7 @@ class Rehearsal:
         mm.free_memory(1e30, DEVICE)
 
 
-def test_the_device_script_for_two_jobs_on_one_device_tells_what_it_is_to_tell(world, monkeypatch):
+def test_the_device_script_for_two_jobs_on_one_device_tells_what_it_is_to_tell(world, monkeypatch, capsys):
     path = Path(__file__).with_name("memory_reservations_concurrent_cuda.py")
     spec = importlib.util.spec_from_file_location(path.stem, path)
     script = importlib.util.module_from_spec(spec)
@@ -3925,11 +3930,44 @@ def test_the_device_script_for_two_jobs_on_one_device_tells_what_it_is_to_tell(w
     report = script.qualify(Rehearsal(world, streaming=True, held=False), rounds=6)
     assert report["doubts"] == ["no layer found a stream's scratch held, so the hold was not shown to keep two jobs' weights apart"]
 
-    # A forward that gives another output beside the other job is told.
-    bench = Rehearsal(world)
+    # A forward that gives another output beside the other job is told, and what both jobs
+    # did until then is in the report the caller gave, counts and all.
+    bench, report = Rehearsal(world), {}
     bench.wrong = (12, 4)
     with pytest.raises(AssertionError, match="of the second job's model differ"):
-        script.qualify(bench, rounds=6)
+        script.qualify(bench, rounds=6, report=report)
+    assert report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[], [{"round": 2, "values": 4, "of": 4, "largest": 12.0}]]
+    assert report["overlap"]["forwards_each_job_gave"] == report["overlap"]["weights_given_their_place_in_the_vbar"] == [6, 6]
+
+    # A job that ends by an error in the overlap is told with what the other job gave.
+    bench, report = Rehearsal(world), {}
+    bench.breaks = (11, 3)
+    with pytest.raises(RuntimeError, match="the device failed"):
+        script.qualify(bench, rounds=6, report=report)
+    assert report["overlap"]["errors_the_jobs_ended_by"] == ["RuntimeError: the device failed"] and report["overlap"]["forwards_each_job_gave"] == [0, 6]
+
+    # Run as a script, it prints that report and the error before it ends by the error.
+    wrong = Rehearsal(world, streaming=True)
+    wrong.wrong = (11, 7)
+    with monkeypatch.context() as patch:
+        patch.setattr(script, "STREAMING", True)
+        patch.setattr(script, "Device", lambda index, streaming, trace: wrong)
+        patch.setattr(script.importlib.metadata, "version", lambda name: re.search(r'"dinkster-aimdo==([^"]+)"', (path.parents[1] / "pyproject.toml").read_text()).group(1))
+        patch.setattr(torch.cuda, "get_device_name", lambda device: "a rehearsal")
+        patch.setattr(torch.cuda, "get_allocator_backend", lambda: "none")
+        # What the script sets for its own process is put back when this is over.
+        patch.setattr(script.memory_management, "aimdo_enabled", script.memory_management.aimdo_enabled)
+        patch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", True)
+        capsys.readouterr()
+        with pytest.raises(AssertionError, match=r"forwards \[5\] of the first job's model differ"):
+            script.main()
+    printed, last = capsys.readouterr().out.rstrip().rsplit("\n", 1)
+    assert last == "DISTINCT_MODELS_ONE_DEVICE_STREAMING_FAILED AssertionError: forwards [5] of the first job's model differ from the model alone"
+    printed = json.loads(printed)
+    assert printed["error"] == last.split("FAILED ")[1] and not printed["traced"]
+    assert printed["identity"]["script_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest() and printed["identity"]["library_modules_outside_this_tree"] == []
+    assert printed["overlap"]["forwards_that_differ_from_the_model_alone"] == [[{"round": 5, "values": 4, "of": 4, "largest": 11.0}], []]
+    assert printed["overlap"]["weights_given_none_and_streamed"] == printed["overlap"]["of_them_found_it_held"] == [12, 12]
 
     # A library that takes pinned memory from whatever is loaded is told.
     @contextlib.contextmanager
