@@ -374,7 +374,7 @@ def _cond_batch_options(batch, x_in, timestep, model_options, transformer_option
             transformer_options.get('patches', {}), patches)
     transformer_options['cond_or_uncond'] = [index for _, index in batch.items]
     transformer_options['uuids'] = [p.uuid for p, _ in batch.items]
-    transformer_options['cond_areas'] = [p.area for p, _ in batch.items]
+    transformer_options['cond_areas'] = tuple(None if p.area is None else tuple(p.area) for p, _ in batch.items)
     transformer_options['cond_full_shape'] = tuple(x_in.shape[2:])
     transformer_options['sigmas'] = timestep
     return transformer_options
