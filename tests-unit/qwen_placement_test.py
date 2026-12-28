@@ -998,3 +998,106 @@ def test_unproven_replay_retains_storage_and_only_quarantines_its_device(monkeyp
     with reservations.cuda_graph_replay(neighbor):
         pass
     assert not torch.cuda.is_initialized()
+
+
+def test_retained_qwen_owner_survives_global_unload_after_placement_and_job_exit(model, monkeypatch):
+    from dinkster_inference import graph_memory, memory_reservations as reservations, model_management as mm, model_patcher, qwen_placement
+    from dinkster_inference.text_encoders.llama import FixedKV
+
+    cpu, target, neighbor = torch.device("cpu"), torch.device("cuda:0"), torch.device("cuda:1")
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 0)
+    monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
+    monkeypatch.setattr(mm, "soft_empty_cache", lambda *args, **kwargs: None)
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+    failure = RuntimeError("Qwen capture completion unknown")
+    graphs = []
+
+    class Stream:
+        waits = 0
+
+        def wait_stream(self, stream):
+            pass
+
+        def synchronize(self):
+            self.waits += 1
+            if self.waits == 2:
+                raise failure
+
+    class Graph:
+        resets = launches = 0
+
+        def __init__(self):
+            graphs.append(self)
+
+        def reset(self):
+            self.resets += 1
+
+        def replay(self):
+            self.launches += 1
+
+    setup = Stream()
+    monkeypatch.setattr(torch.cuda, "device", lambda *args: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: setup)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda *args: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "graph", lambda *args, **kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(reservations.MemoryJob, "queues_on", lambda *args: None)
+    healthy = model_patcher.ModelPatcher(torch.nn.Linear(3, 5), cpu, cpu)
+    mm.load_model_gpu(healthy)
+    healthy_loaded = next(loaded for loaded in mm.current_loaded_models if loaded.model is healthy)
+
+    with pytest.raises(RuntimeError) as caught:
+        with place_qwen_ranges(model, [cpu], 8, fixed_kv=True, replay=True, workspace=[0]) as (_, placement):
+            job = reservations.current()
+            patcher = placement.patchers[0]
+            loaded = next(loaded for loaded in mm.current_loaded_models if loaded.model is patcher)
+            # Device/stream doubles exercise CUDA ownership without moving any
+            # tensor off CPU. The actual placement, patchers and unload stay real.
+            patcher.load_device = loaded.device = target
+            healthy.load_device = healthy_loaded.device = neighbor
+            span, view = placement.ranges[0]
+            cache = FixedKV(torch.zeros(1, 8, 2), torch.zeros(1, 8, 2), 1, torch.tensor(0), torch.tensor(1))
+
+            def forward(*args, **kwargs):
+                cache.prepare(1)
+                return (kwargs["embeds"],)
+
+            monkeypatch.setattr(view, "forward", forward)
+            request = qwen_placement._StepReplay(placement)
+            with torch.inference_mode():
+                request.run_range(SimpleNamespace(first=span.first, device=target), view,
+                                  torch.ones(1, 1, 32, dtype=torch.bfloat16), [cache], None, None)
+    assert caught.value is failure and not placement.active
+    assert reservations.current() is None and not job.active()
+    assert not job.weights and not job.working and not job.alone
+    assert not reservations.held(patcher.model) and not reservations.held(healthy.model)
+    assert patcher in mm.loaded_models() and healthy in mm.loaded_models()
+    owner = graph_memory._QUARANTINED[0][3][1][0]
+    assert owner.view is view and owner.completion_error is failure
+    owner_reference = weakref.ref(owner)
+    weight = next(view.parameters())
+    pointer, expected = weight.data_ptr(), weight.detach().clone()
+    retained = {name: weakref.ref(getattr(owner, name)) for name in ("input", "output", "graph", "stream")}
+    failure.__traceback__ = None
+    del caught, owner, request, placement, job
+    gc.collect()
+
+    monkeypatch.setattr(mm, "get_all_torch_devices", lambda: [target, neighbor])
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "native")
+    monkeypatch.setattr(mm, "get_free_memory", lambda device, **kwargs: 0)
+    for _ in range(2):
+        mm.unload_all_models()
+        gc.collect()
+        assert owner_reference() is not None and all(reference() is not None for reference in retained.values())
+        assert next(owner_reference().view.parameters()).data_ptr() == pointer
+        torch.testing.assert_close(next(owner_reference().view.parameters()), expected, rtol=0, atol=0)
+        assert owner_reference().retained_weights[0].data_ptr() == pointer
+        assert patcher in mm.loaded_models() and patcher.loaded_size() > 0
+        assert healthy not in mm.loaded_models() and healthy.loaded_size() == 0
+        assert graphs[0].resets == graphs[0].launches == 0
+    assert reservations.quarantined(target) is failure and reservations.quarantined(neighbor) is None
+    assert not torch.cuda.is_initialized()
