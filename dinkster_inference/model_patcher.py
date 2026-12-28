@@ -2372,26 +2372,25 @@ class ModelPatcherDynamic(ModelPatcher):
                 module, offset = stack[split]
                 module_pin = module._pins[subset]
                 split -= 1
-                if module_pin.get("staging_readers", 0):
-                    # Revisit this registration after its invocation completes.
-                    retained_split = max(retained_split, split + 1)
-                stack_split[0] = max(split, retained_split)
-                if module_pin.get("staging_readers", 0):
-                    continue
-                if not module_pin["registered"]:
-                    continue
-                pin = module_pin["pin"]
-                size = pin.numel() * pin.element_size()
-                if torch.cuda.cudart().cudaHostUnregister(pin.data_ptr()) != 0:
-                    dinkster_inference.model_management.discard_cuda_async_error()
-                    continue
-                module_pin["registered"] = False
-                dinkster_inference.model_management.TOTAL_PINNED_MEMORY = max(0, dinkster_inference.model_management.TOTAL_PINNED_MEMORY - size)
-                pinned_size[0] = max(0, pinned_size[0] - size)
-                freed += size
-                ram_to_unload -= size
-                if ram_to_unload <= 0:
-                    return freed
+                with dinkster_inference.pinned_memory.reclaim_pin(module_pin) as claimed:
+                    if not claimed:
+                        # Revisit after the source reader or reclaimer completes.
+                        retained_split = max(retained_split, split + 1)
+                    stack_split[0] = max(split, retained_split)
+                    if not claimed or not module_pin["registered"]:
+                        continue
+                    pin = module_pin["pin"]
+                    size = pin.numel() * pin.element_size()
+                    if torch.cuda.cudart().cudaHostUnregister(pin.data_ptr()) != 0:
+                        dinkster_inference.model_management.discard_cuda_async_error()
+                        continue
+                    module_pin["registered"] = False
+                    dinkster_inference.model_management.TOTAL_PINNED_MEMORY = max(0, dinkster_inference.model_management.TOTAL_PINNED_MEMORY - size)
+                    pinned_size[0] = max(0, pinned_size[0] - size)
+                    freed += size
+                    ram_to_unload -= size
+                    if ram_to_unload <= 0:
+                        return freed
         return freed
 
     def partially_unload_ram(self, ram_to_unload, subsets=[ "weights-fast", "patches-fast", "weights-loaded", "patches-loaded", "weights", "patches" ]):
@@ -2406,27 +2405,29 @@ class ModelPatcherDynamic(ModelPatcher):
                 module, offset = stack[-1]
                 with dinkster_inference.offloader_writeback.lock(module):
                     module_pin = module._pins[subset]
-                    if module_pin.get("staging_readers", 0):
-                        # HostBuffer truncation cannot cross a live source range.
-                        break
-                    dinkster_inference.offloader_writeback.release_pin(module, subset)
-                    dinkster_inference.pinned_memory.flush_pin(module, module_pin)
-                    stack.pop()
-                    pin = module_pin["pin"]
-                    size = pin.numel() * pin.element_size()
-                    module_pin["balancer_entry"][-1] = None
-                    del module_pin["balancer_entry"]
-                    del module_pin["pin"]
-                    registered = module_pin["registered"]
-                    hostbuf.truncate(offset, do_unregister=registered)
-                    stack_split[0] = min(stack_split[0], len(stack) - 1)
-                    if registered:
-                        dinkster_inference.model_management.TOTAL_PINNED_MEMORY = max(0, dinkster_inference.model_management.TOTAL_PINNED_MEMORY - size)
-                        pinned_size[0] = max(0, pinned_size[0] - size)
-                freed += size
-                ram_to_unload -= size
-                if ram_to_unload <= 0:
-                    return freed
+                    with dinkster_inference.pinned_memory.reclaim_pin(module_pin) as claimed:
+                        if not claimed:
+                            # HostBuffer truncation cannot cross a live source range.
+                            break
+                        dinkster_inference.offloader_writeback.release_pin(module, subset)
+                        dinkster_inference.pinned_memory.flush_pin(module, module_pin)
+                        with dinkster_inference.memory_reservations.LOCK:
+                            stack.pop()
+                            pin = module_pin["pin"]
+                            size = pin.numel() * pin.element_size()
+                            module_pin["balancer_entry"][-1] = None
+                            del module_pin["balancer_entry"]
+                            del module_pin["pin"]
+                            registered = module_pin["registered"]
+                        hostbuf.truncate(offset, do_unregister=registered)
+                        stack_split[0] = min(stack_split[0], len(stack) - 1)
+                        if registered:
+                            dinkster_inference.model_management.TOTAL_PINNED_MEMORY = max(0, dinkster_inference.model_management.TOTAL_PINNED_MEMORY - size)
+                            pinned_size[0] = max(0, pinned_size[0] - size)
+                        freed += size
+                        ram_to_unload -= size
+                        if ram_to_unload <= 0:
+                            return freed
         return freed
 
     def patch_model(self, device_to=None, lowvram_model_memory=0, load_weights=True, force_patch_weights=False):

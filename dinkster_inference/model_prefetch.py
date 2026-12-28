@@ -418,12 +418,16 @@ def _stage_next(queue, device):
             # Retain every packed source before faulting peers. Eviction must
             # neither unregister nor steal/truncate it while its copy is pending.
             for s, source in packed_sources.items():
-                source[1]["staging_readers"] = source[1].get("staging_readers", 0) + 1
+                if dinkster_inference.pinned_memory.registered_packed_source(s, source, acquire=True) is None:
+                    refused = "packed_source_changed"
+                    break
                 dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
                     "signature": None, "resident": False, "allocation": s._v,
                     "planned_scratch": True, "packed_source": source,
                 }
             for s in modules:
+                if refused is not None:
+                    break
                 if s in scratch_only:
                     continue
                 signature = dinkster_aimdo.model_vbar.vbar_fault(s._v)
