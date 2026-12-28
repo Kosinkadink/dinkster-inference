@@ -10,7 +10,7 @@ from contextlib import closing
 
 import torch
 
-from dinkster_inference import conds, model_management
+from dinkster_inference import conds, model_management, patcher_extension
 from dinkster_inference.context_windows import (
     ContextHandlerABC, ContextWindowABC, ContextResults, create_weights_pyramid,
 )
@@ -160,7 +160,14 @@ class SpatialContextHandler(ContextHandlerABC):
                 "spatial_context_window": window,
                 "context_window_mapping": (WindowMapping(mapping.full_shape, axes),),
             }}
-            prepared.append((window_idx, window, sub_x, sub_conds, timestep.to(device), options))
+            sub_timestep = timestep.to(device)
+            ordinary = None
+            if device is not None and any(item.get("control") is not None
+                                          for group in sub_conds if group is not None for item in group):
+                from dinkster_inference.samplers import prepare_cond_batch_inputs
+
+                ordinary = prepare_cond_batch_inputs(model, sub_conds, sub_x, sub_timestep, options)
+            prepared.append((window_idx, window, sub_x, sub_conds, sub_timestep, options, ordinary))
         return prepared
 
     def evaluate_context_windows(self, calc_cond_batch, model, x_in, conds, timestep,
@@ -171,9 +178,14 @@ class SpatialContextHandler(ContextHandlerABC):
             prepared_windows = self.prepare_context_windows(
                 model, x_in, conds, timestep, enumerated_context_windows, model_options, device)
         results = []
-        for window_idx, window, sub_x, sub_conds, sub_timestep, options in prepared_windows:
+        for window_idx, window, sub_x, sub_conds, sub_timestep, options, ordinary in prepared_windows:
             model_management.throw_exception_if_processing_interrupted()
-            out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
+            if ordinary is None:
+                out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
+            else:
+                from dinkster_inference.samplers import calc_cond_batch_prepared
+
+                out = calc_cond_batch_prepared(model, ordinary)
             if len(out) != len(sub_conds) or any(t.shape != sub_x.shape for t in out):
                 raise ValueError("Spatial model outputs must match the input window and conditioning count")
             # ContextResults keeps the temporal path's per-cond, per-modality layout.
@@ -212,6 +224,12 @@ class SpatialContextHandler(ContextHandlerABC):
         return self._execute_spatial(calc_cond_batch, model, conds, x_in, timestep, model_options)
 
     def _execute_spatial(self, calc_cond_batch, model, conds, x_in, timestep, model_options, preserve_precision=False):
+        if patcher_extension.get_all_wrappers(
+                patcher_extension.WrappersMP.CALC_COND_BATCH, model_options, is_model_options=True):
+            # Wrappers may rewrite inputs or depend on previous window results.
+            # Preserve their serial contract instead of planning their batches.
+            model_options = {key: value for key, value in model_options.items()
+                             if key not in ("multigpu_clones", "multigpu_thread_pool")}
         windows = self.get_context_windows(model, x_in, model_options)
         device = model_management.intermediate_device()
         dtype = torch.float64 if x_in.dtype == torch.float64 else torch.float32
