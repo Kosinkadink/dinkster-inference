@@ -4194,7 +4194,6 @@ def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_proce
     """The process that starts the cases is told to end while a case runs: the process of
     the case is gone before it ends itself, so whoever waits for it has waited for both."""
     driver = ("import sys; sys.path.insert(0, sys.argv[1]); import pin_claims_beside_finalizer_cuda as probe\n"
-              "import faulthandler, signal; faulthandler.register(signal.SIGUSR1)\n"
               "probe.stop_on_signals()\n"
               "try:\n"
               "    probe.supervise([sys.executable, '-c', sys.argv[2]], limit=120)\n"
@@ -4211,21 +4210,7 @@ def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_proce
         started = int(says.read_text())
         assert alive(started)
         running.send_signal(signal.SIGTERM)
-        try:
-            output, _ = running.communicate(timeout=60)
-        except subprocess.TimeoutExpired:
-            def signals(pid):
-                found = []
-                for task in sorted(os.listdir(f"/proc/{pid}/task")):
-                    with open(f"/proc/{pid}/task/{task}/status") as status:
-                        found.append(task + " " + " ".join(line.strip().replace("\t", "") for line in status if line.startswith(("State", "Sig", "Shd"))))
-                return found
-            report = [f"driver {running.pid}: {signals(running.pid)}", f"case {started} alive {alive(started)}: {signals(started) if alive(started) else None}"]
-            running.send_signal(signal.SIGUSR1)
-            time.sleep(1)
-            running.kill()
-            output, errors = running.communicate()
-            pytest.fail("\n".join(report + ["OUT", output, "ERR", errors]))
+        output, _ = running.communicate(timeout=60)
         assert running.returncode == 2 and output == f"stopped {int(signal.SIGTERM)}\n"
         assert not alive(started), "the process of the case outlived the one that started it"
     finally:
