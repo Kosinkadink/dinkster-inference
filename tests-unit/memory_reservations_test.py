@@ -3017,10 +3017,14 @@ def test_pressure_trim_excludes_only_its_target_outside_all_admission_locks(worl
 
 
 @pytest.mark.parametrize("released,victim", [(0, False), (0, True), (15, True), (38, True)])
-def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypatch, async_pool, released, victim):
+@pytest.mark.parametrize("destination", ["driver", "pool"])
+@pytest.mark.parametrize("entry", ["load", "free"])
+def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypatch, async_pool, released, victim, destination, entry):
     state = async_pool
     state.limit = released
     state.cached[DEVICE] = 0
+    if destination == "pool":
+        state.cached[OTHER] = 20
     monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 40)
     monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
     neighbor, resident = Patcher(world, 8), Patcher(world, 64, device=OTHER)
@@ -3033,7 +3037,7 @@ def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypa
 
     def evict(*args, **kwargs):
         freed = unload(*args, **kwargs)
-        state.driver[OTHER] += freed
+        (state.cached if destination == "pool" else state.driver)[OTHER] += freed
         evictions.append(freed)
         return freed
 
@@ -3046,6 +3050,9 @@ def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypa
             errors.append(error)
 
     def during_trim():
+        if len(state.calls) > 1:
+            assert evictions, "only new eviction cache justifies another reclaim"
+            return
         assert not evictions, "weights were evicted before cached bytes were tried"
         thread = threading.Thread(target=remove_neighbor)
         thread.start()
@@ -3057,12 +3064,22 @@ def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypa
     incoming = Patcher(world, 16, device=OTHER)
     job = Job()
     try:
-        job.run(mm.load_models_gpu, [incoming])
+        if entry == "load":
+            job.run(mm.load_models_gpu, [incoming])
+        else:
+            assert job.run(mm.free_memory, 58, OTHER) == []
         # Demand is 16 * 1.1 + 40, with 20 physical bytes already free.
-        assert state.calls == [(OTHER, 38)]
-        assert sum(evictions) == (38 - released if victim else 0)
-        assert resident.loaded_size() == (26 + released if victim else 0)
-        assert incoming.loaded_size() == (16 if victim else 0)
+        first = min(released, 20) if destination == "pool" else released
+        evicted = 38 - first if victim else 0
+        expected = [(OTHER, 20 if destination == "pool" else 38)]
+        if destination == "pool" and evicted:
+            expected.append((OTHER, evicted))
+        assert state.calls == expected
+        assert sum(evictions) == evicted
+        assert resident.loaded_size() == (64 - evicted if victim else 0)
+        physical = 20 + first + (min(evicted, released) if destination == "pool" else evicted)
+        assert state.driver[OTHER] == physical
+        assert incoming.loaded_size() == (min(16, max(0, physical - 40)) if entry == "load" else 0)
         assert all(loaded.model is not neighbor for loaded in mm.current_loaded_models)
     finally:
         job.end()

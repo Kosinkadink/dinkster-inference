@@ -909,7 +909,7 @@ def extra_reserved_memory():
 def minimum_inference_memory():
     return (1024 * 1024 * 1024) * 0.8 + extra_reserved_memory()
 
-def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=False):
+def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=False, cached_before=None):
     # Use only the allocator selected by memory_management. Importing another
     # namespace here could initialize an independent allocator beside it.
     allocator = getattr(dinkster_inference.memory_management, "dinkster_aimdo", None)
@@ -917,6 +917,8 @@ def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=
     if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
             and is_device_cuda(device) and device.index is not None and not torch.version.hip
             and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"):
+        if cached_before is not None and get_free_memory(device, torch_free_too=True)[1] <= cached_before:
+            return
         if for_dynamic:
             # On-demand weights already give way to allocations. Do not reclaim
             # cache for bytes that the eviction plan would credit to those weights.
@@ -937,11 +939,16 @@ def _reclaim_cached_memory(memory_required, device, keep_loaded=(), for_dynamic=
                         if not torch.cuda.is_current_stream_capturing():
                             free_total, cached = get_free_memory(device, torch_free_too=True)
                             shortfall = min(cached, max(0, math.ceil(memory_required - (free_total - cached))))
+                            if cached_before is not None:
+                                # Eviction may put ordinary weights into the pool.
+                                # Only that new cache justifies a second reclaim.
+                                shortfall = min(shortfall, max(0, cached - cached_before))
                             if shortfall > 0:
                                 trim_pool(device.index, int(shortfall))
                                 driver_free, _ = torch.cuda.mem_get_info(device)
                                 logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
                 yield reclaim
+                return get_free_memory(device, torch_free_too=True)[1]
 
 
 def _evict_models(memory_required, device, keep_loaded=(), for_dynamic=False, pins_required=0, ram_required=0):
@@ -993,8 +1000,11 @@ def _evict_models(memory_required, device, keep_loaded=(), for_dynamic=False, pi
 
 @dinkster_inference.memory_reservations.serialized
 def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins_required=0, ram_required=0):
-    yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic)
-    return _evict_models(memory_required, device, keep_loaded, for_dynamic, pins_required, ram_required)
+    cached_before = yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic)
+    unloaded = _evict_models(memory_required, device, keep_loaded, for_dynamic, pins_required, ram_required)
+    if cached_before is not None:
+        yield from _reclaim_cached_memory(memory_required, device, keep_loaded, for_dynamic, cached_before)
+    return unloaded
 
 
 def _prepare_model_loads(models):
@@ -1068,25 +1078,22 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         if device != torch.device("cpu") and device not in idle:
             demand = sum(dinkster_inference.memory_reservations.weights_to_load(loaded)
                          for loaded in models_to_load if loaded.device == device)
-            yield from _reclaim_cached_memory(
+            cached_before = yield from _reclaim_cached_memory(
                 max(demand * 1.1 + extra_mem, minimum_memory_required) + dinkster_inference.memory_reservations.reserved(device),
                 device, for_dynamic=free_for_dynamic)
             models_to_load, joined_models = _prepare_model_loads(models)
             demand = sum(dinkster_inference.memory_reservations.weights_to_load(loaded)
                          for loaded in models_to_load if loaded.device == device)
             _evict_models(
-                demand * 1.1 + extra_mem + dinkster_inference.memory_reservations.reserved(device),
+                max(demand * 1.1 + extra_mem, minimum_memory_required) + dinkster_inference.memory_reservations.reserved(device),
                 device, for_dynamic=free_for_dynamic, pins_required=total_pins_required.get(device, 0))
             models_to_load, joined_models = _prepare_model_loads(models)
-
-    for device in total_memory_required:
-        idle = dinkster_inference.memory_reservations.idle_devices(models_to_load + joined_models)
-        if device != torch.device("cpu") and device not in idle:
-            reserved_mem = dinkster_inference.memory_reservations.reserved(device)
-            free_mem = get_free_memory_for_load(device) - reserved_mem
-            if free_mem < minimum_memory_required:
-                models_l = _evict_models(minimum_memory_required + reserved_mem, device, for_dynamic=free_for_dynamic)
-                logging.info("{} models unloaded.".format(len(models_l)))
+            if cached_before is not None:
+                demand = sum(dinkster_inference.memory_reservations.weights_to_load(loaded)
+                             for loaded in models_to_load if loaded.device == device)
+                yield from _reclaim_cached_memory(
+                    max(demand * 1.1 + extra_mem, minimum_memory_required) + dinkster_inference.memory_reservations.reserved(device),
+                    device, for_dynamic=free_for_dynamic, cached_before=cached_before)
                 models_to_load, joined_models = _prepare_model_loads(models)
 
     idle = dinkster_inference.memory_reservations.idle_devices(models_to_load + joined_models)
