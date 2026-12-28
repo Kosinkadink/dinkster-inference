@@ -51,8 +51,12 @@ Hook callers provide the sampling job's `max_sigma` and carry the returned
 immutable `ScheduleState` between steps. Repeated sigma does not consume a hold.
 Starts before the job's maximum sigma have no guarantee, matching partial-start
 hook sampling. Dispatch windows and replicas only after advancing job state;
-never store that state on a replica. This numerical API does not change hook
-consumers, hook invalidation or scalar LoRA multipliers.
+never store that state on a replica. `HookKeyframeGroup` uses this evaluator with
+job-owned state. It resolves partial-start guarantees in the sample-sigma dtype
+before compiling eligibility in the current-sigma dtype, then passes an infinite
+maximum because those guarantees are already resolved. Equal-strength keyframe
+transitions do not invalidate hook patches. Hook strengths and LoRA multipliers
+remain scalars; scheduled CLIP encoding still selects explicit keyframes.
 
 `control.set_frame_strengths(values)` supplies one multiplier per original
 latent frame. `control.set_effect_mask(mask)` supplies an independent B1HW or

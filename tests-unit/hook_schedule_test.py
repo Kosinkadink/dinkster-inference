@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from dinkster_inference.cli_args import args
@@ -90,3 +91,30 @@ def test_sampling_jobs_do_not_share_hook_hold_state():
     first, second = guiders
     first.sample(latent, latent, None, torch.tensor([10.0, 9.0, 5.0, 0.0]))
     assert schedule.strength == 0.25
+
+
+@pytest.mark.parametrize('sigma_dtype', [None, torch.float32, torch.float64])
+def test_hook_schedule_preserves_comparison_precision_and_scalar_change(sigma_dtype):
+    schedule = HookKeyframeGroup()
+    for strength, start, hold in ((0.25, 1.00000001, 2), (0.25, 0.75, 1), (-0.5, 0.50000001, 1)):
+        keyframe = HookKeyframe(strength, start_percent=1 - start, guarantee_steps=hold)
+        keyframe.start_t = start
+        schedule.add(keyframe)
+    options = {'sample_sigmas': torch.tensor([1., 0.5, 0.], dtype=torch.float32)}
+    # A float32 maximum retains the first hold even for float64 eligibility.
+    held = schedule.clone()
+    held.keyframes[1].strength = 0.75
+    value = 0.5 if sigma_dtype is None else torch.tensor(0.5, dtype=sigma_dtype)
+    assert not held.prepare_current_keyframe(value, options)
+    assert held.strength == 0.25
+    for sigma, strength, changed in ((0.7, 0.25, False), (0.6, 0.25, False),
+                                     (0.55, 0.25, False), (0.5, -0.5, True)):
+        value = sigma if sigma_dtype is None else torch.tensor(sigma, dtype=sigma_dtype)
+        assert schedule.prepare_current_keyframe(value, options) == changed
+        assert schedule.strength == strength
+    # Eligibility must still honor the current sigma's own precision.
+    schedule.reset()
+    options = {'sample_sigmas': torch.tensor([0.6, 0.], dtype=torch.float32)}
+    value = 0.50000002 if sigma_dtype is None else torch.tensor(0.50000002, dtype=sigma_dtype)
+    assert schedule.prepare_current_keyframe(value, options) == (sigma_dtype == torch.float32)
+    assert schedule.strength == (-0.5 if sigma_dtype == torch.float32 else 0.25)

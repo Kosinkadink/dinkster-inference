@@ -7,7 +7,7 @@ dinkster_inference/model_management.py
 dinkster_inference/controlnet.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
-# Reset hook schedules even when the next run starts at the previous run's sigma.
+# Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
 dinkster_inference/hooks.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
