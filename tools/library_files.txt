@@ -457,6 +457,7 @@ tests tests-unit/comfy_test/test_seedvr2_internals.py
 tests tests-unit/comfy_test/test_seedvr2_vae_tiled.py
 tests tests-unit/comfy_test/tokenizer_test.py
 tests tests-unit/comfy_test/upstream_sync_test.py
+tests tests-unit/comfy_test/vae_decode_rng_test.py
 tests tests-unit/comfy_test/vae_fallback_test.py
 tests tests-unit/comfy_test/vbar_cast_failure_test.py
 tests tests-unit/comfy_test/writable_weights_cuda.py

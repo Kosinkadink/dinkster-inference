@@ -1341,13 +1341,13 @@ class VAE:
     def vae_output_dtype(self):
         return model_management.intermediate_dtype()
 
-    def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap = 16):
+    def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap = 16, vae_options=None):
         steps = samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x, tile_y, overlap)
         steps += samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x // 2, tile_y * 2, overlap)
         steps += samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x * 2, tile_y // 2, overlap)
         pbar = dinkster_inference.utils.ProgressBar(steps)
 
-        decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device)).to(dtype=self.vae_output_dtype())
+        decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device), **(vae_options or {})).to(dtype=self.vae_output_dtype())
         output = self.process_output(
             (dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x // 2, tile_y * 2, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar) +
             dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x * 2, tile_y // 2, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar) +
@@ -1355,22 +1355,22 @@ class VAE:
             / 3.0)
         return output
 
-    def decode_tiled_1d(self, samples, tile_x=256, overlap=32):
+    def decode_tiled_1d(self, samples, tile_x=256, overlap=32, vae_options=None):
         if samples.ndim == 3:
-            decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device)).to(dtype=self.vae_output_dtype())
+            decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device), **(vae_options or {})).to(dtype=self.vae_output_dtype())
         else:
             og_shape = samples.shape
             samples = samples.reshape((og_shape[0], og_shape[1] * og_shape[2], -1))
-            decode_fn = lambda a: self.first_stage_model.decode(a.reshape((-1, og_shape[1], og_shape[2], a.shape[-1])).to(self.vae_dtype).to(self.device)).to(dtype=self.vae_output_dtype())
+            decode_fn = lambda a: self.first_stage_model.decode(a.reshape((-1, og_shape[1], og_shape[2], a.shape[-1])).to(self.vae_dtype).to(self.device), **(vae_options or {})).to(dtype=self.vae_output_dtype())
 
         return self.process_output(dinkster_inference.utils.tiled_scale_multidim(samples, decode_fn, tile=(tile_x,), overlap=overlap, upscale_amount=self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device))
 
-    def decode_tiled_3d(self, samples, tile_t=999, tile_x=32, tile_y=32, overlap=(1, 8, 8)):
-        decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device)).to(dtype=self.vae_output_dtype())
+    def decode_tiled_3d(self, samples, tile_t=999, tile_x=32, tile_y=32, overlap=(1, 8, 8), vae_options=None):
+        decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device), **(vae_options or {})).to(dtype=self.vae_output_dtype())
         return self.process_output(dinkster_inference.utils.tiled_scale_multidim(samples, decode_fn, tile=(tile_t, tile_x, tile_y), overlap=overlap, upscale_amount=self.upscale_ratio, out_channels=self.output_channels, index_formulas=self.upscale_index_formula, output_device=self.output_device))
 
-    def _decode_tiled_owned(self, samples, **kwargs):
-        out = self.first_stage_model.decode_tiled(samples.to(self.vae_dtype).to(self.device), **kwargs)
+    def _decode_tiled_owned(self, samples, vae_options=None, **kwargs):
+        out = self.first_stage_model.decode_tiled(samples.to(self.vae_dtype).to(self.device), **kwargs, **(vae_options or {}))
         return self.process_output(out.to(device=self.output_device, dtype=self.vae_output_dtype(), copy=True))
 
     def encode_tiled_(self, pixel_samples, tile_x=512, tile_y=512, overlap = 64):
@@ -1429,7 +1429,14 @@ class VAE:
         return args
 
     def decode(self, samples_in, vae_options={}):
+        """Decode with model options; a generator belongs to this execution only.
+
+        Seeded OOM recovery restarts its stream for tiled decoding. Reproducibility
+        requires identical batching and tiling; workers must not share a generator.
+        """
         self.throw_exception_if_invalid()
+        generator = vae_options.get("generator")
+        generator_state = generator.get_state() if generator is not None else None
         samples_in = self.seamless_pad(samples_in, (-2, -1), 1)
         pixel_samples = None
         do_tile = False
@@ -1457,7 +1464,8 @@ class VAE:
                 preallocated = False
                 if getattr(self.first_stage_model, 'comfy_has_chunked_io', False):
                     with dinkster_inference.model_prefetch.pause_malloc_graph():
-                        pixel_samples = torch.empty(self.first_stage_model.decode_output_shape(samples_in.shape, **vae_options), device=self.output_device, dtype=self.vae_output_dtype())
+                        shape_options = {k: v for k, v in vae_options.items() if k != "generator"}
+                        pixel_samples = torch.empty(self.first_stage_model.decode_output_shape(samples_in.shape, **shape_options), device=self.output_device, dtype=self.vae_output_dtype())
                     preallocated = True
 
                 for x in range(0, samples_in.shape[0], batch_number):
@@ -1482,18 +1490,20 @@ class VAE:
                 do_tile = True
 
             if do_tile:
+                if generator_state is not None:
+                    generator.set_state(generator_state)
                 pixel_samples = None
                 dinkster_inference.model_management.soft_empty_cache()
                 dims = samples_in.ndim - 2
                 if dims == 1 or self.extra_1d_channel is not None:
-                    pixel_samples = self.decode_tiled_1d(samples_in)
+                    pixel_samples = self.decode_tiled_1d(samples_in, vae_options=vae_options)
                 elif dims == 2:
                     if self.handles_tiling:
                         tile = 256 // self.spacial_compression_decode()
                         overlap = tile // 4
-                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap)
+                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap, vae_options=vae_options)
                     else:
-                        pixel_samples = self.decode_tiled_(samples_in)
+                        pixel_samples = self.decode_tiled_(samples_in, vae_options=vae_options)
                 elif dims == 3:
                     tile = 256 // self.spacial_compression_decode()
                     # A VAE that can size its own tiles raises the 256-pixel floor.
@@ -1504,7 +1514,7 @@ class VAE:
                     if self.handles_tiling:
                         memory_used = self.memory_used_decode(self._tile_bounded_shape(samples_in.shape, tile, tile, None), self.vae_dtype)
                         model_management.load_models_gpu([self.patcher], memory_required=memory_used, force_full_load=self.disable_offload)
-                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap)
+                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap, vae_options=vae_options)
                     else:
                         # Reserve as much as an untiled decode could use (capped by what the device can provide), then size the tiles to fill that reservation:
                         # shrink the temporal tile until one tile fits, then grow the spatial tile while it still fits.
@@ -1517,7 +1527,7 @@ class VAE:
                         while tile * 2 <= max(samples_in.shape[3], samples_in.shape[4]) and est(tile_t, tile * 2) <= budget:
                             tile *= 2
                         overlap = tile // 4
-                        pixel_samples = self.decode_tiled_3d(samples_in, tile_t=tile_t, tile_x=tile, tile_y=tile, overlap=(1, overlap, overlap))
+                        pixel_samples = self.decode_tiled_3d(samples_in, tile_t=tile_t, tile_x=tile, tile_y=tile, overlap=(1, overlap, overlap), vae_options=vae_options)
 
         pixel_samples = pixel_samples.to(self.output_device).movedim(1,-1)
         return self.seamless_crop(pixel_samples, (-3, -2), self.spacial_compression_decode())
@@ -1550,7 +1560,7 @@ class VAE:
             s[-1] = min(s[-1], tile_x)
         return tuple(s)
 
-    def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
+    def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None, vae_options=None):
         self.throw_exception_if_invalid()
         samples = self.seamless_pad(samples, (-2, -1), 1)
         memory_used = self.memory_used_decode(self._tile_bounded_shape(samples.shape, tile_x, tile_y, tile_t), self.vae_dtype)
@@ -1566,12 +1576,12 @@ class VAE:
 
         with model_management.cuda_device_context(self.device):
             if self.handles_tiling and dims in (2, 3):
-                output = self._decode_tiled_owned(samples, **self._owned_tiled_args(tile_x, tile_y, overlap, tile_t, overlap_t))
+                output = self._decode_tiled_owned(samples, vae_options=vae_options, **self._owned_tiled_args(tile_x, tile_y, overlap, tile_t, overlap_t))
             elif dims == 1 or self.extra_1d_channel is not None:
-                args.pop("tile_y")
-                output = self.decode_tiled_1d(samples, **args)
+                args.pop("tile_y", None)
+                output = self.decode_tiled_1d(samples, vae_options=vae_options, **args)
             elif dims == 2:
-                output = self.decode_tiled_(samples, **args)
+                output = self.decode_tiled_(samples, vae_options=vae_options, **args)
             elif dims == 3:
                 if overlap_t is None:
                     args["overlap"] = (1, overlap, overlap)
@@ -1580,7 +1590,7 @@ class VAE:
                 if tile_t is not None:
                     args["tile_t"] = max(2, tile_t)
 
-                output = self.decode_tiled_3d(samples, **args)
+                output = self.decode_tiled_3d(samples, vae_options=vae_options, **args)
         return self.seamless_crop(output.movedim(1, -1), (-3, -2), self.spacial_compression_decode())
 
     def encode(self, pixel_samples, *, on_tiled_fallback=None):
