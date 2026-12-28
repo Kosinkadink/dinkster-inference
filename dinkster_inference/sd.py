@@ -510,7 +510,7 @@ class CLIP:
         preference = getattr(self, "_clip_execution", None) if weight_split is None else None
         if weight_split is not None or preference is not None:
             from dinkster_inference.block_placement import PlacementRefused
-            from dinkster_inference.qwen_placement import place_qwen_ranges
+            from dinkster_inference.qwen_placement import place_qwen_ranges, validate_qwen_source
 
             forced = preference is None or preference[1] or preference[2] is not None
             try:
@@ -530,12 +530,6 @@ class CLIP:
                 if any(not isinstance(weight_split[key], (list, tuple)) or not weight_split[key] for key in ("devices", "counts")):
                     raise PlacementRefused("weight_split requires explicit device and layer-count sequences")
                 patcher = self.patcher
-                if (patcher.is_dynamic() or patcher.patches
-                        or any(key != "manual_cast_dtype" or value != torch.float32 for key, value in patcher.object_patches.items())
-                        or patcher.weight_wrapper_patches or patcher.hook_patches
-                        or patcher.forced_hooks or patcher.injections or patcher.additional_models
-                        or patcher.model_options != {"transformer_options": {}}):
-                    raise PlacementRefused("weight-split generation requires an unpatched, non-dynamic CLIP")
                 outer = patcher.model
                 if not isinstance(outer, sd1_clip.SD1ClipModel):
                     raise PlacementRefused("weight-split generation requires a dense text Qwen CLIP")
@@ -551,6 +545,7 @@ class CLIP:
                 if type(max_length) is not int or max_length < 1:
                     raise PlacementRefused("weight-split generation requires a positive output length")
                 model = encoder.transformer
+                validate_qwen_source(model, patcher)
                 metadata = {} if state is None else state.metadata
                 capacity = metadata.get("length", 0) + len(metadata.get("pending", [])) + max(len(batch) for batch in batches) + max_length
             except PlacementRefused as error:
@@ -562,8 +557,11 @@ class CLIP:
             with place_qwen_ranges(
                     model, weight_split["devices"], capacity,
                     counts=weight_split["counts"], batch=len(batches), replay=False,
-                    source_patcher=patcher,
+                    source_patcher=patcher, head_device=weight_split["devices"][0],
                 ) as (placed, placement):
+                encoder = copy.copy(encoder)
+                encoder._modules = dict(encoder._modules)
+                encoder.transformer = placed
                 with model_management.cuda_device_context(placement.embedding_device):
                     output = encoder.generate(
                         tokens, do_sample=do_sample, max_length=max_length,
