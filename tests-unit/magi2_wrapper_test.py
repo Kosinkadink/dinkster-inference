@@ -274,3 +274,57 @@ def test_native_state_dict_loading_validates_before_model_allocation(monkeypatch
             assert tile.weight.shape == (16, *weight.shape[1:])
     assert not patcher.attachments
     assert not any("W_gate_up" in name or "W_down" in name for name, _ in patcher.model.named_buffers())
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("prefix", ["", "model.diffusion_model."])
+def test_ordinary_load_retains_banks_for_forward_without_caller_state(monkeypatch, prefix):
+    class Transformer(torch.nn.Module):
+        def __init__(self, *, device, dtype, operations):
+            super().__init__()
+            self.dtype = dtype
+            dims = magi2.Dimensions(routed=512, heads=1, experts=4096, top_k=2, intermediate=2048)
+            self.moe = magi2.RoutedExperts(2, dims, device=device, operations=operations)
+
+        def get_dynamic_vram__units(self):
+            return [self.moe], []
+
+        def forward(self, x, text, coords, modality, time_features, *, source, transformer_options):
+            return self.moe(x, source)
+
+    monkeypatch.setattr(magi2, "Magi2Transformer", Transformer)
+    monkeypatch.setattr(sd.model_detection, "model_config_from_unet",
+                        lambda *args, **kwargs: supported_models.MAGI2({"image_model": "magi2"}))
+    state = {"moe.router.weight": torch.zeros(4096, 512),
+             "moe.router.expert_bias": torch.full((4096,), -10.)}
+    state["moe.router.weight"][267, 0] = math.log(3)
+    state["moe.router.expert_bias"][[259, 267]] = torch.tensor([1., 2.])
+    for layer in range(2, 38):
+        for name, shape in (("W_gate_up", (4096, 4096, 512)), ("W_down", (4096, 512, 2048))):
+            state[f"block.layers.{layer}.mlp.moe_mlp.{name}"] = torch.empty(shape, device="meta", dtype=torch.bfloat16)
+    gate = torch.zeros(4096, 512, dtype=torch.bfloat16)
+    gate[0, 0], gate[2048, 1] = 1, 1
+    down = torch.zeros(512, 2048, dtype=torch.bfloat16)
+    down[0, 0], down[1, 0] = 3, -2
+    state["block.layers.2.mlp.moe_mlp.W_gate_up"] = gate.unsqueeze(0).expand(4096, -1, -1)
+    state["block.layers.2.mlp.moe_mlp.W_down"] = down.unsqueeze(0).expand(4096, -1, -1)
+    pointers = [weight.untyped_storage().data_ptr() for weight in (gate, down)]
+    state = {prefix + key: value for key, value in state.items()}
+    patcher = sd.load_diffusion_model_state_dict(state, disable_dynamic=True)
+    if prefix:
+        assert not state
+    else:
+        assert len(state) == 74
+    del state, gate, down
+    for bank, pointer in zip(patcher.model.expert_tiles["2"], pointers):
+        assert all(tile.weight.untyped_storage().data_ptr() == pointer for tile in bank.tiles)
+    x = torch.zeros(1, 512, dtype=torch.bfloat16)
+    x[0, :2] = torch.tensor([1., 2.])
+    actual = patcher.model.apply_model(x, None, c_crossattn=x, coords=x,
+                                       modality=torch.tensor([0]), time_features=x)
+    hidden = torch.tensor(3 / (1 + math.exp(-1.702)), dtype=torch.bfloat16)
+    expected = torch.zeros_like(x)
+    expected[0, 0] = 5.16 * float(hidden * 3)
+    expected[0, 1] = 5.16 * float(hidden * -2)
+    torch.testing.assert_close(actual, expected)
+    patcher.unpatch_model(device_to=None)
