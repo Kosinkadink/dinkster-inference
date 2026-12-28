@@ -998,6 +998,30 @@ def test_work_queued_for_a_device_worker_keeps_its_job_until_it_is_done(world):
         pool.shutdown()
 
 
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")  # a join that only the collector undoes
+def test_a_call_is_wrapped_by_the_host_before_its_work_joins_the_job(world, monkeypatch):
+    cpu = torch.device("cpu")
+    pool = MultiGPUThreadPool([cpu])
+
+    def fails(fn):
+        raise RuntimeError("no state to capture")
+
+    try:
+        with memory_reservations.job() as job:
+            job.place(working={DEVICE: 4 * GIB})
+            # The worker runs the call as the host wrapped it, in the caller's job.
+            monkeypatch.setattr(mm, "capture_worker_call", lambda fn: lambda *arguments: ("wrapped", fn(*arguments)))
+            pool.submit(cpu, memory_reservations.current)
+            assert pool.get_result(cpu) == (("wrapped", job), None)
+            # A call the host cannot wrap is not queued, and nothing has joined the job for it.
+            monkeypatch.setattr(mm, "capture_worker_call", fails)
+            with pytest.raises(RuntimeError, match="no state to capture"):
+                pool.submit(cpu, memory_reservations.current)
+        assert memory_reservations.reserved(DEVICE) == 0
+    finally:
+        pool.shutdown()
+
+
 def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world):
     fails, slow = torch.device("cpu"), SAMPLED
     failed, done = threading.Event(), []
