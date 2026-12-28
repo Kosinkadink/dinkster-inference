@@ -24,9 +24,12 @@ GGUF_BLOCK_SHAPES = MappingProxyType(
     {
         "Q4_0": (32, 18),
         "Q8_0": (32, 34),
+        "Q2_K": (256, 84),
+        "Q3_K": (256, 110),
         "Q4_K": (256, 144),
         "Q5_K": (256, 176),
         "Q6_K": (256, 210),
+        "IQ4_XS": (256, 136),
     }
 )
 
@@ -46,6 +49,47 @@ def decode_q4_0_blocks(blocks, logical_shape, dtype=torch.float32):
     packed = blocks[:, 2:]
     quants = torch.cat((packed & 0x0F, packed >> 4), dim=1).to(dtype)
     return quants.sub_(8.0).mul_(scales).reshape(logical_shape)
+
+
+def decode_q2_k_blocks(blocks, logical_shape, dtype=torch.float32):
+    scales = blocks[:, :16]
+    d = _fp16_column(blocks, 80, dtype)
+    dmin = _fp16_column(blocks, 82, dtype)
+    shifts = torch.arange(0, 8, 2, dtype=torch.uint8, device=blocks.device).reshape(1, 1, 4, 1)
+    q = ((blocks[:, 16:80].reshape(-1, 2, 1, 32) >> shifts) & 3).reshape(-1, 16, 16).to(dtype)
+    factors = (d * (scales & 15).to(dtype)).reshape(-1, 16, 1)
+    mins = (dmin * (scales >> 4).to(dtype)).reshape(-1, 16, 1)
+    return q.mul_(factors).sub_(mins).reshape(logical_shape)
+
+
+def decode_q3_k_blocks(blocks, logical_shape, dtype=torch.float32):
+    scales = blocks[:, 96:108]
+    shifts = torch.arange(0, 8, 2, dtype=torch.uint8, device=blocks.device)
+    low_scales = torch.cat((scales[:, :8] & 15, scales[:, :8] >> 4), dim=1)
+    high_scales = ((scales[:, 8:].unsqueeze(1) >> shifts.reshape(1, 4, 1)) & 3).reshape(-1, 16)
+    signed_scales = ((low_scales | (high_scales << 4)).to(dtype) - 32).reshape(-1, 16, 1)
+    factors = signed_scales * _fp16_column(blocks, 108, dtype).reshape(-1, 1, 1)
+    low = ((blocks[:, 32:96].reshape(-1, 2, 1, 32) >> shifts.reshape(1, 1, 4, 1)) & 3)
+    high_shifts = torch.arange(8, dtype=torch.uint8, device=blocks.device).reshape(1, 8, 1)
+    high = ((blocks[:, :32].unsqueeze(1) >> high_shifts) & 1).reshape(-1, 16, 16)
+    q = low.reshape(-1, 16, 16).to(dtype) - ((high ^ 1) << 2).to(dtype)
+    return q.mul_(factors).reshape(logical_shape)
+
+
+def decode_iq4_xs_blocks(blocks, logical_shape, dtype=torch.float32):
+    high_bits = blocks[:, 2].to(torch.int32) | (blocks[:, 3].to(torch.int32) << 8)
+    shifts = torch.arange(0, 16, 2, dtype=torch.int32, device=blocks.device).reshape(1, 8)
+    high = ((high_bits.unsqueeze(1) >> shifts) & 3).to(torch.uint8)
+    low = torch.stack((blocks[:, 4:8] & 15, blocks[:, 4:8] >> 4), dim=2).reshape(-1, 8)
+    scales = (low | (high << 4)).to(dtype) - 32
+    factors = (scales * _fp16_column(blocks, 0, dtype)).reshape(-1, 8, 1)
+    packed = blocks[:, 8:].reshape(-1, 8, 16)
+    indices = torch.cat((packed & 15, packed >> 4), dim=2)
+    values = torch.tensor(
+        (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113),
+        dtype=dtype, device=blocks.device,
+    )
+    return values[indices.long()].mul_(factors).reshape(logical_shape)
 
 
 def _kquant_scale_mins(blocks, dtype):
@@ -106,9 +150,12 @@ GGUF_BLOCK_DECODERS = MappingProxyType(
     {
         "Q4_0": decode_q4_0_blocks,
         "Q8_0": decode_q8_0_blocks,
+        "Q2_K": decode_q2_k_blocks,
+        "Q3_K": decode_q3_k_blocks,
         "Q4_K": decode_q4_k_blocks,
         "Q5_K": decode_q5_k_blocks,
         "Q6_K": decode_q6_k_blocks,
+        "IQ4_XS": decode_iq4_xs_blocks,
     }
 )
 
