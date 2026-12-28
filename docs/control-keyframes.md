@@ -58,6 +58,25 @@ maximum because those guarantees are already resolved. Equal-strength keyframe
 transitions do not invalidate hook patches. Hook strengths and LoRA multipliers
 remain scalars; scheduled CLIP encoding still selects explicit keyframes.
 
+For model-wide LoRA schedules, put an ordered `HookGroup` on the patcher with
+`patcher.set_attachments("model_hooks", group)` before setting the guider's
+conditionings. The guider combines model hooks first, then conditioning-local
+hooks, on every role, including negative and caller-defined roles. Existing
+hook-reference deduplication still applies. It copies metadata instead of
+modifying caller conditionings; sampling clones mutable schedules per job.
+Regional masks and the default-conditioning blend remain unchanged. Patcher
+clones have separate attachment dictionaries; replace or remove an attachment
+on the clone instead of mutating a shared source group.
+
+Dynamic routing validates all roles and ControlNet hook chains before creating
+a delegate. Unsupported scheduled bypass raises `ValueError` with the target
+weight and capability reason, including convolution, DoRA and weight differences.
+A hook that requires static patching cannot silently move other scheduled
+adapters onto weight rewriting. Ordinary static patchers, including CPU
+patchers, retain weight-patching support. Configuration-only custom hooks retain
+their delegate path when the run has no scheduled weight hooks. This carrier is
+a library contract; it does not wire a node or change CLIP's `forced_hooks`.
+
 `control.set_frame_strengths(values)` supplies one multiplier per original
 latent frame. `control.set_effect_mask(mask)` supplies an independent B1HW or
 B1THW tensor in original latent coordinates; singleton axes broadcast. These

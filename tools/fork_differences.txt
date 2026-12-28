@@ -20,9 +20,10 @@ dinkster_inference/sd.py
 # The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
 dinkster_inference/model_patcher.py
 # Configuration and supported forward-adapter hooks keep capable dynamic patchers.
-# Unsupported hooks keep the entire conditioning on the static delegate.
+# Unsupported scheduled bypass fails before static delegation changes its semantics.
 dinkster_inference/sampler_helpers.py
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
+# Model-carried hooks reach every conditioning before whole-run capability routing.
 dinkster_inference/samplers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
