@@ -1,4 +1,6 @@
 import json
+from contextlib import contextmanager
+import functools
 import torch
 from enum import Enum
 import logging
@@ -41,6 +43,7 @@ import dinkster_inference.utils
 import dinkster_inference.checkpoint_convert
 import dinkster_inference.ops
 import dinkster_inference.model_prefetch
+import dinkster_inference.memory_reservations
 import dinkster_inference.storage
 import dinkster_inference.gguf
 import dinkster_inference.gguf_ops
@@ -519,6 +522,28 @@ class CLIP:
         return self.patcher.is_dynamic()
 
 SEAMLESS_PAD = 18  # latent cells wrapped around each tiling edge
+
+def _runs_vae(operation):
+    @functools.wraps(operation)
+    def run(self, *args, **kwargs):
+        self.throw_exception_if_invalid()
+        with dinkster_inference.memory_reservations.executing([self.patcher]):
+            if getattr(self, "_execution_preferences", None) is not None:
+                from dinkster_inference.vae_execution import execute
+                if not args:
+                    key = "pixel_samples" if operation.__name__.startswith("encode") else "samples_in" if operation.__name__ == "decode" else "samples"
+                    kwargs = kwargs.copy()
+                    args = (kwargs.pop(key),)
+                try:
+                    return execute(self, operation, *args, **kwargs)
+                except model_management.OOM_EXCEPTION as error:
+                    if self._execution_preferences[1]:
+                        # Node callers must not turn Require into tiled/untiled recovery.
+                        raise RuntimeError("Required VAE execution ran out of memory; execution recovery is disabled") from error
+                    raise
+            return operation(self, *args, **kwargs)
+    return run
+
 
 class VAE:
     seamless_tiling = (False, False)  # (y, x) edges that wrap around
@@ -1221,6 +1246,14 @@ class VAE:
             self.encode_independent_images = not encoder_config.get("conv3d", False)
         self.first_stage_model = self.first_stage_model.eval()
 
+        # Only checked spatial decoders may distribute image batch entries.
+        decoder = getattr(self.first_stage_model, "decoder", None)
+        self.decode_independent_images = (
+            type(self.first_stage_model) in (dinkster_inference.taesd.taesd.TAESD, StageA, StageC_coder)
+            or (type(decoder) is dinkster_inference.ldm.modules.diffusionmodules.model.Decoder
+                and isinstance(decoder.conv_in, torch.nn.Conv2d))
+        )
+
         if device is None:
             device = model_management.vae_device()
         self.device = device
@@ -1270,6 +1303,8 @@ class VAE:
         n.disable_offload = self.disable_offload
         n.not_video = self.not_video
         n.encode_independent_images = self.encode_independent_images
+        n.decode_independent_images = getattr(self, "decode_independent_images", False)
+        n._execution_preferences = getattr(self, "_execution_preferences", None)
         n.size = self.size
         n.downscale_index_formula = self.downscale_index_formula
         n.upscale_index_formula = self.upscale_index_formula
@@ -1291,6 +1326,21 @@ class VAE:
         if "_tile_bounded_shape" in self.__dict__:
             n._tile_bounded_shape = self._tile_bounded_shape
         return n
+
+    def with_execution_preferences(self, *, max_gpus=None, strategy="auto"):
+        from dinkster_inference.vae_execution import preferences
+        request = preferences(max_gpus, strategy)
+        n = self.clone()
+        n._execution_preferences = request
+        return n
+
+    @property
+    def encode_image_batch_size(self):
+        request = getattr(self, "_execution_preferences", None)
+        if request is None or request[0] != "batch" or not self.encode_independent_images:
+            return 1
+        devices = {self.device, *model_management.get_all_torch_devices()}
+        return min(len(devices), request[2] or len(devices))
 
     def model_size(self):
         if self.size is not None:
@@ -1346,7 +1396,32 @@ class VAE:
     def vae_output_dtype(self):
         return model_management.intermediate_dtype()
 
-    def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap = 16):
+    @contextmanager
+    def _decode_replicas(self, pool, memory_used):
+        patchers = [self.patcher, *self.patcher.get_additional_models_with_key("multigpu")]
+        replicas = {patcher.load_device: patcher for patcher in patchers}
+        if not pool.devices or self.device not in pool.devices or not set(pool.devices).issubset(replicas):
+            raise ValueError("VAE tile workers require a prepared replica for every pool device")
+        replicas = {device: replicas[device] for device in pool.devices}
+        if len({id(patcher.model) for patcher in replicas.values()}) != len(replicas):
+            raise ValueError("VAE tile workers require independent decoder models")
+        with dinkster_inference.memory_reservations.executing(list(replicas.values())):
+            job = dinkster_inference.memory_reservations.current()
+            job.place(working={device: memory_used for device in replicas},
+                      weights={patcher: patcher.model_size() for patcher in replicas.values()})
+            model_management.load_models_gpu(list(replicas.values()), memory_required=memory_used,
+                                             force_full_load=self.disable_offload)
+            def callback(model):
+                decode = model.decode_tile_batch if self.handles_tiling else model.decode
+                def evaluate(tile):
+                    if self.handles_tiling:
+                        return decode(tile)
+                    output = decode(tile.to(dtype=self.vae_dtype))
+                    return output.to(dtype=self.vae_output_dtype())
+                return evaluate
+            yield {device: callback(patcher.model) for device, patcher in replicas.items()}
+
+    def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap = 16, *, tile_workers=None, tile_pool=None):
         steps = samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x, tile_y, overlap)
         steps += samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x // 2, tile_y * 2, overlap)
         steps += samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x * 2, tile_y // 2, overlap)
@@ -1354,9 +1429,9 @@ class VAE:
 
         decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device)).to(dtype=self.vae_output_dtype())
         output = self.process_output(
-            (dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x // 2, tile_y * 2, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar) +
-            dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x * 2, tile_y // 2, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar) +
-             dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x, tile_y, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar))
+            (dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x // 2, tile_y * 2, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar, tile_workers=tile_workers, tile_pool=tile_pool) +
+            dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x * 2, tile_y // 2, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar, tile_workers=tile_workers, tile_pool=tile_pool) +
+             dinkster_inference.utils.tiled_scale(samples, decode_fn, tile_x, tile_y, overlap, upscale_amount = self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device, pbar = pbar, tile_workers=tile_workers, tile_pool=tile_pool))
             / 3.0)
         return output
 
@@ -1370,9 +1445,9 @@ class VAE:
 
         return self.process_output(dinkster_inference.utils.tiled_scale_multidim(samples, decode_fn, tile=(tile_x,), overlap=overlap, upscale_amount=self.upscale_ratio, out_channels=self.output_channels, output_device=self.output_device))
 
-    def decode_tiled_3d(self, samples, tile_t=999, tile_x=32, tile_y=32, overlap=(1, 8, 8)):
+    def decode_tiled_3d(self, samples, tile_t=999, tile_x=32, tile_y=32, overlap=(1, 8, 8), *, tile_workers=None, tile_pool=None):
         decode_fn = lambda a: self.first_stage_model.decode(a.to(self.vae_dtype).to(self.device)).to(dtype=self.vae_output_dtype())
-        return self.process_output(dinkster_inference.utils.tiled_scale_multidim(samples, decode_fn, tile=(tile_t, tile_x, tile_y), overlap=overlap, upscale_amount=self.upscale_ratio, out_channels=self.output_channels, index_formulas=self.upscale_index_formula, output_device=self.output_device))
+        return self.process_output(dinkster_inference.utils.tiled_scale_multidim(samples, decode_fn, tile=(tile_t, tile_x, tile_y), overlap=overlap, upscale_amount=self.upscale_ratio, out_channels=self.output_channels, index_formulas=self.upscale_index_formula, output_device=self.output_device, tile_workers=tile_workers, tile_pool=tile_pool))
 
     def _decode_tiled_owned(self, samples, **kwargs):
         out = self.first_stage_model.decode_tiled(samples.to(self.vae_dtype).to(self.device), **kwargs)
@@ -1433,10 +1508,21 @@ class VAE:
             args["overlap_t"] = overlap_t
         return args
 
+    @_runs_vae
     @dinkster_inference.model_prefetch.graph_execution()
-    def decode(self, samples_in, vae_options={}):
-        self.throw_exception_if_invalid()
+    def decode(self, samples_in, vae_options={}, *, tile_pool=None):
+        if tile_pool is not None:
+            if not hasattr(self.first_stage_model, "decode_tile_batch"):
+                raise ValueError("This VAE requires decode_tiled for replica dispatch")
+            padded_shape = list(samples_in.shape)
+            for axis, enabled in zip((-2, -1), self.seamless_tiling):
+                if enabled:
+                    padded_shape[axis] += 2 * SEAMLESS_PAD
+            memory_used = self.memory_used_decode(tuple(padded_shape), self.vae_dtype)
+            with self._decode_replicas(tile_pool, memory_used) as workers:
+                return self.decode(samples_in, {**vae_options, "tile_workers": workers, "tile_pool": tile_pool})
         samples_in = self.seamless_pad(samples_in, (-2, -1), 1)
+        tile_options = {key: vae_options[key] for key in ("tile_workers", "tile_pool") if key in vae_options}
         pixel_samples = None
         do_tile = False
         if self.latent_dim == 2 and samples_in.ndim == 5:
@@ -1479,6 +1565,8 @@ class VAE:
                         del out
                     self.process_output(pixel_samples[x:x+batch_number])
             except Exception as e:
+                if getattr(self, "_execution_no_fallback", False):
+                    raise
                 model_management.raise_non_oom(e)
                 logging.warning("Warning: Ran out of memory when regular VAE decoding, retrying with tiled VAE decoding.")
                 #NOTE: We don't know what tensors were allocated to stack variables at the time of the
@@ -1497,7 +1585,7 @@ class VAE:
                     if self.handles_tiling:
                         tile = 256 // self.spacial_compression_decode()
                         overlap = tile // 4
-                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap)
+                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap, **tile_options)
                     else:
                         pixel_samples = self.decode_tiled_(samples_in)
                 elif dims == 3:
@@ -1510,7 +1598,7 @@ class VAE:
                     if self.handles_tiling:
                         memory_used = self.memory_used_decode(self._tile_bounded_shape(samples_in.shape, tile, tile, None), self.vae_dtype)
                         model_management.load_models_gpu([self.patcher], memory_required=memory_used, force_full_load=self.disable_offload)
-                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap)
+                        pixel_samples = self._decode_tiled_owned(samples_in, tile_x=tile, tile_y=tile, overlap=overlap, **tile_options)
                     else:
                         # Reserve as much as an untiled decode could use (capped by what the device can provide), then size the tiles to fill that reservation:
                         # shrink the temporal tile until one tile fits, then grow the spatial tile while it still fits.
@@ -1556,11 +1644,36 @@ class VAE:
             s[-1] = min(s[-1], tile_x)
         return tuple(s)
 
+    @_runs_vae
     @dinkster_inference.model_prefetch.graph_execution()
-    def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
-        self.throw_exception_if_invalid()
+    def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None, *, tile_pool=None):
         samples = self.seamless_pad(samples, (-2, -1), 1)
         memory_used = self.memory_used_decode(self._tile_bounded_shape(samples.shape, tile_x, tile_y, tile_t), self.vae_dtype)
+        if tile_pool is not None:
+            if self.handles_tiling and not hasattr(self.first_stage_model, "decode_tile_batch"):
+                raise ValueError("This VAE does not support replica dispatch for owned tiles")
+            if self.handles_tiling:
+                memory_used = self.memory_used_decode(samples.shape, self.vae_dtype)
+            if not self.handles_tiling and samples.ndim == 4 and self.extra_1d_channel is None:
+                tx, ty = 64 if tile_x is None else tile_x, 64 if tile_y is None else tile_y
+                memory_used = max(self.memory_used_decode(self._tile_bounded_shape(samples.shape, x, y, None), self.vae_dtype)
+                                  for x, y in ((tx, ty), (tx // 2, ty * 2), (tx * 2, ty // 2)))
+            with self._decode_replicas(tile_pool, memory_used) as workers:
+                if self.handles_tiling:
+                    output = self._decode_tiled_owned(samples, tile_workers=workers, tile_pool=tile_pool)
+                else:
+                    settings = {key: value for key, value in dict(tile_x=tile_x, tile_y=tile_y, overlap=overlap).items() if value is not None}
+                    if samples.ndim == 4 and self.extra_1d_channel is None:
+                        output = self.decode_tiled_(samples, **settings, tile_workers=workers, tile_pool=tile_pool)
+                    elif samples.ndim == 5:
+                        spatial_overlap = 8 if overlap is None else overlap
+                        settings["overlap"] = (max(1, 1 if overlap_t is None else overlap_t), spatial_overlap, spatial_overlap)
+                        if tile_t is not None:
+                            settings["tile_t"] = max(2, tile_t)
+                        output = self.decode_tiled_3d(samples, **settings, tile_workers=workers, tile_pool=tile_pool)
+                    else:
+                        raise ValueError("VAE replica tiling supports image and video latents")
+            return self.seamless_crop(output.movedim(1, -1), (-3, -2), self.spacial_compression_decode())
         model_management.load_models_gpu([self.patcher], memory_required=memory_used, force_full_load=self.disable_offload)
         dims = samples.ndim - 2
         args = {}
@@ -1590,10 +1703,10 @@ class VAE:
                 output = self.decode_tiled_3d(samples, **args)
         return self.seamless_crop(output.movedim(1, -1), (-3, -2), self.spacial_compression_decode())
 
+    @_runs_vae
     @dinkster_inference.model_prefetch.graph_execution()
     def encode(self, pixel_samples, *, on_tiled_fallback=None):
         """Encode pixels, optionally reporting the settings of an OOM tile retry."""
-        self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
         pixel_samples = self.seamless_pad(pixel_samples, (-3, -2), self.spacial_compression_encode())
         pixel_samples = pixel_samples.movedim(-1, 1)
@@ -1625,6 +1738,8 @@ class VAE:
                     samples[x:x + batch_number] = out
 
             except Exception as e:
+                if getattr(self, "_execution_no_fallback", False):
+                    raise
                 model_management.raise_non_oom(e)
                 if on_tiled_fallback is None:
                     logging.warning("Warning: Ran out of memory when regular VAE encoding, retrying with tiled VAE encoding.")
@@ -1660,9 +1775,9 @@ class VAE:
             samples = self.format_encoded(samples)
         return samples
 
+    @_runs_vae
     @dinkster_inference.model_prefetch.graph_execution()
     def encode_tiled(self, pixel_samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
-        self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
         pixel_samples = self.seamless_pad(pixel_samples, (-3, -2), self.spacial_compression_encode())
         dims = self.latent_dim

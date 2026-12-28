@@ -93,7 +93,12 @@ dinkster_inference/context_windows.py
 dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
+# Shared VAE tiles use bounded ordered callbacks on the caller-owned device pool.
+# Ordinary tile views move on the caller before worker readiness is marked.
 dinkster_inference/utils.py
+# MiniMax row batches preserve rolling and blending while using prepared replicas.
+# The caller packs and transfers bounded batches so workers allocate only on their own device.
+dinkster_inference/ldm/minimax/vae.py
 # Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
 dinkster_inference/hooks.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
@@ -104,6 +109,9 @@ dinkster_inference/hooks.py
 # Checkpoint callers can report missing components without filtering global logs.
 # Encode and decode calls bound graph resources to their last use.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# VAE decode atomically admits prepared replicas before shared ordered dispatch.
+# VAE encode and decode keep their model exclusive to the executing job through cleanup.
+# Branch-local VAE preferences dispatch checked image batches without treating spatial tiles as temporal chunks.
 # Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.

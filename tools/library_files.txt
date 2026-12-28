@@ -43,6 +43,7 @@ library dinkster_inference/conds.py
 library dinkster_inference/configurable.py
 library dinkster_inference/context_windows.py
 library dinkster_inference/window_dispatch.py
+library dinkster_inference/vae_execution.py
 library dinkster_inference/controlnet.py
 library dinkster_inference/controlnet_patches.py
 library dinkster_inference/diffusers_convert.py
@@ -533,3 +534,7 @@ tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py
 tooling tools/torch_ck.py
 tooling tools/torch_ring.py
+documentation docs/vae_context_cpu.json
+documentation docs/vae_tile_execution.md
+tests tests-unit/tile_execution_test.py
+tooling tools/measure_minimax_vae_context.py
