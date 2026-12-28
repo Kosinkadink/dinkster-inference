@@ -203,7 +203,8 @@ def world(monkeypatch):
     monkeypatch.setattr(mm, "soft_empty_cache", lambda force=False: None)
     monkeypatch.setattr(mm, "ensure_pin_budget", lambda *a, **k: None)
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda *a, **k: None)
-    monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
+    if hasattr(mm, "vram_state"):  # one that a process without a GPU sets to load every model whole
+        monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
     yield world
