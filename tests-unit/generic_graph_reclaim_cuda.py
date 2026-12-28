@@ -60,7 +60,47 @@ def command(*args):
 
 
 def digest(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def mapped_cuda_libraries(torch_root):
+    """Identify existing mappings without loading libraries or calling CUDA."""
+    libraries = {}
+    for line in Path("/proc/self/maps").read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6:
+            continue
+        mapped = fields[5]
+        path = Path(mapped.removesuffix(" (deleted)"))
+        name = path.name
+        if name.startswith("libcudart.so"):
+            kind = "runtime"
+        elif name.startswith("libcuda.so"):
+            kind = "driver"
+        elif name.startswith(("libtorch_cuda", "libc10_cuda")) and ".so" in name:
+            kind = "torch"
+        else:
+            continue
+        key = (mapped, fields[3], fields[4])
+        if key in libraries:
+            continue
+        row = libraries[key] = {"kind": kind, "mapped_path": mapped,
+                                "device": fields[3], "inode": int(fields[4])}
+        try:
+            assert not mapped.endswith(" (deleted)"), "mapped library was deleted"
+            resolved = path.resolve(strict=True)
+            row["path"] = str(resolved)
+            if kind == "torch":
+                assert resolved.is_relative_to(torch_root), "Torch CUDA library is outside the imported package"
+            with path.open("rb") as stream:
+                stat = os.fstat(stream.fileno())
+                major, minor = (int(value, 16) for value in fields[3].split(":"))
+                assert (os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino) == (major, minor, row["inode"]), "mapped library identity changed"
+                row.update(size_bytes=stat.st_size, sha256=hashlib.file_digest(stream, "sha256").hexdigest())
+        except (OSError, AssertionError) as error:
+            row["error"] = str(error)
+    return sorted(libraries.values(), key=lambda row: (row["kind"], row["mapped_path"]))
 
 
 def overlap(first, contender, neighbor):
@@ -255,6 +295,18 @@ class Diagnostic:
         for device, uuid in zip(self.devices, self.uuids):
             assert str(torch.cuda.get_device_properties(device).uuid).removeprefix("GPU-") == uuid.removeprefix("GPU-")
         assert torch.cuda.get_allocator_backend() == "cudaMallocAsync"
+        # Save the actual mapped-file identities before the no-trim return.
+        # Hash through already existing mappings' paths, never a second CDLL.
+        libraries = mapped_cuda_libraries(Path(torch.__file__).resolve().parent)
+        self.report["mapped_cuda_libraries"] = libraries
+        self.save()
+        assert libraries and not any("error" in row for row in libraries), "CUDA library provenance is incomplete"
+        runtimes = [Path(row["path"]) for row in libraries if row["kind"] == "runtime"]
+        drivers = [row for row in libraries if row["kind"] == "driver"]
+        assert len(runtimes) == len(drivers) == 1, "expected one mapped CUDA runtime and driver"
+        assert runtimes[0].is_relative_to(Path(sys.prefix).resolve()), "CUDA runtime is outside the pinned environment"
+        torch_names = {Path(row["path"]).name for row in libraries if row["kind"] == "torch"}
+        assert {"libtorch_cuda.so", "libc10_cuda.so"} <= torch_names, "Torch CUDA library mappings are missing"
         if self.no_trim:
             assert not any(name.startswith(("dinkster_aimdo", "dinkster_inference", "comfy"))
                            for name in sys.modules), "no-trim control imported product/native modules"
@@ -272,11 +324,7 @@ class Diagnostic:
         assert mappings == {library} and digest(library) == LIB_HASH
         self.report["native_identity"] = {"path": str(library), "sha256": digest(library),
                                           "mapped": [str(path) for path in mappings], "wheel_sha256": digest(wheel)}
-        runtimes = {Path(line.split()[-1]).resolve() for line in Path("/proc/self/maps").read_text().splitlines()
-                    if "/libcudart.so" in line}
-        assert len(runtimes) == 1, f"CUDA runtimes: {runtimes}"
-        assert next(iter(runtimes)).is_relative_to(Path(sys.prefix).resolve())
-        self.runtime = ctypes.CDLL(str(next(iter(runtimes))))
+        self.runtime = ctypes.CDLL(str(runtimes[0]))
         self.runtime.cudaDeviceGetDefaultMemPool.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
         self.runtime.cudaMemPoolGetAttribute.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
         self.runtime.cudaDeviceGetGraphMemAttribute.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]

@@ -1,12 +1,119 @@
 """CPU control-flow checks only; these do not qualify CUDA allocation lifetime."""
 
 import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import textwrap
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 import generic_graph_reclaim_cuda as harness
+
+
+def test_mapped_cuda_provenance_hashes_unique_files_with_spaces(tmp_path, monkeypatch):
+    root = tmp_path / "torch package"
+    root.mkdir()
+    entries = []
+    expected = {}
+    for name, payload in (("libcudart.so.13", b"runtime"), ("libcuda.so.595", b"driver"),
+                          ("libtorch_cuda.so", b"torch cuda"), ("libc10_cuda.so", b"c10")):
+        path = root / name
+        path.write_bytes(payload)
+        stat = path.stat()
+        line = f"1000-2000 r-xp 0000 {os.major(stat.st_dev):x}:{os.minor(stat.st_dev):x} {stat.st_ino} {path}"
+        entries.extend((line, line.replace("1000-2000", "3000-4000")))
+        expected[str(path)] = (len(payload), hashlib.sha256(payload).hexdigest())
+    entries.append("1000-2000 rw-p 0000 00:00 0 [heap]")
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda path, *a, **kw:
+                        "\n".join(entries) if str(path) == "/proc/self/maps" else read_text(path, *a, **kw))
+    rows = harness.mapped_cuda_libraries(root)
+    assert len(rows) == 4
+    assert {row["kind"] for row in rows} == {"runtime", "driver", "torch"}
+    assert {row["mapped_path"]: (row["size_bytes"], row["sha256"]) for row in rows} == expected
+    assert not any("error" in row for row in rows)
+
+
+@pytest.mark.parametrize("failure", ["deleted", "identity", "outside"])
+def test_mapped_cuda_provenance_preserves_unverifiable_mapping(tmp_path, monkeypatch, failure):
+    path = tmp_path / "libtorch_cuda.so"
+    path.write_bytes(b"wrong library")
+    stat = path.stat()
+    inode = stat.st_ino + int(failure == "identity")
+    suffix = " (deleted)" if failure == "deleted" else ""
+    line = f"1000-2000 r-xp 0000 {os.major(stat.st_dev):x}:{os.minor(stat.st_dev):x} {inode} {path}{suffix}"
+    read_text = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda item, *a, **kw:
+                        line if str(item) == "/proc/self/maps" else read_text(item, *a, **kw))
+    rows = harness.mapped_cuda_libraries(tmp_path / "other" if failure == "outside" else tmp_path)
+    assert len(rows) == 1 and rows[0]["mapped_path"] == str(path) + suffix
+    assert {"deleted": "was deleted", "identity": "identity changed", "outside": "outside"}[failure] in rows[0]["error"]
+    assert "sha256" not in rows[0]
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_no_trim_setup_persists_provenance_without_loading_native(tmp_path, incomplete):
+    # A fresh interpreter has no product modules from pytest's fixtures. All
+    # hardware gates are doubled; this test must never initialize real CUDA.
+    report = tmp_path / "report.json"
+    script = textwrap.dedent("""
+        import ctypes
+        import os
+        from pathlib import Path
+        import sys
+        from types import SimpleNamespace
+        import generic_graph_reclaim_cuda as h
+
+        report, incomplete = Path(sys.argv[1]), sys.argv[2] == 'True'
+        os.environ.update(GENERIC_GRAPH_CLEARANCE='successor-once-only',
+                          PYTORCH_ALLOC_CONF='backend:cudaMallocAsync',
+                          CUDA_VISIBLE_DEVICES=','.join((h.UUID_5060, h.UUID_3090)),
+                          GENERIC_GRAPH_HARNESS_PIN='test-pin')
+        for key in ('CUDA_MPS_PIPE_DIRECTORY', 'CUDA_MPS_LOG_DIRECTORY', 'CUDA_INJECTION64_PATH', 'LD_PRELOAD'):
+            os.environ.pop(key, None)
+        h.socket.gethostname = lambda: 'lesserripperpc'
+        h.command = lambda *args: ('595.112.07, 8192' if args[0] == 'nvidia-smi' else
+                                   'test-pin' if 'rev-parse' in args else '')
+        uuids = [h.UUID_5060, h.UUID_3090]
+        sys.modules['torch'] = SimpleNamespace(
+            __version__='2.16.0+cu132', __file__=str(Path(sys.prefix) / 'torch/__init__.py'),
+            version=SimpleNamespace(git_version=h.TORCH_GIT, cuda='13.2'),
+            device=lambda kind, index: index,
+            cuda=SimpleNamespace(device_count=lambda: 2,
+                get_device_properties=lambda index: SimpleNamespace(uuid=uuids[index]),
+                get_allocator_backend=lambda: 'cudaMallocAsync'))
+        rows = [dict(kind=kind, path=str(Path(sys.prefix) / name), sha256='test-hash')
+                for kind, name in [('runtime', 'libcudart.so.13'), ('driver', 'libcuda.so.595'),
+                                   ('torch', 'libtorch_cuda.so'), ('torch', 'libc10_cuda.so')]]
+        if incomplete:
+            rows[0]['error'] = 'mapped library identity changed'
+        h.mapped_cuda_libraries = lambda root: rows
+        def forbidden(*args, **kwargs):
+            raise RuntimeError('must not load native libraries')
+        ctypes.CDLL = forbidden
+        item = h.Diagnostic(h.NO_TRIM_CASES[0], report)
+        item.no_competitors = lambda: None
+        try:
+            item.setup()
+        except AssertionError as error:
+            assert incomplete and str(error) == 'CUDA library provenance is incomplete'
+        else:
+            assert not incomplete
+        assert item.report['mapped_cuda_libraries'] == rows
+        assert not any(name.startswith(('dinkster_aimdo', 'dinkster_inference', 'comfy')) for name in sys.modules)
+    """)
+    env = dict(os.environ, PYTHONPATH=str(Path(harness.__file__).parent), CUDA_VISIBLE_DEVICES="")
+    result = subprocess.run([sys.executable, "-c", script, str(report), str(incomplete)],
+                            env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = json.loads(report.read_text())["mapped_cuda_libraries"]
+    assert len(rows) == 4 and ("error" in rows[0]) is incomplete
 
 
 @pytest.fixture
