@@ -57,6 +57,11 @@ evidence commit on 65e50087 that leaves the library unchanged.
   Stable Audio 3 VAE when its noise options are on, draw with `torch.randn_like` and
   no generator. In a process where a sampler ran first they followed
   `prepare_noise`'s seeding.
+- In dinkster-nodes at 3be6c0673d7eaaf11ab2e32b77b9511475af7772, outside the sampling
+  pack: the SVD image-to-video conditioning node adds `torch.randn_like` noise when its
+  augmentation level is above 0, and VOID Warped Noise draws all of its noise from the
+  global stream (`_void_noise_warp.py`); neither has a seed input. The ported image
+  noise node seeds the global stream with `torch.manual_seed(seed)`.
 
 ## CPU and CUDA
 
