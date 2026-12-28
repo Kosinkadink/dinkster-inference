@@ -19,6 +19,7 @@
 # Private cast charges remain until reader completion and the last storage alias.
 # Taking the last staging reader of a model off does the work of its patchers that have gone.
 # A cleanup of several casts does that work once, after the last of them.
+# A cast whose native unpin fails keeps its staging readers, and one that staging did not make takes no reservations lock.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
