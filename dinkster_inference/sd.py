@@ -2626,6 +2626,8 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
             - dtype: Override model data type
             - custom_operations: Custom model operations
             - fp8_optimizations: Enable FP8 optimizations
+            - magi2_expert_tiles: Already-loaded layer -> (gate_up, down)
+              ExpertTiles for native patcher ownership, without storing a source
 
     Returns:
         ModelPatcher: A wrapped model instance that handles device management and weight loading.
@@ -2680,6 +2682,24 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
             if tuple(sd[key].shape) != shape or sd[key].dtype != torch.bfloat16:
                 raise ValueError(f"Invalid MAGI-2 expert shape or precision: {key}")
 
+        expert_roots = []
+        tile_layers = model_options.get("magi2_expert_tiles")
+        if tile_layers is not None:
+            from dinkster_inference.expert_tiles import ExpertTiles
+
+            if set(tile_layers) != set(range(2, 38)):
+                raise ValueError("MAGI-2 expert tiles must cover layers 2 through 37")
+            for layer in range(2, 38):
+                pair = tile_layers[layer]
+                if len(pair) != 2:
+                    raise ValueError("MAGI-2 requires paired gate/up and down banks")
+                for bank, inputs, outputs in zip(pair, (512, 2048), (4096, 512)):
+                    if (not isinstance(bank, ExpertTiles) or bank.num_experts != 4096 or bank.tile_size != 16
+                            or any(tile.in_features != inputs or tile.out_features != outputs or tile.weight is None
+                                   for tile in bank.tiles)):
+                        raise ValueError(f"Invalid or unloaded MAGI-2 expert tiles in layer {layer}")
+                    expert_roots.extend(bank.tiles)
+
         offload_device = model_options.get("offload_device", model_management.unet_offload_device())
         model_config.set_inference_dtype(torch.bfloat16, None, device=load_device)
         if custom_operations is not None:
@@ -2691,9 +2711,12 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
         model.device = offload_device
         if not model_management.is_device_cpu(offload_device):
             model.to(offload_device)
+        # Keep loaded tile storage intact and outside every dense block root.
+        model.expert_tiles.extend(dict.fromkeys(expert_roots))
+        model_management.archive_model_dtypes(model.expert_tiles)
         patcher_class = dinkster_inference.model_patcher.ModelPatcher if disable_dynamic else dinkster_inference.model_patcher.CoreModelPatcher
-        # Caller-owned expert storage is never registered or attached here.
-        # Its shared execution source is supplied only to each forward call.
+        # Only tile children become native patcher units. The source object is
+        # neither registered nor attached; each forward supplies its own source.
         return patcher_class(model, load_device=load_device, offload_device=offload_device,
                              fast_disk=dinkster_inference.storage.state_dict_fast_disk(dense))
 

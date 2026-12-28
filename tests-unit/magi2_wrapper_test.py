@@ -1,5 +1,5 @@
+import json
 import math
-from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +9,10 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import memory_management, model_patcher, sd, supported_models
+from dinkster_inference import memory_management, model_patcher, ops, sd, supported_models
+from dinkster_inference.expert_tiles import ExpertTileSource, ExpertTiles
 from dinkster_inference.ldm.magi2 import model as magi2
+from dinkster_inference.quant_ops import QuantizedTensor
 
 
 @pytest.fixture
@@ -74,49 +76,64 @@ def test_ordinary_dense_residency_and_prefetch_traversal_exclude_expert_banks(wr
     assert all(not hasattr(module, bank) for module in visited for bank in ("W_gate_up", "W_down"))
 
 
+def test_native_loader_registers_loaded_tiles_as_independent_units(wrapper):
+    state = wrapper.diffusion_model.state_dict()
+    for layer in range(2, 38):
+        for bank, shape in (("W_gate_up", (4096, 4096, 512)), ("W_down", (4096, 512, 2048))):
+            state[f"block.layers.{layer}.mlp.moe_mlp.{bank}"] = torch.empty(shape, device="meta", dtype=torch.bfloat16)
+    operations = ops.mixed_precision_ops(compute_dtype=torch.bfloat16, full_precision_mm=True)
+    banks = [ExpertTiles(4096, inputs, outputs, tile_size=16, operations=operations, device="meta")
+             for inputs, outputs in ((512, 4096), (2048, 512))]
+    for bank in banks:
+        for tile in bank.tiles:
+            tile.weight = torch.nn.Parameter(torch.empty(tile.num_experts, tile.out_features, tile.in_features,
+                                                        device="meta", dtype=torch.bfloat16))
+    # Shared banks are legal; native ownership must not duplicate their units.
+    layers = {layer: tuple(banks) for layer in range(2, 38)}
+    weights = [tile.weight for bank in banks for tile in bank.tiles]
+    roots = [tile for bank in banks for tile in bank.tiles]
+    patcher = sd.load_diffusion_model_state_dict(state, {"magi2_expert_tiles": layers}, disable_dynamic=True)
+    model = patcher.model
+    dense_blocks, tail = model.diffusion_model.get_dynamic_vram__units()
+    units, final = model.get_dynamic_vram__units()
+    assert units == dense_blocks + roots and final == tail
+    assert list(model.expert_tiles) == roots
+    assert all(tile.weight is weight for tile, weight in zip(roots, weights))
+    assert not set(roots).intersection(module for block in dense_blocks for module in block.modules())
+    for dynamic in (False, True):
+        discovered = [entry[-2] for entry in patcher._load_list(for_dynamic=dynamic)]
+        assert all(discovered.count(tile) == 1 for tile in roots)
+    assert not patcher.attachments and not hasattr(model, "magi2_source")
+    assert not any("expert_tiles" in key for key in model.diffusion_model.state_dict())
+    with pytest.raises(ValueError, match="layers 2 through 37"):
+        sd.load_diffusion_model_state_dict(state, {"magi2_expert_tiles": {2: tuple(banks)}})
+    banks[0].tiles[0].weight = None
+    with pytest.raises(ValueError, match="unloaded MAGI-2 expert tiles"):
+        sd.load_diffusion_model_state_dict(state, {"magi2_expert_tiles": layers})
+
+
 def test_wrapper_requires_scoped_source(wrapper):
     with pytest.raises(ValueError, match="per-call magi2_source"):
         wrapper.apply_model(torch.zeros(1, 64), None)
 
 
 @torch.inference_mode()
-def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch):
+@pytest.mark.parametrize("format", [None, "int8_tensorwise", "nvfp4"])
+def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch, format):
     class Transformer(torch.nn.Module):
         def __init__(self, *, device, dtype, operations):
             super().__init__()
             self.dtype = dtype
-            dims = magi2.Dimensions(routed=4, heads=2, experts=256, top_k=2, intermediate=2)
+            dims = magi2.Dimensions(routed=32, heads=2, experts=256, top_k=2, intermediate=16)
             self.moe = magi2.RoutedExperts(2, dims, device=device, operations=operations)
+
+        def get_dynamic_vram__units(self):
+            return [self.moe], []
 
         def forward(self, x, text, coords, modality, time_features, *, source, transformer_options):
             assert transformer_options["prefetch_dynamic_vbars"] is True
             assert "block_streaming" not in transformer_options
             return self.moe(x, source)
-
-    class Source:
-        live = False
-
-        @contextmanager
-        def acquire(self, layer, start, stop, *, device, dtype):
-            assert layer == 2 and (start, stop) in ((0, 16), (256, 272))
-            assert not self.live
-            self.live = True
-
-            def gate_up(values, local_id):
-                assert self.live and local_id in (3, 11)
-                assert values.device == device and values.dtype == dtype
-                return torch.stack((values[:, 0], torch.zeros_like(values[:, 0]),
-                                    values[:, 1], torch.zeros_like(values[:, 0])), dim=-1)
-
-            def down(values, local_id):
-                assert self.live and local_id in (3, 11)
-                assert values.device == device and values.dtype == dtype
-                return torch.stack((values[:, 0] * (start + local_id + 1), torch.zeros_like(values[:, 0])), dim=-1)
-
-            try:
-                yield gate_up, down
-            finally:
-                self.live = False
 
     monkeypatch.setattr(magi2, "Magi2Transformer", Transformer)
     config = supported_models.MAGI2({"image_model": "magi2"})
@@ -127,18 +144,62 @@ def test_native_wrapper_reaches_aligned_scoped_projections(monkeypatch):
     model.diffusion_model.moe.router.expert_bias.fill_(-10)
     model.diffusion_model.moe.router.expert_bias[[3, 11, 259, 267]] = torch.tensor([1., 2., 3., 4.])
     model.diffusion_model.moe.router.weight[[11, 267], 0] = math.log(3)
-    source = Source()
+    operations = ops.mixed_precision_ops(compute_dtype=torch.bfloat16, full_precision_mm=True)
+    banks = [ExpertTiles(512, 16, rows, tile_size=16, operations=operations, device="cpu") for rows in (32, 16)]
+    for projection, bank in enumerate(banks):
+        for index, tile in enumerate(bank.tiles):
+            codes = torch.zeros(16, tile.out_features, 16, dtype=torch.int8)
+            codes[:, 0, 0] = 1
+            scales = torch.ones(16, tile.out_features, 1)
+            if projection == 0:
+                codes[:, 16, 1] = 1
+            else:
+                scales *= torch.arange(index * 16 + 1, index * 16 + 17)[:, None, None]
+            state = {"weight": codes.to(torch.bfloat16) * scales.to(torch.bfloat16)}
+            if format == "int8_tensorwise":
+                state = {"weight": codes, "weight_scale": scales,
+                         "comfy_quant": torch.tensor(list(json.dumps({"format": "int8_tensorwise"}).encode()), dtype=torch.uint8)}
+            elif format == "nvfp4":
+                quantized = [QuantizedTensor.from_float(weight, "TensorCoreNVFP4Layout") for weight in state["weight"]]
+                state = {"weight": torch.stack([weight._qdata for weight in quantized]),
+                         "weight_scale": torch.stack([weight._params.block_scale for weight in quantized]),
+                         "weight_scale_2": torch.stack([weight._params.scale for weight in quantized]),
+                         "comfy_quant": torch.tensor(list(json.dumps({"format": format}).encode()), dtype=torch.uint8)}
+            tile.load_state_dict(state)
+    source = ExpertTileSource({2: tuple(banks)})
+    model.expert_tiles.extend(tile for bank in banks for tile in bank.tiles)
+    units, _ = model.get_dynamic_vram__units()
+    assert units == [model.diffusion_model.moe] + list(model.expert_tiles)
+    assert not set(model.expert_tiles).intersection(model.diffusion_model.modules())
+    weights = [tile.weight for bank in banks for tile in bank.tiles]
+    expand = QuantizedTensor.dequantize
+
+    def selected_expert_only(tensor, *args, **kwargs):
+        assert tensor._params.orig_shape in ((32, 16), (16, 16))
+        return expand(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(QuantizedTensor, "dequantize", selected_expert_only)
     options = {"magi2_source": source, "prefetch_dynamic_vbars": False}
     original = options.copy()
-    x = torch.tensor([[1., 2., 1., -2.]], dtype=torch.bfloat16)
+    x = torch.zeros(1, 32, dtype=torch.bfloat16)
+    x[0, [0, 1, 16, 17]] = torch.tensor([1., 2., 1., -2.], dtype=torch.bfloat16)
     actual = model.apply_model(x, None, c_crossattn=x, transformer_options=options,
                                coords=x, modality=torch.tensor([0]), time_features=x)
     expected = []
     for first, second, up in ((4, 12, 2), (260, 268, -2)):
         hidden = torch.tensor((1 + up) / (1 + math.exp(-1.702)), dtype=torch.bfloat16)
-        expected.extend([5.16 * (0.4 * float(hidden * first) + 0.6 * float(hidden * second)), 0.])
+        expected.extend([5.16 * (0.4 * float(hidden * first) + 0.6 * float(hidden * second))] + [0.] * 15)
     torch.testing.assert_close(actual, torch.tensor([expected], dtype=torch.bfloat16))
-    assert options == original and not source.live
+    assert options == original
+    assert all(tile.weight is weight for bank, offset in zip(banks, (0, 32))
+               for tile, weight in zip(bank.tiles, weights[offset:offset + 32]))
+    if format is not None:
+        assert all(isinstance(weight, QuantizedTensor) for weight in weights)
+    with source.acquire(2, 256, 272, device=x.device, dtype=x.dtype) as (gate_up, down):
+        pass
+    for expired in (gate_up, down):
+        with pytest.raises(RuntimeError, match="outside its context"):
+            expired(x[:, :16], 3)
     assert not hasattr(model, "magi2_source")
     assert not any("W_gate_up" in name or "W_down" in name for name, _ in model.named_parameters())
 

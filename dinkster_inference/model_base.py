@@ -3328,9 +3328,11 @@ class MAGI2(BaseModel):
             model_config, ModelType.FLOW, device=device,
             unet_model=lambda image_model, **kwargs: Magi2Transformer(**kwargs),
         )
+        self.expert_tiles = torch.nn.ModuleList()
 
     def get_dynamic_vram__units(self):
-        return self.diffusion_model.get_dynamic_vram__units()
+        blocks, tail = self.diffusion_model.get_dynamic_vram__units()
+        return list(blocks) + list(self.expert_tiles), tail
 
     def _apply_model(self, x, t, c_concat=None, c_crossattn=None, control=None,
                      transformer_options=None, **kwargs):
