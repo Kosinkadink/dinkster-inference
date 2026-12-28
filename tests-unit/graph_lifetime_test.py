@@ -70,6 +70,8 @@ def test_shared_graph_root_keeps_each_invocations_block_pins(monkeypatch, failur
     module = torch.nn.Module()
 
     def fault(block):
+        if block == "unavailable":
+            return None
         pins[block] += 1
         return block
 
@@ -89,6 +91,8 @@ def test_shared_graph_root_keeps_each_invocations_block_pins(monkeypatch, failur
             context.run(lambda: prefetch.PREFETCH_QUEUES.append([(None, (module, []))]))
     try:
         assert contexts[0].run(prefetch.fault_graph_blocks, module, ["first"]) == ["first"]
+        assert pins == {"first": 2, "second": 1}
+        assert contexts[0].run(prefetch.fault_graph_blocks, module, ["first", "unavailable"]) is None
         assert pins == {"first": 2, "second": 1}
         contexts[0].run(prefetch.cleanup_prefetched_modules, module, [])
         assert pins == {"first": 1, "second": 1}
@@ -199,6 +203,9 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
     management.PENDING_VBAR_CASTS[987] = ("orphan", (None, devices[0], 987))
     monkeypatch.setattr(torch.cuda, "synchronize", fallback)
     monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_unpin", order.append)
+    monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_fault", lambda block: block)
+    for block in ("published-first", "published-second"):
+        assert prefetch.fault_graph_blocks(graph_root, [block]) == [block]
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(management, "current_stream", lambda device: object())
     if failed_wait == "pending":
@@ -226,6 +233,14 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
                 management.cleanup_vbar_casts()
         assert not {"current", "candidate", "pending-pin", "orphan", "reset"}.intersection(order)
         assert 987 in management.PENDING_VBAR_CASTS and graph_root in state.graphs
+        for attempt in (
+            lambda: prefetch.fault_graph_blocks(graph_root, ["third"]),
+            lambda: prefetch.cleanup_prefetched_modules(graph_root, []),
+        ):
+            with pytest.raises(RuntimeError, match="unproven completion"):
+                attempt()
+        assert state.block_pins[graph_root] == [["published-first"], ["published-second"]]
+        assert not {"published-first", "published-second"}.intersection(order)
         if failed_wait == "pending":
             assert 123 in management.PENDING_VBAR_CASTS
             with pytest.raises(RuntimeError):
@@ -312,10 +327,11 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
         prefetch.cleanup_prefetch_queues()
         prefetch.cleanup_prefetch_queues()
         assert order.count("orphan") == order.count("reset") == 1
-        assert not state.queues and not state.casts and not state.graphs
+        assert not state.queues and not state.casts and not state.graphs and not state.block_pins
+        assert order.count("published-first") == order.count("published-second") == 1
         if failed_wait != "pending":
             assert order.count("current") == order.count("candidate") == 1
-        for allocation in ("orphan", "reset"):
+        for allocation in ("orphan", "reset", "published-first", "published-second"):
             assert order.index(allocation) > max(order.index(device) for device in devices)
 
 
