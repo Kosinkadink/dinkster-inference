@@ -1,0 +1,103 @@
+sampler res_multistep sigmas [1.0, 0.98368, 0.96006, 0.92308, 0.85751, 0.70638, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate)
+  ok   reference_with_nothing_equals_no_lora: True
+  ok   reference_A_at_1_equals_static_bypass_A: True
+  ok   B_differs_from_A_and_from_no_lora: True
+  ok   on-off_hook_equals_reference: True
+  ok   on-off_loras_on_the_model_per_call_as_intended: True
+  ok   three-strengths_hook_equals_reference: True
+  ok   three-strengths_loras_on_the_model_per_call_as_intended: True
+  ok   off-on_hook_equals_reference: True
+  ok   off-on_loras_on_the_model_per_call_as_intended: True
+  ok   first-step-only_hook_equals_reference: True
+  ok   first-step-only_loras_on_the_model_per_call_as_intended: True
+  ok   on-off-on_hook_equals_reference: True
+  ok   on-off-on_loras_on_the_model_per_call_as_intended: True
+  ok   A-then-B_hook_equals_reference: True
+  ok   A-then-B_loras_on_the_model_per_call_as_intended: True
+  ok   A-B-alternating_hook_equals_reference: True
+  ok   A-B-alternating_loras_on_the_model_per_call_as_intended: True
+  ok   base_repeats_at_the_end: True
+       layers_with_their_own_forward_reassigned: 250
+  ok   no_forward_hook_left_on_a_layer: True
+  ok   hooked_runs_stay_dynamic_on_the_loaded_model: True
+  ok   no_adapter_device_copies_left: True
+  ok   no_hook_patches_left: True
+
+== comparisons (candidate), latent rel per stream
+  reference-nothing against base: identical True, rel ['0', '0'], first difference None
+  reference-A-1 against static-A-1: identical True, rel ['0', '0'], first difference None
+  hook-on-off against reference-on-off: identical True, rel ['0', '0'], first difference None
+  hook-three-strengths against reference-three-strengths: identical True, rel ['0', '0'], first difference None
+  hook-off-on against reference-off-on: identical True, rel ['0', '0'], first difference None
+  hook-first-step-only against reference-first-step-only: identical True, rel ['0', '0'], first difference None
+  hook-on-off-on against reference-on-off-on: identical True, rel ['0', '0'], first difference None
+  hook-A-then-B against reference-A-then-B: identical True, rel ['0', '0'], first difference None
+  hook-A-B-alternating against reference-A-B-alternating: identical True, rel ['0', '0'], first difference None
+  base-again against base: identical True, rel ['0', '0'], first difference None
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  base | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [9.02, 7.53, 7.54, 7.55, 7.58, 7.59] | 23131 | 0 | 1200 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  static-A-1 | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.57, 8.34, 8.34, 8.35, 8.35, 8.36] | 24195 | 1 | 2518 | 0 | [19713, 19713, 19713, 19713, 19713, 19713]
+  reference-nothing | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [7.82, 7.66, 7.65, 7.66, 7.66, 7.66] | 24130 | 291 | 1491 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-A-1 | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.64, 8.4, 8.4, 8.41, 8.4, 8.4] | 24277 | 291 | 2808 | 0 | [19585, 19585, 19585, 19585, 19585, 19585]
+  reference-B-1 | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.66, 8.4, 8.4, 8.41, 8.4, 8.41] | 24275 | 291 | 2808 | 0 | [19489, 19489, 19489, 19489, 19489, 19489]
+  reference-on-off | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.66, 8.41, 8.4, 7.67, 7.68, 7.68] | 24373 | 291 | 2808 | 0 | [19649, 19649, 19649, 19617, 19585, 19585]
+  hook-on-off | 1 | [1.0, 1.0, 1.0, 0, 0, 0] | [250, 250, 250, 0, 0, 0] | [9.87, 8.4, 8.4, 7.67, 7.67, 7.67] | 24326 | 291 | 2809 | 290 | [19457, 19457, 19457, 19457, 19457, 19457]
+  reference-three-strengths | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.66, 8.4, 8.4, 8.4, 7.66, 7.67] | 24361 | 291 | 2808 | 0 | [19649, 19649, 19649, 19649, 19649, 19649]
+  hook-three-strengths | 1 | [1.0, 1.0, 0.5, 0.5, 0, 0] | [250, 250, 250, 250, 0, 0] | [9.87, 8.38, 8.4, 8.4, 7.66, 7.67] | 24323 | 291 | 2809 | 290 | [19489, 19489, 19489, 19489, 19489, 19489]
+  reference-off-on | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [7.83, 7.67, 7.67, 8.5, 8.41, 8.4] | 24223 | 291 | 2808 | 0 | [20001, 20001, 20001, 19297, 19297, 19297]
+  hook-off-on | 1 | [0, 0, 0, 1.0, 1.0, 1.0] | [0, 0, 0, 250, 250, 250] | [8.91, 7.67, 7.67, 8.51, 8.4, 8.41] | 24248 | 291 | 2808 | 290 | [20001, 20001, 20001, 19361, 19361, 19361]
+  reference-first-step-only | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.66, 7.66, 7.68, 7.68, 7.66, 7.67] | 24365 | 291 | 2802 | 0 | [19681, 19681, 19681, 19681, 19681, 19649]
+  hook-first-step-only | 1 | [1.0, 0, 0, 0, 0, 0] | [250, 0, 0, 0, 0, 0] | [9.85, 7.66, 7.67, 7.66, 7.67, 7.67] | 24333 | 291 | 2801 | 290 | [19521, 19521, 19521, 19521, 19521, 19521]
+  reference-on-off-on | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.65, 8.4, 7.66, 7.68, 8.4, 8.4] | 24240 | 291 | 2808 | 0 | [19457, 19457, 19457, 19457, 19457, 19457]
+  hook-on-off-on | 1 | [1.0, 1.0, 0, 0, 1.0, 1.0] | [250, 250, 0, 0, 250, 250] | [10.05, 8.39, 7.66, 7.67, 8.4, 8.4] | 24254 | 291 | 2809 | 290 | [19553, 19553, 19553, 19553, 19553, 19553]
+  reference-A-then-B | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.66, 8.4, 8.4, 8.53, 8.4, 8.4] | 24263 | 291 | 3098 | 0 | [19489, 19489, 19489, 19393, 19393, 19393]
+  hook-A-then-B | 1 | [1.0, 1.0, 1.0, 1.0, 1.0, 1.0] | [250, 250, 250, 250, 250, 250] | [9.87, 8.4, 8.4, 8.46, 8.4, 8.4] | 24287 | 291 | 3099 | 580 | [19521, 19521, 19521, 19393, 19393, 19393]
+  reference-A-B-alternating | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.67, 8.46, 8.4, 8.4, 8.4, 8.41] | 24333 | 291 | 3098 | 0 | [19649, 19361, 19361, 19361, 19361, 19361]
+  hook-A-B-alternating | 1 | [1.0, 1.0, 1.0, 1.0, 1.0, 1.0] | [250, 250, 250, 250, 250, 250] | [9.87, 8.46, 8.4, 8.4, 8.4, 8.41] | 24263 | 291 | 3099 | 580 | [19521, 19393, 19393, 19393, 19393, 19393]
+  base-again | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [7.85, 7.66, 7.67, 7.67, 7.67, 7.66] | 24210 | 291 | 1491 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+
+== LoRAs on the model at each model call (conditioning: LoRA and strength); reference runs set them per call, hook runs schedule them
+  reference-nothing: p:- p:- p:- p:- p:- p:-
+  reference-A-1: p:A1 p:A1 p:A1 p:A1 p:A1 p:A1
+  reference-B-1: p:B1 p:B1 p:B1 p:B1 p:B1 p:B1
+  reference-on-off: p:A1 p:A1 p:A1 p:- p:- p:-
+  hook-on-off: p:A1 p:A1 p:A1 p:- p:- p:-
+  reference-three-strengths: p:A1 p:A1 p:A0.5 p:A0.5 p:- p:-
+  hook-three-strengths: p:A1 p:A1 p:A0.5 p:A0.5 p:- p:-
+  reference-off-on: p:- p:- p:- p:A1 p:A1 p:A1
+  hook-off-on: p:- p:- p:- p:A1 p:A1 p:A1
+  reference-first-step-only: p:A1 p:- p:- p:- p:- p:-
+  hook-first-step-only: p:A1 p:- p:- p:- p:- p:-
+  reference-on-off-on: p:A1 p:A1 p:- p:- p:A1 p:A1
+  hook-on-off-on: p:A1 p:A1 p:- p:- p:A1 p:A1
+  reference-A-then-B: p:A1 p:A1 p:A1 p:B1 p:B1 p:B1
+  hook-A-then-B: p:A1 p:A1 p:A1 p:B1 p:B1 p:B1
+  reference-A-B-alternating: p:A1 p:B1 p:A1 p:B1 p:A1 p:B1
+  hook-A-B-alternating: p:A1 p:B1 p:A1 p:B1 p:A1 p:B1
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  base: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  static-A-1: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-nothing: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-A-1: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-B-1: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-on-off: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-on-off: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/2/1, patch_model 1/0/0, unpatch_hooks 2/2/2, unpatch_model 1/0/0
+  reference-three-strengths: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-three-strengths: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/4/1, patch_model 1/0/0, unpatch_hooks 2/4/2, unpatch_model 1/0/0
+  reference-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/2/1, patch_model 1/0/0, unpatch_hooks 2/2/2, unpatch_model 1/0/0
+  reference-first-step-only: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-first-step-only: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/2/1, patch_model 1/0/0, unpatch_hooks 2/2/2, unpatch_model 1/0/0
+  reference-on-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-on-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/4/1, patch_model 1/0/0, unpatch_hooks 2/4/2, unpatch_model 1/0/0
+  reference-A-then-B: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-A-then-B: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/2/1, patch_model 1/0/0, unpatch_hooks 2/2/2, unpatch_model 1/0/0
+  reference-A-B-alternating: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-A-B-alternating: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/10/1, patch_model 1/0/0, unpatch_hooks 2/10/2, unpatch_model 1/0/0
+  base-again: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0

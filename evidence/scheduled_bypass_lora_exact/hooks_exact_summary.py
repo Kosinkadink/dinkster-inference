@@ -43,6 +43,19 @@ for label, r in candidate["runs"].items():
         "-" if start is None else round(start), round(r["peak_torch_allocated_mib"]), round(r["peak_adapter_device_mib"]),
         [round(v) for v in r["loaded_mib_after_each_step"]])))
 
+if candidate["arguments"].get("plan") == "evaluations":
+    def on_call(c):
+        """The LoRAs on the model at one call: set by the reference per call, or applied by the hook code."""
+        strengths = c.get("reference_strengths")
+        pairs = [[n, s] for n, s in sorted(strengths.items()) if s] if strengths is not None else c.get("loras_on_model", [])
+        return "+".join(f"{n}{s:g}" for n, s in pairs) or "-"
+
+    print()
+    print("== LoRAs on the model at each model call (conditioning: LoRA and strength); reference runs set them per call, hook runs schedule them")
+    for label, r in candidate["runs"].items():
+        if label.startswith(("reference-", "hook-")):
+            print(f"  {label}: " + " ".join(f"{''.join('pn'[w] for w in c['conds'])}:{on_call(c)}" for c in r["calls"]))
+
 print()
 print("== loads, unloads and hook switches: before the first model call / between model calls / after the last")
 for label, r in candidate["runs"].items():

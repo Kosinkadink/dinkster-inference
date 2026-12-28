@@ -1,0 +1,45 @@
+== runs with the same final latent
+  5c7fe3a35f00 base, reference-nothing, base-again
+  116eff73dac1 static-A-1, reference-A-1
+  0e149f5c6969 reference-B-1
+  bc0d7982a5ee reference-on-off, hook-on-off
+  f1aa1f1ba82f reference-three-strengths, hook-three-strengths
+  fd63572ffc0e reference-off-on, hook-off-on
+  f8f4ee66fde1 reference-first-step-only, hook-first-step-only
+  3c4303645e23 reference-on-off-on, hook-on-off-on
+  3e3250c1b306 reference-A-then-B, hook-A-then-B
+  0923e547b015 reference-A-B-alternating, hook-A-B-alternating
+  distinct latents 10 of 20 runs
+
+== hooked runs: loads and unloads between model calls [0]
+
+== label | step seconds | torch peak MiB | adapter copies MiB | hook switches between model calls | loaded MiB after each step
+  base | [9.02, 7.53, 7.54, 7.55, 7.58, 7.59] | 1200 | 0 | 0 | [20001]
+  static-A-1 | [8.57, 8.34, 8.34, 8.35, 8.35, 8.36] | 2518 | 0 | 0 | [19713]
+  reference-nothing | [7.82, 7.66, 7.65, 7.66, 7.66, 7.66] | 1491 | 0 | 0 | [20001]
+  reference-A-1 | [8.64, 8.4, 8.4, 8.41, 8.4, 8.4] | 2808 | 0 | 0 | [19585]
+  reference-B-1 | [8.66, 8.4, 8.4, 8.41, 8.4, 8.41] | 2808 | 0 | 0 | [19489]
+  reference-on-off | [8.66, 8.41, 8.4, 7.67, 7.68, 7.68] | 2808 | 0 | 0 | [19585, 19617, 19649]
+  hook-on-off | [9.87, 8.4, 8.4, 7.67, 7.67, 7.67] | 2809 | 290 | 2 | [19457]
+  reference-three-strengths | [8.66, 8.4, 8.4, 8.4, 7.66, 7.67] | 2808 | 0 | 0 | [19649]
+  hook-three-strengths | [9.87, 8.38, 8.4, 8.4, 7.66, 7.67] | 2809 | 290 | 4 | [19489]
+  reference-off-on | [7.83, 7.67, 7.67, 8.5, 8.41, 8.4] | 2808 | 0 | 0 | [19297, 20001]
+  hook-off-on | [8.91, 7.67, 7.67, 8.51, 8.4, 8.41] | 2808 | 290 | 2 | [19361, 20001]
+  reference-first-step-only | [8.66, 7.66, 7.68, 7.68, 7.66, 7.67] | 2802 | 0 | 0 | [19649, 19681]
+  hook-first-step-only | [9.85, 7.66, 7.67, 7.66, 7.67, 7.67] | 2801 | 290 | 2 | [19521]
+  reference-on-off-on | [8.65, 8.4, 7.66, 7.68, 8.4, 8.4] | 2808 | 0 | 0 | [19457]
+  hook-on-off-on | [10.05, 8.39, 7.66, 7.67, 8.4, 8.4] | 2809 | 290 | 4 | [19553]
+  reference-A-then-B | [8.66, 8.4, 8.4, 8.53, 8.4, 8.4] | 3098 | 0 | 0 | [19393, 19489]
+  hook-A-then-B | [9.87, 8.4, 8.4, 8.46, 8.4, 8.4] | 3099 | 580 | 2 | [19393, 19521]
+  reference-A-B-alternating | [8.67, 8.46, 8.4, 8.4, 8.4, 8.41] | 3098 | 0 | 0 | [19361, 19649]
+  hook-A-B-alternating | [9.87, 8.46, 8.4, 8.4, 8.4, 8.41] | 3099 | 580 | 10 | [19393, 19521]
+  base-again | [7.85, 7.66, 7.67, 7.67, 7.67, 7.66] | 1491 | 0 | 0 | [20001]
+
+== hooked runs: per conditioning, how many LoRA layers ran and how often each, over the calls
+  hook-on-off [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-three-strengths [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-off-on [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-first-step-only [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-on-off-on [('p', 0, ()), ('p', 250, (1, 2))]
+  hook-A-then-B [('p', 250, (1, 2))]
+  hook-A-B-alternating [('p', 250, (1, 2))]

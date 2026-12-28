@@ -1,0 +1,135 @@
+2026-12-28 01:03:05,030 INFO Found comfy_kitchen backend eager: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'channel_scale', 'channel_scale_backward', 'convrot_w4a4_linear', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_embedding', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_mxfp8', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'int8_linear_modulated', 'int8_linear_rms_modulated', 'loha_bypass', 'loha_bypass_backward', 'loha_merge', 'loha_merge_backward', 'lokr_bypass', 'lokr_bypass_backward', 'lokr_merge', 'lokr_merge_backward', 'lora_bypass', 'lora_bypass_backward', 'lora_merge', 'lora_merge_backward', 'na3d', 'oft_apply', 'oft_apply_backward', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_gated_residual', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_mxfp8', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'weight_decompose', 'weight_decompose_backward', 'window_attention']}
+2026-12-28 01:03:05,030 INFO Found comfy_kitchen backend triton: {'available': False, 'disabled': True, 'unavailable_reason': "ImportError: No module named 'triton'", 'capabilities': []}
+2026-12-28 01:03:05,030 INFO Found comfy_kitchen backend ascend: {'available': False, 'disabled': False, 'unavailable_reason': "torch-npu is not installed: No module named 'torch_npu'", 'capabilities': []}
+2026-12-28 01:03:05,030 INFO Found comfy_kitchen backend hip: {'available': False, 'disabled': False, 'unavailable_reason': 'PyTorch ROCm/HIP runtime not available', 'capabilities': []}
+2026-12-28 01:03:05,030 INFO Found comfy_kitchen backend tilelang: {'available': False, 'disabled': False, 'unavailable_reason': 'TileLang is not installed', 'capabilities': []}
+2026-12-28 01:03:05,030 INFO Found comfy_kitchen backend cuda: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'closest_hit_on_mesh', 'closest_point_on_mesh', 'connected_components', 'convrot_w4a4_linear', 'delaunay3d', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'edge_collapse_checks', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'mesh_bvh', 'min_cut', 'na3d', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'window_attention']}
+2026-12-28 01:03:05,049 INFO Checkpoint files will always be loaded safely.
+2026-12-28 01:03:05,117 INFO Total VRAM 24576 MB, total RAM 63093 MB
+2026-12-28 01:03:05,117 INFO pytorch version: 2.16.0+cu132
+2026-12-28 01:03:05,118 INFO Set vram state to: NORMAL_VRAM
+2026-12-28 01:03:05,118 INFO Device: cuda:0 NVIDIA GeForce RTX 3090 : native
+2026-12-28 01:03:05,128 INFO Using async weight offloading with 2 streams
+2026-12-28 01:03:05,129 INFO Enabled pinned memory 25237.0
+2026-12-28 01:03:05,151 INFO Using pytorch attention
+2026-12-28 01:03:06,220 INFO aimdo: src-win/cuda-detour.c:38:INFO:aimdo_setup_hooks: installing 6 hooks
+2026-12-28 01:03:06,223 INFO aimdo: src-win/shmem-detect.c:76:INFO:comfy-aimdo DXCore adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8
+2026-12-28 01:03:06,228 INFO aimdo: src-win/shmem-detect.c:112:INFO:comfy-aimdo WDDM adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8 dxgi_luid=00000000:000149d8
+2026-12-28 01:03:06,228 INFO aimdo: src/control.c:284:INFO:comfy-aimdo inited for GPU: NVIDIA GeForce RTX 3090 (VRAM: 24575 MB)
+2026-12-28 01:03:06,235 INFO Found quantization metadata version 1
+2026-12-28 01:03:06,236 INFO Detected mixed precision quantization
+2026-12-28 01:03:06,236 INFO Using mixed precision operations
+2026-12-28 01:03:06,236 INFO Native ops: int8_tensorwise, convrot_w4a4, w3a8_int8, asym_w4a8_int8, w6a8_int8, w5a8_int8 , emulated ops: mxfp8, nvfp4, float8_e4m3fn, float8_e5m2
+2026-12-28 01:03:06,244 INFO model weight dtype torch.bfloat16, manual cast: torch.bfloat16
+2026-12-28 01:03:06,246 INFO model_type FLOW_AV
+2026-12-28 01:03:06,247 INFO Model storage policy: fast_disk=True paths=['C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\models\\diffusion_models\\minimax_h3_ref2va_pruned_int8_convrot.safetensors']
+01:03:06 DiT ModelPatcherDynamic dynamic True
+01:03:06 LoRA modules 250 blocks 50 MiB 579.7
+01:03:07 sampler res_multistep sigmas [1.0, 0.9836838841438293, 0.9600575566291809, 0.9230769276618958, 0.8575096726417542, 0.7063800096511841, 0.0]
+2026-12-28 01:03:08,137 INFO Requested to load MiniMaxH3
+2026-12-28 01:03:08,183 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:03:54 base sampling calls 1 model calls 12 seconds 46.8 device MiB 22594 a45e8a45c691
+2026-12-28 01:03:54,936 INFO Requested to load MiniMaxH3
+2026-12-28 01:03:54,972 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:04:46 static-A-1 sampling calls 1 model calls 12 seconds 51.4 device MiB 23518 8ebd14bb6ad1
+2026-12-28 01:04:46,307 INFO Requested to load MiniMaxH3
+2026-12-28 01:04:46,357 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:05:31 reference-nothing sampling calls 1 model calls 12 seconds 45.6 device MiB 23518 a45e8a45c691
+01:05:31   reference-nothing against base identical True rel ['0', '0'] first difference None
+2026-12-28 01:05:31,957 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:06:23 reference-A-1 sampling calls 1 model calls 12 seconds 51.4 device MiB 23717 8ebd14bb6ad1
+01:06:23   reference-A-1 against static-A-1 identical True rel ['0', '0'] first difference None
+2026-12-28 01:06:23,401 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:07:14 reference-B-1 sampling calls 1 model calls 12 seconds 51.4 device MiB 23717 b8a23bc26e40
+2026-12-28 01:07:14,854 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:08:03 reference-on-off sampling calls 1 model calls 12 seconds 48.6 device MiB 23676 ed59c746c45f
+2026-12-28 01:08:03,675 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:08:53 hook-on-off sampling calls 1 model calls 12 seconds 50.1 device MiB 24271 ed59c746c45f
+01:08:53   hook-on-off against reference-on-off identical True rel ['0', '0'] first difference None
+2026-12-28 01:08:53,538 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:09:42 reference-three-strengths sampling calls 1 model calls 12 seconds 49.5 device MiB 24198 8c9422adc947
+2026-12-28 01:09:43,116 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:10:33 hook-three-strengths sampling calls 1 model calls 12 seconds 50.9 device MiB 24205 8c9422adc947
+01:10:33   hook-three-strengths against reference-three-strengths identical True rel ['0', '0'] first difference None
+2026-12-28 01:10:33,930 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:11:22 reference-off-on sampling calls 1 model calls 12 seconds 48.5 device MiB 24205 17a849850138
+2026-12-28 01:11:22,547 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:12:12 hook-off-on sampling calls 1 model calls 12 seconds 49.8 device MiB 23963 17a849850138
+01:12:12   hook-off-on against reference-off-on identical True rel ['0', '0'] first difference None
+2026-12-28 01:12:12,271 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:12:58 reference-first-step-only sampling calls 1 model calls 12 seconds 46.6 device MiB 23963 a3ebaa98a320
+2026-12-28 01:12:58,958 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:13:46 hook-first-step-only sampling calls 1 model calls 12 seconds 47.9 device MiB 24221 a3ebaa98a320
+01:13:46   hook-first-step-only against reference-first-step-only identical True rel ['0', '0'] first difference None
+2026-12-28 01:13:46,865 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:14:36 reference-on-off-on sampling calls 1 model calls 12 seconds 49.5 device MiB 24221 6f3f7de74762
+2026-12-28 01:14:36,441 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:15:27 hook-on-off-on sampling calls 1 model calls 12 seconds 51.0 device MiB 24223 6f3f7de74762
+01:15:27   hook-on-off-on against reference-on-off-on identical True rel ['0', '0'] first difference None
+2026-12-28 01:15:27,424 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:16:18 reference-A-then-B sampling calls 1 model calls 12 seconds 51.6 device MiB 24210 00000c6c48cc
+2026-12-28 01:16:19,122 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:17:11 hook-A-then-B sampling calls 1 model calls 12 seconds 53.0 device MiB 24234 00000c6c48cc
+01:17:11   hook-A-then-B against reference-A-then-B identical True rel ['0', '0'] first difference None
+2026-12-28 01:17:12,040 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:18:03 reference-A-B-alternating sampling calls 1 model calls 12 seconds 51.5 device MiB 24234 75c105f733bb
+2026-12-28 01:18:03,708 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:18:56 hook-A-B-alternating sampling calls 1 model calls 12 seconds 53.0 device MiB 24259 75c105f733bb
+01:18:56   hook-A-B-alternating against reference-A-B-alternating identical True rel ['0', '0'] first difference None
+2026-12-28 01:18:56,598 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:19:45 reference-positive-only-A sampling calls 1 model calls 12 seconds 48.5 device MiB 24259 6b86706c52a5
+2026-12-28 01:19:45,158 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:20:34 hook-positive-only-A sampling calls 1 model calls 12 seconds 49.8 device MiB 23719 6b86706c52a5
+01:20:34   hook-positive-only-A against reference-positive-only-A identical True rel ['0', '0'] first difference None
+2026-12-28 01:20:34,912 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:21:21 reference-positive-only-A-off-on sampling calls 1 model calls 12 seconds 47.1 device MiB 23816 67c22520fadd
+2026-12-28 01:21:22,235 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:22:10 hook-positive-only-A-off-on sampling calls 1 model calls 12 seconds 48.4 device MiB 23801 67c22520fadd
+01:22:10   hook-positive-only-A-off-on against reference-positive-only-A-off-on identical True rel ['0', '0'] first difference None
+2026-12-28 01:22:10,457 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:23:01 reference-positive-A-negative-B sampling calls 1 model calls 12 seconds 51.5 device MiB 24205 a21dcaff2b3b
+2026-12-28 01:23:02,079 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:23:54 hook-positive-A-negative-B sampling calls 1 model calls 12 seconds 52.8 device MiB 24221 a21dcaff2b3b
+01:23:54   hook-positive-A-negative-B against reference-positive-A-negative-B identical True rel ['0', '0'] first difference None
+2026-12-28 01:23:54,821 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:24:46 reference-crossed-alternating sampling calls 1 model calls 12 seconds 51.5 device MiB 24205 460efb9eb092
+2026-12-28 01:24:46,494 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:25:39 hook-crossed-alternating sampling calls 1 model calls 12 seconds 53.1 device MiB 24250 460efb9eb092
+01:25:39   hook-crossed-alternating against reference-crossed-alternating identical True rel ['0', '0'] first difference None
+2026-12-28 01:25:39,440 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+01:26:24 base-again sampling calls 1 model calls 12 seconds 45.6 device MiB 24250 a45e8a45c691
+01:26:24   base-again against base identical True rel ['0', '0'] first difference None
+01:26:25 checks {
+ "reference_with_nothing_equals_no_lora": true,
+ "reference_A_at_1_equals_static_bypass_A": true,
+ "B_differs_from_A_and_from_no_lora": true,
+ "on-off_hook_equals_reference": true,
+ "on-off_loras_on_the_model_per_call_as_intended": true,
+ "three-strengths_hook_equals_reference": true,
+ "three-strengths_loras_on_the_model_per_call_as_intended": true,
+ "off-on_hook_equals_reference": true,
+ "off-on_loras_on_the_model_per_call_as_intended": true,
+ "first-step-only_hook_equals_reference": true,
+ "first-step-only_loras_on_the_model_per_call_as_intended": true,
+ "on-off-on_hook_equals_reference": true,
+ "on-off-on_loras_on_the_model_per_call_as_intended": true,
+ "A-then-B_hook_equals_reference": true,
+ "A-then-B_loras_on_the_model_per_call_as_intended": true,
+ "A-B-alternating_hook_equals_reference": true,
+ "A-B-alternating_loras_on_the_model_per_call_as_intended": true,
+ "positive-only-A_hook_equals_reference": true,
+ "positive-only-A_loras_on_the_model_per_call_as_intended": true,
+ "positive-only-A-off-on_hook_equals_reference": true,
+ "positive-only-A-off-on_loras_on_the_model_per_call_as_intended": true,
+ "positive-A-negative-B_hook_equals_reference": true,
+ "positive-A-negative-B_loras_on_the_model_per_call_as_intended": true,
+ "crossed-alternating_hook_equals_reference": true,
+ "crossed-alternating_loras_on_the_model_per_call_as_intended": true,
+ "base_repeats_at_the_end": true,
+ "layers_with_their_own_forward_reassigned": 250,
+ "no_forward_hook_left_on_a_layer": true,
+ "hooked_runs_stay_dynamic_on_the_loaded_model": true,
+ "no_adapter_device_copies_left": true,
+ "no_hook_patches_left": true
+}
+01:26:25 done

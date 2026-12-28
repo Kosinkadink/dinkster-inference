@@ -1,0 +1,61 @@
+== runs with the same final latent
+  a45e8a45c691 base, reference-nothing, base-again
+  8ebd14bb6ad1 static-A-1, reference-A-1
+  b8a23bc26e40 reference-B-1
+  ed59c746c45f reference-on-off, hook-on-off
+  8c9422adc947 reference-three-strengths, hook-three-strengths
+  17a849850138 reference-off-on, hook-off-on
+  a3ebaa98a320 reference-first-step-only, hook-first-step-only
+  6f3f7de74762 reference-on-off-on, hook-on-off-on
+  00000c6c48cc reference-A-then-B, hook-A-then-B
+  75c105f733bb reference-A-B-alternating, hook-A-B-alternating
+  6b86706c52a5 reference-positive-only-A, hook-positive-only-A
+  67c22520fadd reference-positive-only-A-off-on, hook-positive-only-A-off-on
+  a21dcaff2b3b reference-positive-A-negative-B, hook-positive-A-negative-B
+  460efb9eb092 reference-crossed-alternating, hook-crossed-alternating
+  distinct latents 14 of 28 runs
+
+== hooked runs: loads and unloads between model calls [0]
+
+== label | step seconds | torch peak MiB | adapter copies MiB | hook switches between model calls | loaded MiB after each step
+  base | [9.14, 7.51, 7.52, 7.53, 7.53, 7.54] | 790 | 0 | 0 | [20001]
+  static-A-1 | [8.78, 8.51, 8.51, 8.52, 8.52, 8.52] | 1724 | 0 | 0 | [20001]
+  reference-nothing | [7.79, 7.56, 7.56, 7.56, 7.57, 7.56] | 1079 | 0 | 0 | [20001]
+  reference-A-1 | [8.82, 8.52, 8.52, 8.52, 8.52, 8.52] | 2015 | 0 | 0 | [20001]
+  reference-B-1 | [8.83, 8.52, 8.52, 8.53, 8.52, 8.52] | 2015 | 0 | 0 | [20001]
+  reference-on-off | [8.83, 8.52, 8.52, 7.56, 7.57, 7.56] | 2015 | 0 | 0 | [20001]
+  hook-on-off | [10.32, 8.53, 8.53, 7.56, 7.57, 7.56] | 2304 | 580 | 12 | [20001]
+  reference-three-strengths | [8.83, 8.52, 8.52, 8.52, 7.55, 7.55] | 2015 | 0 | 0 | [20001]
+  hook-three-strengths | [10.17, 8.53, 8.52, 8.52, 7.56, 7.56] | 2304 | 580 | 13 | [20001]
+  reference-off-on | [7.8, 7.56, 7.55, 8.59, 8.52, 8.52] | 2015 | 0 | 0 | [20001]
+  hook-off-on | [8.97, 7.56, 7.56, 8.66, 8.52, 8.52] | 2305 | 580 | 12 | [20001]
+  reference-first-step-only | [8.83, 7.56, 7.55, 7.56, 7.56, 7.56] | 2013 | 0 | 0 | [20001]
+  hook-first-step-only | [10.16, 7.56, 7.56, 7.56, 7.56, 7.55] | 2301 | 580 | 12 | [20001]
+  reference-on-off-on | [8.83, 8.52, 7.56, 7.56, 8.52, 8.52] | 2015 | 0 | 0 | [20001]
+  hook-on-off-on | [10.33, 8.52, 7.56, 7.56, 8.52, 8.53] | 2304 | 580 | 13 | [19937]
+  reference-A-then-B | [8.83, 8.52, 8.52, 8.64, 8.52, 8.52] | 2305 | 0 | 0 | [20001]
+  hook-A-then-B | [10.24, 8.53, 8.52, 8.66, 8.53, 8.53] | 2884 | 1159 | 12 | [19745, 20001]
+  reference-A-B-alternating | [8.86, 8.58, 8.52, 8.52, 8.53, 8.52] | 2305 | 0 | 0 | [20001]
+  hook-A-B-alternating | [10.23, 8.66, 8.52, 8.53, 8.53, 8.52] | 2884 | 1159 | 16 | [19745, 20001]
+  reference-positive-only-A | [8.37, 8.03, 8.04, 8.03, 8.04, 8.03] | 2014 | 0 | 0 | [20001]
+  hook-positive-only-A | [9.57, 8.04, 8.04, 8.04, 8.04, 8.04] | 2014 | 290 | 11 | [20001]
+  reference-positive-only-A-off-on | [7.78, 7.55, 7.56, 8.11, 8.04, 8.04] | 2014 | 0 | 0 | [20001]
+  hook-positive-only-A-off-on | [9.13, 7.55, 7.55, 8.12, 8.03, 8.04] | 2014 | 290 | 11 | [20001]
+  reference-positive-A-negative-B | [8.93, 8.52, 8.52, 8.52, 8.52, 8.52] | 2305 | 0 | 0 | [20001]
+  hook-positive-A-negative-B | [10.17, 8.52, 8.52, 8.53, 8.52, 8.53] | 2304 | 580 | 11 | [20001]
+  reference-crossed-alternating | [8.89, 8.52, 8.52, 8.53, 8.52, 8.52] | 2305 | 0 | 0 | [20001]
+  hook-crossed-alternating | [10.28, 8.67, 8.53, 8.53, 8.53, 8.53] | 2884 | 1159 | 16 | [19745, 20001]
+  base-again | [7.82, 7.55, 7.56, 7.56, 7.56, 7.56] | 1079 | 0 | 0 | [20001]
+
+== hooked runs: per conditioning, how many LoRA layers ran and how often each, over the calls
+  hook-on-off [('n', 0, ()), ('n', 250, (1, 2)), ('p', 0, ()), ('p', 250, (1, 2))]
+  hook-three-strengths [('n', 0, ()), ('n', 250, (1, 2)), ('p', 0, ()), ('p', 250, (1, 2))]
+  hook-off-on [('n', 0, ()), ('n', 250, (1, 2)), ('p', 0, ()), ('p', 250, (1, 2))]
+  hook-first-step-only [('n', 0, ()), ('n', 250, (1, 2)), ('p', 0, ()), ('p', 250, (1, 2))]
+  hook-on-off-on [('n', 0, ()), ('n', 250, (1, 2)), ('p', 0, ()), ('p', 250, (1, 2))]
+  hook-A-then-B [('n', 250, (1, 2)), ('p', 250, (1, 2))]
+  hook-A-B-alternating [('n', 250, (1, 2)), ('p', 250, (1, 2))]
+  hook-positive-only-A [('n', 0, ()), ('p', 250, (1, 2))]
+  hook-positive-only-A-off-on [('n', 0, ()), ('p', 0, ()), ('p', 250, (1, 2))]
+  hook-positive-A-negative-B [('n', 250, (1, 2)), ('p', 250, (1, 2))]
+  hook-crossed-alternating [('n', 250, (1, 2)), ('p', 250, (1, 2))]

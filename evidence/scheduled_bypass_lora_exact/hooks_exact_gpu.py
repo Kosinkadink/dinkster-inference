@@ -123,9 +123,12 @@ def main():
     parser.add_argument("--up-std", type=float, default=0.004)
     parser.add_argument("--no-chains", action="store_true", help="skip every multi-call run (a sampler that keeps history between steps has no exact chain)")
     parser.add_argument("--size", choices=("full", "small"), default="full", help="small: 320x512, 22 frames")
-    parser.add_argument("--plan", choices=("comparison", "memory", "guidance"), default="comparison",
+    parser.add_argument("--plan", choices=("comparison", "memory", "guidance", "evaluations"), default="comparison",
                         help="memory: hooked runs before any static bypass model exists, so no other adapter copies are on the device; "
-                             "guidance: CFG 2 with a negative conditioning, hooks on both conditionings and on the positive one only")
+                             "guidance: CFG 2 with a negative conditioning, hooks on both conditionings and on the positive one only; "
+                             "evaluations: every reference is one uninterrupted call whose bypass strengths are fixed per model call, "
+                             "with one or two LoRAs, so samplers that keep history and hooks that differ per conditioning have one")
+    parser.add_argument("--cfg", type=float, default=1.0, help="evaluations plan only: above 1 adds a negative conditioning")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     out_dir = Path(args.out)
@@ -162,16 +165,22 @@ def main():
     base_model = model.model
 
     # The same seeded LoRA as the earlier evidence: rank 16 on every linear layer of the transformer blocks.
-    lora, targets = {}, []
-    generator = torch.Generator().manual_seed(SEED)
-    for name, module in base_model.diffusion_model.named_modules():
-        if "blocks." in name and getattr(module, "in_features", None) and getattr(module, "out_features", None):
-            up = torch.randn(module.out_features, RANK, generator=generator) * args.up_std
-            down = torch.randn(RANK, module.in_features, generator=generator) / module.in_features ** 0.5
-            if name.startswith("blocks."):
-                lora[f"{name}.lora_up.weight"], lora[f"{name}.lora_down.weight"] = up, down
-                lora[f"{name}.alpha"] = torch.tensor(float(RANK))
-                targets.append(name)
+    def make_lora(seed):
+        state, names = {}, []
+        generator = torch.Generator().manual_seed(seed)
+        for name, module in base_model.diffusion_model.named_modules():
+            if "blocks." in name and getattr(module, "in_features", None) and getattr(module, "out_features", None):
+                up = torch.randn(module.out_features, RANK, generator=generator) * args.up_std
+                down = torch.randn(RANK, module.in_features, generator=generator) / module.in_features ** 0.5
+                if name.startswith("blocks."):
+                    state[f"{name}.lora_up.weight"], state[f"{name}.lora_down.weight"] = up, down
+                    state[f"{name}.alpha"] = torch.tensor(float(RANK))
+                    names.append(name)
+        return state, names
+
+    lora, targets = make_lora(SEED)
+    # "A" is that LoRA; the evaluations plan adds a second one, "B", with other values on the same layers.
+    loras = {"A": lora}
     module_names = {id(m): n for n, m in base_model.diffusion_model.named_modules()}
     target_blocks = sorted({int(n.split(".")[1]) for n in targets})
     results["lora_modules"] = len(targets)
@@ -239,6 +248,15 @@ def main():
     model_class = type(base_model)
     inner_apply = model_class.apply_model
 
+    # The evaluations plan: static bypass forward hooks of a reference model, and the strength each LoRA gets at a model call.
+    evaluation = {"hooks": None, "plan": None}
+
+    def owner(source):
+        """Which LoRA an adapter the hook code applied was built from: its matrices are that LoRA's tensors."""
+        return next((name for name, state in loras.items() if any(source.weights[0] is t for t in state.values())), "?")
+
+    owners = {}
+
     def apply_model(self, x, t, *a, **kw):
         adapters = getattr(self, "dynamic_hook_adapters", None)
         applied = [] if adapters is None else adapters.applied
@@ -247,7 +265,34 @@ def main():
                   "adapters_on_model": len(applied),
                   "multipliers": sorted({round(float(adapter.multiplier), 6) for m in applied for _, adapter in m.adapters}),
                   "model_is_base": self is base_model, "input": flat(x)}
-        out = inner_apply(self, x, t, *a, **kw)
+        on_model = set()
+        for m in applied:
+            for source, adapter in m.adapters:
+                if id(source) not in owners:
+                    owners[id(source)] = (source, owner(source))
+                on_model.add((owners[id(source)][1], round(float(adapter.multiplier), 6)))
+        record["loras_on_model"] = [list(pair) for pair in sorted(on_model)]
+        injected = []
+        if evaluation["plan"] is not None:
+            # A step is one model call per conditioning, so the step of this call is how many earlier calls had its conditionings.
+            step = sum(1 for c in calls if c["conds"] == record["conds"])
+            wanted = [evaluation["plan"](which, step) for which in record["conds"]]
+            if any(w != wanted[0] for w in wanted):
+                raise RuntimeError("one model call carries conditionings that need different reference strengths")
+            # A LoRA at zero is left off the layers altogether, as on a model without it.
+            for name, forward_hooks in evaluation["hooks"].items():
+                strength = wanted[0].get(name, 0.0)
+                for forward_hook in forward_hooks if strength != 0.0 else ():
+                    forward_hook.adapter.multiplier = strength
+                    forward_hook.inject()
+                    injected.append(forward_hook)
+            record["reference_strengths"] = {name: wanted[0].get(name, 0.0) for name in evaluation["hooks"]}
+        try:
+            out = inner_apply(self, x, t, *a, **kw)
+        finally:
+            # Last in, first out: each forward hook restores the forward it replaced.
+            for forward_hook in reversed(injected):
+                forward_hook.eject()
         record["output"] = flat(out)
         ran = {module_names.get(key) for key in adapter_calls}
         record["adapters_ran"] = len(adapter_calls)
@@ -297,15 +342,18 @@ def main():
 
     done = {}
 
-    def run(label, chain, negative=None, cfg=1.0):
+    def run(label, chain, negative=None, cfg=1.0, evaluations=None):
         """`chain` is one (patcher, positive, first step, last step) per sampling call; more than one call hands the state over exactly.
 
         `negative` is one negative conditioning for every call of the chain, or one per call.
+        `evaluations` is (forward hooks per LoRA, strengths for a conditioning at a step) for a reference model
+        whose bypass strengths are set before every model call.
         """
         negatives = negative if isinstance(negative, tuple) else (negative,) * len(chain)
         check_commit()
         calls.clear()
         events.clear()
+        evaluation["hooks"], evaluation["plan"] = evaluations if evaluations is not None else (None, None)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         allocated_at_start = torch.cuda.memory_allocated() / 2**20
@@ -340,6 +388,11 @@ def main():
         finally:
             model_sampling.inverse_noise_scaling = inverse
             model_sampling.noise_scaling = scaling
+            # The reference's device copies go back, so they are not on the device during other runs.
+            for forward_hooks in (evaluation["hooks"] or {}).values():
+                for forward_hook in forward_hooks:
+                    forward_hook.adapter.weights = forward_hook.cpu_weights
+            evaluation["hooks"], evaluation["plan"] = None, None
         end = time.perf_counter()
         tensors = flat(part)
         torch.save(tensors, out_dir / f"latent_{label}.pt")
@@ -410,6 +463,129 @@ def main():
         checks["hook_1_equals_static_1"] = against("hook-1", "static-1")
         save()
         log("checks", json.dumps(checks, indent=1))
+        log("done")
+        return
+
+    if args.plan == "evaluations":
+        import dinkster_inference.lora as lora_module
+        import dinkster_inference.lora_convert as lora_convert
+        import dinkster_inference.weight_adapter as weight_adapter
+
+        POSITIVE, NEGATIVE = 0, 1
+        cfg = args.cfg
+        negative = [[torch.zeros_like(c), d] for c, d in cond] if cfg > 1.0 else None
+        loras["B"], _ = make_lora(SEED + 1)
+
+        # The reference model is the loaded model with the library's static bypass forward hooks, which involve no
+        # hook code. They are put on the layers for one model call at a time, at the strength that call is to have.
+        key_map = lora_module.model_lora_keys_unet(base_model, {})
+        forward_hooks = {}
+        for name, state in loras.items():
+            manager = weight_adapter.BypassInjectionManager()
+            for key, adapter in lora_module.load_lora(lora_convert.convert_lora(dict(state)), key_map).items():
+                manager.add_adapter(key, adapter, strength=0.0)
+            manager.create_injections(base_model)
+            forward_hooks[name] = list(manager.hooks)
+            assert len(forward_hooks[name]) == len(targets), (name, len(forward_hooks[name]))
+            for forward_hook in forward_hooks[name]:
+                forward_hook.cpu_weights = forward_hook.adapter.weights
+
+        def strengths_at(spec, which, step):
+            return {name: strengths[step] for name, strengths in spec.get(which, {}).items() if strengths[step] != 0.0}
+
+        def group_of(parts):
+            group = hooks.HookGroup()
+            for name, strengths in parts.items():
+                if not any(strengths):
+                    continue
+                one = hooks.create_hook_lora(loras[name], 1.0, 0.0)
+                keyframes = hooks.HookKeyframeGroup()
+                for strength, start, _ in segments_of(strengths):
+                    keyframes.add(hooks.HookKeyframe(strength=strength, start_percent=0.0 if start == 0 else percent_between(start)))
+                one.set_keyframes_on_hooks(keyframes)
+                for hook in one.hooks:
+                    group.add(hook)
+            return group
+
+        def with_hooks(conditioning, parts):
+            group = group_of(parts or {})
+            return hooks.set_hooks_for_conditioning(conditioning, group) if len(group) else conditioning
+
+        def reference(label, spec):
+            return run(label, whole(model), negative, cfg, evaluations=(forward_hooks, lambda which, step: strengths_at(spec, which, step)))
+
+        def pair(label, spec):
+            """`spec` gives, per conditioning, the strength of each LoRA at each step: the reference fixes it per model call, the hooks schedule it."""
+            reference(f"reference-{label}", spec)
+            if not candidate:
+                return
+            hooked_negative = None if negative is None else with_hooks(negative, spec.get(NEGATIVE))
+            record = run(f"hook-{label}", whole(model, with_hooks(cond, spec.get(POSITIVE))), hooked_negative, cfg)
+            checks[f"{label}_hook_equals_reference"] = against(f"hook-{label}", f"reference-{label}")
+            seen, as_intended = {POSITIVE: 0, NEGATIVE: 0}, True
+            for call in record["calls"]:
+                for which in call["conds"]:
+                    wanted = [[name, s] for name, s in sorted(strengths_at(spec, which, seen[which]).items())]
+                    as_intended = as_intended and call["loras_on_model"] == wanted
+                    seen[which] += 1
+            checks[f"{label}_loras_on_the_model_per_call_as_intended"] = as_intended
+
+        def everywhere(parts):
+            return {POSITIVE: parts} if negative is None else {POSITIVE: parts, NEGATIVE: parts}
+
+        steps = args.steps
+        ones, zeros = (1.0,) * steps, (0.0,) * steps
+        odd = tuple(1.0 if step % 2 == 0 else 0.0 for step in range(steps))
+        even = tuple(1.0 - s for s in odd)
+        first_half = tuple(1.0 if step < half else 0.0 for step in range(steps))
+        second_half = tuple(1.0 - s for s in first_half)
+
+        # The reference itself: nothing at zero, the library's static bypass LoRA at one, and another result for B.
+        run("base", whole(model), negative, cfg)
+        run("static-A-1", whole(patcher_at(1.0)), negative, cfg)
+        reference("reference-nothing", {})
+        checks["reference_with_nothing_equals_no_lora"] = against("reference-nothing", "base")
+        reference("reference-A-1", everywhere({"A": ones}))
+        checks["reference_A_at_1_equals_static_bypass_A"] = against("reference-A-1", "static-A-1")
+        reference("reference-B-1", everywhere({"B": ones}))
+        checks["B_differs_from_A_and_from_no_lora"] = results["runs"]["reference-B-1"]["sha256"] not in (
+            results["runs"]["reference-A-1"]["sha256"], results["runs"]["base"]["sha256"])
+        if chains:
+            # Where restarted calls are exact, the uninterrupted reference must equal them.
+            run("chain-on-off", reference_chain(SCHEDULES["on-off"]), negative, cfg)
+            reference("reference-on-off", everywhere({"A": SCHEDULES["on-off"]}))
+            checks["uninterrupted_reference_equals_restarted_calls_on_off"] = against("reference-on-off", "chain-on-off")
+
+        # One LoRA whose strength changes over the steps, on every conditioning.
+        for name, strengths in SCHEDULES.items():
+            pair(name, everywhere({"A": strengths}))
+        # Two LoRAs that take turns on the same conditioning: by halves, and at every step.
+        pair("A-then-B", everywhere({"A": first_half, "B": second_half}))
+        pair("A-B-alternating", everywhere({"A": odd, "B": even}))
+        if negative is not None:
+            # Hooks that differ between the conditionings.
+            pair("positive-only-A", {POSITIVE: {"A": ones}})
+            pair("positive-only-A-off-on", {POSITIVE: {"A": SCHEDULES["off-on"]}})
+            pair("positive-A-negative-B", {POSITIVE: {"A": ones}, NEGATIVE: {"B": ones}})
+            pair("crossed-alternating", {POSITIVE: {"A": odd, "B": even}, NEGATIVE: {"A": even, "B": odd}})
+
+        run("base-again", whole(model), negative, cfg)
+        checks["base_repeats_at_the_end"] = against("base-again", "base")
+        modules = list(base_model.modules())
+        # The library's static bypass restores a layer by assigning its own forward back, which leaves an instance
+        # attribute. A layer is clean when that attribute, if any, is its class's forward bound to itself.
+        left = [m.__dict__["forward"] for m in modules if "forward" in m.__dict__]
+        checks["layers_with_their_own_forward_reassigned"] = len(left)
+        checks["no_forward_hook_left_on_a_layer"] = all(
+            getattr(f, "__self__", None) is m and getattr(f, "__func__", None) is type(m).forward
+            for m in modules if "forward" in m.__dict__ for f in (m.__dict__["forward"],))
+        if candidate:
+            hooked_runs = [r for label, r in results["runs"].items() if label.startswith("hook-")]
+            checks["hooked_runs_stay_dynamic_on_the_loaded_model"] = all(r["stays_dynamic"] and r["sampled_on_loaded_model"] for r in hooked_runs)
+            checks["no_adapter_device_copies_left"] = base_model.dynamic_hook_adapters.device_bytes() == 0 and not base_model.dynamic_hook_adapters.applied
+            checks["no_hook_patches_left"] = not model.hook_patches and not model.patches
+        save()
+        log("checks", json.dumps(checks, indent=1, default=str))
         log("done")
         return
 
