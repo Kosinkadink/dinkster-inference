@@ -300,12 +300,12 @@ def test_scratch_whose_wait_fails_is_used_again_only_when_its_work_is_shown_comp
         places = scratch_places(layer)
         assert scratch in places and len(places) == streams
         return
-    hold = mm.SCRATCH_HOLDS[stream]
+    hold = mm.SCRATCH_HOLDS[id(stream)]
     assert failing_wait == [(graph_memory.graph_state(), error)] and hold.error is error
     # Nothing frees it: not a second uncast, the invocation's cleanup or another claim.
     ops.uncast_bias_weight(made, weight, bias, state)
     mm.cleanup_vbar_casts()
-    assert mm.SCRATCH_HOLDS[stream] is hold and mm.claim_scratch(stream, DEVICE, object()) is None
+    assert hold.current() and mm.claim_scratch(stream, DEVICE, object()) is None
     assert scratch not in scratch_places(layer)
     in_another_thread(lambda: [used(layer(value)) for value in (2, 3)])
     assert intact(made, weight, bias)
@@ -326,7 +326,7 @@ def test_a_group_whose_last_wait_fails_keeps_its_scratch_unless_its_work_is_show
         assert not failing_wait and not mm.SCRATCH_HOLDS
         return
     assert failing_wait == [(hold.owner, error)] and hold.owner is graph_memory.graph_state()
-    assert mm.SCRATCH_HOLDS[stream] is hold and hold.error is error
+    assert hold.current() and hold.error is error
     assert mm.claim_scratch(stream, DEVICE, object()) is None
     in_another_thread(lambda: [used(Missed(value)) for value in (3, 4, 5)])
     assert all(intact(module, *bytes_) for module, bytes_ in zip(group, kept))
@@ -340,12 +340,12 @@ def test_scratch_given_back_before_anything_is_written_is_free_without_a_wait(st
     assert hold is not None and mm.claim_scratch(stream, DEVICE, object()) is None
     waited = len(stream.waited)
     mm.release_scratch(hold, reader)
-    assert len(stream.waited) == waited and stream not in mm.SCRATCH_HOLDS
+    assert len(stream.waited) == waited and not mm.SCRATCH_HOLDS
     # What is left of an old hold frees nothing of the next one, nor does a stranger.
     again = mm.claim_scratch(stream, DEVICE, reader)
     mm.release_scratch(hold, reader)
     mm.release_scratch(again, object())
-    assert mm.SCRATCH_HOLDS[stream] is again
+    assert again.current() and not hold.current()
     with pytest.raises(RuntimeError, match="not current"):
         hold.add(object())
     mm.release_scratch(again, reader)
@@ -387,7 +387,7 @@ def test_a_prefetched_group_keeps_its_scratch_until_its_last_module_is_cleaned_u
     group = [Missed(1), Missed(2)]
     ops.cast_modules_with_vbar(group, None, DEVICE, None, False)
     hold = mm.PREFETCHED_CASTS[group[0]]["scratch"]
-    assert mm.PREFETCHED_CASTS[group[1]]["scratch"] is hold and mm.SCRATCH_HOLDS[hold.stream] is hold
+    assert mm.PREFETCHED_CASTS[group[1]]["scratch"] is hold and hold.current()
     stream, kept = hold.stream, [staged(module) for module in group]
     scratch = place(kept[0][0])
     in_another_thread(lambda: [used(Missed(value)) for value in (3, 4, 5)])
@@ -397,7 +397,7 @@ def test_a_prefetched_group_keeps_its_scratch_until_its_last_module_is_cleaned_u
         patch.setattr(mm, "current_stream", lambda device: cleaner)
         mm.cleanup_cast_module(group[0])
     # One module is over. The other's bytes are still in the scratch, and nothing waited.
-    assert mm.SCRATCH_HOLDS[stream] is hold and cleaner not in stream.waited
+    assert hold.current() and cleaner not in stream.waited
     in_another_thread(lambda: [used(Missed(value)) for value in (6, 7)])
     assert intact(group[1], *kept[1])
     with monkeypatch.context() as patch:
