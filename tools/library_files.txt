@@ -555,3 +555,11 @@ tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-traced-2-all
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-stacks-launcher.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-stacks-traced-1-private.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-lag-stacks-traced-2-all.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-launcher.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-1-one-job-all-markers.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-1-one-job-all.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-1-one-job-all-utilization.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all-markers-stall.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all-markers.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all.txt
+tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-stall-traced-2-all-utilization.txt

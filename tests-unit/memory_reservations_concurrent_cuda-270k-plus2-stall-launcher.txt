@@ -1,0 +1,76 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag e137caba5646c166391387c77c8b4cc55805e5a8 changed=[]
+script a0c5ce7c008c19890ce596d9253623d06c8e53e430653c225fe10b1a1ff72160
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+traced-1-one-job-all: exit 0, 8 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-stall/traced-1-one-job-all.txt 28242 bytes sha256 3135b1fcbb885a162af201258ca1f346c3ace88acde81f7e7dd34c2176787d65, device has 60 MiB in use (60 before)
+traced-1-one-job-all: markers 1539 lines, utilization 27 samples, most 73 percent
+traced-1-one-job-all: DISTINCT_MODELS_ONE_DEVICE_STREAMING_ONE_JOB_PASS
+traced-1-one-job-all: ran what was checked: True; traced: True; lag: all; one job: True; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-1-one-job-all: forwards that differ [[]]; errors the jobs ended by []
+traced-1-one-job-all: streamed [96], asked for scratch [96], found it held [0], scratch grown None MiB, rounds begun inside the other job's None
+traced-1-one-job-all: trace records 803, errors [], whole: True
+traced-1-one-job-all: every pair of copies to one place: between jobs {"in_order": 0, "not_in_order": 0, "not_timed": 0}, within a job {"in_order": 2256, "not_in_order": 0, "not_timed": 0}; rounds in flight beside the other job [0]; outside those rounds {"the_copy_before": {"in_order": 94, "not_in_order": 0, "not_timed": 0}, "every_earlier_copy": {"in_order": 2256, "not_in_order": 0, "not_timed": 0}}
+traced-1-one-job-all: private memory of one job written next by the other: {"rounds_in_flight_together": 0, "one_round_after_the_other": 0, "asked_before_the_earlier_layer_was_done": 0, "of_them_in_the_same_stream": 0, "of_them_in_another_stream": 0, "asked_before_the_earlier_layer_read": 0, "not_in_order": 0}
+traced-1-one-job-all: held back: {"way": "all", "asked_ms": 10.0, "one_ms": 4.5098, "repeats": 2, "layers": [96, 0], "ms": {"least": 9.0015, "median": 9.0105, "most": 9.2876}, "copies_begun_while_another_layer_was_held_back": 76}
+traced-2-all: exit 1, 41 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-stall/traced-2-all.txt 4349 bytes sha256 d2ff1fa82c6b1e50d7abcd0cd91f1261fb47d53251cf2c6c9b24c0af2fa58bf2, device has 60 MiB in use (60 before)
+traced-2-all: markers 1322 lines, utilization 161 samples, most 100 percent
+STALLED: traced-2-all did not end; its last lines, then what it left
+4.579 s: the models are made
+4.581 s: a model is loaded
+4.782 s: its forward alone is done
+4.786 s: its job has ended
+4.791 s: a model is loaded
+4.875 s: its forward alone is done
+4.876 s: its job has ended
+4.885 s: a model is loaded
+4.968 s: its forward alone is done
+4.970 s: its job has ended
+4.979 s: the overlap begins
+Timeout (0:00:40)!
+Thread 0x0000783d397fd6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 885 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 967 in run
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 193 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 186 in _run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x0000783d48ffc6c0 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 885 in forward
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 967 in run
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 193 in <lambda>
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 186 in _run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 995 in run
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1044 in _bootstrap_inner
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 1015 in _bootstrap
+
+Thread 0x0000784146be0740 (most recent call first):
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/threading.py", line 363 in wait
+  File "/home/jed/.local/share/uv/python/cpython-3.13.14-linux-x86_64-gnu/lib/python3.13/queue.py", line 210 in get
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 196 in result
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1102 in checks
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 990 in qualify
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1297 in main
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/memory_reservations_concurrent_cuda.py", line 1310 in <module>
+traced-2-all: markers: 520 marks, 684 records, 13 forwards begun, 104 layers left; jobs on 2 thread(s)
+traced-2-all: the first job: 5 forwards begun, 40 layers left, last left forward 4 layer 7; its last record: release in forward 4 layer 7
+traced-2-all: the second job: 5 forwards begun, 40 layers left, last left forward 4 layer 7; its last record: release in forward 4 layer 7
+traced-2-all: the stream that computes: 312 marks, the device got to 298, not to 14
+traced-2-all: the stream that computes: last got to: mark 498, ahead of a layer's delay, the first job forward 4 layer 6
+traced-2-all: the stream that computes: first not got to: mark 499, a layer's read, the first job forward 4 layer 6; made 1.147 s after the stream's first mark
+traced-2-all: offload 0: 104 marks, the device got to 102, not to 2
+traced-2-all: offload 0: last got to: mark 496, a copy's end, the first job forward 4 layer 6
+traced-2-all: offload 0: first not got to: mark 510, a copy's beginning, the second job forward 4 layer 6; made 1.154 s after the stream's first mark
+traced-2-all: offload 1: 104 marks, the device got to 102, not to 2
+traced-2-all: offload 1: last got to: mark 504, a copy's end, the first job forward 4 layer 7
+traced-2-all: offload 1: first not got to: mark 515, a copy's beginning, the second job forward 4 layer 7; made 1.043 s after the stream's first mark
+traced-2-all: device utilization: 161 samples, percent in the last twenty: [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+traced-2-all: after it was ended the device has 60 MiB in use (60 before) and 0 process(es) computing on it
+all: 0 two-job processes; private memory of one job written next by the other in rounds in flight together 0 times; of that memory, the other job's copy asked for before the device had done the earlier layer 0 times (0 in the same stream, 0 in another); of a stream's scratch, 0 times
+private: 0 two-job processes; private memory of one job written next by the other in rounds in flight together 0 times; of that memory, the other job's copy asked for before the device had done the earlier layer 0 times (0 in the same stream, 0 in another); of a stream's scratch, 0 times
+STALLED traced-2-all, 50 s
