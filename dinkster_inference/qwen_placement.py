@@ -23,99 +23,7 @@ from dinkster_inference import (
     model_patcher,
 )
 from dinkster_inference.block_placement import PlacementRefused, plan_spans
-from dinkster_inference.model_state import ModelState
 from dinkster_inference.text_encoders import llama
-
-
-class _RangeGenerate(llama.BaseGenerate):
-    """Request-local KV under placement admission, with portable CPU snapshots.
-
-    ModelState owns only the consumed prefix, never resident device storage or
-    uninitialized capacity. Reopening can use different range boundaries and
-    the tuple or fixed-KV implementation without changing the saved layout.
-    """
-
-    def __init__(self, placed, state):
-        self.model = placed.model
-        self.logits = placed.logits
-        self.state = state
-
-    def load_generation_cache(self, caches, model_state, device, generator):
-        state = model_state.metadata
-        tensors = model_state.tensors
-        if not tensors and "qwen_ranges" not in state and "length" not in state:
-            return caches, caches
-        length = state.get("length")
-        if state.get("qwen_ranges") != 1 or type(length) is not int or length < 1:
-            raise ValueError("Not a dense Qwen range generation snapshot")
-        expected = {}
-        for index, cache in enumerate(caches):
-            key = (
-                cache.key.transpose(1, 2)
-                if isinstance(cache, llama.FixedKV)
-                else cache[0]
-            )
-            for name in ("key", "value"):
-                expected[f"layers.{index}.{name}"] = (
-                    key.shape[0],
-                    key.shape[1],
-                    length,
-                    key.shape[3],
-                )
-        if tensors.keys() != expected.keys() or any(
-            tensor.shape != expected[name] or tensor.dtype != self.model.dtype
-            for name, tensor in tensors.items()
-        ):
-            raise ValueError(
-                "Qwen snapshot KV geometry or dtype does not match this generation"
-            )
-        for index, cache in enumerate(caches):
-            fixed = isinstance(cache, llama.FixedKV)
-            key, value = (
-                (cache.key.transpose(1, 2), cache.value.transpose(1, 2))
-                if fixed
-                else cache[:2]
-            )
-            key[:, :, :length].copy_(tensors[f"layers.{index}.key"])
-            value[:, :, :length].copy_(tensors[f"layers.{index}.value"])
-            if fixed:
-                cache.index = length
-                cache.position.fill_(length)
-                cache.seqlen.fill_(length)
-            else:
-                caches[index] = (key, value, length)
-        if generator is not None and "rng" in state:
-            generator.set_state(torch.tensor(state["rng"], dtype=torch.uint8))
-        return caches, caches
-
-    def save_generation_state(self, state, caches, ids, generator, capacity, position):
-        length = self.model.get_past_len(caches)
-        tensors = {}
-        for index, cache in enumerate(caches):
-            key, value = (
-                (cache.key.transpose(1, 2), cache.value.transpose(1, 2))
-                if isinstance(cache, llama.FixedKV)
-                else cache[:2]
-            )
-            for name, tensor in (("key", key), ("value", value)):
-                tensors[f"layers.{index}.{name}"] = (
-                    tensor[:, :, :length]
-                    .detach()
-                    .to(device="cpu", copy=True, memory_format=torch.contiguous_format)
-                )
-        state.update(
-            qwen_ranges=1,
-            length=length,
-            capacity=capacity,
-            pending=ids[-1:],
-            position=position,
-            penalty_tokens=sorted(set(state.get("penalty_tokens", []) + ids)),
-        )
-        if generator is not None:
-            state["rng"] = generator.get_state().tolist()
-        else:
-            state.pop("rng", None)
-        self.state._values = ModelState(tensors, state)._values
 
 
 class _StepReplay:
@@ -997,27 +905,11 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
             arguments = (
                 inspect.signature(model.generate).bind(*args, **kwargs).arguments
             )
-            # Dense blocks reuse their hidden input as an output buffer. The
-            # initial embeddings belong to the caller, including on failure.
-            if arguments.get("embeds") is not None:
-                arguments["embeds"] = arguments["embeds"].clone()
             state = arguments.get("model_state")
             if state is None:
-                return type(model).generate(placed, **arguments)
+                return llama.DenseGenerate(placed).generate(**arguments)
             if arguments.get("max_length", 256) <= 0:
                 return []
-            embeds = arguments.get("embeds")
-            if embeds is not None and embeds.ndim == 3 and embeds.shape[0] != 1:
-                raise ValueError("Qwen generation snapshots support one sequence")
-            # Commit only a complete generation. Failed forwards, callbacks or
-            # readbacks leave the caller's snapshot and saved versions intact.
-            if state.patcher is not None:
-                raise ValueError("Qwen ranges need a CPU-backed range snapshot")
-            working = state.copy()
-            if "penalty_tokens" not in working.metadata:
-                working.metadata["penalty_tokens"] = list(
-                    arguments.get("initial_tokens", [])
-                )
             # Snapshot readback is working host memory until the output cache
             # owns it through ModelState._comfy_cache_tensors.
             cpu = torch.device("cpu")
@@ -1032,10 +924,7 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
                     + placement.kv_layer_bytes * placement.config.num_hidden_layers
                 }
             )
-            arguments["model_state"] = working
-            result = _RangeGenerate(placed, working).generate(**arguments)
-            state._values = working._values
-            return result
+            return llama.DenseGenerate(placed).generate(**arguments)
 
         placed.generate = generate_state
         if placement.replay_enabled:
