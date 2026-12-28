@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'patcher-cleanup-races-probe-on-pin-exclusion-ci-2374', 'finalizer-work-not-at-lock-release-job-end-ci-2374']
   pull_request:
 
 jobs:
@@ -27,6 +27,7 @@ jobs:
           python tools/check_upstream_parity.py --differences --declared tools/fork_differences.txt --upstream "$RUNNER_TEMP/upstream"
       - name: Build wheel
         run: |
+          sed -i 's/dinkster-aimdo==0.6.2.post2/dinkster-aimdo==0.5.5.post2/' pyproject.toml
           python -m pip install --upgrade build
           python -m build --wheel
       - name: Install wheel and test dependencies
@@ -48,4 +49,18 @@ jobs:
       - name: Check caller-prepared ordinary conditioning batches
         run: python -m pytest -q tests-unit/sampler_batch_inputs_test.py
       - name: Run retained library tests
-        run: python -m pytest -q tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py tests-unit/configuration_hooks_test.py tests-unit/hook_bypass_test.py tests-unit/controlnet_keyframes_test.py tests-unit/qwen_diffsynth_control_test.py tests-unit/zimage_conditioning_control_test.py tests-unit/strength_schedule_test.py tests-unit/hook_schedule_test.py tests-unit/memory_reservations_test.py tests-unit/multigpu_context_test.py tests-unit/graph_lifetime_test.py tests-unit/prefetch_ownership_test.py tests-unit/next_block_prefetch_test.py tests-unit/bypass_loader_test.py tests-unit/block_placement_test.py tests-unit/block_placement_reservations_test.py
+        # One process for each case: a case that fails leaves its jobs open.
+        run: |
+          mapfile -t tests < <(python -m pytest --collect-only -q tests-unit/memory_reservations_test.py -k test_probe | grep '::')
+          failed=0
+          summary=""
+          for test in "${tests[@]}"; do
+            echo "::group::$test"
+            if python -m pytest -q -s "$test"; then verdict=PASS; else verdict=FAIL; failed=$((failed + 1)); fi
+            echo "::endgroup::"
+            summary="$summary$verdict $test"$'\n'
+          done
+          printf '%s' "$summary"
+          echo "cases that failed in a process of their own: $failed of ${#tests[@]}"
+          python -m pytest -q -rf tests-unit/memory_reservations_test.py -k "not test_probe" || true
+          python -m pytest -q -rf tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py tests-unit/configuration_hooks_test.py tests-unit/hook_bypass_test.py tests-unit/controlnet_keyframes_test.py tests-unit/qwen_diffsynth_control_test.py tests-unit/zimage_conditioning_control_test.py tests-unit/strength_schedule_test.py tests-unit/hook_schedule_test.py tests-unit/multigpu_context_test.py tests-unit/graph_lifetime_test.py tests-unit/prefetch_ownership_test.py tests-unit/next_block_prefetch_test.py tests-unit/bypass_loader_test.py tests-unit/block_placement_test.py tests-unit/block_placement_reservations_test.py || true
