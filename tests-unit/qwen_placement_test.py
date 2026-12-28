@@ -5,6 +5,8 @@ import contextlib
 import contextvars
 import copy
 import threading
+import traceback
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -658,4 +660,221 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
     assert stats["replays"] == stats["captures"]
     assert stats["live_graphs"] == 0
     assert all(graph.resets == 1 for graph in graphs)
+    assert not torch.cuda.is_initialized()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "RuntimeError",
+        "ValueError",
+        "CancelledError",
+        "InterruptProcessingException",
+        "AdmissionRefused",
+    ],
+)
+@pytest.mark.parametrize("reused", [False, True])
+def test_failed_capture_frees_its_forward_before_the_capture_ends(
+    monkeypatch, failure, reused
+):
+    # A tensor allocated during a CUDA graph capture and freed after it, before
+    # any replay, is a free the driver refuses, and PyTorch aborts on that. The
+    # failed forward's frames hold such tensors for as long as the traceback lives.
+    from dinkster_inference import memory_reservations as reservations
+    from dinkster_inference import model_management, qwen_placement
+    from dinkster_inference.text_encoders.llama import FixedKV
+
+    raised = {
+        "RuntimeError": lambda: RuntimeError("failed capture"),
+        "ValueError": lambda: ValueError("pointer refused"),
+        "CancelledError": lambda: asyncio.CancelledError("cancelled capture"),
+        "InterruptProcessingException": model_management.InterruptProcessingException,
+        "AdmissionRefused": lambda: reservations.AdmissionRefused(
+            "device is busy",
+            reservations.DEVICE_IN_USE,
+            torch.device("cuda", 0),
+            0,
+            0,
+            True,
+        ),
+    }[failure]
+    made, alive_at_capture_end, alive_at_reset, graphs = [], [], [], []
+    capturing = False
+    fail_capture = True
+    previous_error = previous_frame = None
+
+    def old_failure():
+        kept = torch.ones(1)  # noqa: F841 - this frame predates the capture
+        raise raised()
+
+    if reused:
+        try:
+            old_failure()
+        except BaseException as previous:
+            previous_error = previous
+            previous_frame = previous.__traceback__.tb_next.tb_frame
+
+    stats = dict(
+        captures=0,
+        replays=0,
+        live_graphs=0,
+        capture_failures=0,
+        setup_forwards=0,
+        warmup_seconds=0.0,
+        capture_seconds=0.0,
+        captures_by_device={},
+        replays_by_device={},
+        fallbacks={},
+    )
+    placement = SimpleNamespace(replay_enabled=True, replay_stats=stats)
+    cache = FixedKV(
+        torch.zeros(1, 4, 2), torch.zeros(1, 4, 2), 1, torch.tensor(0), torch.tensor(1)
+    )
+
+    class Stream:
+        def synchronize(self):
+            pass
+
+        def wait_stream(self, stream):
+            pass
+
+    class Graph:
+        def __init__(self):
+            self.resets = self.replays = 0
+            graphs.append(self)
+
+        def reset(self):
+            self.resets += 1
+            alive_at_reset.append([tensor() is not None for tensor in made])
+
+        def replay(self):
+            self.replays += 1
+            cache.prepare(1)
+
+    @contextlib.contextmanager
+    def capture(graph, **kwargs):
+        nonlocal capturing
+        capturing = True
+        try:
+            yield
+        finally:
+            capturing = False
+            alive_at_capture_end.append([tensor() is not None for tensor in made])
+
+    def launch(operand):
+        made.append(weakref.ref(operand))
+        raise KeyError("no such pointer")
+
+    def rope(positions):
+        frequencies = positions.float() + 1
+        made.append(weakref.ref(frequencies))
+        try:
+            launch(frequencies * 2)
+        except KeyError as refused:
+            first = refused
+        try:
+            launch(frequencies * 3)
+        except KeyError:
+            # Raised from the first refusal while the second is handled.
+            raise (previous_error if reused else raised()) from first
+
+    def view(*args, **kwargs):
+        cache.prepare(1)
+        if capturing and fail_capture:
+            # The failing call also traverses a generator frame.
+            any(rope(positions) for positions in [kwargs["position_ids"]])
+        return (kwargs["embeds"] + 2,)
+
+    def earlier():
+        kept = torch.ones(1)  # noqa: F841 - a finished frame the capture did not call
+        raise LookupError("before the request")
+
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: Stream())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    monkeypatch.setattr(
+        reservations.MemoryJob, "queues_on", lambda self, *streams: None
+    )
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+    span = SimpleNamespace(first=0, device=torch.device("cuda", 0))
+    error = result = None
+    try:
+        earlier()
+    except LookupError as before:
+        # The failure below is raised while this one is handled, so its chain
+        # of errors leads here and to the frame of earlier().
+        with reservations.job(), torch.inference_mode():
+            request = qwen_placement._StepReplay(placement)
+            try:
+                try:
+                    result = request.run_range(
+                        span,
+                        view,
+                        torch.ones(1, 1, 2, dtype=torch.bfloat16),
+                        [cache],
+                        None,
+                        None,
+                    )
+                finally:
+                    request.close()
+            except BaseException as current:
+                error = current
+        unrelated = before.__traceback__.tb_next.tb_frame
+        assert unrelated.f_code.co_name == "earlier" and "kept" in unrelated.f_locals
+    if reused:
+        assert "kept" in previous_frame.f_locals
+
+    # All three tensors were gone in time: the one a frame of the error's own
+    # traceback held, and the two only its cause and its context held.
+    assert len(made) == 3
+    assert alive_at_capture_end == [[False, False, False]]
+    assert alive_at_reset == [[False, False, False]]
+    # Only a RuntimeError is a failed capture that the eager forward makes up for.
+    if failure == "RuntimeError":
+        assert error is None and result is None
+        assert (
+            stats["capture_failures"] == 1
+            and stats["capture_error"] == "failed capture"
+        )
+    else:
+        assert type(error).__name__ == failure and stats["capture_failures"] == 0
+        if reused:
+            assert error is previous_error
+        # Where it failed still reads from the error.
+        names = [entry.name for entry in traceback.extract_tb(error.__traceback__)]
+        end = names.index("rope") + 1
+        assert names[end - 4 : end] == ["run", "view", "<genexpr>", "rope"]
+        assert traceback.extract_tb(error.__cause__.__traceback__)[-1].name == "launch"
+        if failure == "AdmissionRefused":
+            assert error.reason == reservations.DEVICE_IN_USE
+            assert error.device == span.device and error.temporary
+    assert (cache.index, cache.seqlen.item(), cache.position.item()) == (1, 1, 0)
+    assert [graph.resets for graph in graphs] == [1]
+    assert stats["live_graphs"] == stats["captures"] == stats["replays"] == 0
+    # Dropping a failed request permits a fresh request on this placement,
+    # even while the caller still retains the original exception traceback.
+    fail_capture = False
+    with reservations.job(), torch.inference_mode():
+        request = qwen_placement._StepReplay(placement)
+        try:
+            result = request.run_range(
+                span,
+                view,
+                torch.ones(1, 1, 2, dtype=torch.bfloat16),
+                [cache],
+                None,
+                None,
+            )
+        finally:
+            request.close()
+    torch.testing.assert_close(
+        result[0], torch.full((1, 1, 2), 3.0, dtype=torch.bfloat16)
+    )
+    assert (cache.index, cache.seqlen.item(), cache.position.item()) == (2, 2, 1)
+    assert [graph.resets for graph in graphs] == [1, 1]
+    assert [graph.replays for graph in graphs] == [0, 1]
+    assert stats["captures"] == stats["replays"] == 1 and stats["live_graphs"] == 0
     assert not torch.cuda.is_initialized()
