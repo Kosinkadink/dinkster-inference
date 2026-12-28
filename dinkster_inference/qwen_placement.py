@@ -322,7 +322,16 @@ class _RangeReplay:
             return self.output, None, list(caches)
 
 
-def _check_source(model, source):
+def validate_qwen_source(model, source):
+    """Raise PlacementRefused before unloading an ineligible generation source.
+
+    This does not claim the source or promise device capacity. Placement repeats
+    the check under its exclusive claim before unloading the source and clones.
+    """
+    if type(model) not in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
+        raise PlacementRefused(
+            "range execution supports dense text Qwen3 wrappers only"
+        )
     if not any(module is model for module in source.model.modules()):
         raise PlacementRefused("source patcher does not own the Qwen model")
     if (
@@ -346,6 +355,32 @@ def _check_source(model, source):
         or source.model_options != {"transformer_options": {}}
     ):
         raise PlacementRefused("Qwen ranges require an unpatched read-only source")
+    if not source.is_dynamic():
+        return
+    if model.model.graph_dynamic_vbar_blocks:
+        raise PlacementRefused(
+            "range execution does not accept an already graphed model"
+        )
+    for original in model.model.modules():
+        if (
+            original._forward_hooks
+            or original._forward_pre_hooks
+            or original._backward_hooks
+            or original._buffers
+            or "forward" in vars(original)
+            or getattr(original, "weight_function", None)
+            or getattr(original, "bias_function", None)
+            or getattr(original, "weight_lowvram_function", None)
+            or getattr(original, "bias_lowvram_function", None)
+        ):
+            raise PlacementRefused(
+                "dynamic ranges require ordinary dense Qwen modules without hooks"
+            )
+        if any(
+            type(p) is not torch.nn.Parameter or not p.is_floating_point()
+            for p in original.parameters(recurse=False)
+        ):
+            raise PlacementRefused("dynamic ranges require dense floating weights")
 
 
 def _dynamic_core(model):
@@ -360,28 +395,10 @@ def _dynamic_core(model):
     )
     for name, original in core.named_modules():
         target = private.get_submodule(name)
-        if (
-            type(target) is not type(original)
-            or original._forward_hooks
-            or original._forward_pre_hooks
-            or original._backward_hooks
-            or original._buffers
-            or "forward" in vars(original)
-            or getattr(original, "weight_function", None)
-            or getattr(original, "bias_function", None)
-            or getattr(original, "weight_lowvram_function", None)
-            or getattr(original, "bias_lowvram_function", None)
-        ):
-            raise PlacementRefused(
-                "dynamic ranges require ordinary dense Qwen modules without hooks"
-            )
+        if type(target) is not type(original):
+            raise PlacementRefused("dynamic ranges require ordinary dense Qwen modules")
         target.training = original.training
         for key, parameter in original.named_parameters(recurse=False):
-            if (
-                type(parameter) is not torch.nn.Parameter
-                or not parameter.is_floating_point()
-            ):
-                raise PlacementRefused("dynamic ranges require dense floating weights")
             setattr(target, key, parameter)
             dtype = key + "_comfy_model_dtype"
             setattr(target, dtype, getattr(original, dtype, parameter.dtype))
@@ -955,7 +972,7 @@ def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs
                 memory_reservations.exclusive(owners, places=sources)
             )
         if source_patcher is not None:
-            _check_source(model, source_patcher)
+            validate_qwen_source(model, source_patcher)
             model_management.unload_model_and_clones(source_patcher, all_devices=True)
         placement = QwenRanges(
             model, devices, capacity, source_patcher=source_patcher, **kwargs
