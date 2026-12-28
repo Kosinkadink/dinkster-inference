@@ -442,7 +442,7 @@ def test_scratch_whose_wait_fails_is_used_again_only_when_its_work_is_shown_comp
 
 
 @pytest.mark.parametrize("streams", [1], indirect=True)
-@pytest.mark.parametrize("route", ["uncast", "release"])
+@pytest.mark.parametrize("route", ["uncast", "release", "release-record"])
 @PROVEN
 def test_a_foreign_scratch_release_retains_the_owner_when_completion_is_unproven(streams, monkeypatch, route, proven):
     monkeypatch.setattr(mm, "SCRATCH_HOLDS", {})
@@ -463,7 +463,13 @@ def test_a_foreign_scratch_release_retains_the_owner_when_completion_is_unproven
         consumer = consumer_context.run(graph_memory.graph_state)
         hold = mm.scratch_hold(state[0], state[1])
         assert hold.owner is owner and consumer is not owner
-        error = state[0].fails = RuntimeError("reader wait failed")
+        error = RuntimeError("reader wait failed")
+        if route == "release-record":
+            def failed_record():
+                raise error
+            monkeypatch.setattr(state[0], "record_event", failed_record, raising=False)
+        else:
+            state[0].fails = error
         with pytest.raises(RuntimeError, match="reader wait failed") as caught:
             if route == "uncast":
                 consumer_context.run(ops.uncast_bias_weight, made, weight, bias, state)

@@ -1545,7 +1545,7 @@ def release_scratch(hold, reader, ordered=False):
             current = current_stream(hold.device)
             if current is not None:
                 hold.stream.wait_stream(current)
-            completion = record_cast_completion(hold.device, hold.stream)
+            completion = record_cast_completion(hold.device, hold.stream, owner=hold.owner)
             with SCRATCH_LOCK:
                 SCRATCH_COMPLETIONS[hold.stream] = (hold.device, completion)
     except BaseException as error:
@@ -1811,9 +1811,9 @@ def cleanup_vbar_casts():
     if first_error is not None:
         raise first_error
 
-def record_cast_completion(device, stream):
-    """End this caller's submitted copies, without waiting for a later stream user."""
-    state = graph_state()
+def record_cast_completion(device, stream, *, owner=None):
+    """End the owner's submitted copies, without waiting for a later stream user."""
+    state = owner if owner is not None else graph_state()
     device = torch.device(device)
     state.devices.add(device)
     if stream is None:
@@ -1825,7 +1825,7 @@ def record_cast_completion(device, stream):
             state.cast_events[device, None] = None
         return None
     try:
-        job = state.job or dinkster_inference.memory_reservations.current()
+        job = state.job if owner is not None else state.job or dinkster_inference.memory_reservations.current()
         if job is not None and device.type == "cuda" and torch.cuda.is_initialized():
             with cuda_device_context(device):
                 compute = current_stream(device)
@@ -1833,7 +1833,7 @@ def record_cast_completion(device, stream):
         record = getattr(stream, "record_event", None)
         completion = record() if record is not None else stream
     except BaseException as error:
-        completion_fallback([device], error=error)
+        completion_fallback([device], error=error, owner=state)
         raise
     state.cast_events[device, id(stream)] = completion
     return completion
