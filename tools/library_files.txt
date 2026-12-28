@@ -117,6 +117,7 @@ library dinkster_inference/ldm/flux/layers.py
 library dinkster_inference/ldm/flux/math.py
 library dinkster_inference/ldm/flux/model.py
 library dinkster_inference/ldm/flux/redux.py
+library dinkster_inference/ldm/flux/sequence_split.py
 library dinkster_inference/ldm/flux3/model.py
 library dinkster_inference/ldm/genmo/joint_model/asymm_models_joint.py
 library dinkster_inference/ldm/genmo/joint_model/layers.py
@@ -200,6 +201,7 @@ library dinkster_inference/ldm/modules/encoders/__init__.py
 library dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 library dinkster_inference/ldm/modules/sdpose.py
 library dinkster_inference/ldm/modules/sequence_exchange.py
+library dinkster_inference/ldm/modules/sequence_split.py
 library dinkster_inference/ldm/modules/sub_quadratic_attention.py
 library dinkster_inference/ldm/modules/temporal_ae.py
 library dinkster_inference/ldm/modules/torus.py
@@ -472,6 +474,7 @@ tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/sequence_exchange_test.py
+tests tests-unit/sequence_split_test.py
 tests tests-unit/workflow_comparison_test.py
 tooling tools/adapted_upstream_tests.json
 tooling tools/build_ring_kernels.py

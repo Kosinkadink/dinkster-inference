@@ -16,6 +16,7 @@ if not torch.cuda.is_available():
     args.cpu = True
 
 from dinkster_inference.ldm.minimax import sequence_split
+from dinkster_inference.ldm.modules.sequence_split import SequenceRun
 from dinkster_inference.multigpu import MultiGPUThreadPool
 
 A, B = torch.device("cpu"), torch.device("cpu", 0)
@@ -51,7 +52,7 @@ def run(split, rows, t_emb, blocks=2):
 
     def loop():
         try:
-            options = {sequence_split.RUN: sequence_split._Run(split, models, pool)}
+            options = {sequence_split.RUN: SequenceRun(split, models, pool)}
             img = rows.clone()
             for index, block in enumerate(models[A].model.diffusion_model.blocks):
                 def original(args, block=block):

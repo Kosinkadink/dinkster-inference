@@ -1,0 +1,128 @@
+"""Exercise both real model forwards with two CPU ranks on the sampler's pool."""
+
+import copy
+import threading
+
+import pytest
+import torch
+from torch import nn
+
+from dinkster_inference.cli_args import args
+
+if not torch.cuda.is_available():
+    args.cpu = True
+
+from dinkster_inference import patcher_extension
+from dinkster_inference.ldm.flux import sequence_split as flux
+from dinkster_inference.ldm.flux.model import Flux
+from dinkster_inference.ldm.minimax import sequence_split as h3
+from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
+from dinkster_inference.model_patcher import ModelPatcher
+from dinkster_inference.multigpu import MultiGPUThreadPool
+
+
+def fixture(adapter):
+    common = dict(hidden_size=32, dtype=torch.float32, device="cpu", operations=nn)
+    if adapter is h3:
+        model = MiniMaxH3Model(**common, num_layers=2, token_refiner_num_layers=2,
+                               num_attention_heads=2, attention_head_dim=16, ffn_hidden_size=48,
+                               latents_dim=2, audio_latents_dim=3, text_dim=5, rope_inv_freq_len=2,
+                               timestep_input_dim=8, time_embed_hidden_size=16, time_embed_dim=16)
+        model.rope.inv_freq.copy_(torch.tensor([1.0, 0.01]))
+        return model, dict(x=[torch.randn(1, 2, 1, 4, 6), torch.randn(1, 3, 2, 2)],
+                           timestep=torch.tensor([475.0]), context=torch.randn(1, 3, 5))
+    model = Flux(**common, in_channels=2, out_channels=2, vec_in_dim=7, context_in_dim=5,
+                 num_heads=2, mlp_ratio=2, depth=2, depth_single_blocks=2, axes_dim=[4, 6, 6],
+                 theta=10000, patch_size=2, qkv_bias=True, guidance_embed=True, txt_ids_dims=[0])
+    return model, dict(x=torch.randn(1, 2, 3, 6), timestep=torch.tensor([0.475]), context=torch.randn(1, 3, 5),
+                       y=torch.randn(1, 7), guidance=torch.tensor([3.5]))
+
+
+@pytest.mark.parametrize("adapter", [h3, flux], ids=["h3", "flux"])
+@pytest.mark.parametrize("mode", ["ulysses", "ring"])
+def test_forward_after_worker_failure(adapter, mode):
+    devices = [torch.device("cpu"), torch.device("cpu:0")]
+    pool = MultiGPUThreadPool(devices)
+    errors = []
+
+    @torch.inference_mode()
+    def run():
+        try:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(2374)
+                model, inputs = fixture(adapter)
+            model.requires_grad_(False)
+            expected = model(**inputs, transformer_options={})
+            clones = {}
+            for device in devices:
+                root = nn.Module()
+                root.diffusion_model = model if not clones else copy.deepcopy(model)
+                clones[device] = ModelPatcher(root, device, device)
+            calls = []
+
+            def kernel(q, k, v, scale=None):
+                calls.append(q.shape)
+                scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
+                out = scores.softmax(-1) @ v
+                return out if mode == "ulysses" else (out, scores.logsumexp(-1))
+
+            updates = []
+
+            def update(acc, mass, part, lse, step, out):
+                updates.append(step)
+                if not step:
+                    acc.copy_(part)
+                    mass.copy_(lse)
+                else:
+                    acc.lerp_(part, (lse - mass).sigmoid().transpose(1, 2).unsqueeze(-1))
+                    mass.copy_(torch.logaddexp(mass, lse))
+                    out.copy_(acc)
+
+            route = {"attend": kernel} if mode == "ulysses" else {"partial": kernel, "update": update}
+            patched, split = adapter.split_sequence(clones[devices[0]], mode, **route)
+            options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
+            options["transformer_options"]["wrappers"] = patched.wrappers
+            wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
+
+            refiner = []
+
+            def exact(func, *args, **kwargs):
+                refiner.append(args[0].shape)
+                return func(*args, **kwargs)
+
+            if adapter is h3:
+                options["transformer_options"]["optimized_attention_override"] = exact
+
+            def forward(model, conds, x, t, opts):
+                assert "multigpu_clones" not in opts
+                return model(**inputs, transformer_options=opts["transformer_options"])
+
+            def fail(*args):
+                raise MemoryError("peer failed before attention")
+
+            peer = clones[devices[1]].model.diffusion_model
+            block = peer.blocks[0] if adapter is h3 else peer.single_blocks[0]
+            hook = block.register_forward_pre_hook(fail)
+            with pytest.raises(MemoryError, match="peer failed"):
+                wrapper(forward, model, None, None, None, options)
+            hook.remove()
+            calls.clear()
+            refiner.clear()
+            updates.clear()
+            actual = wrapper(forward, model, None, None, None, options)
+            torch.testing.assert_close(actual, expected, rtol=1e-5, atol=2e-6)
+            assert len(calls) == (2 if adapter is h3 else 4) * (2 if mode == "ulysses" else 4)
+            assert len(updates) == (len(calls) if mode == "ring" else 0)
+            assert len(refiner) == (2 if adapter is h3 else 0)
+            counts = (7, 6) if adapter is h3 else (5, 4)
+            assert split.ran == {(mode, ("cpu", "cpu:0"), counts): 1}
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "a failed rank stranded its peer"
+    pool.shutdown()
+    if errors:
+        raise errors[0]
