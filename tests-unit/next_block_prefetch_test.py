@@ -383,12 +383,15 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert all(transfer() is None for transfer in transfers)
 
 
-@pytest.mark.parametrize("boundary", [None, "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
+@pytest.mark.parametrize("boundary", [None, "refused", "error", "cancel", "watermark", "watermark_all", "watermark_unchanged", "watermark_changed", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
                                      "scratch", "scratch_busy", "scratch_capacity", "scratch_stale", "scratch_cancel", "scratch_copy", "scratch_replaced"])
 def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins(monkeypatch, boundary):
     device = torch.device("cuda:0")
     faults, pins, copies, released = [], [], [], []
     retained = []
+    handoff = boundary in ("watermark_unchanged", "watermark_changed")
+    destinations = {}
+    source_entries = []
 
     class VBar:
         base_addr = 0
@@ -422,6 +425,9 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         module._v_signature = bytearray(b"old")
         module._pin_state = {"fast_disk": False}
         module._combined_linear = None
+    if handoff:
+        with torch.inference_mode():
+            candidate[0].add_module("q_norm", torch.nn.RMSNorm(5))
     planned = boundary is not None and boundary.startswith("watermark")
     scratch = boundary is not None and boundary.startswith("scratch") or planned
     if scratch:
@@ -432,7 +438,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 module.weight._model_dtype = torch.float64
     original_allocations = [module._v for module in modules]
     if planned:
-        for index, module in enumerate(list(candidate)[0 if boundary == "watermark_all" else 1:]):
+        for index, module in enumerate(list(candidate)[0 if boundary == "watermark_all" or handoff else 1:]):
             module._v = (vbar, (32 << 20) + index * 1024, 1024)
         if boundary in ("watermark_refused", "watermark_cancel"):
             # Refuse or cancel after a scratch-only record and a real pin were
@@ -452,6 +458,10 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             packed[module] = pin
 
     def fault(allocation):
+        if handoff and allocation[1] >= 32 << 20:
+            assert queue.staged is None
+            faults.append(allocation)
+            return None
         assert not planned or allocation[1] < 32 << 20, "planned scratch must never fault VBAR"
         faults.append(allocation)
         if boundary == "watermark_cancel" and allocation is candidate[-1]._v:
@@ -529,7 +539,8 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
     monkeypatch.setattr(mm, "cast_to_gathered", gather)
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
-    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
+    if not handoff:
+        monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
     def pin_host(module, *a, **kw):
         assert not mm.PREFETCHED_CASTS.get(module, {}).get("planned_scratch"), "planned scratch must not grow host pins"
 
@@ -552,7 +563,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 hold = mm.scratch_hold(staging, candidate[1])
                 assert hold is not None and hold.current()
                 assert hold.submitted
-                assert (id(candidate[0]) in hold.readers) == (boundary == "watermark_all")
+                assert (id(candidate[0]) in hold.readers) == (boundary == "watermark_all" or handoff)
                 assert all(mm.PREFETCHED_CASTS[module]["scratch"] is hold for module in list(candidate)[1:])
                 assert mm.claim_scratch(staging, device, other_reader) is None
                 if planned:
@@ -570,6 +581,18 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 candidate[0]._v = (vbar, 8192, 1024)
             elif boundary == "signature_contents":
                 candidate[0]._v_signature[0] = 42
+            if handoff:
+                destinations.update((module, mm.PREFETCHED_CASTS[module]["xfer_dest"].data_ptr()) for module in candidate)
+                source_entries.extend(module._pins["weights"] for module in candidate)
+                if boundary == "watermark_changed":
+                    with torch.no_grad():
+                        candidate[1].weight.add_(5)
+                    # A new weight generation supplies new packed host backing;
+                    # the in-flight transfer retains its old source until cleanup.
+                    pin = torch.empty_like(packed[candidate[1]])
+                    real_gather([candidate[1].weight], pin)
+                    candidate[1]._pins["weights"] = {"pin": pin, "registered": True}
+                    packed[candidate[1]] = pin
 
     expected_error = asyncio.CancelledError if boundary in ("cancel", "scratch_cancel", "watermark_cancel") else RuntimeError if boundary in ("scratch_copy", "watermark_copy") else None
     with pytest.raises(expected_error) if expected_error else nullcontext():
@@ -578,7 +601,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 mm.claim_scratch(staging, device, other_reader)
             queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
             prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
-            if boundary in (None, "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
+            if boundary in (None, "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast") or handoff:
                 # The current pin retires before demand casting after a discard.
 
                 def gather_candidate(sources, dest, **kwargs):
@@ -588,10 +611,18 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 monkeypatch.setattr(mm, "cast_to_gathered", gather_candidate)
 
                 def run_candidate():
+                    if handoff:
+                        assert copies == (modules + list(candidate) if boundary == "watermark_changed" else modules)
                     for module in candidate:
                         value = prefetch.dinkster_inference.memory_management.interpret_gathered_like([module.weight], mm.PREFETCHED_CASTS[module]["xfer_dest"])[0]
                         assert torch.equal(value, module.weight)
-                        if planned:
+                        if handoff:
+                            weight, bias, offload = ops.cast_bias_weight(module, dtype=torch.float32, device=device,
+                                                                      bias_dtype=torch.float32, offloadable=True)
+                            assert torch.equal(weight, module.weight) and bias is None
+                            assert (weight.data_ptr() == destinations[module]) == (boundary == "watermark_unchanged")
+                            ops.uncast_bias_weight(module, weight, bias, offload)
+                        elif planned:
                             weight, _ = ops.resolve_cast_module_with_vbar(module, torch.float64, device, torch.float64, None, False)
                             assert torch.equal(weight, module.weight.to(torch.float64))
                             if boundary == "watermark_cast" and module is not candidate[0]:
@@ -608,12 +639,13 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                                 retained.append((kept, module.weight.to(torch.float64)))
 
                 prefetch.prefetch_queue_pop(queue, device, candidate, core=run_candidate)
-                expected = modules + list(candidate) if boundary in ("placement", "signature_contents", "scratch_replaced") else modules
+                expected = modules + list(candidate) if boundary in ("placement", "signature_contents", "scratch_replaced", "watermark_changed") else modules
                 assert copies == expected
     assert not pins
     assert all(module not in mm.PREFETCHED_CASTS for module in modules)
     assert not mm.SCRATCH_HOLDS
     assert all(module._pins["weights"].get("staging_readers", 0) == 0 for module in packed)
+    assert all(entry.get("staging_readers", 0) == 0 for entry in source_entries)
     mm.STREAM_AIMDO_CAST_BUFFERS[staging].bytes.zero_()
     for kept, expected in retained:
         assert torch.equal(kept, expected)
@@ -626,8 +658,10 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         assert original_allocations[1] in released
     if boundary in ("watermark_capacity", "watermark_cast_capacity"):
         assert faults == [current._v]
-    elif boundary == "watermark_all":
+    elif boundary in ("watermark_all", "watermark_unchanged"):
         assert faults == [current._v]
+    elif boundary == "watermark_changed":
+        assert faults == [current._v, *(module._v for module in candidate)]
     elif boundary in ("watermark_refused", "watermark_cancel"):
         assert faults == [current._v, candidate[0]._v, candidate[-1]._v]
     elif planned:
