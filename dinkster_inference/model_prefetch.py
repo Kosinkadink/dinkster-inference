@@ -854,7 +854,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 capture_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
                 malloc_graph.pause(sync=True)
                 dinkster_inference.model_management.throw_exception_if_processing_interrupted()
-                with malloc_graph.use_stream(capture_stream):
+                with dinkster_inference.memory_reservations.cuda_graph_capture(device), malloc_graph.use_stream(capture_stream):
                     with torch.cuda.graph(graph, stream=capture_stream, capture_error_mode="thread_local"):
                         malloc_graph.resume()
                         core()

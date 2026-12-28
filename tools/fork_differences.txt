@@ -31,6 +31,7 @@ dinkster_inference/controlnet.py
 # Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
 # Staging claims the current scratch generation before capacity inspection or transfer.
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
+# Torch captures exclude device-local pressure waits even outside allocation recording.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
