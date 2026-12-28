@@ -461,34 +461,64 @@ def batching(report):
 
 
 def state(report):
-    """A model state is not selected into a model that another job runs with other values."""
+    """A model state is not selected into a model that another job runs, and no job selects
+    for an owner while another does."""
     class Values(torch.nn.Module):
         comfy_writable = DYNAMIC
 
-        def __init__(self):
+        def __init__(self, before=lambda: None):
             super().__init__()
             if DYNAMIC:
                 self.k = ops.WritableWeight((1024, 1024), torch.float32)
             else:
                 self.register_buffer("k", torch.empty(1024, 1024))
+            self.before = before
 
-    a, b = Thread(), Thread()
+        def state_dict(self, *arguments, **named):
+            before, self.before = self.before, lambda: None
+            before()
+            return super().state_dict(*arguments, **named)
+
+    def refused(thread, selection, key):
+        try:
+            thread.do(selection.load, Values(), device)
+            raise AssertionError("a state was selected under the job that runs or selects the model")
+        except memory_reservations.AdmissionRefused as refusal:
+            assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
+            report[key] = described(refusal)
+
+    owner = patcher_of(LAYER)
+    a, b, without_job = Thread(), Thread(), Thread(in_job=False)
     selected = model_state.ModelState()
-    model = a.do(selected.load, Values(), device)
+    selected.owner = owner
+    # While one job is putting the first values into the owner's model, another selects none.
+    reached, resume = threading.Event(), threading.Event()
+    a.calls.put(lambda: selected.load(Values(lambda: (reached.set(), resume.wait(60))), device))
+    assert reached.wait(60)
+    other = model_state.ModelState()
+    other.owner = owner
+    refused(b, other, "state_refusal_while_selected")
+    assert other.patcher is None
+    unrelated = patcher_of(LAYER)
+    b.do(mm.load_models_gpu, [unrelated])
+    assert unrelated.loaded_size() > 0 or DYNAMIC
+    resume.set()
+    model, error = a.results.get()
+    assert error is None and owner.get_attachment("model_state_model")[1] is selected.patcher, error
+
     earlier = selected.copy()
     a.do(selected.load, Values(), device)
-    try:
-        b.do(earlier.load, Values(), device)
-        raise AssertionError("a state replaced the values of a model under the job that runs it")
-    except memory_reservations.AdmissionRefused as refusal:
-        assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
-        report["state_refusal"] = described(refusal)
+    refused(b, earlier, "state_refusal")
     assert selected.tensors is None, "the running job's values were read out of the model"
+    refused(without_job, selected.copy(), "state_refusal_same_values")
     a.end()
     assert b.do(earlier.load, Values(), device) is model
+    b.end()
+    # A caller with no job selects, and nothing is held for it afterwards.
+    assert without_job.do(selected.load, Values(), device) is model and memory_reservations._JOBS == []
     selected.release()
     earlier.release()
-    settle(a, b)
+    settle(a, b, without_job)
 
 
 def main():
