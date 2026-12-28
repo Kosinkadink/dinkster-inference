@@ -46,7 +46,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "resident_inference_scales", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -101,6 +101,14 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         # sampling's inference-mode load. They are not part of the staged copy.
         with torch.inference_mode():
             modules[1].add_module("q_norm", torch.nn.RMSNorm(7))
+    if stop == "resident_inference_scales":
+        from dinkster_inference.model_patcher import ModelPatcher
+        for name in ("input_scale", "pre_quant_scale"):
+            modules[1].register_parameter(name, torch.nn.Parameter(torch.tensor(1.0), requires_grad=False))
+        patcher = ModelPatcher(modules[1], torch.device("cpu"), torch.device("cpu"))
+        with torch.inference_mode():
+            for name in ("input_scale", "pre_quant_scale"):
+                patcher.patch_weight_to_device(name, device_to=torch.device("cpu"), force_cast=True)
     if stop == "cast_capacity":
         modules[1].weight._model_dtype = torch.float64
     hooked = stop in ("hooked", "hooked_cancel")
@@ -187,7 +195,15 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
             assert previous not in prefetch._graph_state().block_pins
         computed.add(s)
         value = mm.PREFETCHED_CASTS[s]["value"]
-        output.append(s(value).item() if hooked else value.sum().item())
+        result = s(value).item() if hooked else value.sum().item()
+        if stop == "resident_inference_scales":
+            if s is modules[0]:
+                with torch.inference_mode():
+                    modules[1].input_scale.fill_(4)
+                    modules[1].pre_quant_scale.fill_(6)
+            elif s is modules[1]:
+                result *= s.input_scale.item() * s.pre_quant_scale.item()
+        output.append(result)
         if stop == "resident_inference_weight":
             if s is modules[0]:
                 with torch.inference_mode():
@@ -248,6 +264,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 prefetch.MALLOC_GRAPHS.clear()
             prefetch.prefetch_queue_pop(queue, device, None)
             expected = [3, 119 if stop == "stale_weight" else 14, 15, 36]
+            if stop == "resident_inference_scales":
+                expected[1] = 336
             if hooked:
                 expected = [9, 84, 135, 432]
             elif stop == "repeated_layer":

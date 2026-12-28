@@ -306,10 +306,10 @@ class _PrefetchQueue(list):
     consumer_stream = None
 
 def _staging_key(roots, device):
-    # Only these modules supply the copied bytes. Directly loaded norms and
-    # other unstaged parameters are read by the core, not from this transfer.
+    # Only weight/bias supply the copied bytes. Direct-loaded norms and separate
+    # activation scales are read by the core, not from this transfer.
     modules = tuple(s for root in roots for s in root.modules() if hasattr(s, "_v"))
-    return (device, tuple(id(root) for root in roots), _graph_weights(modules, recurse=False),
+    return (device, tuple(id(root) for root in roots), _graph_weights(modules, recurse=False, copied_only=True),
             tuple((tuple(s._v_signature) if getattr(s, "_v_signature", None) is not None else None,
                    id(getattr(s, key + "_lowvram_function", None)),
                    getattr(getattr(s, key, None), "_model_dtype", None),
@@ -700,14 +700,14 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     if first_error is not None:
         raise first_error
 
-def _graph_weights(roots, *, recurse=True):
+def _graph_weights(roots, *, recurse=True, copied_only=False):
     # VBAR placement signatures do not describe in-place weight updates or a
     # changed cast/patch function. Keep only identity/version metadata, not tensors.
     weights = []
     for root in roots:
         for module in root.modules() if recurse else (root,):
             weights.append((id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None))))
-            names = sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys())
+            names = ("bias", "weight") if copied_only else sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys())
             for name in names:
                 value = getattr(module, name, None)
                 try:
