@@ -65,9 +65,15 @@ with no job, which has a job for the length of its run, and by the same job from
 context the run did not start. A job that only loads the model still joins the loaded
 weights.
 
+A load in a job that the device runs out of memory for, after the load has unloaded what
+it could, is refused with `DeviceExhausted`, raised from the out-of-memory error and one
+itself, with the model taken off the device again. Nothing is refused for exhaustion
+before it has happened.
+
 This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
-two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
-for an allocation that goes beyond what a job reserved.
+two jobs that run one text encoder, VAE or control model at once are not kept apart. It
+does not choose which weights comfy-aimdo evicts for an allocation that goes beyond what
+a job reserved.
 """
 
 import contextlib
@@ -89,12 +95,13 @@ _JOBS = []
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
 PLACEMENT = "placement"  # a share stated with `MemoryJob.place` does not fit
 MODEL_IN_USE = "model_in_use"  # another job holds the model: it is not patched, unloaded or changed under it
+EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
 
 
 class AdmissionRefused(RuntimeError):
     """A load or a placement was refused, and nothing of it was loaded or reserved.
 
-    `reason` is `WORKING_MEMORY`, `PLACEMENT` or `MODEL_IN_USE`. `requested` and
+    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE` or `EXHAUSTED`. `requested` and
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
@@ -108,6 +115,12 @@ class AdmissionRefused(RuntimeError):
         self.requested = int(requested)
         self.available = int(max(0, available))
         self.temporary = temporary
+
+
+class DeviceExhausted(AdmissionRefused, torch.OutOfMemoryError):
+    """The refusal of a load that the device ran out of memory for, with reason `EXHAUSTED`.
+    It is the out-of-memory error it was raised from as well, so callers that recover from
+    that error still do."""
 
 
 def serialized(function):
@@ -677,6 +690,35 @@ def executing(patchers):
                     run.blocks -= 1
                     if run.blocks == 0 and me.running.get(model) is run:
                         del me.running[model]
+
+
+@contextlib.contextmanager
+def loading(loaded_model):
+    """Wraps the load of one model by `load_models_gpu`, which has unloaded for it what it
+    could. Where the device runs out of memory all the same, a job gets a refusal in place
+    of the error: `DeviceExhausted`, raised from the error, with the device, the bytes of
+    the model as `requested` and the bytes free once the model has been taken off the
+    device again as `available`. It is temporary where another job has a claim on the
+    device. Only PyTorch's out-of-memory error counts, which is also what AIMDO raises for
+    a device that has no memory; no other error is read as one. A caller with no job gets
+    the error as it was."""
+    try:
+        yield
+    except torch.OutOfMemoryError as error:
+        me = current()
+        if me is None or isinstance(error, AdmissionRefused):
+            raise
+        patcher, device = loaded_model.model, loaded_model.device
+        try:
+            patcher.detach()
+        finally:
+            free = dinkster_inference.model_management.get_free_memory(device)
+            contended = _claimed(device, me)
+            raise DeviceExhausted(
+                f"{device} ran out of memory while {patcher.model.__class__.__name__} was loaded there, after the load "
+                f"had unloaded what it could; {free / 2 ** 20:.0f} MiB are free with the model taken off again; "
+                + ("it may fit when other jobs end" if contended else "no other job has a claim on the device"),
+                EXHAUSTED, device, patcher.model_size(), free, contended) from error
 
 
 def ensure_room(device, minimum):
