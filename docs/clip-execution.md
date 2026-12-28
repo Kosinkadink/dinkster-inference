@@ -11,7 +11,7 @@ device selection; it never selects a parallel method.
 
 ## Sequential placement runs resident SD1 CLIP text ranges
 
-`layer_ranges` supports a plain SD1 CLIP text encoder with one `CLIPEncoder` loop. Each
+`weights` (Split weights) supports a plain SD1 CLIP text encoder with one `CLIPEncoder` loop. Each
 device owns a contiguous range of whole blocks. The existing `plan_spans`
 planner makes the cut, and ModelPatcher loads and unloads the weight groups.
 The original CLIP loop runs each range. Hidden activations cross range
@@ -20,9 +20,9 @@ negative indices and all-layer output, return to the embedding/final-norm
 device. Pooling and text projection use the ordinary encoder code.
 
 The ranges execute sequentially. There is no concurrent microbatch pipeline
-scheduling, so `pp` is unsupported and is never remapped to `layer_ranges`.
+scheduling, so `pp` is unsupported and is never remapped to `weights`.
 
-Explicit `layer_ranges` without a device list uses the existing visible accelerator
+Explicit `weights` without a device list uses the existing visible accelerator
 list, starting with the patcher's load device when present. `max_gpus` limits
 that list. Equal weight shares use the existing span planner; the default
 `auto` path does not enumerate or select new devices. Callers that already
@@ -30,7 +30,7 @@ know their placement can supply `devices` and positive `counts` explicitly:
 
 ```python
 selected = clip.with_execution_preferences(
-    strategy="require:layer_ranges",
+    strategy="require:weights",
     devices=("cuda:0", "cuda:1"),
     counts=(4, 8),
 )

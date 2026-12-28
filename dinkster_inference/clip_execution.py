@@ -229,8 +229,8 @@ def encoding(call):
                     if strategy == "tp":
                         raise PlacementRefused("tensor parallel needs rank-local Q/K/V and MLP weights, head partitioning, row-output reductions and rank-local loading")
                     if strategy == "pp":
-                        raise PlacementRefused("concurrent pipeline scheduling is not implemented; sequential placement uses layer_ranges")
-                    if strategy != "layer_ranges":
+                        raise PlacementRefused("concurrent pipeline scheduling is not implemented; sequential placement uses weights")
+                    if strategy != "weights":
                         raise PlacementRefused(f"strategy {strategy!r} has no explicit ordinary encoding placement adapter")
                     if devices is None:
                         devices = [device for device in model_management.get_all_torch_devices() if device.type != "cpu"]
