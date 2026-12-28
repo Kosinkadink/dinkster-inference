@@ -144,7 +144,7 @@ def test_input_changing_calc_wrappers_stay_serial_and_preplanning_refuses_them()
     assert calls == [True] and model.calls == [(1, ['replacement'], [0])]
 
 
-@pytest.mark.parametrize('failure', [None, 'preparation', 'missing payload', 'forward'])
+@pytest.mark.parametrize('failure', [None, 'preparation', 'missing payload', 'forward', 'undispatched'])
 def test_worker_uses_final_batch_control_inputs_and_releases_failed_plans(monkeypatch, failure):
     caller = threading.get_ident()
     encodes, effects, learned = [], [], []
@@ -211,6 +211,25 @@ def test_worker_uses_final_batch_control_inputs_and_releases_failed_plans(monkey
             assert encodes == [(1, 2, 2, 1), (1, 4, 4, 1)]
             assert effects == [((1, 1, 2, 2), 1, ['region'], ((2, 2, 1, 2),)),
                                ((2, 1, 4, 4), 2, ['second-full', 'full'], (None, None))]
+            if failure == 'undispatched':
+                hint = weakref.ref(plan.batches[0].control_inputs[control]['hint'])
+                effect = weakref.ref(plan.batches[0].control_inputs[control]['effect'])
+
+                def fail_later_window(prepared):
+                    raise RuntimeError('later window failed')
+
+                with pytest.raises(RuntimeError, match='later window failed') as retained:
+                    fail_later_window(plan)
+                assert retained.value.__traceback__ is not None
+                assert hint() is not None and effect() is not None
+                plan.close()
+                plan.close()
+                assert hint() is None and effect() is None
+                assert plan.batches is plan.x_in is plan.timestep is plan.model_options is None
+                assert not learned and not model.calls
+                with pytest.raises(RuntimeError, match='already been consumed'):
+                    samplers.calc_cond_batch_prepared(model, plan)
+                return
             if failure == 'missing payload':
                 plan.batches[0].control_inputs.clear()
             pool.submit(torch.device('cpu'), samplers.calc_cond_batch_prepared, model, plan)
