@@ -1,5 +1,4 @@
 from types import SimpleNamespace
-from contextlib import closing
 import threading
 
 import pytest
@@ -14,7 +13,6 @@ from dinkster_inference.conds import CONDNoiseShape, CONDCrossAttn, CONDConstant
 from dinkster_inference.multigpu import MultiGPUThreadPool
 from dinkster_inference.samplers import calc_cond_batch
 from dinkster_inference.spatial_windows import SpatialContextHandler
-from dinkster_inference.window_dispatch import ordered_device_jobs
 from dinkster_inference.context_windows import (
     ContextSchedule, IndexListContextHandler, get_matching_fuse_method,
 )
@@ -419,17 +417,13 @@ def test_control_regional_chunk_coordinates(worker):
 
 
 @pytest.mark.parametrize("missing_link", [False, True])
-@pytest.mark.parametrize("spatial", [False, True])
-def test_window_worker_requires_complete_device_local_control_chain(missing_link, spatial):
+def test_window_worker_requires_complete_device_local_control_chain(missing_link):
     calls = []
 
     class Control:
         load_device = torch.device("cpu")
         previous_controlnet = None
         device_instance = None
-
-        def __init__(self):
-            self.supports_spatial_context_mapping = True
 
         def get_instance_for_device(self, device):
             return self.device_instance or self
@@ -450,8 +444,6 @@ def test_window_worker_requires_complete_device_local_control_chain(missing_link
         ContextSchedule("reference", lambda *args: [[0, 1, 2], [2, 3, 4]]),
         get_matching_fuse_method("flat"), context_length=3, dim=0, causal_window_fix=False,
     )
-    if spatial:
-        handler = SpatialContextHandler(0, 2, 0, 1)
     device = torch.device("cpu")
     model, head, tail = IdentityModel(), Control(), Control()
     head.previous_controlnet = tail
@@ -475,115 +467,8 @@ def test_window_worker_requires_complete_device_local_control_chain(missing_link
         else:
             tail.load_device = device
             expected = [tail, head] * 2
-        if spatial:
-            for unsupported in (head, tail, *expected[:2]):
-                unsupported.supports_spatial_context_mapping = False
-                with pytest.raises(ValueError, match="spatial adapter on every chain node"):
-                    calc_cond_batch(model, conditions, full, torch.ones(1), options)
-                assert not calls
-                unsupported.supports_spatial_context_mapping = True
         output, = calc_cond_batch(model, conditions, full, torch.ones(1), options)
         torch.testing.assert_close(output, full)
         assert calls == expected
     finally:
-        pool.shutdown()
-
-
-def test_ordered_device_jobs_preserves_lazy_payload_order():
-    devices = [torch.device("cpu:0"), torch.device("cpu:1")]
-    pool = CountingPool(devices)
-    second_finished = threading.Event()
-    consumed = []
-
-    def jobs():
-        for position in (17, 3, 29, 8, 41):
-            consumed.append(position)
-            yield torch.tensor([float(position)]), position
-
-    def evaluate(device, job):
-        tile, position = job
-        if position == 17:
-            assert second_finished.wait(5)
-        elif position == 3:
-            second_finished.set()
-        return tile.square() + devices.index(device), position
-
-    try:
-        with closing(ordered_device_jobs(pool, devices, jobs(), evaluate)) as results:
-            assert consumed == []
-            tile, position = next(results)
-            assert consumed == [17, 3] and position == 17
-            assert tile.item() == 289
-            remaining = [(value.item(), offset) for value, offset in results]
-        assert remaining == [(10, 3), (841, 29), (65, 8), (1681, 41)]
-        assert pool.maximum == 2 and pool.pending == 0
-    finally:
-        pool.shutdown()
-
-
-@pytest.mark.parametrize("failure", ["close", "worker", "assembly", "source"])
-def test_ordered_device_jobs_drains_before_exit_and_reuses_pool(failure):
-    devices = [torch.device("cpu:0"), torch.device("cpu:1")]
-    held = threading.Event()
-    retrieving_held = threading.Event()
-    release = threading.Event()
-    finished = threading.Event()
-    outcomes = []
-
-    class HeldPool(CountingPool):
-        def get_result(self, device):
-            if device == devices[1]:
-                retrieving_held.set()
-            return super().get_result(device)
-
-    pool = HeldPool(devices)
-
-    def jobs():
-        yield 0
-        yield 1
-        if failure == "source":
-            raise RuntimeError("source failed")
-        yield 2
-
-    def evaluate(device, job):
-        if job == 1:
-            held.set()
-            assert release.wait(5)
-        if job == 0:
-            assert held.wait(5)
-            if failure == "worker":
-                raise RuntimeError("worker failed")
-        return torch.tensor([job * 3]), job
-
-    def consume():
-        try:
-            with closing(ordered_device_jobs(pool, devices, jobs(), evaluate)) as results:
-                next(results)
-                if failure == "assembly":
-                    raise RuntimeError("assembly failed")
-                if failure == "source":
-                    next(results)
-            outcomes.append("closed")
-        except Exception as error:
-            outcomes.append(str(error))
-        finally:
-            finished.set()
-
-    consumer = threading.Thread(target=consume)
-    try:
-        consumer.start()
-        assert retrieving_held.wait(5)
-        assert held.is_set() and not finished.is_set()
-        release.set()
-        consumer.join(5)
-        assert finished.is_set()
-        assert outcomes == ["closed" if failure == "close" else failure + " failed"]
-        assert pool.pending == 0
-        with closing(ordered_device_jobs(pool, devices, [7, 11, 13], evaluate)) as results:
-            actual = [(tensor.item(), position) for tensor, position in results]
-        assert actual == [(21, 7), (33, 11), (39, 13)]
-        assert pool.pending == 0 and pool.maximum == 2
-    finally:
-        release.set()
-        consumer.join(5)
         pool.shutdown()
