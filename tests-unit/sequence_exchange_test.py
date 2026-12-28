@@ -230,6 +230,20 @@ def test_explicit_ulysses_backend_overrides_the_process_backend_and_preserves_sc
     torch.testing.assert_close(torch.cat(results, dim=2), expected, rtol=1e-12, atol=1e-12)
 
 
+def test_an_attention_function_given_with_a_call_runs_instead_of_the_exchanges():
+    q, k, v = tokens(2, 8, 6, torch.float64)
+
+    def forbidden(q, k, v, scale=None):
+        raise AssertionError("the exchange's whole attention must not run")
+
+    def work(rank, handle):
+        return handle.attention(*(t[:, :, rank * 3:rank * 3 + 3] for t in (q, k, v)), double_attention)
+
+    results, errors = run_ranks(SequenceExchange(2, attend=forbidden), work)
+    assert errors == [None, None]
+    torch.testing.assert_close(torch.cat(results, dim=2), exact(q, k, v), rtol=1e-12, atol=1e-12)
+
+
 def test_the_exchange_holds_no_tensor_after_a_call():
     q, k, v = tokens(2, 8, 6, torch.float32)
     held = []
