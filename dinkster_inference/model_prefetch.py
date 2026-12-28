@@ -342,12 +342,17 @@ def _stage_next(queue, device):
     # The demand path sizes the ordinary buffers; speculation reuses that capacity.
     residency = {}
     scratch_only = set()
+    packed_sources = {}
     required = 0
     for s in modules:
         vbar, address, size = s._v
         end = address - vbar.base_addr + size
         if end > vbar.get_watermark() * (32 << 20):
             scratch_only.add(s)
+            source = dinkster_inference.pinned_memory.registered_packed_source(s)
+            if source is None:
+                return "packed_source_unavailable"
+            packed_sources[s] = source
         else:
             if vbar not in residency:
                 residency[vbar] = vbar.get_residency()
@@ -362,10 +367,13 @@ def _stage_next(queue, device):
         # slot unless source dtype conversion needs temporary storage.
         if not needs_cast and s not in scratch_only:
             continue
-        fast_disk = s._pin_state["fast_disk"]
-        pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-fast" if fast_disk else "weights", register=False)
-        if pin is None and not fast_disk:
-            pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded", register=False)
+        if s in packed_sources:
+            pin = packed_sources[s][2]
+        else:
+            fast_disk = s._pin_state["fast_disk"]
+            pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-fast" if fast_disk else "weights", register=False)
+            if pin is None and not fast_disk:
+                pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded", register=False)
         required += dinkster_inference.memory_management.vram_aligned_size([pin] if pin is not None else weights)
         if needs_cast and s in scratch_only:
             required += dinkster_inference.memory_management.vram_aligned_size(geometry)
@@ -396,6 +404,9 @@ def _stage_next(queue, device):
     else:
         return refused
     try:
+        if any(dinkster_inference.pinned_memory.registered_packed_source(s, source) is None
+               for s, source in packed_sources.items()):
+            return "packed_source_changed"
         job = dinkster_inference.memory_reservations.current()
         if job is not None:
             job.queues_on(stream)
@@ -404,11 +415,16 @@ def _stage_next(queue, device):
         queue.staged = (stream, (roots[0], modules), False)
         refused = None
         try:
+            # Retain every packed source before faulting peers. Eviction must
+            # neither unregister nor steal/truncate it while its copy is pending.
+            for s, source in packed_sources.items():
+                source[1]["staging_readers"] = source[1].get("staging_readers", 0) + 1
+                dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
+                    "signature": None, "resident": False, "allocation": s._v,
+                    "planned_scratch": True, "packed_source": source,
+                }
             for s in modules:
                 if s in scratch_only:
-                    dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
-                        "signature": None, "resident": False, "allocation": s._v, "planned_scratch": True,
-                    }
                     continue
                 signature = dinkster_aimdo.model_vbar.vbar_fault(s._v)
                 if signature is None:
@@ -420,12 +436,22 @@ def _stage_next(queue, device):
             refused = "vbar_fault_error"
         if refused is None and dinkster_inference.model_management.scratch_hold(stream, modules[0]) is not hold:
             refused = "stale_scratch_hold"
+        if refused is None and any(dinkster_inference.pinned_memory.registered_packed_source(s, source) is None
+                                   for s, source in packed_sources.items()):
+            refused = "packed_source_changed"
         if refused is not None:
             cleanup_prefetched_modules(roots[0], modules)
             queue.staged = None
             return refused
         stream.wait_stream(dinkster_inference.model_management.current_stream(device))
-        stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True, prefaulted=True, scratch_hold=hold)
+        try:
+            stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True, prefaulted=True, scratch_hold=hold)
+        except dinkster_inference.pinned_memory.PackedSourceUnavailable:
+            # The caster rechecks the entire unit before submitting any copy.
+            # A lost/replaced source is a demand miss, not permission to repack.
+            cleanup_prefetched_modules(roots[0], modules)
+            queue.staged = None
+            return "packed_source_changed"
         queue.staged = (stream, (roots[0], modules), fully_faulted)
         queue.staged_key = _staging_key(roots, device)
         return "staged"

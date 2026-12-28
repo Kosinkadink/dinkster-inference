@@ -2367,11 +2367,17 @@ class ModelPatcherDynamic(ModelPatcher):
         for subset in subsets:
             hostbuf, stack, stack_split, pinned_size, *_ = pin_state[subset]
             split = stack_split[0]
+            retained_split = -1
             while split >= 0:
                 module, offset = stack[split]
                 module_pin = module._pins[subset]
                 split -= 1
-                stack_split[0] = split
+                if module_pin.get("staging_readers", 0):
+                    # Revisit this registration after its invocation completes.
+                    retained_split = max(retained_split, split + 1)
+                stack_split[0] = max(split, retained_split)
+                if module_pin.get("staging_readers", 0):
+                    continue
                 if not module_pin["registered"]:
                     continue
                 pin = module_pin["pin"]
@@ -2400,6 +2406,9 @@ class ModelPatcherDynamic(ModelPatcher):
                 module, offset = stack[-1]
                 with dinkster_inference.offloader_writeback.lock(module):
                     module_pin = module._pins[subset]
+                    if module_pin.get("staging_readers", 0):
+                        # HostBuffer truncation cannot cross a live source range.
+                        break
                     dinkster_inference.offloader_writeback.release_pin(module, subset)
                     dinkster_inference.pinned_memory.flush_pin(module, module_pin)
                     stack.pop()

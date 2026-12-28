@@ -10,6 +10,7 @@
 # Resets claim idle scratch and model pins while mmap and cross-step registries stay invocation-owned.
 # Reset completion belongs to its readers; the last reader reclaims shared backing and deferred pins.
 # Reset and final job release leave process-wide allocator trimming to explicit pressure reclamation.
+# Staged packed sources stay owned until the invocation proves transfer completion.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 # While AIMDO places a device's memory, a load or an unload there is refused while another job uses the device.
@@ -34,6 +35,7 @@ dinkster_inference/controlnet.py
 # Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
 # Staging claims the current scratch generation before capacity inspection or transfer.
 # Outside-watermark staging plans scratch destinations without faulting absent pages.
+# Planned scratch requires complete registered packed sources before speculative admission.
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
@@ -42,8 +44,10 @@ dinkster_inference/model_prefetch.py
 # Unpublished casts prove completion or retain their pins and transfer views in quarantine.
 # Legacy retained weights use private storage even when a prefetch used shared scratch.
 # Private transfer and conversion buffers admit their uncovered live bytes before allocation.
+# Planned transfers consume their retained source without registering or packing replacements.
 dinkster_inference/ops.py
 # Speculative admission inspects host pins without registering unused storage.
+# Live staged sources cannot be stolen while their invocation owns a transfer.
 dinkster_inference/pinned_memory.py
 dinkster_inference/ldm/qwen_image21/model.py
 # One job at a time selects a model state for an owner, and none selects one into a model that another job runs.
@@ -104,6 +108,7 @@ dinkster_inference/weight_adapter/bypass.py
 # Forward wrappers unwind in reverse across injection groups and items.
 # Failed injection callbacks roll back completed injections and preserve the exception.
 # Clones inherit injection definitions without claiming their source's activation.
+# Pin eviction preserves the registered host ranges of live staged transfers.
 dinkster_inference/model_patcher.py
 # Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
 # H3 and Flux expose shared resident-block CUDA replay units.
