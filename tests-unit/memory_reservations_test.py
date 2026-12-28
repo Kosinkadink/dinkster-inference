@@ -4373,7 +4373,7 @@ class Cleanup:
         self.loading = [model.shared.clone()]
         assert torch.equal(contextvars.Context().run(sample, self.loading[0]), model.with_injection)
         gc.collect()
-        assert model.seen()[2:] == ("flipped", 1) and len(mm.current_loaded_models) == 1
+        assert model.seen()[2:] == ("flipped", 1)
         self.loading[0].pinned.update(PINNED)
         assert self.joining.pinned is self.loading[0].pinned
         self.loaded = model.seen()
@@ -4511,3 +4511,56 @@ def test_a_patcher_that_goes_while_its_model_is_busy_does_its_work_afterwards(wo
     assert seen == [(("flipped", 1), [])]
     state, done = cleanup.since_the_load()
     assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+
+
+def test_a_thread_that_was_refused_the_lock_with_an_error_does_not_count_as_having_it(world, monkeypatch):
+    """A thread that has the lock leaves the work of a finalizer for when it lets go. One
+    that asked for the lock and got an error does not have it, and has nothing to let go."""
+    cleanup = Cleanup(monkeypatch)
+    with pytest.raises(ValueError):
+        memory_reservations.LOCK.acquire(blocking=False, timeout=1)
+    cleanup.loading.clear()
+    gc.collect()
+    state, done = cleanup.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+
+
+def test_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed(world, monkeypatch):
+    """The patchers that loaded two models go together, and the work of the first is
+    cancelled in the middle. Whoever looked gets that error. The second model is not left
+    as one a finalizer is at work on: its pins can be taken, its work is still to do and
+    is done by whoever looks next, and it runs."""
+    first, second = Cleanup(monkeypatch), Cleanup(monkeypatch)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    first.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    # A run of both models is stood in for while they go, so the work of both waits and is
+    # claimed at once by whoever looks next.
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    for going in (first, second):
+        going.loading.clear()
+        gc.collect()
+    standing[0] = False
+    assert [left.model for left in memory_reservations._LEFT] == [first.model.base.model, second.model.base.model]
+    with pytest.raises(asyncio.CancelledError) as raised:
+        memory_reservations.settle()
+    assert raised.value is cancelled
+    assert not memory_reservations.finalizing(first.model.base.model)
+    assert not memory_reservations.finalizing(second.model.base.model)
+    # The work of the second is neither done nor lost, and waits while its pins are taken.
+    assert [left.model for left in memory_reservations._LEFT] == [second.model.base.model]
+    with memory_reservations.taking_pins(second.joining) as taken:
+        assert taken
+        memory_reservations.settle()
+        assert second.since_the_load() == (("flipped", 1), [])
+    memory_reservations.settle()
+    state, done = second.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert not memory_reservations._LEFT
+    b = Job()
+    assert torch.equal(b.run(sample, second.joining), second.model.with_injection)
+    b.end()
