@@ -3,8 +3,17 @@
 `CLIP.with_execution_preferences(max_gpus=..., strategy=...)` returns a clone
 with immutable, wrapper-local preferences. Ordinary `encode`,
 `encode_from_tokens` and `encode_from_tokens_scheduled` consume them. The
-choices do not configure MODEL, VAE or `CLIP.generate`, and need no Rust
+choices do not configure MODEL or VAE, and need no Rust
 dependency. Automatic encoding keeps its existing device selection.
+
+This placement composition also consumes the request in `CLIP.generate`
+before whole-model loading. Sequential generation uses `layer_ranges` with
+explicit devices and layer counts, not `pp` or `tp`. Unsupported Prefer
+requests explain fallback; Require and Exactly refuse. An explicit internal
+`weight_split` overrides clone intent. Generation uses eager range placement.
+The ordinary AIMDO-enabled CUDA loader selects a dynamic patcher, which
+still needs a supported VBAR slot/backing handoff before range placement can
+accept it. The caller does not disable dynamic loading to bypass that guard.
 
 The shared node request format is `method`, `require:method`,
 `exact:N:method`, or `exact:N:require:method`. Prefer explains an unsupported

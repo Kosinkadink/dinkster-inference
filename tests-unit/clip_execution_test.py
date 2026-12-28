@@ -27,7 +27,7 @@ def clip():
         params={"clip_model": sd1_clip.SDClipModel, "textmodel_json_config": config, "max_length": 6,
                 "special_tokens": {"start": 1, "end": 2, "pad": 0}, "freeze": False},
     )
-    value = sd.CLIP(target, model_options={"dtype": torch.float32}, disable_dynamic=True)
+    value = sd.CLIP(target, model_options={"dtype": torch.float32})
     generator = torch.Generator().manual_seed(37)
     with torch.no_grad():
         for parameter in value.cond_stage_model.parameters():

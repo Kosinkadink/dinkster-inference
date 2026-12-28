@@ -503,43 +503,63 @@ class CLIP:
 
     def generate(self, tokens, do_sample=True, max_length=256, temperature=1.0, top_k=50, top_p=0.95, min_p=0.0, repetition_penalty=1.0, seed=None, presence_penalty=0.0, mtp=True, state=None, *, weight_split=None):
         """Generate tokens into a model state, reusing the CLIP's managed state model."""
-        if weight_split is not None:
+        preference = getattr(self, "_clip_execution", None) if weight_split is None else None
+        if weight_split is not None or preference is not None:
             from dinkster_inference.block_placement import PlacementRefused
             from dinkster_inference.qwen_placement import place_qwen_ranges
 
-            if not isinstance(weight_split, dict) or set(weight_split) != {"devices", "counts"}:
-                raise PlacementRefused("weight_split requires only explicit devices and layer counts")
-            if state is not None and (state.metadata or state.tensors is None or state.tensors or state.patcher is not None):
-                raise PlacementRefused("weight-split generation does not support ModelState continuation")
-            if any(not isinstance(weight_split[key], (list, tuple)) or not weight_split[key] for key in ("devices", "counts")):
-                raise PlacementRefused("weight_split requires explicit device and layer-count sequences")
-            patcher = self.patcher
-            if (patcher.is_dynamic() or patcher.patches
-                    or any(key != "manual_cast_dtype" or value != torch.float32 for key, value in patcher.object_patches.items())
-                    or patcher.weight_wrapper_patches or patcher.hook_patches
-                    or patcher.forced_hooks or patcher.injections or patcher.additional_models
-                    or patcher.model_options != {"transformer_options": {}}):
-                raise PlacementRefused("weight-split generation requires an unpatched, non-dynamic CLIP")
-            outer = self.cond_stage_model
-            if not isinstance(outer, sd1_clip.SD1ClipModel):
-                raise PlacementRefused("weight-split generation requires a dense text Qwen CLIP")
-            encoder = getattr(outer, outer.clip)
-            if not isinstance(encoder, sd1_clip.SDClipModel):
-                raise PlacementRefused("weight-split generation requires a dense text Qwen encoder")
-            batches = next(iter(tokens.values()), []) if isinstance(tokens, dict) else tokens
-            if (not batches or any(not batch for batch in batches)
-                    or any(not isinstance(token[0], numbers.Integral) for batch in batches for token in batch)):
-                raise PlacementRefused("weight-split generation requires nonempty text token batches")
-            if type(max_length) is not int or max_length < 1:
-                raise PlacementRefused("weight-split generation requires a positive output length")
-            model = encoder.transformer
-            capacity = max(len(batch) for batch in batches) + max_length
+            forced = preference is None or preference[1] or preference[2] is not None
+            try:
+                if preference is not None:
+                    method, required, exact, limit, devices, counts = preference
+                    if method != "layer_ranges":
+                        raise PlacementRefused(f"generation strategy {method!r} has no adapter; sequential placement requires 'layer_ranges'")
+                    if devices is None or counts is None:
+                        raise PlacementRefused("layer_ranges generation requires explicit devices and layer counts")
+                    if exact is not None and len(devices) != exact:
+                        raise PlacementRefused("layer_ranges devices do not match the exact device count")
+                    if limit is not None and len(devices) > limit:
+                        raise PlacementRefused("layer_ranges devices exceed the device count limit")
+                    weight_split = {"devices": devices, "counts": counts}
+                if not isinstance(weight_split, dict) or set(weight_split) != {"devices", "counts"}:
+                    raise PlacementRefused("weight_split requires only explicit devices and layer counts")
+                if any(not isinstance(weight_split[key], (list, tuple)) or not weight_split[key] for key in ("devices", "counts")):
+                    raise PlacementRefused("weight_split requires explicit device and layer-count sequences")
+                patcher = self.patcher
+                if (patcher.is_dynamic() or patcher.patches
+                        or any(key != "manual_cast_dtype" or value != torch.float32 for key, value in patcher.object_patches.items())
+                        or patcher.weight_wrapper_patches or patcher.hook_patches
+                        or patcher.forced_hooks or patcher.injections or patcher.additional_models
+                        or patcher.model_options != {"transformer_options": {}}):
+                    raise PlacementRefused("weight-split generation requires an unpatched, non-dynamic CLIP")
+                outer = patcher.model
+                if not isinstance(outer, sd1_clip.SD1ClipModel):
+                    raise PlacementRefused("weight-split generation requires a dense text Qwen CLIP")
+                encoder = getattr(outer, outer.clip)
+                if not isinstance(encoder, sd1_clip.SDClipModel):
+                    raise PlacementRefused("weight-split generation requires a dense text Qwen encoder")
+                batches = next(iter(tokens.values()), []) if isinstance(tokens, dict) else tokens
+                if (not batches or any(not batch for batch in batches)
+                        or any(not isinstance(token[0], numbers.Integral) for batch in batches for token in batch)):
+                    raise PlacementRefused("weight-split generation requires nonempty text token batches")
+                if state is not None and len(batches) != 1:
+                    raise PlacementRefused("managed Qwen ranges require a single token sequence")
+                if type(max_length) is not int or max_length < 1:
+                    raise PlacementRefused("weight-split generation requires a positive output length")
+                model = encoder.transformer
+                metadata = {} if state is None else state.metadata
+                capacity = metadata.get("length", 0) + len(metadata.get("pending", [])) + max(len(batch) for batch in batches) + max_length
+            except PlacementRefused as error:
+                if forced:
+                    raise
+                logging.warning("CLIP generation preference unavailable: %s. Keeping ordinary generation on %s.", error, self.patcher.load_device)
+                weight_split = None
+        if weight_split is not None:
             with place_qwen_ranges(
                     model, weight_split["devices"], capacity,
                     counts=weight_split["counts"], batch=len(batches), replay=False,
                     source_patcher=patcher,
                 ) as (placed, placement):
-                logging.warning("Qwen weight-split generation is one-shot; no managed continuation state is produced.")
                 with model_management.cuda_device_context(placement.embedding_device):
                     output = encoder.generate(
                         tokens, do_sample=do_sample, max_length=max_length,
@@ -547,9 +567,8 @@ class CLIP:
                         min_p=min_p, repetition_penalty=repetition_penalty,
                         seed=seed, presence_penalty=presence_penalty, mtp=mtp,
                         generation_model=placed, execution_device=placement.embedding_device,
+                        model_state=state,
                     )
-            if state is not None:
-                state.metadata["qwen_weight_split_one_shot"] = True
             return output
         self.cond_stage_model.reset_clip_options()
         self.cond_stage_model.set_clip_options({"mtp": mtp})
