@@ -126,7 +126,8 @@ def main():
         import torch
 
         assert torch.cuda.device_count() == 1
-        assert str(torch.cuda.get_device_properties(0).uuid) == UUID
+        report["torch_uuid"] = str(torch.cuda.get_device_properties(0).uuid)
+        assert report["torch_uuid"].removeprefix("GPU-") == UUID.removeprefix("GPU-")
         assert torch.cuda.get_allocator_backend() == args.allocator
         if args.aimdo:
             assert control.init_devices([0])
