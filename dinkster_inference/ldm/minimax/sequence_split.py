@@ -39,11 +39,11 @@ class SequenceSplit(sequence_split.SequenceSplit):
     group = _Packed
 
 
-def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None):
+def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None, kernel=None):
     """Clone a multi-device patcher and return it with its H3 sequence dispatch record."""
     from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
 
-    split = SequenceSplit(mode, partial, update, attend)
+    split = SequenceSplit(mode, partial, update, attend, kernel=kernel)
     diffusion_model = model.get_model_object("diffusion_model")
     if not isinstance(diffusion_model, MiniMaxH3Model):
         raise SplitRefused(f"{type(diffusion_model).__name__} is not a MiniMax-H3 model")
