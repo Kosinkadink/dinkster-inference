@@ -1178,6 +1178,23 @@ def used_elsewhere(device):
         return _one_job_per_device(device) and _used_by_another(me, device)
 
 
+def idle_for_pool_trim(device):
+    """Whether a pressure trim may reclaim this device's cached working memory.
+
+    The caller stays inside `serialized` through the trim: no new device work or
+    reservation may be admitted after this check. Existing pool work, including
+    this job's, must finish first. Foreign reservations remain protected even
+    when no worker is active. Without device containment, jobless pool work is
+    not tracked, so no trim can be shown idle.
+    """
+    me = _CURRENT.get()
+    with LOCK:
+        return (ONE_JOB_PER_AIMDO_DEVICE
+                and not any(_may_be(device, closed) for closed in _QUARANTINED)
+                and not _used_by_another(me, device)
+                and not any(_may_be(device, handed) for handed in _HANDED))
+
+
 def _use(me, devices):
     """Takes `devices` for the job `me`, or for none where `me` is None, once no other job uses
     any of them."""

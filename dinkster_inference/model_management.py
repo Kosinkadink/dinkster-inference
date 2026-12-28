@@ -28,6 +28,7 @@ import platform
 import weakref
 import warnings
 import gc
+import math
 import os
 from contextlib import ExitStack, contextmanager, nullcontext
 import dinkster_inference.memory_management
@@ -35,6 +36,7 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.system_memory
 import dinkster_inference.utils
 import dinkster_inference.quant_ops
+import comfy_aimdo.control
 import comfy_aimdo.host_buffer
 import comfy_aimdo.model_vbar
 import comfy_aimdo.vram_buffer
@@ -953,13 +955,23 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         ensure_pin_budget(pins_required)
         ensure_pin_registerable(pins_required)
 
-    if len(unloaded_model) > 0:
-        soft_empty_cache()
-    elif device is not None:
-        if vram_state != VRAMState.HIGH_VRAM:
-            mem_free_total, mem_free_torch = get_free_memory(device, torch_free_too=True)
-            if mem_free_torch > mem_free_total * 0.25:
-                soft_empty_cache()
+    trim_pool = getattr(comfy_aimdo.control, "trim_pool", None)
+    if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
+            and is_device_cuda(device) and device.index is not None and not torch.version.hip
+            and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"
+            and dinkster_inference.memory_reservations.idle_for_pool_trim(device)):
+        # serialized holds admission through the native wait/trim. The native
+        # call takes no VBAR or allocator lock and never trims another device.
+        with cuda_device_context(device):
+            if not torch.cuda.is_current_stream_capturing():
+                free_total, cached = get_free_memory(device, torch_free_too=True)
+                driver_free = free_total - cached
+                shortfall = min(cached, max(0, math.ceil(memory_required - driver_free)))
+                if shortfall > 0:
+                    trim_pool(device.index, int(shortfall))
+                    # A partial release is not proof that the requested room exists.
+                    driver_free, _ = torch.cuda.mem_get_info(device)
+                    logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
     return unloaded_models
 
 @dinkster_inference.memory_reservations.serialized
@@ -1102,7 +1114,6 @@ def cleanup_models_gc():
 
     if do_gc:
         gc.collect()
-        soft_empty_cache()
 
         for i in range(len(current_loaded_models)):
             cur = current_loaded_models[i]
