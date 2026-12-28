@@ -23,6 +23,7 @@ dinkster_inference/sample.py
 # A step on several devices waits for every device before it raises the error of one.
 # A sampling is refused, before it changes anything, while another job samples the same model.
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
+# The thread of one device does not concatenate or copy its inputs on another device; the caller does, before any thread starts.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py
