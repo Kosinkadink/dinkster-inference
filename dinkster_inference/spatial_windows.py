@@ -162,12 +162,14 @@ class SpatialContextHandler(ContextHandlerABC):
             }}
             sub_timestep = timestep.to(device)
             ordinary = None
+            tensor_payload = None
             if device is not None and any(item.get("control") is not None
                                           for group in sub_conds if group is not None for item in group):
                 from dinkster_inference.samplers import prepare_cond_batch_inputs
 
                 ordinary = prepare_cond_batch_inputs(model, sub_conds, sub_x, sub_timestep, options)
-            prepared.append((window_idx, window, sub_x, sub_conds, sub_timestep, options, ordinary))
+                tensor_payload = (ordinary.x_in, ordinary.timestep, ordinary.model_options, tuple(ordinary.batches))
+            prepared.append((window_idx, window, sub_x, sub_conds, sub_timestep, options, ordinary, tensor_payload))
         return prepared
 
     def evaluate_context_windows(self, calc_cond_batch, model, x_in, conds, timestep,
@@ -178,7 +180,7 @@ class SpatialContextHandler(ContextHandlerABC):
             prepared_windows = self.prepare_context_windows(
                 model, x_in, conds, timestep, enumerated_context_windows, model_options, device)
         results = []
-        for window_idx, window, sub_x, sub_conds, sub_timestep, options, ordinary in prepared_windows:
+        for window_idx, window, sub_x, sub_conds, sub_timestep, options, ordinary, _ in prepared_windows:
             model_management.throw_exception_if_processing_interrupted()
             if ordinary is None:
                 out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
