@@ -947,7 +947,6 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
 @dinkster_inference.memory_reservations.serialized
 def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
     cleanup_models_gc()
-    dinkster_inference.memory_reservations.settle()
     global vram_state
 
     inference_memory = minimum_inference_memory()
