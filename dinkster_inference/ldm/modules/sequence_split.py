@@ -1,7 +1,8 @@
 """Run a model's block replacements on the sampler's persistent device workers.
 
-For Kitchen, pass attend=attend_bf16 or int8_attention to Ulysses. For Ring
-pass partial=ring_partial_bf16 or ring_partial_ck_int8 and update=ring_update.
+For Kitchen, pass attend=attend_bf16 or int8_attention to Ulysses. For Ring,
+kernel="bf16" or "ck_int8" supplies only the missing partial and update
+callbacks. Without a name, Ring requires partial and can merge in Torch.
 Only the split blocks see these callbacks, never the model's input encoders.
 """
 
@@ -34,15 +35,30 @@ class SequenceRun:
 
 
 class SequenceSplit:
-    def __init__(self, mode, partial, update, attend=None):
+    def __init__(self, mode, partial, update, attend=None, *, kernel=None):
         if mode not in ("ulysses", "ring"):
             raise SplitRefused(f"unknown sequence split {mode!r}; expected 'ulysses' or 'ring'")
-        if mode == "ring" and not callable(partial):
-            raise SplitRefused("Ring needs an attention kernel that returns a row's log weight")
         if mode == "ring" and attend is not None:
             raise SplitRefused("Ring attends through its part kernel and takes no whole attention")
-        if mode == "ulysses" and (partial is not None or update is not None):
+        if mode == "ulysses" and (partial is not None or update is not None or kernel is not None):
             raise SplitRefused("Ulysses takes whole attention, not Ring kernels")
+        if kernel is not None:
+            if kernel not in ("bf16", "ck_int8"):
+                raise SplitRefused(f"unknown Ring kernel {kernel!r}; expected 'bf16' or 'ck_int8'")
+            if partial is None or update is None:
+                try:
+                    import dinkster_kitchen
+
+                    if partial is None:
+                        partial = getattr(dinkster_kitchen, f"ring_partial_{kernel}")
+                    if update is None:
+                        update = dinkster_kitchen.ring_update
+                except (ImportError, AttributeError) as error:
+                    raise SplitRefused(f"cannot bind dinkster_kitchen Ring {kernel}: {error}") from error
+            if not callable(update):
+                raise SplitRefused("Named Ring attention requires a callable update")
+        if mode == "ring" and not callable(partial):
+            raise SplitRefused("Ring needs an attention kernel that returns a row's log weight")
         self.mode = mode
         self.partial = partial
         self.update = update
