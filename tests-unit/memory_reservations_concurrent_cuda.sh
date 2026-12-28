@@ -8,15 +8,21 @@
 #   memory_reservations_concurrent_cuda.sh <python> <directory for the logs> [traced processes at most, default 5]
 #
 # EXPECT_TREE, EXPECT_SCRIPT and EXPECT_LIB are the tree's commit and the sha256 of the
-# device script and of the installed native AIMDO library. Nothing runs where one of them
-# differs, the tree has changes, another process computes on the device, or under 4 GiB of
-# it is free.
+# device script and of the installed native AIMDO library; EXPECT_TORCH is PyTorch's
+# version and EXPECT_DEVICE the UUID of the one device, which must be the one made visible
+# in CUDA_VISIBLE_DEVICES. Nothing runs where one of them differs, the tree has changes,
+# another process computes on the device, or under 4 GiB of it is free.
 #
-# A process may exit 0, or 1 with a report of what failed: a wrong output is what this
-# looks for. Everything stops after a process that ends any other way, prints no report,
-# ran another script, library module or native library than the ones checked, could not
-# write its trace, or did not give the device back. A process is ended after 600 s and its
-# output is cut at 16 MiB. Nothing is run twice for having failed.
+# A process may end two ways. It exits 0 with a report in which no forward differs. Or
+# it exits 1 with a report whose error is the assertion that forwards of a job's model
+# differ from the model alone, and whose differing forwards are those the assertion names:
+# that wrong output is what this looks for. Everything stops after a process that ends any
+# other way: another exit status, another error, a job that ended by an error, a report
+# that does not agree with the exit status, or none. It stops as well after a process that
+# ran another script, library module, native library, PyTorch or allocator than the ones
+# checked, that was asked for a trace and gave none, a part of one or one with errors, or
+# that did not give the device back. A process is ended after 600 s and its output is cut
+# at 16 MiB. Nothing is run twice for having failed.
 #
 # Exit 0: a traced forward differed and its trace is in the log named last. 2: the
 # traced processes all ran and none differed. 3: nothing ran. 4: stopped.
@@ -48,8 +54,12 @@ fi
 if [ "$SCRIPTSHA" != "${EXPECT_SCRIPT:?}" ] || [ "$LIBSHA" != "${EXPECT_LIB:?}" ]; then
     echo "STOP: the script or the native library is not the one that was to run"; exit 3
 fi
-if [ "$(nvidia-smi --query-gpu=uuid --format=csv,noheader | wc -l)" != 1 ] && [ -z "${CUDA_VISIBLE_DEVICES:-}" ]; then
-    echo "STOP: more than one device and none chosen"; exit 3
+TORCH=$("$PY" -c 'import importlib.metadata as m; print(m.version("torch"))')
+if [ "$TORCH" != "${EXPECT_TORCH:?}" ]; then
+    echo "STOP: PyTorch is $TORCH, not the version that was to run"; exit 3
+fi
+if [ "$(nvidia-smi --query-gpu=uuid --format=csv,noheader)" != "${EXPECT_DEVICE:?}" ] || [ "${CUDA_VISIBLE_DEVICES:-}" != "$EXPECT_DEVICE" ]; then
+    echo "STOP: the one visible device is not the device that was to be used"; exit 3
 fi
 BASE=$(used)
 if [ "$(others)" != 0 ] || [ "$(free)" -lt 4096 ]; then
@@ -65,9 +75,9 @@ one() {
     code=${PIPESTATUS[0]}
     sleep 1
     echo "$name: exit $code, $(( $(date +%s) - began )) s, log $LOGS/$name.txt $(stat -c %s "$LOGS/$name.txt") bytes sha256 $(sha256sum "$LOGS/$name.txt" | cut -d' ' -f1), device has $(used) MiB in use ($BASE before)"
-    "$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$name" "$@" <<'PYEOF'
-import json, sys
-log, script, lib, libsha, name, *flags = sys.argv[1:]
+    "$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$@" <<'PYEOF'
+import json, re, sys
+log, script, lib, libsha, torch, code, name, *flags = sys.argv[1:]
 lines = open(log, errors="replace").read().splitlines()
 last = max((index for index, line in enumerate(lines) if line.startswith("DISTINCT_MODELS_ONE_DEVICE_")), default=None)
 first = next((index for index, line in enumerate(lines) if line == "{"), None)
@@ -81,8 +91,9 @@ except ValueError as error:
     print(f"{name}: the report cannot be read: {error}")
     sys.exit(4)
 identity, overlap, trace = report.get("identity", {}), report.get("overlap", {}), report.get("trace")
-ran = identity.get("script_sha256") == script and identity.get("library_modules_outside_this_tree") == [] and identity.get("native_libraries") == {lib: libsha}
-print(f"{name}: ran what was checked: {ran}; traced: {report.get('traced')}; allocator {report.get('allocator')}")
+ran = (identity.get("script_sha256") == script and identity.get("library_modules_outside_this_tree") == [] and identity.get("native_libraries") == {lib: libsha}
+       and report.get("torch") == torch and report.get("allocator") == "cudaMallocAsync")
+print(f"{name}: ran what was checked: {ran}; traced: {report.get('traced')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
 differing = overlap.get("forwards_that_differ_from_the_model_alone")
 print(f"{name}: forwards that differ {json.dumps(differing)}; errors the jobs ended by {overlap.get('errors_the_jobs_ended_by')}")
 print(f"{name}: streamed {overlap.get('weights_given_none_and_streamed')}, asked for scratch {overlap.get('layers_that_asked_for_a_streams_scratch')}, "
@@ -95,16 +106,35 @@ if trace is not None:
               f"copied to {[each.get('to') for each in wrong.get('its_weight_was_copied', [])]}, "
               f"written there before it had computed by {[each.get('by') for each in wrong.get('written_there_before_it_had_computed', [])]}, "
               f"computed with {json.dumps(wrong.get('computed_with'))}")
-if not ran or ("--trace" in flags) != bool(report.get("traced")) or (trace is not None and trace.get("errors")) or differing is None:
+if not ran or differing is None or len(differing) != 2 or overlap.get("errors_the_jobs_ended_by"):
     sys.exit(4)
-sys.exit(10 if any(differing) else 0)
+# The one error that is looked for: the first job with a forward that differs, and those forwards.
+rounds = [[each.get("round") for each in mine] for mine in differing]
+looked_for = next((f"AssertionError: forwards {mine} of the {whose} job's model differ from the model alone"
+                   for mine, whose in zip(rounds, ("first", "second")) if mine), None)
+wrong = any(rounds)
+agrees = (code == "1" and wrong and report.get("error") == looked_for and "_FAILED " in lines[last]) or \
+         (code == "0" and not wrong and "error" not in report and re.search(r"_(PASS|INCONCLUSIVE)\b", lines[last]) is not None)
+if not agrees:
+    print(f"{name}: the exit status, the error and the forwards that differ do not agree, or the error is not a wrong output")
+    sys.exit(4)
+if ("--trace" in flags) != bool(report.get("traced")) or ("--trace" in flags) != (trace is not None):
+    print(f"{name}: a trace was asked for and not given, or given and not asked for")
+    sys.exit(4)
+if trace is not None:
+    told = [(each.get("job"), each.get("round")) for each in trace.get("wrong", []) if "error" not in each and each.get("layers_that_differ")]
+    expected = [(f"the {whose} job", each) for mine, whose in zip(rounds, ("first", "second")) for each in mine[:4]]
+    if trace.get("errors") or "memory_written_again" not in trace or told != expected:
+        print(f"{name}: the trace has errors or does not say what differed: told {told}, expected {expected}")
+        sys.exit(4)
+sys.exit(10 if wrong else 0)
 PYEOF
     told=$?
     if [ "$code" != 0 ] && [ "$code" != 1 ]; then
         echo "STOP: $name ended with $code"; tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -25 | cut -c1-600; return 4
     fi
     if [ "$told" != 0 ] && [ "$told" != 10 ]; then
-        echo "STOP: $name did not run what was checked, or its report or trace is not whole"; tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -25 | cut -c1-600; return 4
+        echo "STOP: $name did not run what was checked, ended another way than by a wrong output, or its report or trace is not whole"; tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -25 | cut -c1-600; return 4
     fi
     if [ "$(others)" != 0 ] || [ "$(used)" -gt $(( BASE + 64 )) ]; then
         echo "STOP: the device did not come back to idle after $name"; return 4
