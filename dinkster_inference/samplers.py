@@ -252,6 +252,17 @@ class PreparedCondBatch:
     num_conds: int
     batches: list[CondBatch] | None
 
+    def close(self):
+        """Release an undispatched plan, or one whose worker has drained.
+
+        The dispatcher must also release its tensor traversal snapshot. Never close
+        a plan while its worker is running or another user still needs its inputs.
+        """
+        if self.batches is not None:
+            self.batches.clear()
+            self.batches = None
+        self.x_in = self.timestep = self.model_options = None
+
 
 def prepare_cond_batch_inputs(model, conds, x_in, timestep, model_options):
     """Freeze ordinary batches and prepare their controls before dispatching a worker.
@@ -299,7 +310,7 @@ def calc_cond_batch_prepared(model, prepared: PreparedCondBatch):
                                   prepared.model_options, prepared.num_conds, prepared_inputs=True)
     finally:
         batches.clear()
-        prepared.x_in = prepared.timestep = prepared.model_options = None
+        prepared.close()
 
 
 def _cond_batches(model, conds, x_in, timestep, model_options):
