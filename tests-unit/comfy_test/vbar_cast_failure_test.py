@@ -63,7 +63,7 @@ def vbar(monkeypatch):
     def unpin(v):
         state.pinned.remove(v)
 
-    model_vbar = dinkster_inference.ops.comfy_aimdo.model_vbar
+    model_vbar = dinkster_inference.ops.dinkster_aimdo.model_vbar
     monkeypatch.setattr(model_vbar, "vbar_fault", fault)
     monkeypatch.setattr(model_vbar, "vbar_unpin", unpin)
     monkeypatch.setattr(model_vbar, "vbar_signature_compare", lambda a, b: a is not None and a == b)
@@ -180,7 +180,7 @@ def test_direct_cast_resolve_failure_releases_pin_and_record(vbar, monkeypatch):
 
     def cast(modules, *args, **kwargs):
         for m in modules:
-            m._prefetch = {"signature": dinkster_inference.ops.comfy_aimdo.model_vbar.vbar_fault(m._v), "resident": False}
+            m._prefetch = {"signature": dinkster_inference.ops.dinkster_aimdo.model_vbar.vbar_fault(m._v), "resident": False}
 
     def resolve(*args, **kwargs):
         raise RuntimeError("Allocation on device failed")
@@ -343,7 +343,7 @@ def test_direct_cast_miss_tracks_only_successful_fault(vbar, direct_cast, monkey
     s = _resident_module()
     vbar.fault = lambda v: signature
     gathered = torch.empty(dinkster_inference.memory_management.vram_aligned_size(s.weight), dtype=torch.uint8)
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.model_management, "get_offload_stream", lambda device: None)
@@ -401,7 +401,7 @@ def test_global_cleanup_releases_direct_casts_when_other_cleanup_fails(vbar, dir
     if unpin_fails:
         def unpin(v):
             raise RuntimeError("direct unpin failed")
-        monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+        monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     direct_cast(s)
     with pytest.raises(RuntimeError, match="cleanup failed"):
         dinkster_inference.model_prefetch.cleanup_prefetch_queues()
@@ -413,7 +413,7 @@ def test_global_cleanup_releases_direct_casts_when_other_cleanup_fails(vbar, dir
 def test_global_cleanup_continues_after_direct_unpin_failure(vbar, direct_cast, monkeypatch):
     first = _resident_module("resident-first")
     second = _resident_module("resident-second")
-    unpin = dinkster_inference.ops.comfy_aimdo.model_vbar.vbar_unpin
+    unpin = dinkster_inference.ops.dinkster_aimdo.model_vbar.vbar_unpin
     calls = []
 
     def failing_unpin(v):
@@ -422,7 +422,7 @@ def test_global_cleanup_continues_after_direct_unpin_failure(vbar, direct_cast, 
             raise RuntimeError("unpin failed")
         unpin(v)
 
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", failing_unpin)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_unpin", failing_unpin)
     direct_cast(first)
     direct_cast(second)
     with pytest.raises(RuntimeError, match="unpin failed"):
@@ -579,7 +579,7 @@ def test_global_cleanup_uses_cast_device_and_restores_previous_device(vbar, monk
     monkeypatch.setattr(torch.cuda, "current_device", lambda: active[0])
     monkeypatch.setattr(torch.cuda, "set_device", set_device)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: f"compute-{active[0]}")
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     stream = SimpleNamespace(wait_stream=lambda current: events.append(("wait", current)))
     vbar.pinned.append("allocation")
     state = (stream, torch.device("cuda:1"), object())

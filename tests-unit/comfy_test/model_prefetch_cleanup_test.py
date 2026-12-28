@@ -76,8 +76,8 @@ def test_prefetch_replay_closes_only_one_scope(monkeypatch, close_scope):
     replay = Mock()
     module._comfy_graph = {"graph": replay, "signatures": [object()]}
     monkeypatch.setattr(model_prefetch, "GRAPH_CAPTURE_STREAMS", {torch.device("cuda:0"): object()})
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: object())
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda *args: True)
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: object())
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda *args: True)
     core = Mock()
 
     model_prefetch.prefetch_queue_pop(
@@ -177,7 +177,7 @@ def test_failed_unpin_still_clears_prefetch_markers(monkeypatch):
         if v == "first":
             raise RuntimeError("unpin failed")
 
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", vbar_unpin)
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", vbar_unpin)
     first = torch.nn.Linear(4, 4)
     second = torch.nn.Linear(4, 4)
     for module, v in ((first, "first"), (second, "second")):
@@ -214,7 +214,7 @@ def test_cleanup_releases_block_pin_without_module_records(monkeypatch):
     module._v_block = "block"
     module._v_blocks_faulted = ["block"]
     calls = []
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", calls.append)
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", calls.append)
     model_prefetch.PREFETCH_QUEUES = [[(None, (module, []))]]
 
     model_prefetch.cleanup_prefetch_queues()
@@ -231,7 +231,7 @@ def test_failed_unpin_still_cleans_all_graph_blocks(monkeypatch, failing):
         calls.append(block)
         if block == failing:
             raise RuntimeError("unpin failed")
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     module = torch.nn.Linear(4, 4)
     module._v = "weight"
     module._prefetch = {"signature": "sig"}
@@ -244,8 +244,8 @@ def test_failed_unpin_still_cleans_all_graph_blocks(monkeypatch, failing):
 
 def test_partial_graph_fault_releases_already_pinned_blocks(monkeypatch):
     released = []
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: "sig" if block == "first" else None)
-    monkeypatch.setattr(model_prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: "sig" if block == "first" else None)
+    monkeypatch.setattr(model_prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
     module = torch.nn.Linear(4, 4)
     assert model_prefetch.fault_graph_blocks(module, ["first", "second"]) is None
     assert released == ["first"] and not hasattr(module, "_v_blocks_faulted")

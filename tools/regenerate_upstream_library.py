@@ -36,6 +36,9 @@ EXCLUDED = ("comfy/comfy_types/node_typing.py", "comfy/comfy_types/examples/")
 # cli_args names that Dinkster packages use and this library does not.
 CONSUMER_NAMES = {"disable_metadata"}  # read by dinkster-nodes save nodes
 TEST_ROOTS = ("tests-unit/comfy_test", "tests-unit/comfy_quant")
+# Upstream distribution -> the Dinkster build of it that this library declares in its place.
+# The two share version numbers, so upstream's specifier is carried to the Dinkster name.
+FORK_DISTRIBUTIONS = {"comfy-aimdo": "dinkster-aimdo"}
 
 
 def classify(path: str) -> str:
@@ -323,7 +326,8 @@ def requirement_specifiers(upstream: Path) -> dict[str, str]:
     for line in path.read_text().splitlines() if path.exists() else ():
         match = re.match(r"([A-Za-z0-9][\w.-]*)\s*([^#]*)", line.strip())
         if match:
-            found[match[1].lower().replace("_", "-")] = match[2].strip()
+            name = match[1].lower().replace("_", "-")
+            found[FORK_DISTRIBUTIONS.get(name, name)] = match[2].strip()
     return found
 
 

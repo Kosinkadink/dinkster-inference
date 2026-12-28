@@ -17,7 +17,8 @@ The sync and release tools read this exact upstream identity.
 | `tests-unit/comfy_test/`, `tests-unit/comfy_quant/` | same paths |
 | `QUANTIZATION.md` | `docs/quantization.md` |
 
-Imports are renamed and non-ASCII source text is escaped. Left out:
+Imports are renamed (`comfy` to `dinkster_inference`, `comfy_aimdo` to
+`dinkster_aimdo`) and non-ASCII source text is escaped. Left out:
 
 - every other upstream path;
 - Markdown files inside the copied directories;
@@ -39,8 +40,9 @@ The transformed difference between the recorded commit and the new one, the
 commit above, the entries of added and removed upstream files in
 `tools/library_files.txt`, and the version specifier of a dependency in
 `pyproject.toml` when upstream's `requirements.txt` changes that dependency's
-specifier. Everything else is fork-owned: the `comfy` alias, packaging, tools,
-workflows and documents.
+specifier (upstream's `comfy-aimdo` specifier moves `dinkster-aimdo`).
+Everything else is fork-owned: the `comfy` alias, packaging, tools, workflows
+and documents.
 
 ## Adapted upstream tests in stable releases
 
