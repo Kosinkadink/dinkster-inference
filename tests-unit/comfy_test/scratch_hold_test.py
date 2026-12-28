@@ -205,6 +205,46 @@ def test_largest_cast_reuses_available_capacity_without_growing_a_second_slot(st
         mm.release_scratch(held, retained)
 
 
+@pytest.mark.parametrize("streams", [2], indirect=True)
+@pytest.mark.parametrize("boundary", ["capacity_error", "native_destination", "empty"])
+def test_capacity_admission_without_submission_leaves_no_scratch_reader(streams, monkeypatch, boundary):
+    mm.get_offload_stream(DEVICE)
+    stream = mm.STREAMS[DEVICE][0]
+    mm.stream_counters[DEVICE] = -1
+    layer = Missed(9)
+    monkeypatch.setattr(mm, "current_stream", lambda device: None)
+    monkeypatch.setattr(mm, "LARGEST_AIMDO_CASTED_WEIGHT", (layer, 2048))
+    claimed = []
+    claim = mm.claim_scratch
+
+    def observe_claim(*args):
+        hold = claim(*args)
+        claimed.append(hold)
+        return hold
+
+    monkeypatch.setattr(mm, "claim_scratch", observe_claim)
+    if boundary == "capacity_error":
+        def fail_size():
+            assert claimed and claimed[0].current() and not claimed[0].submitted
+            raise RuntimeError("capacity unavailable")
+
+        mm.STREAM_AIMDO_CAST_BUFFERS[stream] = SimpleNamespace(size=fail_size)
+        with pytest.raises(RuntimeError, match="capacity unavailable"):
+            cast(layer)
+        assert len(claimed) == 1 and not claimed[0].current()
+    else:
+        if boundary == "native_destination":
+            monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_fault", lambda v: "signature")
+            monkeypatch.setattr(ops.comfy_aimdo.model_vbar, "vbar_unpin", lambda v: None)
+            monkeypatch.setattr(ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda v, device: torch.empty(2048, dtype=torch.uint8))
+        else:
+            layer.weight, layer.bias = torch.empty(0), None
+        ops.cast_modules_with_vbar([layer], None, DEVICE, None, False)
+        mm.cleanup_cast_module(layer)
+        assert not claimed
+    assert not mm.SCRATCH_HOLDS and layer not in mm.PREFETCHED_CASTS
+
+
 def in_another_thread(call, *given):
     failed = []
 
