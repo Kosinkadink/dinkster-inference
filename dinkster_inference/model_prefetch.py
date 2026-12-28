@@ -336,34 +336,38 @@ def _stage_next(queue, device):
         if group is not None and any(peer not in modules for peer in group.linears):
             return "partial_combined_group"
 
-    # Speculation cannot grow a second buffer or fault absent VBAR pages. The
-    # demand path sizes the two ordinary buffers; later passes reuse that bounded
-    # capacity. An oversized or cold unit simply stays on the demand path.
+    # Speculation cannot grow a buffer or fault absent VBAR pages. Spans outside
+    # the watermark have explicitly planned scratch destinations, never faults.
+    # The demand path sizes the ordinary buffers; speculation reuses that capacity.
     residency = {}
+    scratch_only = set()
     required = 0
     for s in modules:
         vbar, address, size = s._v
         end = address - vbar.base_addr + size
         if end > vbar.get_watermark() * (32 << 20):
-            return "outside_vbar_watermark"
-        if vbar not in residency:
-            residency[vbar] = vbar.get_residency()
-        first = (address - vbar.base_addr) // (32 << 20)
-        last = (end + (32 << 20) - 1) // (32 << 20)
-        if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
-            return "nonresident_vbar_page"
+            scratch_only.add(s)
+        else:
+            if vbar not in residency:
+                residency[vbar] = vbar.get_residency()
+            first = (address - vbar.base_addr) // (32 << 20)
+            last = (end + (32 << 20) - 1) // (32 << 20)
+            if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
+                return "nonresident_vbar_page"
         weights = [s.weight, s.bias]
         geometry = dinkster_inference.memory_management.tensors_to_geometries(weights)
         needs_cast = any(data is not None and data.dtype != target.dtype for data, target in zip(weights, geometry))
         # Match cast_modules_with_vbar: native destinations need no scratch
         # slot unless source dtype conversion needs temporary storage.
-        if not needs_cast:
+        if not needs_cast and s not in scratch_only:
             continue
         fast_disk = s._pin_state["fast_disk"]
         pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-fast" if fast_disk else "weights", register=False)
         if pin is None and not fast_disk:
             pin = dinkster_inference.pinned_memory.get_pin(s, subset="weights-loaded", register=False)
         required += dinkster_inference.memory_management.vram_aligned_size([pin] if pin is not None else weights)
+        if needs_cast and s in scratch_only:
+            required += dinkster_inference.memory_management.vram_aligned_size(geometry)
 
     # Refused speculation must not rotate demand's stream counter or register
     # unused host pins. Reuse another already-warmed slot without allocating it.
@@ -400,6 +404,11 @@ def _stage_next(queue, device):
         refused = None
         try:
             for s in modules:
+                if s in scratch_only:
+                    dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
+                        "signature": None, "resident": False, "allocation": s._v, "planned_scratch": True,
+                    }
+                    continue
                 signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
                 if signature is None:
                     refused = "vbar_fault_refused"
