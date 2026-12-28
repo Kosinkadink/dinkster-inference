@@ -18,6 +18,7 @@
 # Pinned memory is taken from no model that another job, another run or another thread is using.
 # Private cast charges remain until reader completion and the last storage alias.
 # Taking the last staging reader of a model off does the work of its patchers that have gone.
+# Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
