@@ -41,6 +41,7 @@ dinkster_inference/sample.py
 # Batches on several devices are sized without the memory other jobs reserved there.
 # A step on several devices waits for every device before it raises the error of one.
 # Ordinary calls share lazy batching with caller-prepared window inputs and retain serial wrappers.
+# A refused submission drains accepted work before the caller cleans up or reuses the pool.
 # A sampling claims its denoiser and conditioning control models through error cleanup.
 # Bare adapter modules and chained control wrappers share the outer sampling execution scope.
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
