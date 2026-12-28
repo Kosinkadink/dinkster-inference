@@ -378,6 +378,59 @@ Add `--sample` for the seeded case. In the separate 3090-only claim, use
 `--devices cuda:0 --counts 36` and omit embedding/head overrides. Both cards
 were idle before claims and all claims were released after validation.
 
+## Replay pays back on the measured longer requests
+
+The same official 8B checkpoint and retained 283-token prompt were measured
+on code head `27211fd66d74bb5af1b313d75d047d1de7a6cd93` with 128 and 512
+greedy outputs. Each placement/length used one full-length eager warmup and
+one full-length replay warmup, excluded from the measured rows, followed by
+three matched pairs in eager/replay, replay/eager, eager/replay order. KV
+capacity was 411 for 128 outputs and 795 for 512 outputs, identical within
+each pair. Each request received fresh prompt embeddings because the ordinary
+model forward modifies them in place. Embedding lookup occurred outside timing.
+
+The placement stayed resident across each length's matched pairs. Replay
+graphs remained request-scoped: every replay request paid fresh warmup and
+capture costs and released its graphs before returning. Synchronized request
+wall time includes prefill, sampling, callbacks, graph setup and request
+cleanup; placement and subsequent validation are separate. All values below
+are seconds except the percentage reduction, computed from paired request
+times. The three time entries follow pair order, regardless of execution order.
+
+| Placement | Outputs | Eager requests | Replay requests | Median paired time reduction |
+| --- | ---: | --- | --- | ---: |
+| 10/26 split | 128 | 3.5721, 3.5713, 3.5703 | 3.4497, 3.4498, 3.4496 | 3.40% |
+| 10/26 split | 512 | 14.0787, 14.0961, 14.0961 | 13.3873, 13.3947, 13.3943 | 4.98% |
+| 3090 only | 128 | 2.9757, 2.9770, 2.9757 | 2.8824, 2.8825, 2.8822 | 3.14% |
+| 3090 only | 512 | 11.6727, 11.6754, 11.6753 | 11.1160, 11.1175, 11.1201 | 4.77% |
+
+Median paired savings were 121.5/701.4 ms for split 128/512 and
+93.5/556.7 ms for single-card 128/512. Median first-token eager/replay costs
+were 107.6/107.7 ms and 107.7/107.7 ms for the split; single-card costs were
+102.7/102.5 ms and 102.6/102.5 ms. Median per-request warmup plus capture
+was 73.1/73.3 ms for split 128/512 and 62.6/62.1 ms for single-card 128/512.
+Separate placement costs were 2.020/2.379 s split and 2.021/2.410 s single-card.
+
+Every measured eager/replay pair matched all output tokens exactly, as did
+repeated requests within each placement. Native capture exits confirmed two
+captures per split replay request with 254/1022 shard replays for 128/512
+outputs; single-card requests captured once with 127/511 replays. There were
+no capture failures. All graphs became unreachable and live allocated bytes
+returned exactly to the pre-request baseline. Detach returned all weights to
+CPU, and releasing the caller's prompt embedding left zero allocated bytes
+on every claimed device. At 512 outputs, replay peak allocated memory was
+4.84/10.66 GiB split and 15.43 GiB single-card; minimum driver-reported free
+memory after measured replay requests was 2.39/12.41 GiB split and 7.64 GiB
+single-card. Exclusive claims were released without displacing another user.
+
+The measured split remained host-staged, with P2P unavailable in both
+directions and all transfers outside capture. Single-card and split greedy
+sequences first differ at output token 52, despite exact eager/replay agreement
+within each placement. No cross-placement token-equivalence claim is made.
+Replay therefore pays back at these two measured lengths on each placement,
+including setup, but this does not locate the exact crossover length or
+establish general throughput. Single-card and split results remain separate.
+
 ## CPU-only preparation commands
 
 From this checkout with its dependencies installed:
