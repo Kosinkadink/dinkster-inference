@@ -32,3 +32,5 @@ tests-unit/comfy_test/ltx_graph_test.py
 # Eager block queues overlap one eligible transfer using existing bounded AIMDO buffers.
 dinkster_inference/model_prefetch.py
 dinkster_inference/ops.py
+# Speculative admission inspects host pins without registering unused storage.
+dinkster_inference/pinned_memory.py

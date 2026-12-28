@@ -55,11 +55,11 @@ def _steal_pin(module, stack, buckets, size, priority, subset):
     _add_to_bucket(module, module_pin, buckets, size, priority)
     return True
 
-def get_pin(module, subset="weights"):
+def get_pin(module, subset="weights", *, register=True):
     pins = module.__dict__.get("_pins")
     module_pin = None if pins is None else pins.get(subset)
     pin = None if module_pin is None else module_pin.get("pin")
-    if pin is None or module_pin["registered"] or dinkster_inference.model_management.DISABLE_PINNED_MEMORY:
+    if pin is None or not register or module_pin["registered"] or dinkster_inference.model_management.DISABLE_PINNED_MEMORY:
         return pin
 
     _, _, stack_split, pinned_size, *_ = module._pin_state[subset]
