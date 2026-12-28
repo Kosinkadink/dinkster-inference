@@ -533,3 +533,6 @@ tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py
 tooling tools/torch_ck.py
 tooling tools/torch_ring.py
+tooling .github/qualify/summary.py
+tooling .github/qualify/where_test.py
+tooling .github/qualify/off.py
