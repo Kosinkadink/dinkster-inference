@@ -15,7 +15,10 @@ returns one whose forward cuts the packed rows into one contiguous share per dev
   reaches `sequence_exchange.SequenceExchange` through `optimized_attention_override`.
   The exchange is the only part that knows Ulysses from Ring. A rank runs the
   process-wide attention function, as the exchange's contract says, or under Ulysses
-  the whole attention `split_sequence` was given;
+  the whole attention `split_sequence` was given. Ring's part and update kernels are the
+  ones `split_sequence` was given, or `dinkster_kitchen`'s for the kernel it was asked
+  for by name. Neither reaches the token refiner: its two attention calls stay the
+  process-wide attention function, exact unless the process itself selects another;
 - conditions run one after another, each over all devices: a `CALC_COND_BATCH` wrapper
   takes the copies away from the CFG pool's scheduler for the call.
 
@@ -236,22 +239,52 @@ class SequenceSplit:
         return {"img": forward.join() if index == forward.last else forward}
 
 
-def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None):
+# Ring's part kernel in `dinkster_kitchen`, by the name a caller asks for it with.
+RING_KERNELS = {"bf16": "ring_partial_bf16", "ck_int8": "ring_partial_ck_int8"}
+
+
+def _kitchen_ring(kernel):
+    """`dinkster_kitchen`'s part kernel for `kernel` and its update kernel."""
+    if kernel not in RING_KERNELS:
+        raise SplitRefused(f"unknown Ring kernel {kernel!r}; expected one of {', '.join(map(repr, RING_KERNELS))}")
+    try:
+        import dinkster_kitchen
+
+        return getattr(dinkster_kitchen, RING_KERNELS[kernel]), dinkster_kitchen.ring_update
+    except (ImportError, AttributeError) as error:
+        raise SplitRefused(f"Ring's {kernel} kernel is dinkster_kitchen's {RING_KERNELS[kernel]} with its ring_update, "
+                           f"and this process cannot use them ({error})") from error
+
+
+def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None, kernel=None):
     """A clone of `model` whose MiniMax-H3 forward is split by rows over its devices, and
     the record of how its forwards ran.
 
     `mode` is the exchange, "ulysses" or "ring". Ring needs `partial`, the kernel that
     attends over one part of a row's keys and returns the log of the row's weight there,
     and takes `update`, the kernel that joins the parts, as
-    `sequence_exchange.SequenceExchange` describes them. Ulysses takes `attend`, the
-    whole attention a rank runs for its heads over the tokens of all ranks:
-    `attend(q, k, v, scale=None)` on [B, H, S, D], returning [B, H, S, D]. Without it a
-    rank runs the attention function the model passes.
+    `sequence_exchange.SequenceExchange` describes them. With `kernel`, "bf16" or
+    "ck_int8", Ring runs `dinkster_kitchen`'s part kernel of that name and its update
+    kernel in place of each of the two that is not given; one that is given is used as
+    given. Nothing else selects a kernel: Ring without `partial` and without `kernel` is
+    refused, and so is a `kernel` whose package or function this process does not have.
+    Ulysses takes `attend`, the whole attention a rank runs for its heads over the tokens
+    of all ranks: `attend(q, k, v, scale=None)` on [B, H, S, D], returning [B, H, S, D].
+    Without it a rank runs the attention function the model passes.
     """
     from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
 
     if mode not in ("ulysses", "ring"):
         raise SplitRefused(f"unknown sequence split {mode!r}; expected 'ulysses' or 'ring'")
+    if kernel is not None:
+        if mode != "ring":
+            raise SplitRefused("a kernel names Ring's part kernel; Ulysses takes its whole attention as attend")
+        if partial is None or update is None:
+            bound = _kitchen_ring(kernel)
+            partial = bound[0] if partial is None else partial
+            update = bound[1] if update is None else update
+        elif kernel not in RING_KERNELS:
+            _kitchen_ring(kernel)
     if mode == "ring" and partial is None:
         raise SplitRefused("Ring needs an attention kernel that returns a row's log weight")
     if mode == "ring" and attend is not None:

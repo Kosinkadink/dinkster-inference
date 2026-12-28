@@ -4,6 +4,7 @@ The devices are the CPU under two names and the model is a stand-in with the blo
 call; `sequence_exchange_test.py` covers the exchange the ranks attend through.
 """
 
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -109,3 +110,58 @@ def test_a_first_rank_that_cannot_take_its_share_ends_the_forward_for_its_peers(
 
     error = run(sequence_split.SequenceSplit("ulysses", None, None), torch.randn(7, 8), Short())
     assert isinstance(error, MemoryError)
+
+
+def test_ring_runs_the_kitchen_kernels_it_was_asked_for_by_name_and_nothing_else_selects_one(monkeypatch):
+    from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
+
+    kitchen = SimpleNamespace(ring_partial_bf16=lambda q, k, v, scale=None: None,
+                              ring_partial_ck_int8=lambda q, k, v, scale=None: None,
+                              ring_update=lambda acc, acc_lse, part, lse, step, out=None: None)
+    monkeypatch.setitem(sys.modules, "dinkster_kitchen", kitchen)
+    diffusion_model = MiniMaxH3Model.__new__(MiniMaxH3Model)
+    diffusion_model.__dict__["blocks"] = [None] * 3
+
+    def split(*given, **named):
+        """The split, and what it registered on the patcher."""
+        replaced, wrapped = [], []
+        patcher = SimpleNamespace(
+            model_options={}, get_model_object=lambda name: diffusion_model, clone=lambda: patcher,
+            set_model_patch_replace=lambda patch, *where: replaced.append(where),
+            add_wrapper_with_key=lambda kind, key, wrapper: wrapped.append(key))
+        return sequence_split.split_sequence(patcher, *given, **named)[1], replaced, wrapped, patcher.model_options
+
+    asked, replaced, wrapped, options = split("ring", kernel="bf16")
+    assert (asked.partial, asked.update) == (kitchen.ring_partial_bf16, kitchen.ring_update)
+    # Only the blocks are replaced: no attention function is set for the rest of the
+    # model, so the token refiner attends as it does without a split.
+    assert replaced == [("dit", "double_block", index) for index in range(3)] and wrapped == [sequence_split.RUN]
+    assert options == {}
+    asked = split("ring", kernel="ck_int8")[0]
+    assert (asked.partial, asked.update) == (kitchen.ring_partial_ck_int8, kitchen.ring_update)
+
+    # A kernel that is given is used as given, each of the two on its own.
+    mine, joined = (lambda q, k, v, scale=None: None), (lambda *given: None)
+    asked = split("ring", partial=mine, kernel="ck_int8")[0]
+    assert (asked.partial, asked.update) == (mine, kitchen.ring_update)
+    asked = split("ring", update=joined, kernel="bf16")[0]
+    assert (asked.partial, asked.update) == (kitchen.ring_partial_bf16, joined)
+    # Without a name nothing is bound: the given part kernel joins its parts in Torch, and no kernel is refused.
+    asked = split("ring", partial=mine)[0]
+    assert (asked.partial, asked.update) == (mine, None)
+    with pytest.raises(sequence_split.SplitRefused, match="Ring needs an attention kernel"):
+        split("ring")
+
+    with pytest.raises(sequence_split.SplitRefused, match="unknown Ring kernel 'fp8'"):
+        split("ring", kernel="fp8")
+    with pytest.raises(sequence_split.SplitRefused, match="unknown Ring kernel 'fp8'"):
+        split("ring", partial=mine, update=joined, kernel="fp8")
+    with pytest.raises(sequence_split.SplitRefused, match="Ulysses takes its whole attention as attend"):
+        split("ulysses", kernel="bf16")
+    # A process without the package or the function is refused: nothing runs in the kernel's place.
+    del kitchen.ring_partial_ck_int8
+    with pytest.raises(sequence_split.SplitRefused, match="dinkster_kitchen's ring_partial_ck_int8"):
+        split("ring", kernel="ck_int8")
+    monkeypatch.setitem(sys.modules, "dinkster_kitchen", None)
+    with pytest.raises(sequence_split.SplitRefused, match="this process cannot use them"):
+        split("ring", kernel="bf16")
