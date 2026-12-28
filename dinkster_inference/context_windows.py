@@ -11,7 +11,7 @@ import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
 import dinkster_inference.utils
 import dinkster_inference.conds
-from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, copy_window_value, evaluate_window_jobs
+from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, copy_window_value, evaluate_window_jobs, prepare_window_control
 if TYPE_CHECKING:
     from dinkster_inference.model_base import BaseModel
     from dinkster_inference.model_patcher import ModelPatcher
@@ -477,23 +477,7 @@ class IndexListContextHandler(ContextHandlerABC):
         return False
 
     def prepare_control_objects(self, control: ControlBase, device=None) -> ControlBase:
-        if device is None:
-            return control
-        selected = control.get_instance_for_device(device)
-        source, current = control, selected
-        while source is not None or current is not None:
-            if source is None or current is None or source.get_instance_for_device(device) is not current:
-                raise ValueError("Window workers require a complete device-local control chain")
-            load_device = getattr(current, "load_device", None)
-            if load_device is None:
-                raise ValueError("Window worker controls must declare their load_device")
-            load_device = torch.device(load_device)
-            same_cpu = load_device.type == device.type == "cpu"
-            if (load_device != device and not same_cpu) or current.get_instance_for_device(device) is not current:
-                raise ValueError("Window workers require a complete device-local control chain")
-            source = getattr(source, "previous_controlnet", None)
-            current = getattr(current, "previous_controlnet", None)
-        return selected
+        return prepare_window_control(control, device)
 
     def get_resized_cond(self, cond_in: list[dict], x_in: torch.Tensor, window: IndexListContextWindow, device=None, model=None) -> list:
         if cond_in is None:
