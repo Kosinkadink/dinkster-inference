@@ -1196,7 +1196,7 @@ def _busy(model):
     (`taking_pins`), or staging reads a pin of it (`staging_reader`)."""
     return (_CHANGING > 0 or _run_by_a_job(model) or any(model in active.alone for active in list(_JOBS))
             or id(model) in _TAKING_PINS
-            or any(id(pins) in _STAGING for pins in list(getattr(model, "dynamic_pins", {}).values())))
+            or any(pins.get("staging_readers", 0) for pins in list(getattr(model, "dynamic_pins", {}).values())))
 
 
 def finalizing(model):
@@ -1434,15 +1434,11 @@ _TAKING_PINS = {}
 _TAKING_HERE = threading.local()
 
 
-# The readers of pinned memory that staging has put down, by the `id` of the pins of their
-# model on a device, an entry of the model's `dynamic_pins`.
-_STAGING = {}
-
-
 def staging_reader(pins):
     """Puts down a reader of a pin of the model whose pins on a device are `pins`, the
     entry of its `dynamic_pins` there, and returns whether it may read. Called with the
-    lock, before the reader is recorded on the pin.
+    lock, before the reader is recorded on the pin. The count is kept in `pins`, so it
+    goes with the model.
 
     Staging queues a copy out of a pin for a block that has not run yet, and the pin is
     read until that copy is proven over, which may be after the forward that queued it
@@ -1451,8 +1447,7 @@ def staging_reader(pins):
     (`_busy`). The reader puts itself down before it reads the claim on that work
     (`_claim_work`); where the claim is taken it takes itself off again and does not
     read, and the caller casts without the pin."""
-    key = id(pins)
-    _STAGING[key] = _STAGING.get(key, 0) + 1
+    pins["staging_readers"] = pins.get("staging_readers", 0) + 1
     if any(left.claim.locked() and any(there is pins for there in list(getattr(left.model, "dynamic_pins", {}).values()))
            for left in list(_LEFT)):
         staging_reader_gone(pins)
@@ -1467,12 +1462,8 @@ def staging_reader_gone(pins):
     gone keeps waiting for it. Whoever takes the last one off calls `settle` when what
     belongs to the reader is given back and it has no lock: nobody else says that the
     model is no longer busy."""
-    key = id(pins)
-    _STAGING[key] -= 1
-    if _STAGING[key]:
-        return False
-    del _STAGING[key]
-    return True
+    pins["staging_readers"] -= 1
+    return not pins["staging_readers"]
 
 
 def _pins_in_use(me, patcher):

@@ -4240,7 +4240,7 @@ def test_the_last_patcher_of_a_model_gives_up_no_pin_while_staging_reads_one(wor
     staging.end(read[-1])
     assert waiting == ((4, 4, 0), 1, [True]) and with_one_left == ((4, 4, 0), 1)
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((0, 0, 0), [], [])
-    assert memory_reservations._STAGING == {}
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
 
 
 def test_the_work_of_a_patcher_keeps_waiting_for_a_staging_reader_whose_copy_is_not_proven_over(world, monkeypatch, caplog):
@@ -4262,7 +4262,7 @@ def test_the_work_of_a_patcher_keeps_waiting_for_a_staging_reader_whose_copy_is_
     staging.end(top)
     assert unproven == ((4, 4, 0), 1, 1)
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((0, 0, 0), [], [])
-    assert memory_reservations._STAGING == {}
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
 
 
 def test_staging_reads_no_pin_of_a_model_while_its_last_patcher_gives_them_up(world, monkeypatch, caplog):
@@ -4277,12 +4277,12 @@ def test_staging_reads_no_pin_of_a_model_while_its_last_patcher_gives_them_up(wo
     dropping.start()
     assert held.reached.wait(10), "the finalizer of the only patcher gave up no pin"
     try:
-        admitted, counted = staging.start(bottom), dict(memory_reservations._STAGING)
+        admitted, counted = staging.start(bottom), pinned.model.dynamic_pins[DEVICE].get("staging_readers", 0)
     finally:
         held.resume.set()
         dropping.join(10)
     assert not dropping.is_alive()
-    assert (admitted, counted, bottom._pins["weights"].get("staging_readers", 0)) == (False, {}, 0)
+    assert (admitted, counted, bottom._pins["weights"].get("staging_readers", 0)) == (False, 0, 0)
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((0, 0, 0), [], [])
 
 
@@ -4310,7 +4310,7 @@ def test_the_work_of_a_clone_that_goes_waits_for_staging_readers_and_keeps_no_ne
     staging.end(pinned.model[3])
     assert (waiting, after_the_job, detached) == ([], [], [1])
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
-    assert memory_reservations._STAGING == {}
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
 
 
 def test_a_staging_reader_that_goes_inside_a_run_of_a_job_leaves_the_work_to_the_run(world, monkeypatch, caplog):
@@ -4338,7 +4338,7 @@ def test_a_staging_reader_that_goes_inside_a_run_of_a_job_leaves_the_work_to_the
         job.end()
     assert inside == (True, []) and detached == [1]
     assert (pinned.pins(), list(memory_reservations._LEFT), finalizers_that_failed(caplog)) == ((4, 4, 0), [], [])
-    assert memory_reservations._STAGING == {}
+    assert not pinned.model.dynamic_pins[DEVICE]["staging_readers"]
 
 
 import pin_claims_beside_finalizer_cuda as pin_probe  # noqa: E402
