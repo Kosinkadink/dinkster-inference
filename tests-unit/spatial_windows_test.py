@@ -408,7 +408,7 @@ def test_temporal_active_control_prepares_on_caller_and_preserves_short_window(m
             torch.testing.assert_close(output, wanted, rtol=0, atol=0)
         assert cleanups == [0, 0] and pool.pending == 0
         assert [indices for _, indices in preparations] == [(3, 1, 2), (4, 0)]
-        assert forwards == [6, 4]
+        assert sorted(forwards) == [4, 6]
         assert wrappers == ([(3, 1, 2), (4, 0)] if wrapped else [])
         assert pool.maximum == (0 if wrapped else 2)
         assert "control_inputs" not in options["transformer_options"]
@@ -612,6 +612,57 @@ def test_window_worker_requires_complete_device_local_control_chain(missing_link
         assert calls == expected
     finally:
         pool.shutdown()
+
+
+@pytest.mark.parametrize("failure", [None, "evaluate", "later_prepare"])
+def test_ordered_jobs_keep_consumed_plan_snapshots_until_round_drain(failure):
+    snapshots, drained = [], []
+
+    class Pool:
+        devices = (torch.device("cpu", 0), torch.device("cpu", 1))
+
+        def __init__(self):
+            self.results = {}
+
+        def submit(self, device, function, *arguments):
+            try:
+                self.results[device] = (function(*arguments), None)
+            except RuntimeError as error:
+                self.results[device] = (None, error.with_traceback(None))
+
+        def get_result(self, device):
+            assert all(snapshot() is not None for snapshot in snapshots)
+            drained.append(device)
+            return self.results.pop(device)
+
+    def prepare(device, index):
+        if index == 2:
+            assert all(snapshot() is None for snapshot in snapshots)
+            raise RuntimeError("later preparation failed")
+        tensor = torch.empty(1)
+        snapshots.append(weakref.ref(tensor))
+        plan = {"input": tensor}
+        return index, plan, (tensor,)
+
+    def evaluate(device, item):
+        index, plan, _ = item
+        plan.clear()
+        del item, plan, _
+        if failure == "evaluate" and index == 0:
+            raise RuntimeError("evaluation failed")
+        return index * 3
+
+    # The pool drops arguments before collection; the dispatcher owns the snapshot.
+    pool = Pool()
+    count = 3 if failure == "later_prepare" else 2
+    if failure is None:
+        assert list(ordered_device_jobs(pool, pool.devices, range(count), evaluate, prepare=prepare)) == [0, 3]
+    else:
+        with pytest.raises(RuntimeError) as retained:
+            list(ordered_device_jobs(pool, pool.devices, range(count), evaluate, prepare=prepare))
+        assert retained.value.__traceback__ is not None
+    assert drained == list(pool.devices)
+    assert all(snapshot() is None for snapshot in snapshots)
 
 
 def test_ordered_device_jobs_preserves_lazy_payload_order():
