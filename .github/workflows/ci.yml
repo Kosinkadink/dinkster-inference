@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'patcher-cleanup-claims-its-model-ci-2374']
   pull_request:
 
 jobs:
