@@ -194,16 +194,25 @@ class _PrefetchQueue(list):
     staged = None
 
 def _stage_next(queue, device):
-    if not isinstance(queue, _PrefetchQueue) or queue.staged is not None or len(queue) < 2 or queue[1] is None:
-        return
+    if not isinstance(queue, _PrefetchQueue):
+        return "extension_queue"
+    if queue.staged is not None:
+        return "already_staged"
+    if len(queue) < 2 or queue[1] is None:
+        return "end_of_queue"
     if dinkster_inference.model_management.NUM_STREAMS < 2 or not dinkster_inference.model_management.is_device_cuda(device) or torch.compiler.is_compiling():
-        return
+        return "device_or_stream_count"
     roots = queue[1] if isinstance(queue[1], (list, tuple)) else (queue[1],)
     modules = list(dict.fromkeys(s for root in roots for s in root.modules() if hasattr(s, "_v")))
-    if not modules or any(hasattr(s, "_prefetch") or isinstance(s, dinkster_inference.ops.WritableWeight)
-                          or any(getattr(s, key + "_function", []) or getattr(s, key + "_lowvram_function", None)
-                                 for key in ("weight", "bias")) for s in modules):
-        return
+    if not modules:
+        return "no_vbar_modules"
+    for s in modules:
+        if hasattr(s, "_prefetch"):
+            return "shared_prefetch_owner"
+        if isinstance(s, dinkster_inference.ops.WritableWeight):
+            return "writable_weight"
+        if any(getattr(s, key + "_function", []) or getattr(s, key + "_lowvram_function", None) for key in ("weight", "bias")):
+            return "runtime_weight_function"
 
     # Speculation cannot grow a second buffer or fault absent VBAR pages. The
     # demand path sizes the two ordinary buffers; later passes reuse that bounded
@@ -219,7 +228,7 @@ def _stage_next(queue, device):
             first = (address - vbar.base_addr) // (32 << 20)
             last = (end + (32 << 20) - 1) // (32 << 20)
             if last > len(residency[vbar]) or not all(flag & 1 for flag in residency[vbar][first:last]):
-                return
+                return "nonresident_vbar_page"
         size = dinkster_inference.memory_management.vram_aligned_size([s.weight, s.bias])
         for subset in ("weights", "weights-fast", "weights-loaded"):
             pin = dinkster_inference.pinned_memory.get_pin(s, subset=subset)
@@ -229,15 +238,16 @@ def _stage_next(queue, device):
 
     stream = dinkster_inference.model_management.get_offload_stream(device)
     if stream is None or stream == queue[0][0]:
-        return
+        return "no_other_stream"
     buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(stream)
     if buffer is None or buffer.size() < required:
-        return
+        return "cast_buffer_capacity:{}<{}".format(0 if buffer is None else buffer.size(), required)
     # Publish partial ownership before transfer so cancellation/error cleanup can
     # release all successful faults, even if a later member's copy fails.
     queue.staged = (stream, (roots[0], modules), False)
     stream, fully_faulted = pin_modules(modules, device, offload_stream=stream, transfer_only=True)
     queue.staged = (stream, (roots[0], modules), fully_faulted)
+    return "staged"
 
 def cleanup_prefetched_modules(module, comfy_modules):
     # Always drop the _prefetch marker, even if unpinning fails: a stale marker makes cast_bias_weight
