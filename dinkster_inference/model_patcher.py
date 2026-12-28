@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import collections
+import contextvars
 import inspect
 import logging
 import math
@@ -32,8 +33,10 @@ import tqdm
 
 import dinkster_inference.float
 import dinkster_inference.gguf
+import dinkster_inference.hook_bypass
 import dinkster_inference.hooks
 import dinkster_inference.lora
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
 import dinkster_inference.ops
@@ -43,11 +46,26 @@ import dinkster_inference.utils
 import comfy_aimdo.host_buffer
 from dinkster_inference.comfy_types import UnetWrapperFunction
 from dinkster_inference.configurable import ConfigurableModule
+from dinkster_inference.graph_memory import graph_state
 from dinkster_inference.internal_logging import detail
 from dinkster_inference.quant_ops import QuantizedTensor
 from dinkster_inference.patcher_extension import CallbacksMP, PatcherInjection, WrappersMP
 
 import comfy_aimdo.model_vbar
+
+_CURRENT_PATCHERS = contextvars.ContextVar("current_model_patchers", default=None)
+
+
+def current_patcher(model):
+    """The patcher running this model in the invoking job, or the serialized caller's."""
+    job = dinkster_inference.memory_reservations.current()
+    selected = _CURRENT_PATCHERS.get()
+    if job is not None and selected is not None and selected[0] is job:
+        patcher = selected[1].get(model)
+        if patcher is not None:
+            return patcher
+    return getattr(model, "current_patcher", None)
+
 
 def is_model_patcher_output(output):
     return isinstance(output, ModelPatcher) or isinstance(getattr(output, "patcher", None), ModelPatcher)
@@ -189,12 +207,12 @@ class LowVramPatch:
             return 0
         memory = self.memory_required()
         if dinkster_inference.model_management.is_device_cpu(device):
-            self.clear_prepared()
+            self.prepared_patches = None
+            self.prepared_device = None
             return 0
         if self.prepared_device != device:
-            self.clear_prepared()
             destination = torch.empty(memory, dtype=torch.uint8, device=device)
-            self.prepare(destination, None)
+            self.prepared_patches = self.prepare(destination, None, commit=False)
             self.prepared_device = device
         return memory
 
@@ -211,15 +229,18 @@ class LowVramPatch:
             for patch in self.patches[self.key]
         ]
         if commit:
-            self.prepared_patches = prepared_patches
+            graph_state().patches[self] = prepared_patches
         return prepared_patches
 
     def clear_prepared(self):
-        self.prepared_patches = None
-        self.prepared_device = None
+        graph_state().patches.pop(self, None)
 
     def __call__(self, weight):
-        patches = self.prepared_patches if self.prepared_patches is not None else self.patches[self.key]
+        # Device-resident immutable patches can be shared. Transfer-buffer views
+        # belong only to the invocation that prepared them.
+        patches = graph_state().patches.get(self, self.prepared_patches)
+        if patches is None:
+            patches = self.patches[self.key]
         return dinkster_inference.lora.calculate_weight(patches, weight, self.key, intermediate_dtype=self.intermediate_dtype or weight.dtype)
 
 LOWVRAM_PATCH_ESTIMATE_MATH_FACTOR = 2
@@ -1403,6 +1424,13 @@ class ModelPatcher:
     def cleanup(self):
         self.model_patches_call_function(function_name="cleanup")
         self.clean_hooks()
+        job = dinkster_inference.memory_reservations.current()
+        if job is not None:
+            selected = _CURRENT_PATCHERS.get()
+            if selected is not None and selected[0] is job:
+                patchers = dict(selected[1])
+                patchers.pop(self.model, None)
+                _CURRENT_PATCHERS.set((job, patchers))
         if hasattr(self.model, "current_patcher"):
             self.model.current_patcher = None
         for callback in self.get_all_callbacks(CallbacksMP.ON_CLEANUP):
@@ -1522,14 +1550,23 @@ class ModelPatcher:
     def eject_model(self):
         if not self.is_injected:
             return
-        for injections in self.injections.values():
-            for inj in injections:
+        # Wrappers can span groups and items; restore each predecessor in reverse.
+        for injections in reversed(list(self.injections.values())):
+            for inj in reversed(injections):
                 inj.eject(self)
         self.is_injected = False
         for callback in self.get_all_callbacks(CallbacksMP.ON_EJECT_MODEL):
             callback(self)
 
     def pre_run(self):
+        job = dinkster_inference.memory_reservations.current()
+        if job is not None:
+            selected = _CURRENT_PATCHERS.get()
+            patchers = dict(selected[1]) if selected is not None and selected[0] is job else {}
+            patchers[self.model] = self
+            _CURRENT_PATCHERS.set((job, patchers))
+        # Preserve model-specific setters (for example prefix-cache lifecycle). The
+        # sampler and forward dispatch use current_patcher(), not this shared pointer.
         if hasattr(self.model, "current_patcher"):
             self.model.current_patcher = self
         for callback in self.get_all_callbacks(CallbacksMP.ON_PRE_RUN):
@@ -1685,6 +1722,10 @@ class ModelPatcher:
 
     def patch_hooks(self, hooks: dinkster_inference.hooks.HookGroup):
         with self.use_ejected():
+            if hooks is not None and not hooks.get_type(dinkster_inference.hooks.EnumHookType.Weight):
+                self.unpatch_hooks()
+                self.current_hooks = hooks
+                return
             if hooks is not None:
                 model_sd_keys = list(self.model_state_dict().keys())
                 memory_counter = None
@@ -1842,6 +1883,24 @@ class ModelPatcher:
 
 class ModelPatcherDynamic(ModelPatcher):
 
+    @property
+    def current_hooks(self):
+        job = dinkster_inference.memory_reservations.current()
+        if job is None:
+            return getattr(self, "_serial_current_hooks", None)
+        selected = self._current_hooks_context.get()
+        return selected[1] if selected is not None and selected[0] is job else None
+
+    @current_hooks.setter
+    def current_hooks(self, hooks):
+        if not hasattr(self, "_current_hooks_context"):
+            self._current_hooks_context = contextvars.ContextVar("current_dynamic_hooks", default=None)
+        job = dinkster_inference.memory_reservations.current()
+        if job is None:
+            self._serial_current_hooks = hooks
+        else:
+            self._current_hooks_context.set((job, hooks))
+
     def __new__(cls, model=None, load_device=None, offload_device=None, size=0, weight_inplace_update=False, fast_disk=False):
         if load_device is not None and dinkster_inference.model_management.is_device_cpu(load_device):
             #reroute to default MP for CPUs
@@ -1856,6 +1915,8 @@ class ModelPatcherDynamic(ModelPatcher):
             self.model.dynamic_vbars = {}
         if not hasattr(self.model, "dynamic_pins"):
             self.model.dynamic_pins = {}
+        if not hasattr(self.model, "dynamic_hook_adapters"):
+            self.model.dynamic_hook_adapters = dinkster_inference.hook_bypass.HookAdapters()
         self.register_load_device(self.load_device)
         self.non_dynamic_delegate_model = None
         assert load_device is not None
@@ -1887,6 +1948,7 @@ class ModelPatcherDynamic(ModelPatcher):
                 "active": False,
                 "prompt_refs": 0,
                 "load_modules": None,
+                "diffusion_graph_units": (),
             }
 
     def is_dynamic(self):
@@ -2019,6 +2081,24 @@ class ModelPatcherDynamic(ModelPatcher):
             self.unpatch_hooks()
 
             pin_state = self.model.dynamic_pins[self.load_device]
+            get_units = getattr(self.model, "get_dynamic_vram__units", None)
+            dynamic_units, last_dynamic_units = get_units() if get_units is not None else ([], [])
+            dynamic_units = list(dynamic_units)
+            last_dynamic_units = list(last_dynamic_units)
+            get_graph_units = getattr(self.model, "get_dynamic_vram__graph_units", None)
+            graph_units, last_graph_units = get_graph_units() if get_graph_units is not None else ([], [])
+            graph_units, last_graph_units = list(graph_units), list(last_graph_units)
+            graph_roots = [root for unit in graph_units + last_graph_units
+                           for root in (unit if isinstance(unit, (list, tuple)) else (unit,))]
+            for root in graph_roots:
+                root._comfy_diffusion_layout = None
+            options = self.model_options.get("transformer_options", {})
+            requested_graph_units = ()
+            if get_graph_units is not None and "diffusion_graph_group_size" in options:
+                size = options["diffusion_graph_group_size"]
+                if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                    raise ValueError("diffusion_graph_group_size must be a nonnegative integer")
+                requested_graph_units = (tuple(graph_units), tuple(last_graph_units))
             get_modules = getattr(self.model, "get_dynamic_vram__modules", None)
             modules = None if get_modules is None else frozenset(m for root in get_modules() for m in root.modules())
             if modules != pin_state["load_modules"] and self._vbar_get() is not None:
@@ -2032,6 +2112,15 @@ class ModelPatcherDynamic(ModelPatcher):
                         group._v = group._v_weight = None
                 self.model.dynamic_vbars.pop(self.load_device).close()
             pin_state["load_modules"] = modules
+            # Clones share existing slots. A different requested unit order cannot
+            # reconstruct contiguous spans without changing that shared storage.
+            if self._vbar_get() is None:
+                pin_state["diffusion_graph_units"] = requested_graph_units
+            graph_layout_compatible = bool(graph_roots and requested_graph_units
+                                           and requested_graph_units == pin_state["diffusion_graph_units"])
+            if graph_layout_compatible:
+                dynamic_units.extend(graph_units)
+                last_dynamic_units.extend(last_graph_units)
             vbar = self._vbar_get(create=True)
             if not pin_state["hostbufs_initialized"]:
                 hostbuf_size = dinkster_inference.model_management.pinned_hostbuf_size(self.model_size())
@@ -2050,10 +2139,6 @@ class ModelPatcherDynamic(ModelPatcher):
             loading = self._load_list(for_dynamic=True, default_device=device_to, modules=modules)
             loading.sort()
 
-            get_units = getattr(self.model, "get_dynamic_vram__units", None)
-            dynamic_units, last_dynamic_units = get_units() if get_units is not None else ([], [])
-            dynamic_units = list(dynamic_units)
-            last_dynamic_units = list(last_dynamic_units)
             loading_by_module = {entry[-2]: entry for entry in loading}
 
             def unit_loading(units, loading):
@@ -2200,6 +2285,8 @@ class ModelPatcherDynamic(ModelPatcher):
 
             self.model.device = device_to
             self.model.current_weight_patches_uuid = self.patches_uuid
+            for root in graph_roots:
+                root._comfy_diffusion_layout = id(vbar) if graph_layout_compatible and vbar is not None else None
 
             for callback in self.get_all_callbacks(CallbacksMP.ON_LOAD):
                 #These are all super dangerous. Who knows what the custom nodes actually do here...
@@ -2344,8 +2431,21 @@ class ModelPatcherDynamic(ModelPatcher):
 
         raise RuntimeError("Hooks not implemented in ModelPatcherDynamic. Please remove --fast arguments form ComfyUI startup")
 
+    def patch_hooks(self, hooks: dinkster_inference.hooks.HookGroup):
+        #Weights are never rewritten here: the hooks run as forward adapters, so switching
+        #hooks between model calls leaves the VBAR and its resident weights alone.
+        self.unpatch_hooks()
+        if hooks is not None:
+            self.model.dynamic_hook_adapters.apply(self.model, self.get_combined_hook_patches(hooks))
+        self.current_hooks = hooks
+
     def unpatch_hooks(self, whitelist_keys_set: set[str]=None) -> None:
-        pass
+        self.model.dynamic_hook_adapters.remove()
+        self.current_hooks = None
+
+    def clean_hooks(self):
+        super().clean_hooks()
+        self.model.dynamic_hook_adapters.release()
 
     def get_non_dynamic_delegate(self):
         model_patcher = self.clone(disable_dynamic=True, model_override=self.non_dynamic_delegate_model)

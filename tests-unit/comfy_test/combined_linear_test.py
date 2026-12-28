@@ -49,7 +49,7 @@ def test_combined_linear_preserves_fp8_split_forward(monkeypatch, quant_format):
         s._v = (None, view._qdata.data_ptr(), dinkster_inference.memory_management.vram_aligned_size(view))
         s._v_weight = view
         s._v_bias = None
-        s._prefetch = {"resident": True, "signature": None}
+        dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"resident": True, "signature": None}
     # Exercise the resident VBAR cast path using CPU storage and offloaded meta parameters.
     monkeypatch.setattr(dinkster_inference.model_management, "is_device_cpu", lambda device: False)
     monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
@@ -120,7 +120,7 @@ def test_combined_linear_declines_unprefetched_vbar():
     x = torch.randn(3, 512)
     assert combined.forward(x) is NotImplemented
     for s in linears:
-        s._prefetch = {"signature": None, "resident": True}
+        dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"signature": None, "resident": True}
     assert torch.equal(combined.forward(x), torch.nn.functional.linear(x, combined._v_weight.dequantize()))
 
 
@@ -149,7 +149,7 @@ def test_single_module_cast_reloads_combined_members(monkeypatch):
         assert all(m._v_signature is None for m in linears)
         actual, _ = dinkster_inference.ops.resolve_cast_module_with_vbar(s, torch.float32, torch.device("cpu"), None, None, False)
         assert torch.equal(actual.dequantize(), weight.dequantize())
-        del s._prefetch
+        dinkster_inference.model_management.PREFETCHED_CASTS.pop(s)
     assert faults == [s._v for s in linears]
 
 

@@ -147,15 +147,15 @@ def materialize_meta_param(s, param_keys):
 
 def vbar_above_watermark(s):
     # prefetch ring manages residency itself, hands off
-    if getattr(s, "_prefetch", None) is not None:
+    if s in dinkster_inference.model_management.PREFETCHED_CASTS:
         return False
     vbar, alloc, size = s._v
     return alloc - vbar.base_addr + size > vbar.get_watermark() * (32 << 20)  # watermark is in VBAR pages
 
 
 # FIXME: add n=1 cache hit fast path
-def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False):
-    offload_stream = None
+def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False):
+    fixed_stream = offload_stream is not None
     cast_buffer = None
     cast_buffer_offset = 0
     if return_faulted:
@@ -167,7 +167,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
         if offload_stream is None:
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
-        if offload_stream is None or not check_largest or len(comfy_modules) != 1:
+        if fixed_stream or offload_stream is None or not check_largest or len(comfy_modules) != 1:
             return
 
         current_size = 0 if cast_buffer is None else cast_buffer.size()
@@ -188,7 +188,12 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
         if offload_stream is None:
             return torch.empty((buffer_size,), dtype=torch.uint8, device=device)
 
-        cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
+        if fixed_stream:
+            cast_buffer = dinkster_inference.model_management.STREAM_AIMDO_CAST_BUFFERS.get(offload_stream)
+            if cast_buffer is None or cast_buffer_offset + buffer_size > cast_buffer.size():
+                raise RuntimeError("Prefetch exceeds admitted cast buffer capacity")
+        else:
+            cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
         buffer = comfy_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
         cast_buffer_offset += buffer_size
         return buffer
@@ -201,9 +206,19 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             group._v_weight = None
             for m in group.linears:
                 m._v_signature = None
-        if group is None or group._v_weight is None:
+            if prefaulted:
+                dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = False
+        if prefaulted:
+            # Speculation owns every actual span before its first copy. Reuse
+            # those faults exactly once, including the group's all-or-none hit.
+            if group is not None and group._v_weight is not None and not all(dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] for m in group.linears):
+                if group not in dropped_groups:
+                    dropped_groups.append(group)
+                for m in group.linears:
+                    dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
+        elif group is None or group._v_weight is None:
             signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
-            s._prefetch = {
+            dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
                 "signature": signature,
                 "resident": comfy_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature),
             }
@@ -216,19 +231,19 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             if s not in group_faults:
                 for m in group.linears:
                     signature = comfy_aimdo.model_vbar.vbar_fault(m._v)
-                    m._prefetch = {
+                    dinkster_inference.model_management.PREFETCHED_CASTS[m] = {
                         "signature": signature,
                         "resident": comfy_aimdo.model_vbar.vbar_signature_compare(signature, m._v_signature),
                     }
                     group_faults.add(m)
-                if not all(m._prefetch["resident"] for m in group.linears):
+                if not all(dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] for m in group.linears):
                     # Dropped after the loop: a member that already holds its group fault
                     # must not fall into the uncombined branch and take a second pin.
                     dropped_groups.append(group)
                     for m in group.linears:
-                        m._prefetch["resident"] = False
+                        dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
             group_faults.remove(s)
-        prefetch = s._prefetch
+        prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
         signature = prefetch["signature"]
         resident = prefetch["resident"]
         if return_faulted and (signature is None or not resident):
@@ -330,7 +345,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
 
 def resolve_cast_module_with_vbar(s, dtype, device, bias_dtype, compute_dtype, want_requant, return_weights=True):
 
-    prefetch = getattr(s, "_prefetch", None)
+    prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
     resident = prefetch["resident"]
 
     if resident:
@@ -435,7 +450,7 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
         return format_return((weight, bias, (None, None, None)), offloadable)
 
     elif hasattr(s, "_v") and s.weight.device != device:
-        prefetched = hasattr(s, "_prefetch")
+        prefetched = s in dinkster_inference.model_management.PREFETCHED_CASTS
         offload_stream = None
         try:
             if not prefetched:
@@ -449,12 +464,12 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
 
         offload_state = (offload_stream, None, None)
         if not prefetched:
-            prefetch = s._prefetch
+            prefetch = dinkster_inference.model_management.PREFETCHED_CASTS[s]
             for param_key in ("weight", "bias"):
                 lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
                 if lowvram_fn is not None:
                     lowvram_fn.clear_prepared()
-            delattr(s, "_prefetch")
+            dinkster_inference.model_management.PREFETCHED_CASTS.pop(s)
             if prefetch["signature"] is not None:
                 offload_state = (offload_stream, device, object())
                 dinkster_inference.model_management.PENDING_VBAR_CASTS[offload_state[2]] = (s._v, offload_state)
@@ -557,7 +572,7 @@ class WritableWeight(torch.nn.Module, CastWeightBiasOp):
         if not self.comfy_cast_weights:
             yield self.weight, None
             return
-        assert hasattr(self, "_prefetch"), "Writable weights require prefetch"
+        assert self in dinkster_inference.model_management.PREFETCHED_CASTS, "Writable weights require prefetch"
         with CastBiasWeightContext(self, dtype=self.weight.dtype, device=device, offloadable=True) as values:
             try:
                 yield values
@@ -1177,7 +1192,7 @@ class CombinedLinear:
     def linear_input_act(self, x, input_act, act_weight=None, act_eps=0.0,
                          residual=None, residual_scale=None):
         run_every_op()
-        if self._v_weight is None or (self._v is not None and not hasattr(self.linears[0], "_prefetch")):
+        if self._v_weight is None or (self._v is not None and self.linears[0] not in dinkster_inference.model_management.PREFETCHED_CASTS):
             return NotImplemented
         if self._full_precision_mm:
             x = _eager_input_act(x, input_act, act_weight, act_eps)
@@ -1191,7 +1206,7 @@ def _has_linear_cast_hooks(linear):
     if linear.weight_function or linear.bias_function:
         return True
     # Low-VRAM patches have already been applied to resident weights.
-    if hasattr(linear, "_prefetch") and linear._prefetch["resident"]:
+    if dinkster_inference.model_management.PREFETCHED_CASTS.get(linear, {}).get("resident", False):
         return False
     return (getattr(linear, "weight_lowvram_function", None) is not None
             or getattr(linear, "bias_lowvram_function", None) is not None)
@@ -1204,9 +1219,11 @@ def linear_input_act(linear, x, input_act, act_weight=None, act_eps=0.0,
     run_every_op()
     weight = linear.weight
     quantized = isinstance(weight, QuantizedTensor)
+    hook_adapters = getattr(linear, "_dynamic_hook_adapters", None)
     # A plain dtype change would dequantize the weight, fail the fused op's
     # layout check and repeat the cast in the module's forward.
     if (dinkster_inference.model_management.in_training or getattr(linear, "comfy_force_forward", False) or getattr(linear, "_full_precision_mm", False)
+            or (hook_adapters is not None and hook_adapters.selected(linear) is not None)
             or (quantized and weight.dtype != x.dtype and not _has_linear_cast_hooks(linear))
             or not (quantized or _fp16_linear_wanted(x))):
         out = linear(_eager_input_act(x, input_act, act_weight, act_eps))

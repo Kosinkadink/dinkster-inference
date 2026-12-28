@@ -60,7 +60,7 @@ class MultiGPUThreadPool:
                 context, joined, done, fn, args, kwargs = item
                 try:
                     try:
-                        result = context.run(fn, *args, **kwargs)
+                        result = context.run(dinkster_inference.model_prefetch.graph_execution()(fn), *args, **kwargs)
                     finally:
                         # Left on this thread: what it queued on its stream is the job's.
                         try:

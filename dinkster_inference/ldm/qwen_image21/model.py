@@ -296,7 +296,7 @@ class PrefixCache:
     @contextlib.contextmanager
     def layer(self, i, device, write):
         with contextlib.ExitStack() as stack:
-            unprefetched = [slot[i] for slot in self.slots if slot[i].comfy_cast_weights and not hasattr(slot[i], "_prefetch")]
+            unprefetched = [slot[i] for slot in self.slots if slot[i].comfy_cast_weights and slot[i] not in dinkster_inference.model_management.PREFETCHED_CASTS]
             if unprefetched:
                 stack.callback(dinkster_inference.model_prefetch.cleanup_prefetched_modules, self, unprefetched)
                 dinkster_inference.model_prefetch.pin_modules(unprefetched, device)

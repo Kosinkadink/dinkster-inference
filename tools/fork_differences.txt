@@ -2,11 +2,34 @@
 # the same lines, so keep the list short. CI rejects a changed upstream file that is not here.
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
+# Pending graph casts belong to the execution whose cleanup unpins them.
+# Staged casts release their original allocation after placement changes.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 # While AIMDO places a device's memory, a load or an unload there is refused while another job uses the device.
 # A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
 dinkster_inference/model_management.py
+# Residual and block-injection controls share core timing, strength and layer weights.
+# Enumerating control models leaves shared chains unchanged before execution admission.
+# Bare control cleanup releases partial run state and adapter forwards offload on error.
+# Hint encode failures restore loaded models and never cache unencoded pixels.
+# Callers prepare batch-owned hints and effects before destination workers run learned controls.
+dinkster_inference/controlnet.py
+# Graph replay and streams belong to their execution and cannot cross jobs.
+# CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
+# Active forward adapters bypass capture and replay across every descendant.
+# Calls without explicit input identity run eagerly rather than replay captured inputs.
+# Diffusion block callers opt in to shared resident-group replay.
+# Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
+# Recorder diagnostics survive peer cleanup and remain with their job and worker.
+dinkster_inference/model_prefetch.py
+# Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
+# Prefetch transfers and writable access belong to their invocation, not shared layers.
+# Fused linear calls use the invoking context's adapter selection without changing shared flags.
+dinkster_inference/ops.py
+# Speculative admission inspects host pins without registering unused storage.
+dinkster_inference/pinned_memory.py
+dinkster_inference/ldm/qwen_image21/model.py
 # One job at a time selects a model state for an owner, and none selects one into a model that another job runs.
 dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
@@ -23,6 +46,11 @@ dinkster_inference/sample.py
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
 # The thread of one device does not concatenate or copy its inputs on another device; the caller does, before any thread starts.
 # The controls of a batch prepare their inputs on the calling thread, before any thread starts; the thread of the device runs them.
+# A sampling claims its denoiser and conditioning control models through error cleanup.
+# Bare adapter modules and chained control wrappers share the outer sampling execution scope.
+# Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
+# Model-carried hooks reach every conditioning before whole-run capability routing.
+# Reused guiders validate retained roles against their source patcher before selecting a delegate.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py
@@ -30,19 +58,35 @@ dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
+# Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
+dinkster_inference/hooks.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
 # Qwen-image selects the fork-owned media and generation compatibility adapter.
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
+# Encode and decode calls bound graph resources to their last use.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 dinkster_inference/sd.py
+# The loading patcher's explicit graph option selects block units without replacing shared clone storage.
+# Temporary low-VRAM patch views belong to the invocation that consumes them.
+# Configuration-only hooks do not enumerate or allocate weight-patching state.
+# The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
+# Forward wrappers unwind in reverse across injection groups and items.
 dinkster_inference/model_patcher.py
+# Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
+# H3 and Flux expose shared resident-block CUDA replay units.
+dinkster_inference/model_base.py
+# Configuration and supported forward-adapter hooks keep capable dynamic patchers.
+# Unsupported scheduled bypass fails before static delegation changes its semantics.
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
+# H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
 dinkster_inference/ldm/minimax/model.py
+dinkster_inference/ldm/flux/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.
@@ -51,3 +95,11 @@ tests-unit/comfy_quant/test_mixed_precision.py
 tests-unit/comfy_test/test_muse_glimmer.py
 # LTX graph scope assertions need deterministic fixture values pending upstream PR #18640.
 tests-unit/comfy_test/ltx_graph_test.py
+# Cast fixtures use invocation-owned transfers instead of layer attributes.
+tests-unit/comfy_test/combined_linear_test.py
+# Graph scope tests read diagnostics from the recorder's owner rather than process globals.
+tests-unit/comfy_test/model_prefetch_cleanup_test.py
+tests-unit/comfy_test/vbar_cast_failure_test.py
+# Replay fixtures supply explicit captured-input keys.
+tests-unit/comfy_test/diffusion_graph_test.py
+tests-unit/comfy_test/model_prefetch_graph_test.py
