@@ -525,6 +525,7 @@ tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
 tooling tools/inference_release.py
 tooling tools/library_files.txt
+tooling tools/qwen_cancellation_probe.py
 tooling tools/qwen_checkpoint_probe.py
 tooling tools/qwen_range_probe.py
 tooling tools/qwen_replay_probe.py
