@@ -43,6 +43,166 @@ def test_range_evidence_matches_independent_full_forward(model):
     assert not result["performance_measured"]
 
 
+@pytest.mark.parametrize("sample", [False, True])
+@pytest.mark.parametrize("tied", [False, True])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_range_snapshots_continue_save_reopen_and_survive_failed_generation(
+    tmp_path, monkeypatch, sample, tied, fixed
+):
+    from dinkster_inference import memory_reservations as reservations
+    from dinkster_inference.model_state import ModelState, SAVED_STATES
+    from dinkster_inference.text_encoders import llama
+    from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+
+    # The fixed-KV kernel is CUDA-only; use exact eager CPU attention math to
+    # exercise its real cache layout and counters without CUDA or replay.
+    if fixed:
+
+        def flash_reference(query, key, value, seqlen):
+            length = int(seqlen[0])
+            return torch.nn.functional.scaled_dot_product_attention(
+                query.transpose(1, 2),
+                key[:, :length].transpose(1, 2),
+                value[:, :length].transpose(1, 2),
+                enable_gqa=True,
+            ).transpose(1, 2)
+
+        monkeypatch.setattr(
+            llama.comfy_kitchen,
+            "flash_attention_decode_is_available",
+            lambda device: True,
+        )
+        monkeypatch.setattr(
+            llama.comfy_kitchen, "flash_attention_decode", flash_reference
+        )
+    torch.set_num_threads(1)
+    with smoke_checkpoint(tied=tied) as directory:
+        model = load_checkpoint(checkpoint_inventory(directory, capacity=24))
+    prompt = [3, 11, 5, 23]
+    options = dict(
+        do_sample=sample,
+        seed=2374,
+        stop_tokens=[],
+        execution_dtype=model.dtype,
+        initial_tokens=prompt,
+        repetition_penalty=1.2,
+        presence_penalty=0.15,
+    )
+
+    def run(placed, state, ids, count):
+        embeds = placed.get_input_embeddings()(torch.tensor([ids]))
+        original = embeds.clone()
+        try:
+            return placed.generate(
+                embeds=embeds,
+                model_state=state,
+                max_length=count,
+                **options,
+            )
+        finally:
+            torch.testing.assert_close(embeds, original, rtol=0, atol=0)
+
+    with torch.inference_mode():
+        expected = model.generate(
+            embeds=model.get_input_embeddings()(torch.tensor([prompt])),
+            max_length=9,
+            **options,
+        )
+        state = ModelState()
+        outputs = []
+        for counts, count in (([1, 2], 3), ([2, 1], 2), ([0, 3], 4)):
+            before = state.copy()
+            original_metadata = copy.deepcopy(before.metadata)
+            original_tensors = {
+                name: tensor.clone() for name, tensor in before.tensors.items()
+            }
+            with place_qwen_ranges(
+                model, [A, B], 24, counts=counts, fixed_kv=fixed and counts != [2, 1]
+            ) as (placed, placement):
+                ids = prompt if not outputs else state.metadata["pending"]
+                outputs += run(placed, state, ids, count)
+                assert state.metadata["length"] == len(prompt) + len(outputs) - 1
+                assert state.metadata["pending"] == outputs[-1:]
+                assert state.metadata["position"] == state.metadata["length"]
+                assert state.metadata["penalty_tokens"] == sorted(set(prompt + outputs))
+                # CPU snapshot readback is admitted in addition to resident KV.
+                assert reservations.current().working[torch.device("cpu")] >= (
+                    sum(placement.working_bytes) + 3 * 2 * 24 * 128 * 4
+                )
+            assert before.metadata == original_metadata
+            for name, tensor in original_tensors.items():
+                torch.testing.assert_close(before.tensors[name], tensor, rtol=0, atol=0)
+            assert state.patcher is None
+            assert all(
+                t.device.type == "cpu" for t in state._comfy_cache_tensors().values()
+            )
+            # Independent full forward proves the snapshot contains real KV,
+            # not just generation metadata or a replayed prompt.
+            consumed = torch.tensor([prompt + outputs[:-1]])
+            cache = model.init_kv_cache(1, 24, torch.device("cpu"), model.dtype)
+            _, _, cache = model(consumed, past_key_values=cache)
+            for index, (key, value, length) in enumerate(cache):
+                assert length == consumed.shape[1]
+                for name, tensor in (("key", key), ("value", value)):
+                    saved = state.tensors[f"layers.{index}.{name}"]
+                    assert saved.shape[2] == length
+                    torch.testing.assert_close(saved, tensor[:, :, :length])
+            path = tmp_path / "snapshot.safetensors"
+            asyncio.run(state.save_async(path))
+            SAVED_STATES.pop(str(path))
+            state = ModelState.open(path, create="never")
+        assert outputs == expected
+        assert reservations.current() is None
+        assert (
+            contextvars.Context().run(reservations.reserved, torch.device("cpu")) == 0
+        )
+
+        # Branch from the saved snapshot with new caller text. The pending
+        # sampled token is consumed before that text, as in the caller API.
+        original = state.copy()
+        original_metadata = copy.deepcopy(state.metadata)
+        original_tensors = {
+            name: tensor.clone() for name, tensor in state.tensors.items()
+        }
+        asyncio.run(state.save_async(path))
+        new_text = [41, 7]
+        options["do_sample"] = False
+        options["initial_tokens"] = sorted(set(prompt + outputs))
+        reference = model.generate(
+            embeds=model.get_input_embeddings()(
+                torch.tensor([prompt + outputs + new_text])
+            ),
+            max_length=2,
+            **options,
+        )
+        with place_qwen_ranges(model, [A, B], 24, counts=[2, 1], fixed_kv=fixed) as (
+            placed,
+            placement,
+        ):
+
+            def fail(_tokens):
+                raise RuntimeError("callback interrupted generation")
+
+            with (
+                stream_generated_tokens(fail),
+                pytest.raises(RuntimeError, match="callback interrupted"),
+            ):
+                run(placed, state, state.metadata["pending"] + new_text, 2)
+            assert state.metadata == original_metadata
+            for name, tensor in original_tensors.items():
+                torch.testing.assert_close(state.tensors[name], tensor, rtol=0, atol=0)
+            assert (
+                run(placed, state, state.metadata["pending"] + new_text, 2) == reference
+            )
+            assert placement._request.get() is None
+        # Advancing the same object must not overwrite the saved file's values.
+        reopened = ModelState.open(path, create="never")
+        assert reopened.metadata == original.metadata == original_metadata
+        for name, tensor in original_tensors.items():
+            torch.testing.assert_close(reopened.tensors[name], tensor, rtol=0, atol=0)
+        assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize("tied", [False, True])
 def test_checkpoint_generation_has_one_weight_owner_and_detaches(tied):
     torch.set_num_threads(1)
