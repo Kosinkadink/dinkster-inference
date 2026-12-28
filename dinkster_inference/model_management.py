@@ -2279,6 +2279,7 @@ def unload_all_models():
     for device in get_all_torch_devices():
         free_memory(1e30, device)
 
+@dinkster_inference.memory_reservations.serialized
 def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, all_devices=False):
     'Unload only model and its clones - primarily for multigpu cloning purposes.'
     initial_keep_loaded: list[LoadedModel] = current_loaded_models.copy()
@@ -2299,6 +2300,7 @@ def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, 
             if skip:
                 continue
         keep_loaded.append(loaded_model)
+    dinkster_inference.memory_reservations.ensure_unheld([x for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
     if not all_devices:
         free_memory(1e30, get_torch_device(), keep_loaded)
     else:
