@@ -82,6 +82,30 @@ def default_noise_sampler(x, seed=None):
     return lambda sigma, sigma_next: torch.randn(x.size(), dtype=x.dtype, layout=x.layout, device=x.device, generator=generator)
 
 
+def step_noise_sampler(model, seed=None):
+    """Noise for samplers that draw during the steps without a noise sampler, from one stream per sampling call.
+
+    A seeded serial run keeps the values it had when these draws came from torch's global streams,
+    which preparing the initial noise used to seed: a non-CPU stream started at the seed, and the CPU
+    stream had produced the initial noise first. When the initial noise is not that first CPU draw,
+    its position in the stream is unknown and the CPU stream gets a seed offset of its own.
+    """
+    generator = None
+
+    def sample(x):
+        nonlocal generator
+        if generator is None:
+            resolved = sampling_seed.resolve_seed(seed)
+            generator = sampling_seed.generator(resolved, x.device)
+            if x.device.type == "cpu":
+                noise = getattr(model, "noise", None)
+                if noise is None or not torch.equal(noise, torch.randn(noise.size(), dtype=noise.dtype, layout=noise.layout, generator=generator)):
+                    generator = sampling_seed.generator(resolved, offset=2)
+        return torch.randn(x.size(), dtype=x.dtype, layout=x.layout, device=x.device, generator=generator)
+
+    return sample
+
+
 class BatchedBrownianTree:
     """A wrapper around torchsde.BrownianTree that enables batches of entropy."""
 
@@ -184,6 +208,7 @@ def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None,
     """Implements Algorithm 2 (Euler steps) from Karras et al. (2022)."""
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
+    step_noise = step_noise_sampler(model, extra_args.get("seed"))
     for i in trange(len(sigmas) - 1, disable=disable):
         if s_churn > 0:
             gamma = min(s_churn / (len(sigmas) - 1), 2 ** 0.5 - 1) if s_tmin <= sigmas[i] <= s_tmax else 0.
@@ -193,7 +218,7 @@ def sample_euler(model, x, sigmas, extra_args=None, callback=None, disable=None,
             sigma_hat = sigmas[i]
 
         if gamma > 0:
-            eps = torch.randn_like(x) * s_noise
+            eps = step_noise(x) * s_noise
             x = x + eps * (sigma_hat ** 2 - sigmas[i] ** 2) ** 0.5
         denoised = model(x, sigma_hat * s_in, **extra_args)
         d = to_d(x, sigma_hat, denoised)
@@ -266,6 +291,7 @@ def sample_heun(model, x, sigmas, extra_args=None, callback=None, disable=None, 
     """Implements Algorithm 2 (Heun steps) from Karras et al. (2022)."""
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
+    step_noise = step_noise_sampler(model, extra_args.get("seed"))
     for i in trange(len(sigmas) - 1, disable=disable):
         if s_churn > 0:
             gamma = min(s_churn / (len(sigmas) - 1), 2 ** 0.5 - 1) if s_tmin <= sigmas[i] <= s_tmax else 0.
@@ -276,7 +302,7 @@ def sample_heun(model, x, sigmas, extra_args=None, callback=None, disable=None, 
 
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
-            eps = torch.randn_like(x) * s_noise
+            eps = step_noise(x) * s_noise
             x = x + eps * (sigma_hat ** 2 - sigmas[i] ** 2) ** 0.5
         denoised = model(x, sigma_hat * s_in, **extra_args)
         d = to_d(x, sigma_hat, denoised)
@@ -301,6 +327,7 @@ def sample_dpm_2(model, x, sigmas, extra_args=None, callback=None, disable=None,
     """A sampler inspired by DPM-Solver-2 and Algorithm 2 from Karras et al. (2022)."""
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
+    step_noise = step_noise_sampler(model, extra_args.get("seed"))
     for i in trange(len(sigmas) - 1, disable=disable):
         if s_churn > 0:
             gamma = min(s_churn / (len(sigmas) - 1), 2 ** 0.5 - 1) if s_tmin <= sigmas[i] <= s_tmax else 0.
@@ -310,7 +337,7 @@ def sample_dpm_2(model, x, sigmas, extra_args=None, callback=None, disable=None,
             sigma_hat = sigmas[i]
 
         if gamma > 0:
-            eps = torch.randn_like(x) * s_noise
+            eps = step_noise(x) * s_noise
             x = x + eps * (sigma_hat ** 2 - sigmas[i] ** 2) ** 0.5
         denoised = model(x, sigma_hat * s_in, **extra_args)
         d = to_d(x, sigma_hat, denoised)
@@ -1150,10 +1177,11 @@ def sample_heunpp2(model, x, sigmas, extra_args=None, callback=None, disable=Non
     # From MIT licensed: https://github.com/Carzit/sd-webui-samplers-scheduler/
     extra_args = {} if extra_args is None else extra_args
     s_in = x.new_ones([x.shape[0]])
+    step_noise = step_noise_sampler(model, extra_args.get("seed"))
     s_end = sigmas[-1]
     for i in trange(len(sigmas) - 1, disable=disable):
         gamma = min(s_churn / (len(sigmas) - 1), 2 ** 0.5 - 1) if s_tmin <= sigmas[i] <= s_tmax else 0.
-        eps = torch.randn_like(x) * s_noise
+        eps = step_noise(x) * s_noise
         sigma_hat = sigmas[i] * (gamma + 1)
         if gamma > 0:
             x = x + eps * (sigma_hat ** 2 - sigmas[i] ** 2) ** 0.5
