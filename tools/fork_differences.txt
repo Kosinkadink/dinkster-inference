@@ -38,6 +38,7 @@ dinkster_inference/hooks.py
 # Checkpoint callers can report missing components without filtering global logs.
 # Encode and decode calls bound graph resources to their last use.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# Bypass LoRA loaders compose inherited injections and unwind wrappers in reverse.
 dinkster_inference/sd.py
 # Configuration-only hooks do not enumerate or allocate weight-patching state.
 # The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.

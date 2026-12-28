@@ -421,6 +421,7 @@ documentation docs/quantization.md
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
+tests tests-unit/bypass_loader_test.py
 tests tests-unit/checkpoint_metadata_test.py
 tests tests-unit/controlnet_keyframes_test.py
 tests tests-unit/conftest.py
