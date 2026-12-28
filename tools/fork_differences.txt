@@ -21,8 +21,10 @@ dinkster_inference/sample.py
 # A step on several devices waits for every device before it raises the error of one.
 # A sampling is refused, before it changes anything, while another job samples the same model.
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
+# Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
+# Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
 dinkster_inference/context_windows.py
 dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py

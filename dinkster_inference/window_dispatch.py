@@ -6,7 +6,6 @@ from dataclasses import dataclass
 
 import torch
 
-from dinkster_inference.conds import CONDRegular, CONDKVCache
 from dinkster_inference import memory_reservations
 
 
@@ -41,6 +40,8 @@ def copy_window_value(value, device):
     Copy containers and tensor storage so callbacks cannot change another job's
     options or the caller's conditioning. Opaque device objects need an adapter.
     """
+    from dinkster_inference.conds import CONDRegular, CONDKVCache
+
     if device is None:
         return value
 
@@ -62,6 +63,28 @@ def copy_window_value(value, device):
         return value
 
     return local(value)
+
+
+def prepare_window_control(control, device=None):
+    """Select a complete prewired worker chain without changing source links."""
+    if device is None:
+        return control
+    device = torch.device(device)
+    selected = control.get_instance_for_device(device)
+    source, current = control, selected
+    while source is not None or current is not None:
+        if source is None or current is None or source.get_instance_for_device(device) is not current:
+            raise ValueError("Window workers require a complete device-local control chain")
+        load_device = getattr(current, "load_device", None)
+        if load_device is None:
+            raise ValueError("Window worker controls must declare their load_device")
+        load_device = torch.device(load_device)
+        same_cpu = load_device.type == device.type == "cpu"
+        if (load_device != device and not same_cpu) or current.get_instance_for_device(device) is not current:
+            raise ValueError("Window workers require a complete device-local control chain")
+        source = getattr(source, "previous_controlnet", None)
+        current = getattr(current, "previous_controlnet", None)
+    return selected
 
 
 def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):

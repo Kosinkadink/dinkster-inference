@@ -40,6 +40,8 @@ library dinkster_inference/comfy_types/__init__.py
 library dinkster_inference/conds.py
 library dinkster_inference/configurable.py
 library dinkster_inference/context_windows.py
+library dinkster_inference/spatial_windows.py
+library dinkster_inference/window_dispatch.py
 library dinkster_inference/controlnet.py
 library dinkster_inference/diffusers_convert.py
 library dinkster_inference/diffusers_load.py
@@ -473,6 +475,7 @@ tests tests-unit/multigpu_context_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
+tests tests-unit/spatial_windows_test.py
 tests tests-unit/workflow_comparison_test.py
 tooling tools/adapted_upstream_tests.json
 tooling tools/check_dependencies.py
@@ -484,7 +487,6 @@ tooling tools/inference_release.py
 tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
-library dinkster_inference/window_dispatch.py
 documentation docs/vae_context_cpu.json
 documentation docs/vae_tile_execution.md
 tests tests-unit/tile_execution_test.py
