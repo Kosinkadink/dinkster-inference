@@ -794,6 +794,8 @@ def test_job_release_attempts_all_resources_before_removing_claim(graph_backend,
     completed = []
     monkeypatch.setattr(reservations, "_room", lambda *a, **kw: 1024)
     monkeypatch.setattr(management, "get_total_memory", lambda device: 1024)
+    # After a wait that failed, every device of the job answers when it is waited for whole.
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device=None: None)
 
     def first_stream():
         completed.append("first")
