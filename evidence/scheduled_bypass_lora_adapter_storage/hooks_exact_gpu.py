@@ -147,12 +147,18 @@ def main():
     parser.add_argument("--loader-path", action="store_true",
                         help="each LoRA is written to a safetensors file and read back with utils.load_torch_file inside "
                              "torch.inference_mode(), as the hook LoRA node reads it, and every sampling call runs inside inference mode")
+    parser.add_argument("--node-loader", action="store_true",
+                        help="each LoRA is written to a safetensors file and every hook group is made by the hook LoRA node "
+                             "itself (dinkster_models.hook_lora.CreateHookLora.execute, as its pack exports it); sampling runs "
+                             "inside inference mode. Needs the models pack and the engine packages importable")
     parser.add_argument("--tracked-load", action="store_true",
                         help="with --loader-path: the file is read with inference mode switched off inside the node's "
                              "inference mode, so its tensors keep a version counter; sampling stays inside inference mode")
     parser.add_argument("--job", action="store_true",
                         help="every run samples inside a memory job of its own, as a managed caller does, on a checkout with memory_reservations")
     args = parser.parse_args()
+    if args.node_loader:
+        args.loader_path = True
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -201,6 +207,48 @@ def main():
                     names.append(name)
         return state, names
 
+    node_assets, node_calls = {}, []
+
+    def node_group(name, state=None):
+        """A hook group for the LoRA `name` from the hook LoRA node, whose pack wraps its execute in inference mode."""
+        import dinkster_models  # noqa: F401  the pack's export applies the inference boundary
+        from dinkster_assets import MountDef, MountTable
+        from dinkster_models import hook_lora
+        from dinkster_models.hook_lora import CreateHookLora
+
+        if name not in node_assets:
+            import safetensors.torch
+
+            directory = out_dir / "node_loras"
+            directory.mkdir(exist_ok=True)
+            path = directory / f"lora_{name}.safetensors"
+            safetensors.torch.save_file(state, str(path))
+            mounts = node_assets.setdefault("mounts", MountTable())
+            if "mounted" not in node_assets:
+                mounts.add(MountDef(id="loras", path=directory), kind="model/lora")
+                node_assets["mounted"] = True
+            node_assets[name] = mounts.bind_name(path.name, "model/lora")
+        assert getattr(CreateHookLora.execute.__func__, "_dinkster_inference_boundary", False)
+        group = CreateHookLora.execute(lora_name=node_assets[name], strength_model=1.0, strength_clip=0.0)["HOOKS"]
+        raw = group.hooks[0].weights
+        node_calls.append({"lora": name, "hooks": len(group.hooks), "raw_dict": id(raw),
+                           "same_raw_dict_as_first_call": name not in loras or raw is loras[name],
+                           "inference_matrices": sum(1 for k, m in raw.items() if k.endswith(".weight") and m.is_inference()),
+                           "matrices": sum(1 for k in raw if k.endswith(".weight")),
+                           # The AIMDO reader maps the file and marks each storage it hands out.
+                           "aimdo_reader": bool(memory_management.aimdo_enabled),
+                           "matrices_on_the_file_mapping": sum(
+                               1 for k, m in raw.items() if k.endswith(".weight")
+                               and getattr(m.untyped_storage(), "_comfy_tensor_mmap_refs", None) is not None),
+                           # What the node reports to the resident registry for this LoRA: the bytes of its CPU storages.
+                           "resident_ram_mib": hook_lora._ram_bytes(raw) / 2**20,
+                           "process_rss_mib": psutil.Process().memory_info().rss / 2**20,
+                           "inference_mode_after_the_call": torch.is_inference_mode_enabled(),
+                           "grad_enabled_after_the_call": torch.is_grad_enabled()})
+        return group
+
+    loras = {}
+
     def as_loaded(state, name):
         """The LoRA as the hook LoRA node holds it: read from a file inside the node's inference mode.
 
@@ -208,6 +256,11 @@ def main():
         """
         if not args.loader_path:
             return state
+        if args.node_loader:
+            group = node_group(name, state)
+            loaded = group.hooks[0].weights
+            assert set(loaded) == set(state) and all(torch.equal(loaded[key], state[key]) for key in state)
+            return loaded
         import safetensors.torch
 
         import dinkster_inference.utils as utils
@@ -223,7 +276,7 @@ def main():
     lora, targets = make_lora(SEED)
     lora = as_loaded(lora, "A")
     # "A" is that LoRA; the evaluations plan adds a second one, "B", with other values on the same layers.
-    loras = {"A": lora}
+    loras["A"] = lora
     module_names = {id(m): n for n, m in base_model.diffusion_model.named_modules()}
     target_blocks = sorted({int(n.split(".")[1]) for n in targets})
     results["lora_modules"] = len(targets)
@@ -440,6 +493,8 @@ def main():
         record["adapter_device_mib"] = 0 if adapters is None else adapters.device_bytes() / 2**20
         record["lora_matrix_casts"] = lora_casts["calls"]
         record["lora_matrix_cast_mib"] = lora_casts["bytes"] / 2**20
+        record["torch_allocated_mib"] = torch.cuda.memory_allocated() / 2**20
+        record["process_rss_mib"] = psutil.Process().memory_info().rss / 2**20
         calls.append(record)
         return out
 
@@ -573,6 +628,8 @@ def main():
             "calls": [dict({k: v for k, v in c.items() if k not in ("input", "output")},
                            input_sha256=digest(c["input"]), output_sha256=digest(c["output"])) for c in calls],
         }
+        if args.node_loader:
+            results["node_calls"] = node_calls
         results["runs"][label] = record
         save()
         done[label] = {"latent": tensors, "calls": [dict(c) for c in calls]}
@@ -798,7 +855,7 @@ def main():
             for name, strengths in parts.items():
                 if not any(strengths):
                     continue
-                one = hooks.create_hook_lora(loras[name], 1.0, 0.0)
+                one = node_group(name) if args.node_loader else hooks.create_hook_lora(loras[name], 1.0, 0.0)
                 keyframes = hooks.HookKeyframeGroup()
                 for strength, start, _ in segments_of(strengths):
                     keyframes.add(hooks.HookKeyframe(strength=strength, start_percent=0.0 if start == 0 else percent_between(start)))

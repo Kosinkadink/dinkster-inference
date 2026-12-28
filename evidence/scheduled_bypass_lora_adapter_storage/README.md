@@ -1,9 +1,11 @@
 # Device copies of scheduled bypass LoRA matrices: one per hook before, one per LoRA after
 
-**On the path the hook LoRA node takes, the sharing does not apply: the matrices are
-inference tensors, nothing is kept, and every model call transfers them again.** See
-"The node's loader path" below. The first sections describe sources that are ordinary
-tensors, which is what the harness used until then.
+**With the hook LoRA node of dinkster-nodes main (7c89f12b), the sharing does not apply:
+the matrices are inference tensors, nothing is kept, and every model call transfers them
+again. With the node of 3ed1332eef27b4ad729f52262a5692f33f3f79a6
+(`hook-lora-tracked-load-2374`) it does: one copy per LoRA, converted once.** See "The
+node's loader path" and "The node itself" below. The first sections describe sources
+that are ordinary tensors, which is what the harness used until then.
 
 Scheduled bypass LoRA hooks keep device copies of their matrices from first use to the
 end of the sampling run. On the prototype each hook kept its own, so one LoRA on two
@@ -161,6 +163,84 @@ So the saving measured above for ordinary tensors is not what a workflow built f
 nodes gets today; it is what it would get if the file were read outside inference mode. Whether a copy of an inference tensor may be kept is the storage owner's
 decision; this replay only measures the two behaviors.
 
+## The node itself: base 7c89f12b against the pin 3ed1332e
+
+`--node-loader` replaces the harness's read call with the node: each synthetic LoRA is
+written to a safetensors file in a mounted directory, and every hook group comes from
+`dinkster_models.hook_lora.CreateHookLora.execute(lora_name=<LocalAssetRef>,
+strength_model=1.0, strength_clip=0.0)`, as the models pack exports it (the harness
+asserts that the exported `execute` carries the pack's inference boundary). The node
+takes its weights from `obtain_resident` and reads the file through the mapped AIMDO
+reader. Sampling runs inside inference mode. The library is
+5a9d68b534090743f3321bf3a585eb2e460e66ff in every run; the models pack and
+`dinkster-pack-helpers` come from the dinkster-nodes checkout named in `nodes-head.txt`.
+
+3ed1332e differs from its base 7c89f12bafcaab4bf8bca2dd79755fd7e3c50b27 in one product
+line: `hook_lora._weights` reads the file under `torch.inference_mode(False),
+torch.no_grad()`.
+
+| | Base 7c89f12b, run55 | Pin 3ed1332e, run56 (run54 the same in the rows it recorded) |
+| --- | --- | --- |
+| Source matrices that are inference tensors, per LoRA | 500 of 500 | 0 of 500 |
+| Source matrices on the AIMDO file mapping | not recorded | 500 of 500 |
+| Source dicts per LoRA over the node calls (5 for A, 3 for B) | 1 | 1 |
+| RAM the node reports to the resident registry, per LoRA | 579.7 MiB | 579.7 MiB |
+| Inference mode and grad after each node call | off, on | off, on |
+
+Conversions are calls of `model_management.cast_to` on a source matrix that return a
+new tensor. Small size (320x512, 22 frames), euler, 6 steps, CFG 2, so 12 model calls
+per run. `node_loader_steps.txt` has every call.
+
+| Hooked run, model call | Base: conversions, MiB converted, copies held, torch allocated | Pin: conversions, MiB converted, copies held, torch allocated |
+| --- | --- | --- |
+| crossed-alternating, call 0 (LoRA A) | 700, 371.9, 0, 357 MiB | 500, 289.9, 289.9, 647 MiB |
+| crossed-alternating, call 1 (LoRA B) | 700, 371.9, 0, 357 MiB | 500, 289.9, 579.7, 937 MiB |
+| crossed-alternating, calls 2 to 11 | 700, 371.9, 0, 357 to 358 MiB at each | 0, 0, 579.7, 937 MiB at each |
+| crossed-alternating, whole run | 8400 conversions, 4463 MiB | 1000 conversions, 580 MiB |
+| A-two-strengths, call 0 | 700, 371.9, 0, 357 MiB | 500, 289.9, 289.9, 647 MiB |
+| A-two-strengths, calls 1 to 11 | 700, 371.9, 0, 357 to 358 MiB at each | 0, 0, 289.9, 647 to 648 MiB at each |
+| A-two-strengths, whole run | 8400 conversions, 4463 MiB | 500 conversions, 290 MiB |
+
+| Hooked run against its reference | Base, run55 | Pin, run56 |
+| --- | --- | --- |
+| crossed-alternating: seconds per step after the first | +0.10 | +0.01 |
+| crossed-alternating: torch peak | 1725 MiB, 579 below | 2304 MiB, equal |
+| A-two-strengths: seconds per step after the first | +0.10 | +0.00 |
+| A-two-strengths: torch peak | 1725 MiB, 290 below | 2014 MiB, equal |
+| Process RSS at the model calls of the hooked runs | 1720 to 1779 MiB | 1742 to 1812 MiB |
+
+"Torch allocated" is `torch.cuda.memory_allocated()` after the model call; the model's
+own weights are placed by AIMDO and are not in it. The reference keeps its device
+copies too, which is why the pin's peak equals the reference's and the base's is lower.
+
+At full size (480x832, 56 frames, run57, pin only, crossed-alternating): call 0 converts 500
+matrices (289.9 MiB), call 1 the other LoRA's 500, calls 2 to 11 none; 579.7 MiB of
+copies held from call 1 on; torch allocated 658 MiB after call 0 and 951 to 953 MiB
+after the others; torch peak 3131 MiB, equal to the reference; model loaded 19457 MiB
+at every step, as in the reference; 16.80 s per step after the first against 16.79 s
+(+0.02 s on the unrounded means); process RSS 1718 to 1985 MiB at the model calls. The
+same library with inference-tensor sources (run52, the harness's read call) converted
+700 matrices at every call and ran +0.12 s per step.
+
+The results do not depend on any of this. run54, run55 and run56 equal each other and
+run49 and run53 at every model call of the 10 runs they share, run57 equals run52 at
+every model call of its 8 runs, every hooked run equals its reference bit for bit, and
+all checks pass (12 at the small size, 10 at full size), including no device copies and
+no hook patches left after a run.
+
+### The pin's own test file fails by test order
+
+`tests/first_party_runtime/test_hook_lora.py` at 3ed1332e, in the environment its lock
+gives (`uv sync --locked --all-packages`, engine 0.0.25, CPU): 1 failed, 5 passed
+(`nodes_pin_test.txt`). `test_lora_hooks_execute_through_fixture_pack_on_both_hosts[True-True]`
+receives `lora_up` as `[[11.125], [0.625]]` instead of `[[11.0], [0.5]]`. The assertion
+the pin adds to the first test, `matrix.add_(0.125)`, writes into the resident weights,
+and a verified asset is keyed by its digest, so the later in-process case on the same
+file content gets the changed matrix. The case passes when run alone, the base's file
+passes (6 of 6), and a scratch copy with `matrix.add_(0)` passes (6 of 6): that still
+raises the version counter and changes no value. The test file is the nodes owner's;
+nothing was changed there.
+
 ## How the harness builds the hooks
 
 `hooks_exact_gpu.py --plan evaluations` builds one hook group per conditioning with
@@ -174,8 +254,13 @@ the case sharing by tensor identity covers.
 - Sharing is by tensor identity. A LoRA file loaded twice into two state dicts has
   different tensors and would be copied twice. The hook LoRA node takes its weights from
   a resident cache keyed by the asset (`obtain_resident`), so two nodes on one file get
-  the same tensors (read, not run). No node was executed; `--loader-path` reproduces the
-  node's read call and inference mode inside the harness.
+  the same tensors: in the `--node-loader` runs every call of the node for one LoRA
+  returned the same source dict. `--loader-path` alone reproduces the node's read call
+  and inference mode inside the harness without the node.
+- The `--node-loader` runs call the node's exported `execute` directly, in the harness
+  process. No graph, engine executor or worker process is involved, and the environment
+  has engine 0.0.24, not the 0.0.25 the pin locks; only the models pack and the helper
+  library come from the pin.
 - The harness is one process with one loaded model and makes one sampling call at a
   time. It shows nothing about jobs that run at once. 5a9d68b5 keeps one store and one
   set of applied adapters per model, which this replay does not stress.
@@ -198,11 +283,17 @@ and runs `hooks_exact_gpu.py candidate` with the checkout under test first on
 - run48 to run50: `--size small --loader-path --pairs on-off,crossed-alternating,A-two-strengths`
 - run51, run52: `--loader-path --pairs crossed-alternating`
 - run53: `--size small --loader-path --tracked-load --pairs crossed-alternating,A-two-strengths`
+- run54 to run56: `--size small --node-loader --pairs crossed-alternating,A-two-strengths`, with
+  `-Venv venv-nodes-gpu -Nodes <dinkster-nodes checkout>` on the chain script
+- run57: `--node-loader --pairs crossed-alternating`, the same way
 
 The harness gained `--pairs` (a subset of the hooked pairs), the A-two-strengths pair,
 `--job`, `--loader-path` with the cast counters, and reads the adapters on the model from either revision's `HookAdapters`.
 `--job` and the per-call job record were added after run44 and run45 had started; 5a9d68b5
 has no `memory_reservations` module, so run47 has no memory job.
+The per-call torch allocation and process RSS, the RAM the node reports and the
+file-mapping count were added to the harness after run54 had started, and the
+file-mapping count after run55 had started.
 `hooks_storage_summary.py` prints `summary_storage.txt`; `hooks_storage_calls.py` prints
-`copies_per_call.txt`. Each run directory has `results.json`, the log, the checkout's
+`copies_per_call.txt`; `hooks_node_loader_steps.py` prints `node_loader_steps.txt`. Each run directory has `results.json`, the log, the checkout's
 head and the device state before and after.

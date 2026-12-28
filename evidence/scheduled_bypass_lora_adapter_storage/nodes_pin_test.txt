@@ -1,0 +1,31 @@
+tests/first_party_runtime/test_hook_lora.py of dinkster-nodes 3ed1332eef27b4ad729f52262a5692f33f3f79a6 on Windows, CPU.
+
+Environment: `uv sync --locked --all-packages` in the checkout (dinkster, dinkster-engine and dinkster-api 0.0.25,
+dinkster-inference 0.1.19.dev6412, dinkster-models 0.0.43, dinkster-pack-helpers 0.0.47, torch 2.15.0+cpu),
+CUDA_VISIBLE_DEVICES=-1, DINKSTER_ACCELERATOR=cpu, no PYTHONPATH.
+
+1. Whole file: 1 failed, 5 passed. Output below.
+2. The failing case alone, [True-True]: 1 passed. Output at the end.
+3. A scratch copy of the file with `matrix.add_(0.125)` replaced by `matrix.add_(0)`, whole file: 6 passed. The copy was deleted.
+4. The file and the models pack source of the base 7c89f12bafcaab4bf8bca2dd79755fd7e3c50b27 in the same environment
+   (PYTHONPATH = the base checkout's packages/dinkster-nodes-models/src and packages/dinkster-pack-helpers/src): 6 passed.
+
+== 1. whole file, from the raise in the engine to the end
+>               raise ExecutionError(error)
+E               dinkster_engine.engine.ExecutionError: node inspect (lora-hooks-fixture.inspect) failed: assert False
+E                +  where False = <built-in method equal of type object at 0x00007FFD848CB7C0>(tensor([[11.1250],\n        [ 0.6250]]), tensor([[11.0000],\n        [ 0.5000]]))
+E                +    where <built-in method equal of type object at 0x00007FFD848CB7C0> = torch.equal
+
+.venv\Lib\site-packages\dinkster_engine\engine.py:2607: ExecutionError
+=========================== short test summary info ===========================
+FAILED tests/first_party_runtime/test_hook_lora.py::test_lora_hooks_execute_through_fixture_pack_on_both_hosts[True-True]
+1 failed, 5 passed in 16.83s
+
+== 2. [True-True] alone
+WER HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting DontShowUI='unavailable: [WinError 2] The system cannot find the file specified'
+WER HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting Disabled='unavailable: [WinError 2] The system cannot find the file specified'
+WER HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps DumpFolder='unavailable: [WinError 2] The system cannot find the file specified'
+WER HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps DumpCount='unavailable: [WinError 2] The system cannot find the file specified'
+WER HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps DumpType='unavailable: [WinError 2] The system cannot find the file specified'
+.                                                                        [100%]
+1 passed in 6.96s

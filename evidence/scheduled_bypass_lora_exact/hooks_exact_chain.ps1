@@ -1,9 +1,9 @@
-param([Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][string]$Library, [Parameter(Mandatory)][ValidateSet('candidate', 'reference')][string]$Mode, [string[]]$Extra = @())
+param([Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][string]$Library, [Parameter(Mandatory)][ValidateSet('candidate', 'reference')][string]$Mode, [string[]]$Extra = @(), [string]$Venv = 'venv-inf', [string]$Nodes = '')
 # Holds the SidePC GPU claim for the whole run so nothing else shares the device.
 $ErrorActionPreference = 'Stop'
 $lane = Split-Path $PSScriptRoot -Parent
 $out = "$lane\gpu-run-hooks-exact\$Tag"
-$python = "$lane\venv-inf\Scripts\python.exe"
+$python = "$lane\$Venv\Scripts\python.exe"
 $libraryPath = "$lane\$Library"
 $thread = 'T-01a2a798-fc4e-7125-a439-574e5c32480d'
 $uuid = 'GPU-720010eb-edb5-6aa2-0c88-7b4db07d47b7'
@@ -21,6 +21,11 @@ try {
     $env:PYTHONUNBUFFERED = '1'
     # The checkout under test takes precedence over the editable install in the environment.
     $env:PYTHONPATH = $libraryPath
+    if ($Nodes) {
+        # The models pack and the helper library of a dinkster-nodes checkout, for the hook LoRA node itself.
+        $env:PYTHONPATH = "$libraryPath;$lane\$Nodes\packages\dinkster-nodes-models\src;$lane\$Nodes\packages\dinkster-pack-helpers\src"
+        git -C "$lane\$Nodes" rev-parse HEAD | Out-File "$out\nodes-head.txt" -Encoding ascii
+    }
     git -C $libraryPath rev-parse HEAD | Out-File "$out\library-head.txt" -Encoding ascii
     git -C $libraryPath status --short | Out-File "$out\library-status.txt" -Encoding ascii
     nvidia-smi --query-gpu=name,uuid,memory.total,memory.used,utilization.gpu --format=csv | Out-File "$out\gpu-before.txt" -Encoding ascii
