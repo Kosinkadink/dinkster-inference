@@ -42,7 +42,9 @@ A job that spreads a model over devices states its share of each with `MemoryJob
 for all of them or none: the working memory it allocates on each device and, for a
 patcher that brings a part of its model to its device, the bytes of that part. Of a copy
 that runs nothing on its device it says so, and a load then takes no working memory there
-for it: a load has one figure of working memory for every device it loads to.
+for it: a load has one figure of working memory for every device it loads to. A load is
+checked for that figure on every device another job has a claim on (`claimed`), also one
+where no byte is reserved, so a share is stated whole there.
 
 A caller that unloads models to copy them has them to itself with `exclusive`, from
 before it unloads the first until its copies are made: a job that loaded one in between
@@ -409,10 +411,15 @@ def _room(device, me, mine, unloadable=False):
     return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
 
 
+def _claimed(device, me):
+    """Whether a job other than `me` has a claim on `device`."""
+    return any(device in active.working for active in _JOBS if active is not me)
+
+
 def _refusal(reason, device, requested, available, me, needs):
     """The refusal of `requested` bytes on `device` where `me` can count on `available`."""
     total = dinkster_inference.model_management.get_total_memory(device)
-    contended = any(device in active.working for active in _JOBS if active is not me)
+    contended = _claimed(device, me)
     if requested > total:
         outlook = f"the device has {total / 2 ** 20:.0f} MiB in all"
     elif contended:
@@ -431,6 +438,16 @@ def reserved(device):
     me = _CURRENT.get()
     with LOCK:
         return _reserved(device, me, _kept(device, [me] if me is not None else []))
+
+
+def claimed(device):
+    """Whether a job other than the calling context's has a claim on `device`: it reserved
+    working memory there, stated weights for it or loaded a model to it, however little
+    of that is still to come. A load there is then checked for its working memory, and a
+    refusal there is temporary. `reserved` can be nothing on such a device: a job that
+    runs nothing there and has its weights on it reserves no byte, and its model stays."""
+    with LOCK:
+        return _claimed(device, _CURRENT.get())
 
 
 def unreserved(device, unloadable=False):
@@ -457,7 +474,7 @@ def spendable(device, free, gives_way=0):
         stay = sum(_placed(patcher) for patcher in _patchers(device).values() if patcher.is_dynamic() and (
             not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
         gives_way = max(0, gives_way - stay)
-        if not any(device in active.working for active in others):
+        if not _claimed(device, me):
             return free + gives_way
         return max(0, free + gives_way - _reserved(device, me, _kept(device, [me] if me is not None else [])))
 
@@ -571,7 +588,7 @@ def ensure_room(device, minimum):
     load is sized from what is left."""
     me = _CURRENT.get()
     with LOCK:
-        if not any(device in active.working for active in _JOBS if active is not me):
+        if not _claimed(device, me):
             return
         if me is not None and minimum - dinkster_inference.model_management.extra_reserved_memory() <= me.working.get(device, 0):
             return
