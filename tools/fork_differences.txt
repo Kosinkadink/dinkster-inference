@@ -60,11 +60,13 @@ dinkster_inference/hooks.py
 # Checkpoint callers can report missing components without filtering global logs.
 # Encode and decode calls bound graph resources to their last use.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 dinkster_inference/sd.py
 # The loading patcher's explicit graph option selects block units without replacing shared clone storage.
 # Temporary low-VRAM patch views belong to the invocation that consumes them.
 # Configuration-only hooks do not enumerate or allocate weight-patching state.
 # The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
+# Forward wrappers unwind in reverse across injection groups and items.
 dinkster_inference/model_patcher.py
 # Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
 # H3 and Flux expose shared resident-block CUDA replay units.
