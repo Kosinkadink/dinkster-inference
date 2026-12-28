@@ -24,7 +24,7 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True  # no test here touches a device; a hidden GPU must not fail the import
 
-import comfy_aimdo.model_vbar  # noqa: E402
+import dinkster_aimdo.model_vbar  # noqa: E402
 import dinkster_inference.controlnet  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
@@ -230,6 +230,7 @@ def world(monkeypatch):
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
     monkeypatch.setattr(torch.cuda, "current_device", nowhere)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "native")
     yield world
     left = list(memory_reservations._JOBS)
     memory_reservations._JOBS.clear()
@@ -583,8 +584,8 @@ def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monk
 
     # The state's model is one whose values AIMDO places, backed by a file, with no device behind it.
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
-    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
-    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
+    monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
+    monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
     monkeypatch.setattr(mm, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(mm, "synchronize", lambda: None)
 
@@ -1605,7 +1606,7 @@ def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(wo
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
     # What is reserved is counted the same where jobs may use a device at the same time.
     monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
-    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: sum(
+    monkeypatch.setattr(dinkster_aimdo.model_vbar, "vbars_analyze", lambda index=None: sum(
         module.staged for module, on in world.modules.items() if on == SAMPLED))
     mine, theirs = (Patcher(world, size, device=SAMPLED, dynamic=True) for size in (4 * GIB, 2 * GIB))
     conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
@@ -2296,7 +2297,7 @@ def test_a_job_that_never_ends_gives_up_the_devices_that_answered(world, devices
 
 def test_one_job_at_a_time_uses_a_device_whose_memory_aimdo_places(world, monkeypatch):
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
-    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
+    monkeypatch.setattr(dinkster_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
     resident = Patcher(world, 1 * GIB, dynamic=True)
     mm.load_models_gpu([resident])
 
@@ -2358,7 +2359,7 @@ def test_one_job_at_a_time_uses_a_device_whose_memory_aimdo_places(world, monkey
 
 def test_one_pool_thread_at_a_time_works_on_a_device_whose_memory_aimdo_places(world, monkeypatch):
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
-    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
+    monkeypatch.setattr(dinkster_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
     monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
     first, second, third = MultiGPUThreadPool([DEVICE, OTHER]), MultiGPUThreadPool([DEVICE, OTHER]), MultiGPUThreadPool([DEVICE])
     go_on = threading.Event()
@@ -2690,7 +2691,7 @@ def test_reset_and_handoff_keep_pins_on_the_device_chosen_at_placement(world, mo
 
     monkeypatch.setattr(mm, "cuda_device_context", device_context)
     monkeypatch.setattr(mm, "current_stream", Ready)
-    monkeypatch.setattr(mm.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: object())
+    monkeypatch.setattr(mm.dinkster_aimdo.host_buffer, "HostBuffer", lambda *args: object())
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: trims.append("process"))
     monkeypatch.setattr(mm, "soft_empty_cache", lambda *args, **kw: trims.append("soft"))
     third = torch.device("cuda", 2)
@@ -2828,7 +2829,7 @@ def async_pool(world, monkeypatch):
     monkeypatch.setattr(torch.cuda, "mem_get_info", driver_free)
     state.allocator = types.SimpleNamespace(control=types.SimpleNamespace(trim_pool=trim))
     monkeypatch.setattr(dinkster_inference.memory_management, "dinkster_aimdo", state.allocator, raising=False)
-    monkeypatch.setattr(mm.comfy_aimdo.control, "trim_pool", global_trim, raising=False)
+    monkeypatch.setattr(mm.dinkster_aimdo.control, "trim_pool", global_trim, raising=False)
     monkeypatch.setattr(mm, "soft_empty_cache", global_trim)
     for name in ("empty_cache", "ipc_collect", "synchronize"):
         monkeypatch.setattr(torch.cuda, name, global_trim)

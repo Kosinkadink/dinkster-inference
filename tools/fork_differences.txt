@@ -31,6 +31,7 @@ dinkster_inference/controlnet.py
 # Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
 # Staging claims the current scratch generation before capacity inspection or transfer.
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
+# Torch captures exclude device-local pressure waits even outside allocation recording.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -81,6 +82,7 @@ dinkster_inference/hooks.py
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 # Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
+# A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
 dinkster_inference/sd.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
 # Failed bypass activation unwinds only wrappers installed by that patcher.

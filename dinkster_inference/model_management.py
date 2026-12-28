@@ -36,9 +36,9 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.system_memory
 import dinkster_inference.utils
 import dinkster_inference.quant_ops
-import comfy_aimdo.host_buffer
-import comfy_aimdo.model_vbar
-import comfy_aimdo.vram_buffer
+import dinkster_aimdo.host_buffer
+import dinkster_aimdo.model_vbar
+import dinkster_aimdo.vram_buffer
 from dinkster_inference.internal_logging import detail
 from dinkster_inference.graph_memory import LocalResources, graph_state, quarantine, ensure_device_available
 
@@ -1670,10 +1670,10 @@ def get_cast_buffer(offload_stream, device, size, ref):
 def get_aimdo_cast_buffer(offload_stream, device):
     ensure_device_available(device)
     if offload_stream is None and _claim_default_scratch(device) is None:
-        return comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
+        return dinkster_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
     cast_buffer = STREAM_AIMDO_CAST_BUFFERS.get(offload_stream, None)
     if cast_buffer is None:
-        cast_buffer = comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
+        cast_buffer = dinkster_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
         STREAM_AIMDO_CAST_BUFFERS[offload_stream] = cast_buffer
     return cast_buffer
 
@@ -1703,7 +1703,7 @@ def cleanup_cast_module(s):
                     lowvram_fn.clear_prepared()
         finally:
             if prefetch["signature"] is not None:
-                comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
+                dinkster_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
     except BaseException:
         if first_error is None:
             raise
@@ -1759,7 +1759,7 @@ def uncast_weights(offload_state):
             PENDING_VBAR_CASTS.pop(bias_a, None)
         if allocation is not None:
             try:
-                comfy_aimdo.model_vbar.vbar_unpin(allocation)
+                dinkster_aimdo.model_vbar.vbar_unpin(allocation)
             except BaseException:
                 if first_error is None:
                     raise
@@ -1982,7 +1982,7 @@ def reclaim_reset_pins(completed_models=None):
                             del buckets[size]
             model.partially_unload_ram(1e30, subsets=["patches", "patches-loaded", "patches-fast"])
             for subset in ("patches", "patches-loaded", "patches-fast"):
-                pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
+                pin_state[subset] = (dinkster_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
             with RESET_LOCK:
                 if RESET_PINS.get(key) is model:
                     del RESET_PINS[key]

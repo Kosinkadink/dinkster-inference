@@ -1202,6 +1202,7 @@ def used_elsewhere(device):
 
 
 _TRIMMING = set()
+_CAPTURING = {}
 
 
 def _trimming(device):
@@ -1229,7 +1230,29 @@ def idle_for_pool_trim(device):
                 and not any(_may_be(device, closed) for closed in _QUARANTINED)
                 and not _used_by_another(me, device)
                 and not any(_may_be(device, handed) for handed in _HANDED)
+                and not any(_may_be(device, captured) for captured in _CAPTURING)
                 and not any(_may_be(device, there) for _, there, _ in _TAKING_PINS.values()))
+
+
+@contextlib.contextmanager
+def cuda_graph_capture(device):
+    """Fence a CUDA capture against native pressure waits, apart from AIMDO graphs.
+
+    Enter before capture_begin and leave after capture_end, including on errors.
+    No lock is held while the capture runs. Raw caller captures must use this
+    scope too: a current-stream query cannot see another thread's capture.
+    """
+    device = _resolved(device)
+    with LOCK:
+        _ensure_not_trimming(device)
+        _CAPTURING[device] = _CAPTURING.get(device, 0) + 1
+    try:
+        yield
+    finally:
+        with LOCK:
+            _CAPTURING[device] -= 1
+            if not _CAPTURING[device]:
+                del _CAPTURING[device]
 
 
 @contextlib.contextmanager

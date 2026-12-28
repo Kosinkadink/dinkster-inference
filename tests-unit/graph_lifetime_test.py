@@ -33,7 +33,7 @@ def test_cleanup_does_not_release_another_threads_queue(monkeypatch):
     monkeypatch.setattr(management, "device_supports_non_blocking", lambda device: True)
     monkeypatch.setattr(management, "NUM_STREAMS", 1)
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda module: released.append(module))
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda module: released.append(module))
     monkeypatch.setattr(prefetch, "cleanup_prefetched_modules", lambda module, _: released.append(module))
 
     def run(index):
@@ -79,8 +79,8 @@ def test_shared_graph_root_keeps_each_invocations_block_pins(monkeypatch, failur
         pins[block] -= 1
         assert pins[block] >= 0
 
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     contexts = [contextvars.Context(), contextvars.Context()]
     scopes = [prefetch.graph_execution(), prefetch.graph_execution()]
     closed = [False, False]
@@ -202,8 +202,8 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
     state.graphs[graph_root] = {"device": devices[0], "graph": SimpleNamespace(reset=lambda: order.append("reset"))}
     management.PENDING_VBAR_CASTS[987] = ("orphan", (None, devices[0], 987))
     monkeypatch.setattr(torch.cuda, "synchronize", fallback)
-    monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_unpin", order.append)
-    monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_fault", lambda block: block)
+    monkeypatch.setattr(management.dinkster_aimdo.model_vbar, "vbar_unpin", order.append)
+    monkeypatch.setattr(management.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: block)
     for block in ("published-first", "published-second"):
         assert prefetch.fault_graph_blocks(graph_root, [block]) == [block]
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
@@ -425,7 +425,7 @@ def test_unproven_worker_storage_survives_exit_without_recovery(monkeypatch, cap
     monkeypatch.setattr(management, "current_stream", lambda device: stream)
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device: wait())
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def forward():
         state = prefetch._graph_state()
@@ -520,10 +520,10 @@ def graph_backend(monkeypatch):
     monkeypatch.setattr(prefetch, "malloc_graph_enabled", lambda device: True)
     monkeypatch.setattr(prefetch, "_warmup_blas", lambda device: None)
     monkeypatch.setattr(prefetch, "pin_modules", lambda *args: (None, True))
-    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", recorder)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: residency[0])
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda block: None)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.malloc_graph, "record", recorder)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: residency[0])
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda block: None)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
     monkeypatch.setattr(management, "current_stream", lambda device: stream)
     monkeypatch.setattr(management, "is_device_cuda", lambda device: True)
     monkeypatch.setattr(management, "synchronize", lambda: None)
@@ -545,7 +545,7 @@ def graph_backend(monkeypatch):
 def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_backend, monkeypatch, caplog, shared_job, peer_failure):
     role = threading.local()
     errors = []
-    record = prefetch.comfy_aimdo.malloc_graph.record
+    record = prefetch.dinkster_aimdo.malloc_graph.record
 
     def recorder(*args):
         graph = record(*args)
@@ -559,7 +559,7 @@ def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_bac
         graph.pop = broken_pop
         return graph
 
-    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", recorder)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.malloc_graph, "record", recorder)
 
     def step():
         with prefetch.malloc_graph_scope(graph_backend.device):
@@ -594,6 +594,101 @@ def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_bac
                        if record.getMessage().startswith("Comfy model compiler graph breaks:"))
     assert summaries == ["Comfy model compiler graph breaks: 2, rogues: 3",
                          "Comfy model compiler graph breaks: 2, rogues: 7"]
+
+
+@pytest.mark.parametrize("order", ["capture-first", "trim-first", "capture-error", "capture-cancel"])
+def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(graph_backend, monkeypatch, order):
+    import dinkster_aimdo.control as control
+    from dinkster_inference import memory_management
+
+    device = torch.device("cuda", 1)
+    graph_backend.stream.device = device
+    module = torch.nn.Linear(1, 1)
+    module._v_block = "weights"
+    entered, release, done = (threading.Event() for _ in range(3))
+    active = [False]
+    trims, errors = [], []
+
+    class Library:
+        def get_devctx(self, index):
+            assert index == 1
+            return 0x1001
+
+        def aimdo_pool_trim(self, context, shortfall, released, cached):
+            assert not reservations.LOCK._is_owned()
+            trims.append(shortfall)
+            if order == "trim-first" and len(trims) == 1:
+                entered.set()
+                assert done.wait(5)
+            assert not active[0], "native device wait raced a non-AIMDO capture"
+            return 6  # unsupported: the native wrapper reports zero recovery
+
+    @contextlib.contextmanager
+    def capture(*args, **kwargs):
+        active[0] = True
+        try:
+            if order != "trim-first":
+                entered.set()
+                assert release.wait(5)
+            yield
+        finally:
+            active[0] = False
+
+    monkeypatch.setattr(control, "lib", Library())
+    monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(management, "current_loaded_models", [])
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    failure = asyncio.CancelledError("capture cancelled") if order == "capture-cancel" else RuntimeError("capture failed")
+
+    def core():
+        if active[0] and order in ("capture-error", "capture-cancel"):
+            raise failure
+
+    def run():
+        with prefetch.malloc_graph_scope(device):
+            queue = [None, module, None]
+            prefetch.PREFETCH_QUEUES.append(queue)
+            prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+            prefetch.prefetch_queue_pop(queue, device, None)
+
+    def worker():
+        try:
+            with prefetch.graph_execution():
+                run()
+                if order == "trim-first":
+                    assert entered.wait(5)
+                run()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        if order != "trim-first":
+            assert entered.wait(5)
+        assert management.free_memory(95, device) == []
+        assert trims == ([75] if order == "trim-first" else [])
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    if order == "trim-first":
+        assert len(errors) == 1 and isinstance(errors[0], reservations.AdmissionRefused)
+        assert errors[0].reason == reservations.DEVICE_IN_USE
+    elif order == "capture-first":
+        assert not errors
+    else:
+        assert errors == [failure]
+    # Successful completion, exceptions and cancellation all release the fence.
+    management.free_memory(95, device)
+    assert trims == ([75, 75] if order == "trim-first" else [75])
 
 
 def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_backend):
