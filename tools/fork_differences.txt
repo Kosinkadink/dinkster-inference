@@ -24,6 +24,8 @@ dinkster_inference/utils.py
 dinkster_inference/sd.py
 # Cached hooks covering every weight leave no keys to restore, not all keys.
 dinkster_inference/model_patcher.py
+# Batch-one generation excludes tokenizer padding from the autoregressive prompt.
+dinkster_inference/sd1_clip.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
