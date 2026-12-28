@@ -3,6 +3,8 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 dinkster_inference/model_management.py
+# Persistent device workers must use the submitting job's execution context.
+dinkster_inference/multigpu.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
