@@ -327,6 +327,8 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
             c['transformer_options'] = transformer_options
 
             if control is not None:
+                transformer_options['cond_areas'] = tuple(None if a is None else tuple(a) for a in area)
+                transformer_options['cond_full_shape'] = tuple(x_in.shape[2:])
                 c['control'] = control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 
             if 'model_function_wrapper' in model_options:
@@ -528,6 +530,8 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                     c['transformer_options'] = transformer_options
 
                     if control is not None:
+                        transformer_options['cond_areas'] = tuple(None if a is None else tuple(a) for a in area)
+                        transformer_options['cond_full_shape'] = tuple(x_in.shape[2:])
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 

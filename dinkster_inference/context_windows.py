@@ -800,19 +800,23 @@ class IndexListContextHandler(ContextHandlerABC):
             for mod_idx, latent in enumerate(window_state.latents):
                 mw = window.get_window_for_modality(mod_idx)
                 indices = list(mw.index_list)
+                roles = ["frame"] * len(indices)
                 anchor = getattr(mw, "causal_anchor_index", None)
                 if anchor is not None and anchor >= 0:
                     indices.insert(0, anchor)
+                    roles.insert(0, "anchor")
                 if mod_idx == 0:
                     for retained in self.latent_retain_index_list:
                         indices[retained] = retained
+                        roles[retained] = "frame"
                 shape = list(latent.shape)
                 guides = window_state.guide_latents[mod_idx]
                 if guides is not None:
                     indices.extend(shape[mw.dim] + i for i in mw.guide_frames_indices)
+                    roles.extend(["guide"] * len(mw.guide_frames_indices))
                     shape[mw.dim] += guides.shape[mw.dim]
                 mappings.append(WindowMapping(tuple(shape), (
-                    WindowAxisMapping("temporal", mw.dim, tuple(indices), shape[mw.dim]),
+                    WindowAxisMapping("temporal", mw.dim, tuple(indices), shape[mw.dim], tuple(roles)),
                 )))
             model_options = {**model_options, "transformer_options": {
                 **model_options.get("transformer_options", {}),

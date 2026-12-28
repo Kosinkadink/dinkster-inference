@@ -277,7 +277,8 @@ def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
     assert set(options["transformer_options"]) == {"sample_sigmas"}
 
 
-def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix():
+@pytest.mark.parametrize("retain", ["", "0"])
+def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix(retain):
     full = torch.arange(36, dtype=torch.float32).reshape(1, 1, 6, 2, 3)
     seen = []
 
@@ -290,6 +291,10 @@ def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix():
             axis, = mapping.axes
             assert axis.axis == "temporal" and axis.dim == 2 and axis.full_length == 6
             assert mapping.full_shape == tuple(full.shape)
+            assert axis.input_frame_roles == (
+                (("frame" if retain else "anchor"), "frame", "frame", "frame", "guide")
+                if len(axis.indices) == 5 else ("frame", "frame", "frame")
+            )
             expected = full.index_select(2, torch.tensor(axis.indices))
             assert len(transformer_options["cond_or_uncond"]) == batched_number
             for chunk in x_noisy.chunk(batched_number):
@@ -309,7 +314,7 @@ def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix():
     handler = IndexListContextHandler(
         ContextSchedule("reference", lambda *args: [[2, 3, 4], [0, 1, 2]]),
         get_matching_fuse_method("flat"), context_length=3, context_overlap=1,
-        dim=2, latent_retain_index_list="0", causal_window_fix=True,
+        dim=2, latent_retain_index_list=retain, causal_window_fix=True,
     )
     keyframes = torch.zeros((1, 3, 1, 2))
     keyframes[0, 0, 0, 0] = 3
@@ -329,5 +334,59 @@ def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix():
     finally:
         pool.shutdown()
     torch.testing.assert_close(actual, full)
-    assert seen == [(0, 2, 3, 4, 5), (0, 1, 2)]
+    assert seen == [((0 if retain else 1), 2, 3, 4, 5), (0, 1, 2)]
     assert set(options["transformer_options"]) == {"sample_sigmas"}
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_control_regional_chunk_coordinates(worker):
+    full = torch.arange(70, dtype=torch.float32).reshape(2, 1, 5, 7)
+    expected_areas = {"left": (2, 3, 0, 1), "right": (2, 3, 3, 4), "whole": None}
+    calls = []
+
+    class Control:
+        def get_instance_for_device(self, device):
+            return self
+
+        def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
+            areas = transformer_options["cond_areas"]
+            assert isinstance(areas, tuple)
+            assert transformer_options["cond_full_shape"] == (5, 7)
+            labels, uuids = transformer_options["cond_or_uncond"], transformer_options["uuids"]
+            assert len(areas) == len(labels) == len(uuids) == batched_number
+            assert x_noisy.shape[0] // batched_number == 2
+            for area, uuid, chunk in zip(areas, uuids, x_noisy.chunk(batched_number)):
+                assert area == expected_areas[uuid]
+                reference = full if area is None else full[:, :, area[2]:area[2] + area[0], area[3]:area[3] + area[1]]
+                torch.testing.assert_close(chunk, reference)
+            calls.append(tuple(uuids))
+            return None
+
+    class IdentityModel(LocalModel):
+        def apply_model(self, x, timestep, **kwargs):
+            return x
+
+    control, model = Control(), IdentityModel()
+    device = torch.device("cpu")
+    pool = CountingPool([device]) if worker else None
+    options = {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
+    if worker:
+        options.update(multigpu_clones={device: SimpleNamespace(model=model)}, multigpu_thread_pool=pool)
+    try:
+        conditions = [[{"uuid": "left", "area": (2, 3, 0, 1), "control": control, "model_conds": {}}],
+                      [{"uuid": "right", "area": (9, 8, 3, 4), "control": control, "model_conds": {}}]]
+        outputs = calc_cond_batch(model, conditions, full, torch.ones(1), options)
+        assert len(calls) == 1 and set(calls[0]) == {"left", "right"}
+        for output, uuid in zip(outputs, ("left", "right")):
+            h, w, y, x = expected_areas[uuid]
+            reference = torch.zeros_like(full)
+            reference[:, :, y:y + h, x:x + w] = full[:, :, y:y + h, x:x + w]
+            torch.testing.assert_close(output, reference)
+        output, = calc_cond_batch(model, [[{"uuid": "whole", "control": control, "model_conds": {}}]],
+                                  full, torch.ones(1), options)
+        torch.testing.assert_close(output, full)
+        assert calls[-1] == ("whole",)
+        assert set(options["transformer_options"]) == {"sample_sigmas"}
+    finally:
+        if pool is not None:
+            pool.shutdown()

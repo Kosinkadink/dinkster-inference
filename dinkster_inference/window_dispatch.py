@@ -11,6 +11,7 @@ class WindowAxisMapping:
     dim: int
     indices: tuple[int, ...]
     full_length: int
+    input_frame_roles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

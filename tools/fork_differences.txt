@@ -5,6 +5,8 @@
 dinkster_inference/model_management.py
 # Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
 dinkster_inference/context_windows.py
+# Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
+dinkster_inference/samplers.py
 # Pool queues, rather than worker locals, own completed outputs while awaiting assembly.
 dinkster_inference/multigpu.py
 # Safetensors files are recognized by their header when the file name has another extension.

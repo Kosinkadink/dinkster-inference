@@ -70,6 +70,10 @@ has `axis` (`temporal`, `height` or `width`), `dim` (the original tensor axis),
 `full_length`. A temporal axis with `dim=0` windows batch-axis frames; `dim=2`
 windows BCTHW frames within each batch. Causal anchors, retained-row
 substitutions and selected guide suffix rows are included in input order.
+Temporal axes also expose `input_frame_roles`, aligned with `indices`, using
+`frame`, `anchor` and `guide`. A retained row replacing an anchor has role
+`frame`. Guide indexes address the original suffix after the video frames.
+Spatial axes leave roles empty; BCHW rank alone does not imply frame semantics.
 Composition adds spatial axes to that same mapping. Unlisted axes retain their
 original order. Existing `context_window` remains available; composition keeps
 the temporal object there and exposes the spatial object as
@@ -79,8 +83,14 @@ The sampler supplies `cond_or_uncond` and `uuids` in actual concatenated chunk
 order, and passes the chunk count as `batched_number` to controls. Repeat a
 batch-axis frame mapping per chunk; map other axes independently within each
 chunk. Window mapping describes coordinates before regional conditioning crops.
-Per-chunk regional crop offsets are not currently transported to controls and
-remain a sampler-side dependency. No current-window state is stored on controls.
+At control calls, `cond_areas` is an immutable tuple in actual chunk order;
+each entry is `None` for an uncropped input or a clipped size-then-offset tuple
+in local window coordinates. `cond_full_shape` gives the uncropped local extent
+`tuple(x_in.shape[2:])`, including temporal axes where present. A control maps
+each local crop through the corresponding window indexes to obtain global
+coordinates. Without a window, these extents and areas describe the original
+latent directly. No current-window state is stored on controls. Spatial
+ControlNet still requires its conditioning adapter.
 
 ### Host fusion has a measurable cost
 
