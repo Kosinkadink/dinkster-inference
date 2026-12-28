@@ -17,7 +17,7 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.ops
 from dinkster_inference.quant_ops import QuantizedTensor
-from dinkster_inference.graph_memory import EXECUTION as _EXECUTION, GraphResources as _GraphResources, GraphState as _GraphState, LocalResources, graph_state as _graph_state, quarantine, ensure_device_available
+from dinkster_inference.graph_memory import EXECUTION as _EXECUTION, GraphResources as _GraphResources, GraphState as _GraphState, LocalResources, graph_state as _graph_state, ensure_device_available
 
 
 PREFETCH_QUEUES = LocalResources("queues")
@@ -227,8 +227,7 @@ def cleanup_malloc_graph(*, streams_done=False):
                     dinkster_inference.model_management.synchronize()
         except BaseException as error:
             device = getattr(graph, "_comfy_device", None)
-            if not streams_done and not dinkster_inference.model_management.completion_fallback([device]):
-                quarantine(state, [device], error)
+            if not streams_done and not dinkster_inference.model_management.completion_fallback([device], error=error):
                 raise
             first_error = error
             streams_done = True
@@ -470,10 +469,10 @@ def _drop_graph(module, *, streams_done=False):
             with dinkster_inference.model_management.cuda_device_context(device):
                 dinkster_inference.model_management.synchronize()
     except BaseException as error:
-        if not dinkster_inference.model_management.completion_fallback([device]):
-            # Keep even legacy module-owned entries strongly reachable.
-            state.graphs[module] = graph
-            quarantine(state, [device], error)
+        # Publish even legacy entries before fallback can quarantine this owner.
+        graph.setdefault("owner", state.resources)
+        state.graphs[module] = graph
+        if not dinkster_inference.model_management.completion_fallback([device], error=error):
             raise
         first_error = error
     try:
@@ -543,8 +542,7 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                 if first_error is None:
                     first_error = error
     if first_error is not None:
-        if not dinkster_inference.model_management.completion_fallback(devices):
-            quarantine(state, devices, first_error)
+        if not dinkster_inference.model_management.completion_fallback(devices, error=first_error):
             raise first_error
         streams_done = True
     if release_graphs:

@@ -343,9 +343,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                     handle_pin(lowvram_source, pin, lowvram_source, lowvram_dest, subset=subset, size=lowvram_size)
     except BaseException as error:
         devices = (device, getattr(offload_stream, "device", device))
-        if not dinkster_inference.model_management.completion_fallback(devices):
-            dinkster_inference.graph_memory.quarantine(
-                dinkster_inference.graph_memory.graph_state(), devices, error, modules=comfy_modules)
+        dinkster_inference.model_management.completion_fallback(devices, error=error, modules=comfy_modules)
         raise
 
     for group in dropped_groups:
@@ -491,14 +489,11 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
                     prefetch.setdefault("allocation", allocation)
                 # The caster can fail after queuing a copy, before returning its
                 # stream. Prove device completion before releasing its pin/views.
-                if not cast_returned or dinkster_inference.model_management.completion_fallback((device,)):
+                if not cast_returned or dinkster_inference.model_management.completion_fallback((device,), error=error, modules=[s]):
                     try:
                         dinkster_inference.model_management.cleanup_cast_module(s)
                     except BaseException:
                         logging.exception("Failed to clean up an unpublished cast")
-                else:
-                    dinkster_inference.graph_memory.quarantine(
-                        dinkster_inference.graph_memory.graph_state(), (device,), error, modules=[s])
             raise
         return format_return((weight, bias, offload_state), offloadable)
 
@@ -549,14 +544,14 @@ def cast_bias_weight(s, input=None, dtype=None, device=None, bias_dtype=None, of
             for f in s.weight_function:
                 weight = f(weight)
     except BaseException as error:
-        if dinkster_inference.model_management.is_device_cuda(device) and not dinkster_inference.model_management.completion_fallback((device,)):
+        if dinkster_inference.model_management.is_device_cuda(device):
             # Keep unpublished transfer views and their source module alive until
             # completion is proven, and prevent reuse of the shared stream buffer.
             dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
                 "signature": None, "tensors": (weight, bias, weight_a, bias_a),
             }
-            dinkster_inference.graph_memory.quarantine(
-                dinkster_inference.graph_memory.graph_state(), (device,), error, modules=[s])
+            if dinkster_inference.model_management.completion_fallback((device,), error=error, modules=[s]):
+                dinkster_inference.model_management.PREFETCHED_CASTS.pop(s)
         raise
 
     return format_return((weight, bias, (offload_stream, weight_a, bias_a)), offloadable)
