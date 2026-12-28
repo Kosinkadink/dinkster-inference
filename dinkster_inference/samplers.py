@@ -589,17 +589,21 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
 
     # Submit all GPU work to pool threads
     pool_devices = []
-    for device, batch_tuple in device_batched_hooked_to_run.items():
-        if thread_pool is not None:
-            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
-            pool_devices.append(device)
-        else:
-            # Fallback: no pool, run everything on main thread
-            _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
+    failed = None
+    try:
+        for device, batch_tuple in device_batched_hooked_to_run.items():
+            if thread_pool is not None:
+                thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
+                pool_devices.append(device)
+            else:
+                # Fallback: no pool, run everything on main thread
+                _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
+    except BaseException as error:
+        # Accepted work still owns its batch inputs until collection finishes.
+        failed = error
 
     # Collect results from pool workers. Every device is waited for before an error is
     # raised: the caller unloads and cleans up next, and no worker may still be running.
-    failed = None
     for device in pool_devices:
         worker_results, error = thread_pool.get_result(device)
         if error is not None:

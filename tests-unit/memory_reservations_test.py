@@ -1296,6 +1296,52 @@ def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world
         pool.shutdown()
 
 
+def test_a_failed_submission_drains_accepted_work_before_the_pool_is_reused(world, monkeypatch):
+    first, second = torch.device("cpu", 0), torch.device("cpu", 1)
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            if not done.is_set():
+                started.set()
+                assert release.wait(10)
+                done.set()
+            return x
+
+    model = Model(0)
+    pool = MultiGPUThreadPool([first, second])
+    submit, get_result = pool.submit, pool.get_result
+    failure = RuntimeError("second submission refused")
+
+    def submit_once(device, *arguments):
+        if device == second:
+            assert started.wait(10)
+            raise failure
+        submit(device, *arguments)
+
+    def collect(device):
+        release.set()
+        return get_result(device)
+
+    ones = torch.ones(1)
+    options = {"multigpu_clones": {first: model, second: model}, "multigpu_thread_pool": pool,
+               "transformer_options": {"sample_sigmas": ones}}
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    monkeypatch.setattr(pool, "submit", submit_once)
+    monkeypatch.setattr(pool, "get_result", collect)
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8), ones, options)
+        assert raised.value is failure
+        assert done.is_set(), "accepted work must finish before the submission error escapes"
+        monkeypatch.setattr(pool, "submit", submit)
+        outputs = samplers.calc_cond_batch(model, conds, torch.full((1, 4, 8, 8), 3.0), ones, options)
+        assert all(torch.equal(output, torch.full_like(output, 3.0)) for output in outputs)
+    finally:
+        release.set()
+        pool.shutdown()
+
+
 def sampled_model():
     """A UNet of two levels on the CPU, with its patcher: a real model for a real sampling."""
     unet = {"image_size": 8, "in_channels": 4, "out_channels": 4, "model_channels": 32, "num_res_blocks": 1, "channel_mult": [1, 2],
