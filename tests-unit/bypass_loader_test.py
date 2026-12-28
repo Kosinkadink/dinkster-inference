@@ -47,8 +47,15 @@ def test_bypass_loader_stacks_and_restores_clones():
     model_a.patch_model(cpu)
     clip_a.patcher.patch_model(cpu)
     try:
-        for layer, model_expected, clip_expected in ((0, 15.0, 25.0), (1, 12.0, 16.0)):
-            stacked = sd.load_bypass_lora_for_models(model_a, clip_a, lora(layer, 4.0, 2.0), -0.25, 1.5)
+        for layer, prefix, model_expected, clip_expected in (
+            (0, "", 15.0, 25.0),
+            (1, "", 12.0, 16.0),
+            (0, "diffusion_model.", 15.0, 10.0),
+            (0, "text_encoders.", 18.0, 25.0),
+            (0, "unmatched.", 18.0, 10.0),
+        ):
+            weights = {key: value for key, value in lora(layer, 4.0, 2.0).items() if key.startswith(prefix)}
+            stacked = sd.load_bypass_lora_for_models(model_a, clip_a, weights, -0.25, 1.5)
             # Releasing an unused clone must not remove the active source's wrappers.
             stacked[0].detach(unpatch_all=False)
             assert model_a.model.diffusion_model(torch.ones(1, 1)).item() == 18.0
