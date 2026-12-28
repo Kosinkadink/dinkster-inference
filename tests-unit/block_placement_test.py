@@ -1,4 +1,6 @@
+import contextlib
 import contextvars
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -190,39 +192,110 @@ def test_a_placed_forward_needs_the_copies_and_refuses_controls():
                                   {"multigpu_clones": {A: None, B: None}, "multigpu_thread_pool": object()})
 
 
-def test_a_cut_by_room_plans_beside_another_jobs_reservation_and_states_its_share(monkeypatch):
-    gib = 2 ** 30
-    monkeypatch.setattr(mm, "get_free_memory", lambda device, torch_free_too=False: 10 * gib)
-    monkeypatch.setattr(mm, "get_total_memory", lambda device=None, torch_total_too=False: 10 * gib)
+GIB = 2 ** 30
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """Two devices with stated free memory and no loaded models. `unloads` lists the
+    models `unload_model_and_clones` was called for."""
+    world = SimpleNamespace(free={A: 10 * GIB, B: 10 * GIB}, unloads=[])
+    monkeypatch.setattr(mm, "get_free_memory", lambda device, torch_free_too=False: world.free[device])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device=None, torch_total_too=False: world.free[device])
     monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
-    monkeypatch.setattr(mm, "unload_model_and_clones", lambda model, all_devices: None)
+    monkeypatch.setattr(mm, "unload_model_and_clones", lambda model, all_devices: world.unloads.append(model))
+    return world
 
+
+def placed_by_room():
+    """A model of six 1 GiB blocks and 1 GiB of weights outside them, which stays on the
+    first device, with a copy on a second device. A forward takes 2 GiB, nothing is
+    loaded, and the cut is made by room when a sampling is prepared."""
     def copy(device, others=()):
-        # What a sampling's preparation reads of a patcher: 2 GiB to run a forward, and of
-        # 7 GiB of weights nothing loaded.
         patcher = Patcher(device, None)
-        patcher.model.memory_required = lambda shape, cond_shapes: 2 * gib
-        patcher.model_size = lambda: 7 * gib
+        patcher.model.memory_required = lambda shape, cond_shapes: 2 * GIB
+        patcher.model_size = lambda: 7 * GIB
         patcher.loaded_size = lambda: 0
         patcher.get_additional_models_with_key = lambda key: list(others)
         return patcher
 
-    def sampling():
-        # Six blocks of 1 GiB, and 1 GiB of weights outside them that stays on the first device.
-        sizes = [gib] * 6
-        placement = BlockPlacement(_Family(("first", "second"), None), [2, 4], plan_spans(sizes, [A, B], room=(6 * gib, 0)), sizes)
-        model = copy(A, [copy(B)])
-        with memory_reservations.job() as job:
-            placement.prepare_sampling(lambda *args: None, model, [1, 4, 8, 8], {})
-            return (ranges(placement.spans), dict(job.working),
-                    {device: sum(kept.values()) for device, kept in job.weights.items()})
+    sizes = [GIB] * 6
+    placement = BlockPlacement(_Family(("first", "second"), None), [2, 4], plan_spans(sizes, [A, B], room=(6 * GIB, 0)), sizes)
+    return placement, copy(A, [copy(B)])
 
+
+def prepared(placement, model, job):
+    """A sampling prepared inside `job`: the cut, and what the job reserved."""
+    placement.prepare_sampling(lambda *args: None, model, [1, 4, 8, 8], {})
+    return ranges(placement.spans), dict(job.working), {device: sum(kept.values()) for device, kept in job.weights.items()}
+
+
+def in_a_job_of_its_own(placement, model):
+    def sampling():
+        with memory_reservations.job() as job:
+            try:
+                return prepared(placement, model, job)
+            except memory_reservations.AdmissionRefused as refused:
+                return refused, dict(job.working), {device: dict(kept) for device, kept in job.weights.items()}, len(job.models)
+
+    return contextvars.Context().run(sampling)
+
+
+@contextlib.contextmanager
+def another_job(working):
+    """A job of a context of its own that reserved `working`, open until the block is left."""
+    context, opened = contextvars.Context(), memory_reservations.job()
+    job = context.run(opened.__enter__)
+    try:
+        job.place(working=working)
+        yield job
+    finally:
+        context.run(opened.__exit__, None, None, None)
+
+
+def test_a_cut_by_room_plans_beside_another_jobs_reservation_and_states_its_share(world):
     # Alone, the first device keeps the model and the second reserves nothing.
-    assert contextvars.Context().run(sampling) == ([(A, 0, 6)], {A: 2 * gib, B: 0}, {A: 7 * gib, B: 0})
+    assert in_a_job_of_its_own(*placed_by_room()) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0})
     # Beside a job that reserved 6 of the first device's 10 GiB, 4 are left there: 2 to run
     # a forward, 1 for the weights outside the blocks, and one block.
-    with memory_reservations.job() as other:
-        other.place(working={A: 6 * gib})
-        assert contextvars.Context().run(sampling) == (
-            [(A, 0, 1), (B, 1, 6)], {A: 2 * gib, B: 2 * gib}, {A: 2 * gib, B: 5 * gib})
+    with another_job({A: 6 * GIB}):
+        assert in_a_job_of_its_own(*placed_by_room()) == (
+            [(A, 0, 1), (B, 1, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 2 * GIB, B: 5 * GIB})
+
+
+def test_a_refused_cut_changes_nothing_and_is_admitted_when_the_other_job_ends(world):
+    placement, model = placed_by_room()
+    patches = dict(model.object_patches)
+    with another_job({A: 9 * GIB}) as other:
+        # 1 of the first device's 10 GiB is left. By room every block would go to the
+        # second device, but the first still runs the weights outside the blocks and has
+        # no room for a forward: the whole cut is refused, on both devices.
+        refused, working, weights, models = in_a_job_of_its_own(placement, model)
+        assert (refused.reason, refused.device, refused.temporary) == (memory_reservations.PLACEMENT, A, True)
+        assert (refused.requested, refused.available) == (2 * GIB, 1 * GIB)
+        assert (working, weights, models) == ({}, {}, 0)
+        assert (ranges(placement.spans), placement.room, world.unloads, model.object_patches) == ([(A, 0, 6)], None, [], patches)
+        assert dict(other.working) == {A: 9 * GIB}
+    # The same request once that job has ended.
+    assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0})
+
+
+def test_a_cut_another_job_runs_stays_until_that_job_ends(world):
+    world.free[A] = 16 * GIB
+    placement, model = placed_by_room()
+    with another_job({A: 5 * GIB}) as third:
+        with memory_reservations.job() as running:
+            # The first job cuts while the first device has room and keeps the whole model
+            # there: with the third job's 5 GiB, 14 of its 16 GiB are reserved.
+            assert prepared(placement, model, running)[0] == [(A, 0, 6)]
+            # A second sampling finds 2 GiB there. By room its blocks would all go to the
+            # second device, but the first job runs the model as it is cut: the cut stays,
+            # nothing is unloaded, and the sampling stages the weights the first device runs.
+            assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 0, B: 0})
+            assert world.unloads == []
+        # The first job has ended and the third takes what it had reserved: the same
+        # sampling now moves the blocks.
+        third.place(working={A: 14 * GIB})
+        assert in_a_job_of_its_own(placement, model) == ([(B, 0, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 0, B: 6 * GIB})
+        assert world.unloads == [model]

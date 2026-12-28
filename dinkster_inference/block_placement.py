@@ -405,14 +405,17 @@ class BlockPlacement:
     @dinkster_inference.memory_reservations.serialized
     def share(self, model, noise_shape, conds):
         """Before a load: makes the cut where it is by room, and states to the calling
-        context's memory job, where there is one, what each device is to hold."""
+        context's memory job, where there is one, what each device is to hold. The job is
+        admitted for the cut on all its devices before anything is unloaded or patched, so
+        a refusal leaves the cut, the loaded model and every job's share as they were."""
         import dinkster_inference.sampler_helpers
 
-        job = dinkster_inference.memory_reservations.current()
+        reservations = dinkster_inference.memory_reservations
+        job = reservations.current()
         # The working memory of a forward of one condition, which any device needs for the
         # blocks it runs. The sampler batches conditions only into memory left over.
         _, working = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
-        working += dinkster_inference.model_management.minimum_inference_memory()
+        working = int(working + dinkster_inference.model_management.minimum_inference_memory())
         patchers = [model] + model.get_additional_models_with_key("multigpu")
         devices = [patcher.load_device for patcher in patchers]
         # Weights outside the blocks stay with the first device.
@@ -422,37 +425,45 @@ class BlockPlacement:
         have = []
         for patcher in patchers:
             kept = job.weights.get(patcher.load_device, {}).get(patcher.model, 0) if job is not None else 0
-            have.append(int(dinkster_inference.memory_reservations.unreserved(patcher.load_device, unloadable=True)
-                            + min(kept, patcher.loaded_size())))
-        room = [max(0, free - int(working) - beside) for free, beside in zip(have, outside)]
+            have.append(int(reservations.unreserved(patcher.load_device, unloadable=True) + min(kept, patcher.loaded_size())))
+        room = [max(0, free - working - beside) for free, beside in zip(have, outside)]
         by_device = dict(zip(devices, room))
+        spans = self.spans
         if self.sizes is not None:
-            self.room = room
-            spans = plan_spans(self.sizes, devices, room=room)
+            planned = plan_spans(self.sizes, devices, room=room)
 
             def short(spans):
                 return sum(max(0, span.bytes - by_device.get(span.device, 0)) for span in spans)
 
             # The cut in use stays while another would leave the devices no less short of room:
-            # its blocks are loaded where they are. A device gives up what it loaded for the
-            # model before its blocks change, since a weight it kept for a block is restored
-            # into the model it was taken from.
-            if short(spans) < short(self.spans):
-                dinkster_inference.model_management.unload_model_and_clones(model, all_devices=True)
-                self.spans = spans
-                self.streamed = self.streamed_outside_at_most = None
-                for patcher in patchers:
-                    self.patch(patcher)
+            # its blocks are loaded where they are. It also stays while another job holds the
+            # model on any device: that job runs the model as it is cut.
+            if short(planned) < short(spans) and not any(reservations.held(patcher.model) for patcher in patchers):
+                spans = planned
         if job is not None:
-            ranges = {span.device: span.bytes for span in self.spans}
-            # A device keeps of its range what it has room for and stages the rest, and its
-            # share never asks for more than is there: whether the load's working memory
-            # fits beside other jobs is for the load to refuse.
+            ranges = {}
+            for span in spans:
+                ranges[span.device] = ranges.get(span.device, 0) + span.bytes
+            # A device keeps of its range what it has room for and stages the rest, so its
+            # weights never ask for more than is there. Nor does its working memory where no
+            # other job reserved: that load is sized as it is without jobs. Beside another
+            # job's reservation the working memory is stated whole, and is refused here where
+            # the load would refuse it.
             job.place(
-                working={device: min(int(working), free) for at, (device, free) in enumerate(zip(devices, have))
-                         if at == 0 or device in ranges},
-                weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - int(working)))
+                working={device: working if free >= working or reservations.reserved(device) > 0 else free
+                         for at, (device, free) in enumerate(zip(devices, have)) if at == 0 or device in ranges},
+                weights={patcher: min(ranges.get(device, 0) + beside, max(0, free - working))
                          for patcher, device, free, beside in zip(patchers, devices, have, outside)})
+        if self.sizes is not None:
+            self.room = room
+        if spans is not self.spans:
+            # A device gives up what it loaded for the model before its blocks change, since
+            # a weight it kept for a block is restored into the model it was taken from.
+            dinkster_inference.model_management.unload_model_and_clones(model, all_devices=True)
+            self.spans = spans
+            self.streamed = self.streamed_outside_at_most = None
+            for patcher in patchers:
+                self.patch(patcher)
 
     def calc_cond_batch(self, executor, model, conds, x_in, timestep, model_options):
         clones = model_options.get("multigpu_clones")
