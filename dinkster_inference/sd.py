@@ -2760,12 +2760,10 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
             )
     return model_patcher
 
-def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic):
-    from dinkster_inference.magi2_packed import PackedCheckpoint
+def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic, reader):
     from dinkster_inference.supported_models import MAGI2
 
-    # Validate every file before creating even the dense model's storage.
-    reader = PackedCheckpoint(unet_path)
+    # The reader validates every file before creating the dense model's storage.
     dtype = model_options.get("dtype", torch.bfloat16)
     if dtype not in (None, torch.bfloat16) or model_options.get("fp8_optimizations", False):
         raise ValueError("MAGI-2 requires BF16 compute and source-precision dense weights")
@@ -2796,6 +2794,8 @@ def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic):
     for key in expected:
         parts = [part for _, _, part in reader.iter_raw_parts(key)]
         dense[key] = parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+    if hasattr(reader, "validate_unchanged"):
+        reader.validate_unchanged()
     model.diffusion_model.load_state_dict(dense, strict=True, assign=True)
     model_management.archive_model_dtypes(model.diffusion_model)
     load_device = model_options.get("load_device", model_management.get_torch_device())
@@ -2815,8 +2815,15 @@ def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
     if os.fspath(unet_path).lower().endswith(".json"):
         with open(unet_path, encoding="utf-8") as manifest_file:
             manifest = json.load(manifest_file)
-        if manifest.get("format") == "magi2-packed-v1":
-            return _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic)
+        if not isinstance(manifest, dict):
+            raise ValueError("Diffusion checkpoint index must be a JSON object")
+        if str(manifest.get("format", "")).startswith("magi2-packed"):
+            from dinkster_inference.magi2_packed import PackedCheckpoint
+            return _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic, PackedCheckpoint(unet_path))
+        if "weight_map" in manifest:
+            from dinkster_inference.magi2_index import IndexedCheckpoint
+            return _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic, IndexedCheckpoint(unet_path))
+        raise ValueError("Unsupported diffusion checkpoint index format")
     if dinkster_inference.gguf.is_gguf_file(unet_path):
         model_options = model_options.copy()
         model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps()

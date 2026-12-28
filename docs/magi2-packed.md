@@ -4,8 +4,43 @@ This independently authored converter operates on user-supplied local
 safetensors files. It makes no network requests and executes no checkpoint
 code. The MAGI Model Community License applies to source weights and their
 quantized derivatives. This tool grants no model rights, commercial permission,
-or permission to redistribute converted weights. No model code or weights are
+or permission to redistribute converted weights. No upstream code or weights are
 included in this repository.
+
+## Load a complete local index
+
+The ordinary `dinkster_inference.sd.load_diffusion_model` entry point accepts
+the released `model.safetensors.index.json` or a converted `magi2-packed.json`.
+It validates the complete released tensor inventory and logical shapes before
+mapping dense weights. The model is built on meta and assigned source tensors,
+preserving FP32 adapters, routers and mHC alongside BF16 compute projections.
+The 72 routed banks never enter the model's dense state dict.
+
+`dinkster_inference.magi2_index.IndexedCheckpoint(path)` exposes the BF16
+index as a metadata-only logical view in `reader.manifest["tensors"]`.
+Descriptors contain `shape`, safetensors `dtype`, `encoding: "raw"`, and the
+local relative `file`. `iter_raw_parts(key)` maps a requested dense tensor
+lazily without casting or copying it; this method rejects routed banks.
+`read_expert(key, expert_id, dtype=torch.bfloat16)` copies one CPU matrix using
+a bounded leading-axis slice. Its expert IDs and output orientation match the
+packed reader below. Readers retain no tensors or open mappings.
+
+Index construction checks unique JSON keys, local paths, every shard header,
+exact index/header key sets, tensor offsets, dtypes, file sizes and the optional
+index payload total. `validate_unchanged()` checks the index and every shard's
+file identity, size and modification/change timestamps before and after reads.
+Replacing any shard invalidates subsequent reads, even if its size and
+modification time match. Header and index SHA256 values identify the local
+metadata. The released index contains no payload digests, so these checks do
+not authenticate provenance or detect same-shaped mixed revisions supplied
+before loading. Obtain the full checkpoint through a trusted channel and keep
+its files unchanged while the model is in use.
+
+The patcher retains the metadata reader as `attachments["magi2_checkpoint"]`.
+A caller supplies `transformer_options["magi2_source"]` for each packed forward;
+the residency provider owns bounded expert leases and their cleanup. The
+wrapper consumes packed text, coordinates, modality IDs and time features and
+returns velocity directly. It does not implement generic single-sigma sampling.
 
 ## Convert locally on CPU
 
