@@ -59,6 +59,8 @@ class Patcher:
         self.clone_base_uuid = self.model
         self.detached = 0
         self.loads = 0
+        # The bytes the device takes of a load before it fails with `error`, when it does.
+        self.fits, self.error = None, None
 
     def is_dynamic(self):
         return self.dynamic
@@ -107,7 +109,10 @@ class Patcher:
             return 0
         added = int(min(extra_memory, self.size - self.loaded_size()))
         time.sleep(0.001)  # a load takes time, and another thread runs meanwhile
-        self.model.model_loaded_weight_memory += added
+        fits = added if self.fits is None else min(added, self.fits)
+        self.model.model_loaded_weight_memory += fits
+        if fits < added:
+            raise self.error
         return added
 
     def partially_unload(self, device, memory_to_free=0, force_patch_weights=False):
@@ -520,6 +525,79 @@ def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monk
         selected.release()
 
 
+def test_a_load_the_device_runs_out_of_memory_for_is_refused_with_the_error_as_its_cause(world):
+    out_of_memory = torch.OutOfMemoryError("CUDA out of memory")
+    for contended in (False, True):
+        before, patcher = Patcher(world, 1 * GIB), Patcher(world, 4 * GIB)
+        patcher.fits, patcher.error = 1 * GIB, out_of_memory
+        a, b = Job(), Job()
+        if contended:
+            b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+        # The device says 10 GiB are free and has less: the load is admitted, has unloaded what
+        # it may, and fails in the middle of the model.
+        with pytest.raises(memory_reservations.DeviceExhausted) as refused:
+            a.run(mm.load_models_gpu, [patcher, before], memory_required=1 * GIB)
+        refusal = refused.value
+        assert refusal.__cause__ is out_of_memory and mm.is_oom(refusal)
+        assert (refusal.reason, refusal.device, refusal.requested, refusal.temporary) == (memory_reservations.EXHAUSTED, DEVICE, 4 * GIB, contended)
+        # The model is off the device again, which is what `available` counts, and the job has
+        # reserved nothing for the load. A model the load had loaded before stays, held by nobody.
+        assert (patcher.loaded_size(), patcher.detached, refusal.available) == (0, 1, world.free())
+        mine = a.run(memory_reservations.current)
+        assert not mine.working and not len(mine.models) and before.loaded_size() == 1 * GIB
+        assert all(loaded.model is not patcher for loaded in mm.current_loaded_models)
+        # It loads once the device has the memory.
+        patcher.fits = None
+        a.run(mm.load_models_gpu, [patcher], memory_required=1 * GIB)
+        assert patcher.loaded_size() == 4 * GIB
+        a.end()
+        b.end()
+        mm.free_memory(1e30, DEVICE)
+
+    # Another error is not read as exhaustion, and a caller with no job gets the error as it was.
+    patcher = Patcher(world, 4 * GIB)
+    patcher.fits, patcher.error = 1 * GIB, RuntimeError("CUDA error: out of memory")
+    a = Job()
+    with pytest.raises(RuntimeError) as raised:
+        a.run(mm.load_models_gpu, [patcher], memory_required=1 * GIB)
+    assert raised.value is patcher.error and patcher.detached == 0
+    a.end()
+    patcher.error = out_of_memory
+    with pytest.raises(torch.OutOfMemoryError) as raised:
+        mm.load_models_gpu([patcher], memory_required=1 * GIB)
+    assert raised.value is out_of_memory and patcher.detached == 0
+    patcher.detach()
+
+
+def test_a_module_no_patcher_wraps_is_one_jobs_alone_for_a_block(world):
+    module = torch.nn.Linear(2, 2)
+    a, b = Job(), Job()
+
+    def alone(then=lambda: None):
+        with memory_reservations.exclusive((), [module]):
+            then()
+
+    def fails():
+        # Another job, and a caller with no job, is told while the first moves, runs or copies it.
+        for use in (b.run, contextvars.Context().run):
+            with pytest.raises(memory_reservations.AdmissionRefused, match="^Linear is another job's alone") as refused:
+                use(alone)
+            assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, None, True)
+        # The job's own blocks are not refused, and a model loads beside it.
+        alone()
+        b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+        raise RuntimeError("the forward failed")
+
+    with pytest.raises(RuntimeError, match="the forward failed"):
+        a.run(alone, fails)
+    # The block was left by an error: the module is the next job's, and a caller's with no job.
+    b.run(alone)
+    alone()
+    assert memory_reservations._JOBS == [a.run(memory_reservations.current), b.run(memory_reservations.current)]
+    a.end()
+    b.end()
+
+
 class StateOwner:
     """The patcher of the model whose states are selected: what a state is given as its owner."""
 
@@ -808,6 +886,33 @@ def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
         ended.end()
 
 
+@pytest.mark.parametrize("weights_first", [False, True])
+def test_a_load_admitted_for_its_minimum_reserves_no_more_than_the_device_has_for_it(world, monkeypatch, weights_first):
+    first, second = Job(), Job()
+    first.run(lambda: memory_reservations.current().place(working={DEVICE: 6 * GIB}))
+    # Sampling asks for the memory of its whole batch and names the least it can run with.
+    if not weights_first:
+        # 10 GiB, 6 GiB of them the first job's, 1 GiB of weights: 3 GiB of the 5 GiB asked for are there.
+        model, share = Patcher(world, GIB), 3 * GIB
+    else:
+        # A load that gives weights part of the minimum leaves less than it: the job was admitted for the minimum.
+        monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.9)
+        model, share = Patcher(world, 8 * GIB), 2 * GIB
+    second.run(mm.load_models_gpu, [model], memory_required=5 * GIB, minimum_memory_required=2 * GIB)
+    assert first.run(memory_reservations.reserved, DEVICE) == share
+    if not weights_first:
+        # The first job can still spend what it was admitted for.
+        assert model.loaded_size() == GIB and first.run(memory_reservations.spendable, DEVICE, world.free()) == 6 * GIB
+    else:
+        assert world.free() - 6 * GIB < share
+    # The rest of what it asked for was never there, so it is not a share the job was admitted for.
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        second.run(lambda: memory_reservations.current().place(working={DEVICE: 5 * GIB}))
+    assert refused.value.reason == memory_reservations.PLACEMENT
+    first.end()
+    second.end()
+
+
 def test_a_job_that_plans_again_states_less_of_a_model_for_a_device(world):
     model = Patcher(world, 7 * GIB, dynamic=True)
     a = Job()
@@ -848,7 +953,9 @@ def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(
         writable.model.dynamic_vbars = {DEVICE: vbar}
         assert a.run(memory_reservations.unreserved, DEVICE) == 4 * GIB
         assert a.run(memory_reservations.unreserved, DEVICE, unloadable=True) == 10 * GIB
-        assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 4 * GIB
+        # A library that says so leaves those pages out of its count; one that cannot say counts them.
+        counted = 0 if hasattr(vbar, "evicted_by_allocations") else 6 * GIB
+        assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, counted) == 4 * GIB
 
     # A load that needs 5 GiB of working memory is short of what is free, and only those pages
     # can make it up. The load unloads as many as it needs before it counts on them.
@@ -866,6 +973,25 @@ def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(
     assert refused.value.temporary and writable.model.staged == placed
     b.end()
     c.end()
+
+
+@pytest.mark.parametrize("library_says", [True, False])
+def test_weights_that_give_way_are_spent_beside_pages_an_allocation_leaves(world, library_says):
+    left, gives = Patcher(world, 3 * GIB, dynamic=True), Patcher(world, 2 * GIB, dynamic=True)
+    mm.load_models_gpu([left, gives])
+    left.model.staged, gives.model.staged, left.model.comfy_writable = 3 * GIB, 2 * GIB, True
+    counted = 5 * GIB  # a library that cannot say which pages an allocation takes counts every page
+    if library_says:
+        left.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: False)}
+        gives.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: True)}
+        counted = 2 * GIB  # and one that says leaves out those it leaves
+    # 5 GiB free and 2 GiB that give way, whichever library counted them.
+    assert memory_reservations.spendable(DEVICE, world.free(), counted) == 7 * GIB
+    # Under another job that holds the model they are that job's, whichever library counted them.
+    holder = Job()
+    holder.run(mm.load_models_gpu, [gives])
+    assert memory_reservations.spendable(DEVICE, world.free(), counted) == 5 * GIB - memory_reservations.reserved(DEVICE)
+    holder.end()
 
 
 def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(world):
@@ -1142,7 +1268,7 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
 
     monkeypatch.setattr(sampler_helpers, "prepare_model_patcher", preparing)
     a, b, results = Job(), Job(), []
-    holder = a.run(memory_reservations.current)
+    beside = a.context.copy()
     running = patcher.clone()
     running.add_wrapper_with_key(patcher_extension.WrappersMP.OUTER_SAMPLE, "passes on", lambda run, *arguments, **named: run(*arguments, **named))
     sampling = threading.Thread(target=lambda: results.append(a.run(sample, running, held_up)))
@@ -1179,12 +1305,16 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
         # Nor is it unloaded to be changed.
         with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
             b.run(mm.unload_model_and_clones, same)
-    # A thread of the running job is not refused, and the run is not over when it leaves.
+    # A context of the running job that the run did not start would be a second run of it.
     def runs_it_too():
-        with holder.attach(), memory_reservations.executing([same]):
+        with memory_reservations.executing([same]):
             pass
 
-    contextvars.copy_context().run(runs_it_too)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another run of this job"):
+        beside.run(runs_it_too)
+    # A context copied from the run, as a pool's thread has, is part of it, and the run is not
+    # over when that one leaves.
+    a.context.copy().run(runs_it_too)
     with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job"):
         b.run(sample, same)
     # Another model is sampled meanwhile: nothing is locked while a model runs.
@@ -1199,6 +1329,35 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
         b.run(sample, same)
     assert torch.equal(b.run(sample, running.clone()), alone) and patcher.model.current_patcher is None
     a.end()
+    b.end()
+
+
+def test_a_caller_with_no_job_samples_a_model_as_a_job_does(world):
+    patcher = sampled_model()
+    alone = sample(patcher)
+    reached, resume, results = threading.Event(), threading.Event(), []
+
+    def held_up(*arguments):
+        if not reached.is_set():
+            reached.set()
+            assert resume.wait(10)
+
+    # A caller with no job is between two steps. A job, and another caller with no job, are
+    # told as they would be beside a job; the order in which the two came does not matter.
+    sampling = threading.Thread(target=lambda: results.append(contextvars.Context().run(sample, patcher.clone(), held_up)))
+    sampling.start()
+    assert reached.wait(10)
+    b = Job()
+    for use in (b.run, contextvars.Context().run):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="run by another job") as refused:
+            use(sample, patcher.clone())
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    resume.set()
+    sampling.join(10)
+    assert len(results) == 1 and torch.equal(results[0], alone)
+    # Its sampling is over, and it holds nothing: the model is anyone's.
+    assert memory_reservations._JOBS == [b.run(memory_reservations.current)]
+    assert torch.equal(b.run(sample, patcher.clone()), alone) and torch.equal(sample(patcher.clone()), alone)
     b.end()
 
 
