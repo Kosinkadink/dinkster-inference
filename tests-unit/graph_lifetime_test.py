@@ -33,7 +33,7 @@ def test_cleanup_does_not_release_another_threads_queue(monkeypatch):
     monkeypatch.setattr(management, "device_supports_non_blocking", lambda device: True)
     monkeypatch.setattr(management, "NUM_STREAMS", 1)
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda module: released.append(module))
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda module: released.append(module))
     monkeypatch.setattr(prefetch, "cleanup_prefetched_modules", lambda module, _: released.append(module))
 
     def run(index):
@@ -79,8 +79,8 @@ def test_shared_graph_root_keeps_each_invocations_block_pins(monkeypatch, failur
         pins[block] -= 1
         assert pins[block] >= 0
 
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     contexts = [contextvars.Context(), contextvars.Context()]
     scopes = [prefetch.graph_execution(), prefetch.graph_execution()]
     closed = [False, False]
@@ -202,8 +202,8 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
     state.graphs[graph_root] = {"device": devices[0], "graph": SimpleNamespace(reset=lambda: order.append("reset"))}
     management.PENDING_VBAR_CASTS[987] = ("orphan", (None, devices[0], 987))
     monkeypatch.setattr(torch.cuda, "synchronize", fallback)
-    monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_unpin", order.append)
-    monkeypatch.setattr(management.comfy_aimdo.model_vbar, "vbar_fault", lambda block: block)
+    monkeypatch.setattr(management.dinkster_aimdo.model_vbar, "vbar_unpin", order.append)
+    monkeypatch.setattr(management.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: block)
     for block in ("published-first", "published-second"):
         assert prefetch.fault_graph_blocks(graph_root, [block]) == [block]
     monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
@@ -425,7 +425,7 @@ def test_unproven_worker_storage_survives_exit_without_recovery(monkeypatch, cap
     monkeypatch.setattr(management, "current_stream", lambda device: stream)
     monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device: wait())
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def forward():
         state = prefetch._graph_state()
@@ -520,10 +520,10 @@ def graph_backend(monkeypatch):
     monkeypatch.setattr(prefetch, "malloc_graph_enabled", lambda device: True)
     monkeypatch.setattr(prefetch, "_warmup_blas", lambda device: None)
     monkeypatch.setattr(prefetch, "pin_modules", lambda *args: (None, True))
-    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", recorder)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: residency[0])
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda block: None)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.malloc_graph, "record", recorder)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: residency[0])
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda block: None)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
     monkeypatch.setattr(management, "current_stream", lambda device: stream)
     monkeypatch.setattr(management, "is_device_cuda", lambda device: True)
     monkeypatch.setattr(management, "synchronize", lambda: None)
@@ -545,7 +545,7 @@ def graph_backend(monkeypatch):
 def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_backend, monkeypatch, caplog, shared_job, peer_failure):
     role = threading.local()
     errors = []
-    record = prefetch.comfy_aimdo.malloc_graph.record
+    record = prefetch.dinkster_aimdo.malloc_graph.record
 
     def recorder(*args):
         graph = record(*args)
@@ -559,7 +559,7 @@ def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_bac
         graph.pop = broken_pop
         return graph
 
-    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", recorder)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.malloc_graph, "record", recorder)
 
     def step():
         with prefetch.malloc_graph_scope(graph_backend.device):

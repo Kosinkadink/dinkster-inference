@@ -8,9 +8,9 @@ import weakref
 import comfy_kitchen as ck
 import torch
 
-import comfy_aimdo.malloc_graph
-import comfy_aimdo.model_vbar
-import comfy_aimdo.torch
+import dinkster_aimdo.malloc_graph
+import dinkster_aimdo.model_vbar
+import dinkster_aimdo.torch
 from dinkster_inference.cli_args import args, PerformanceFeature
 import dinkster_inference.memory_management
 import dinkster_inference.memory_reservations
@@ -187,7 +187,7 @@ def malloc_graph_begin(device):
             # CUDAGraph.reset() releases workspaces even when its stream is retained.
             with torch.cuda.stream(capture_stream):
                 _warmup_blas(device)
-        graph = comfy_aimdo.malloc_graph.record(
+        graph = dinkster_aimdo.malloc_graph.record(
             dinkster_inference.model_management.current_stream(device), args.assert_graph_breaks
         )
         graph._comfy_cuda_graph_modules = weakref.WeakSet()
@@ -292,7 +292,7 @@ def resolve_pinned_modules(comfy_modules, device, dtype, offload_stream, fully_f
         relayout.append(s)
     for s in relayout:
         if isinstance(s, (dinkster_inference.ops.MixedPrecisionOp, dinkster_inference.ops.CombinedLinear)) and isinstance(s._v_weight, QuantizedTensor) and not s._full_precision_mm:
-            storage = comfy_aimdo.torch.aimdo_to_tensor(s._v, device)
+            storage = dinkster_aimdo.torch.aimdo_to_tensor(s._v, device)
             if s.comfy_gemv_optimized:
                 s._v_weight = s._v_weight.optimize_for_gemv(storage)
             else:
@@ -401,12 +401,12 @@ def _stage_next(queue, device):
         refused = None
         try:
             for s in modules:
-                signature = comfy_aimdo.model_vbar.vbar_fault(s._v)
+                signature = dinkster_aimdo.model_vbar.vbar_fault(s._v)
                 if signature is None:
                     refused = "vbar_fault_refused"
                     break
                 dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"signature": signature, "resident": False, "allocation": s._v}
-                dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = comfy_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature)
+                dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = dinkster_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature)
         except Exception:
             refused = "vbar_fault_error"
         if refused is None and dinkster_inference.model_management.scratch_hold(stream, modules[0]) is not hold:
@@ -447,7 +447,7 @@ def cleanup_prefetched_modules(module, comfy_modules):
         state.block_pins.pop(module, None)
     for block in blocks:
         try:
-            comfy_aimdo.model_vbar.vbar_unpin(block)
+            dinkster_aimdo.model_vbar.vbar_unpin(block)
         except Exception as e:
             if first_error is None:
                 first_error = e
@@ -462,7 +462,7 @@ def fault_graph_blocks(module, blocks):
     pinned = []
     try:
         for block in blocks:
-            signature = comfy_aimdo.model_vbar.vbar_fault(block)
+            signature = dinkster_aimdo.model_vbar.vbar_fault(block)
             if signature is None:
                 return None
             pinned.append(block)
@@ -474,7 +474,7 @@ def fault_graph_blocks(module, blocks):
         return signatures
     finally:
         for block in pinned:
-            comfy_aimdo.model_vbar.vbar_unpin(block)
+            dinkster_aimdo.model_vbar.vbar_unpin(block)
 
 def _drop_graph(module, *, streams_done=False):
     state = _graph_state()
@@ -779,7 +779,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         signatures = fault_graph_blocks(module, blocks)
         if signatures is not None:
             graph_hit = (graph.get("key") == graph_key and len(signatures) == len(graph["signatures"])
-                         and all(comfy_aimdo.model_vbar.vbar_signature_compare(a, b) for a, b in zip(signatures, graph["signatures"])))
+                         and all(dinkster_aimdo.model_vbar.vbar_signature_compare(a, b) for a, b in zip(signatures, graph["signatures"])))
         if not graph_hit:
             _drop_graph(module)
             graph = None

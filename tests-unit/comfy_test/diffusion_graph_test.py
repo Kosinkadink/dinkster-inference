@@ -255,7 +255,7 @@ def test_blas_warmup_precedes_new_allocation_recordings(monkeypatch, enabled, re
     monkeypatch.setattr(prefetch, "GRAPH_CAPTURE_STREAMS", {device: capture_stream} if retained_capture_stream else {torch.device("cuda:0"): object()})
     monkeypatch.setattr(prefetch, "malloc_graph_enabled", lambda device: enabled)
     monkeypatch.setattr(prefetch, "_warmup_blas", warmup)
-    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", record)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.malloc_graph, "record", record)
     monkeypatch.setattr(dinkster_inference.model_management, "current_stream", lambda device: stream)
     monkeypatch.setattr(prefetch.ck, "set_allocation_context", lambda context: None, raising=False)
     monkeypatch.setattr(torch.cuda, "stream", use_capture_stream)
@@ -345,9 +345,9 @@ def test_blas_workspace_is_restored_after_graph_reset(monkeypatch, recapture, co
     monkeypatch.setattr(prefetch.args, "disable_cuda_graphs", False)
     monkeypatch.setattr(prefetch, "pin_modules", lambda *args: (None, True))
     monkeypatch.setattr(prefetch, "_warmup_blas", warmup)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: signature)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda block: None)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: signature)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda block: None)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
     monkeypatch.setattr(dinkster_inference.model_management, "synchronize", synchronize)
     monkeypatch.setattr(dinkster_inference.model_management, "current_stream", lambda device: current_stream)
     monkeypatch.setattr(torch.cuda, "stream", stream)
@@ -367,7 +367,7 @@ def test_blas_workspace_is_restored_after_graph_reset(monkeypatch, recapture, co
         assert events.index("reset") < events.index("pause") < events.index("warmup") < events.index("capture")
     assert events[-4:] == ["core", "pause", "capture_end", "replay"]
     assert module._comfy_graph["signatures"] == [signature]
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: True)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: True)
     prefetch.prefetch_queue_pop([None, module, None], device, module, core=core, enable_graph=True, malloc_scope="block", graph_key=())
     assert events.count("warmup") == int(recapture)
     assert events.count("capture") == events.count("core") == 1

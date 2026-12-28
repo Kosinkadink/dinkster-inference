@@ -28,12 +28,12 @@ def cpu_backed_dynamic_state(monkeypatch):
         file.write(ctypes.string_at(pointer, size))
 
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
-    monkeypatch.setattr(dinkster_inference.model_patcher.comfy_aimdo.host_buffer, "HostBuffer",
+    monkeypatch.setattr(dinkster_inference.model_patcher.dinkster_aimdo.host_buffer, "HostBuffer",
                         lambda *args: SimpleNamespace(size=0))
     monkeypatch.setattr(dinkster_inference.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.model_management, "unload_model_and_clones", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.model_management, "synchronize", lambda: None)
-    monkeypatch.setattr(dinkster_inference.model_patcher.comfy_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
+    monkeypatch.setattr(dinkster_inference.model_patcher.dinkster_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
 
 
 def refs(patcher):

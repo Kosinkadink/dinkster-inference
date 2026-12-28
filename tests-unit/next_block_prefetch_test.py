@@ -146,8 +146,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         s: SimpleNamespace(size=lambda: 1 if stop in ("capacity", "resident_capacity", "cast_capacity") else 4096) for s in streams
     })
     monkeypatch.setattr(prefetch.dinkster_inference.ops, "cast_modules_with_vbar", cast)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda allocation: "new")
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda allocation: "new")
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
     monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
@@ -171,7 +171,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         prefetch._graph_state().block_pins[previous] = [["previous_graph_block"]]
         queue[0] = (None, (previous, []))
         queue.consumer_stream = compute_stream
-        monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+        monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def run(s):
         assert mm.PREFETCHED_CASTS[s]["ready"]
@@ -230,7 +230,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                                       "weights": prefetch._graph_weights((s,))}
                     monkeypatch.setattr(args, "disable_cuda_graphs", False)
                     monkeypatch.setattr(prefetch, "GRAPH_CAPTURE_STREAMS", {device: compute_stream})
-                    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", lambda allocation: None)
+                    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", lambda allocation: None)
                     prefetch.MALLOC_GRAPHS[threading.get_ident()] = SimpleNamespace(_comfy_active=True)
                 prefetch.prefetch_queue_pop(queue, device, s, core=lambda: run(s), enable_graph=graph_requested,
                                             graph_key=() if graph_requested else None)
@@ -328,9 +328,9 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: SimpleNamespace(size=lambda: 4096) for stream in (demand, staged)})
     monkeypatch.setattr(prefetch.dinkster_inference.ops, "cast_modules_with_vbar", cast)
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda allocation: "pinned")
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda allocation: "pinned")
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     monkeypatch.setattr(reservations, "marked", lambda streams: [])
 
     def core():
@@ -492,10 +492,10 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch(stream) for stream in (demand, staging)})
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
-    monkeypatch.setattr(prefetch.comfy_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: allocation if isinstance(allocation, torch.Tensor) else torch.empty(1024, dtype=torch.uint8))
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: allocation if isinstance(allocation, torch.Tensor) else torch.empty(1024, dtype=torch.uint8))
     monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
     monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
 

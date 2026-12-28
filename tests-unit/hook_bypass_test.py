@@ -191,7 +191,7 @@ def lora(out_features, in_features, rank=3, alpha=1.5, dora_scale=None):
 
 
 def dynamic_patcher(model, monkeypatch):
-    monkeypatch.setattr(dinkster_inference.model_patcher.comfy_aimdo.host_buffer, "HostBuffer", mock.MagicMock())
+    monkeypatch.setattr(dinkster_inference.model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", mock.MagicMock())
     # CPU construction reroutes to ModelPatcher, so build the dynamic patcher directly.
     patcher = object.__new__(dinkster_inference.model_patcher.ModelPatcherDynamic)
     dinkster_inference.model_patcher.ModelPatcher.__init__(patcher, model, CPU, CPU)

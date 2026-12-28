@@ -4,7 +4,7 @@ import dataclasses
 import torch
 from typing import NamedTuple
 
-import comfy_aimdo.host_buffer
+import dinkster_aimdo.host_buffer
 from dinkster_inference.quant_ops import QuantizedTensor, ck
 
 
@@ -27,10 +27,10 @@ def write_tensor_file_slice(tensor, source, stream=None):
     with info.lock:
         if source.device.type == "cuda":
             stream = torch.cuda.current_stream(source.device) if stream is None else stream
-            comfy_aimdo.host_buffer.write_device_to_file(info.file_ref, info.offset, size,
+            dinkster_aimdo.host_buffer.write_device_to_file(info.file_ref, info.offset, size,
                                                         stream.cuda_stream, source.data_ptr(), source.device.index)
         elif source.device.type == "cpu":
-            comfy_aimdo.host_buffer.write_host_to_file(info.file_ref, info.offset, size, source.data_ptr())
+            dinkster_aimdo.host_buffer.write_host_to_file(info.file_ref, info.offset, size, source.data_ptr())
         else:
             raise ValueError("Tensor file writes require a CPU or CUDA source")
 
@@ -76,7 +76,7 @@ def read_tensor_file_slice_into(tensor, destination, stream=None, destination2=N
 
     if destination is None:
         stream_ptr = getattr(stream, "cuda_stream", 0) if stream is not None else 0
-        comfy_aimdo.host_buffer.read_file_to_device(file_obj, info.offset, info.size,
+        dinkster_aimdo.host_buffer.read_file_to_device(file_obj, info.offset, info.size,
                                                     stream_ptr, destination2.data_ptr(),
                                                     destination2.device.index,
                                                     mark_cold=False)

@@ -31,8 +31,8 @@ import dinkster_inference.pinned_memory
 import dinkster_inference.rmsnorm
 import dinkster_inference.utils
 
-import comfy_aimdo.model_vbar
-import comfy_aimdo.torch
+import dinkster_aimdo.model_vbar
+import dinkster_aimdo.torch
 
 def run_every_op():
     if torch.compiler.is_compiling():
@@ -224,7 +224,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                 raise RuntimeError("Prefetch exceeds admitted cast buffer capacity")
         else:
             cast_buffer = dinkster_inference.model_management.get_aimdo_cast_buffer(offload_stream, device)
-        buffer = comfy_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
+        buffer = dinkster_aimdo.torch.aimdo_to_tensor(cast_buffer.get(buffer_size, cast_buffer_offset), device)
         cast_buffer_offset += buffer_size
         return buffer
 
@@ -249,10 +249,10 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                         dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] = False
             elif group is None or group._v_weight is None:
                 allocation = s._v
-                signature = comfy_aimdo.model_vbar.vbar_fault(allocation)
+                signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
                 dinkster_inference.model_management.PREFETCHED_CASTS[s] = {
                     "signature": signature,
-                    "resident": comfy_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature),
+                    "resident": dinkster_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature),
                     "allocation": allocation,
                 }
             else:
@@ -264,10 +264,10 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                 if s not in group_faults:
                     for m in group.linears:
                         allocation = m._v
-                        signature = comfy_aimdo.model_vbar.vbar_fault(allocation)
+                        signature = dinkster_aimdo.model_vbar.vbar_fault(allocation)
                         dinkster_inference.model_management.PREFETCHED_CASTS[m] = {
                             "signature": signature,
-                            "resident": comfy_aimdo.model_vbar.vbar_signature_compare(signature, m._v_signature),
+                            "resident": dinkster_aimdo.model_vbar.vbar_signature_compare(signature, m._v_signature),
                             "allocation": allocation,
                         }
                         group_faults.add(m)
@@ -288,7 +288,7 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
                 continue
 
             materialize_meta_param(s, ["weight", "bias"])
-            xfer_dest = comfy_aimdo.torch.aimdo_to_tensor(s._v, device) if signature is not None else None
+            xfer_dest = dinkster_aimdo.torch.aimdo_to_tensor(s._v, device) if signature is not None else None
             cast_geometry = dinkster_inference.memory_management.tensors_to_geometries([ s.weight, s.bias ])
             cast_dest = None
             needs_cast = False
@@ -1291,7 +1291,7 @@ class CombinedLinear:
             weights.append(s._v_weight)
         # Members are loaded back to back, so their VBAR allocations are consecutive in member order.
         v = (self.linears[0]._v[0], min(s._v[1] for s in self.linears), sum(s._v[2] for s in self.linears))
-        weight = dinkster_inference.memory_management.cat_gathered(weights, comfy_aimdo.torch.aimdo_to_tensor(v, device))
+        weight = dinkster_inference.memory_management.cat_gathered(weights, dinkster_aimdo.torch.aimdo_to_tensor(v, device))
         if weight is None:
             return
         self._v = v
