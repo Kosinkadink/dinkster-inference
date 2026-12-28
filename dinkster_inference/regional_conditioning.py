@@ -12,6 +12,8 @@ This module holds what that needs beyond the upstream sampler:
 - evaluations that cannot change the result are not run: a region whose weight is zero
   everywhere, and a region whose model inputs equal another evaluation's.
 """
+import math
+
 import torch
 
 import dinkster_inference.hooks
@@ -34,37 +36,40 @@ class StreamMasks:
                           for mask, channels in zip(self.masks, self.channels)], dim=-1)
 
 
-def frame_weights(starts, frames):
-    """Per latent frame, the share each of `frames` source frames has in it.
+def frame_weights(starts):
+    """Per latent frame, the share each source frame has in it.
 
-    `starts` is the source frame every latent frame starts at, plus the end of the last
-    one. A mask whose frame count differs from that end is spread over the same span.
+    `starts` is the source frame every latent frame starts at, plus the end of the last one.
     """
-    scale = frames / starts[-1]
-    rows = []
-    for k in range(len(starts) - 1):
-        low, high = starts[k] * scale, starts[k + 1] * scale
-        rows.append([max(0.0, min(high, frame + 1) - max(low, frame)) / (high - low) for frame in range(frames)])
-    return rows
+    return [[1.0 / (starts[k + 1] - starts[k]) if starts[k] <= frame < starts[k + 1] else 0.0 for frame in range(starts[-1])]
+            for k in range(len(starts) - 1)]
 
 
-def _picture_mask(model, mask, shape, expand_frames):
-    """`mask` as [batch, frames, height, width] mapped onto a picture stream of `shape`, as [batch, 1, *shape[2:]]."""
+def _picture_mask(model, mask, shape, expand_frames, per_frame):
+    """`mask` as [batch, frames, height, width] mapped onto a picture stream of `shape`, as [batch, 1, *shape[2:]].
+
+    `per_frame` says the mask's frames are weights for single frames, so one frame is not a picture for all of them.
+    """
     height, width = shape[-2], shape[-1]
     if mask.shape[-2:] != (height, width):
         mask = dinkster_inference.utils.common_upscale(mask, width, height, 'bilinear', 'none')
     frames = mask.shape[1]
     if len(shape) == 4:
-        if frames != 1:
+        if frames != 1 or per_frame:
             raise ValueError(f"A conditioning mask with {frames} frames cannot weight a latent stream without frames.")
         return mask
     latent_frames = shape[2]
-    if frames == 1:
+    if frames == 1 and not (per_frame and latent_frames != 1):
         if expand_frames:
             mask = mask.expand(-1, latent_frames, -1, -1)
     elif frames != latent_frames:
+        starts = model.latent_frame_starts(latent_frames)
+        if frames != starts[-1]:
+            # no frame of such a mask can be told to belong to a frame of the latent
+            raise ValueError(f"A conditioning mask with {frames} frames cannot weight a latent of {latent_frames} frames made from {starts[-1]} source frames. "
+                             "Give one weight per source frame, one per latent frame, or a single picture.")
         # source frames: every latent frame takes the mean of the mask over the frames it spans
-        weights = torch.tensor(frame_weights(model.latent_frame_starts(latent_frames), frames), dtype=mask.dtype, device=mask.device)
+        weights = torch.tensor(frame_weights(starts), dtype=mask.dtype, device=mask.device)
         mask = torch.einsum('kf,bfhw->bkhw', weights, mask)
     return mask.unsqueeze(1)
 
@@ -73,10 +78,12 @@ def resolve_masks(model, conditions, noise, latent_shapes, device):
     """Map conditioning masks in picture coordinates onto the latent streams being sampled.
 
     A mask is [height, width], [frames, height, width] or [batch, frames, height, width],
-    with frames counted in latent frames or in source frames. It describes the first
+    with one frame per latent frame or one per source frame. It describes the first
     stream; every other stream gets weight zero, so it follows the base conditioning.
     Latents without frames, and masks that already hold one weight per element of a
-    packed latent, are left to the sampler's own mask handling.
+    packed latent, are left to the sampler's own mask handling, where a mask's first
+    dimension is the batch. A mask whose frames cannot be told to belong to frames of
+    the latent raises instead of weighting every frame alike.
     """
     packed = latent_shapes is not None and len(latent_shapes) > 1
     if packed:
@@ -84,6 +91,11 @@ def resolve_masks(model, conditions, noise, latent_shapes, device):
     elif noise.ndim == 5:
         shapes = [tuple(noise.shape)]
     else:
+        for cond in conditions:
+            mask = cond.get('mask', None)
+            if mask is not None and cond.get('mask_per_frame', False) and mask.shape[0] != noise.shape[0]:
+                raise ValueError(f"Frame weights for {mask.shape[0]} frames cannot weight a latent of shape {tuple(noise.shape)}: "
+                                 "without a frame dimension its frames are its batch, and the counts differ.")
         return
     for i, cond in enumerate(conditions):
         mask = cond.get('mask', None)
@@ -91,7 +103,7 @@ def resolve_masks(model, conditions, noise, latent_shapes, device):
             continue
         mask = mask.to(device=device)
         mask = mask.reshape((1,) * (4 - mask.ndim) + tuple(mask.shape))
-        picture = _picture_mask(model, mask, shapes[0], expand_frames=packed)
+        picture = _picture_mask(model, mask, shapes[0], expand_frames=packed, per_frame=cond.get('mask_per_frame', False))
         others = [torch.zeros((1, 1) + shape[2:], dtype=picture.dtype, device=device) for shape in shapes[1:]]
         streams = StreamMasks((picture, *others), tuple(shape[1] for shape in shapes))
         modified = cond.copy()
@@ -257,9 +269,16 @@ def curve_keyframes(points):
 def regions_over_base(base, regions, shared_hooks=None):
     """A conditioning that blends regions over `base`, with `base` as the default that takes what the masks leave.
 
-    Each region is a dict with a `mask` in picture coordinates and optionally `hooks`,
-    `strength` (a multiplier on the mask) and `conditioning` (the base's when absent).
-    `shared_hooks` act on the base and on every region, before the region's own.
+    Each region is a dict with a `mask` in picture coordinates, `frame_strengths` (one
+    weight per latent frame or per source frame, as a control's frame strengths), or
+    both, which multiply. It optionally has `hooks`, `strength` (a multiplier on the
+    mask) and `conditioning` (the base's when absent). `shared_hooks` act on the base
+    and on every region, before the region's own.
+
+    A frame's weight is the share of the region's prediction in that frame, between 0
+    and 1. Frame strengths, and a mask of several pictures, are weights for single
+    frames: sampling raises when their count is not the latent's frames or its source
+    frames (the batch, for a latent without a frame dimension).
     """
     if shared_hooks is not None:
         base = dinkster_inference.hooks.set_hooks_for_conditioning(base, shared_hooks)
@@ -270,6 +289,31 @@ def regions_over_base(base, regions, shared_hooks=None):
             conditioning = base
         elif shared_hooks is not None:
             conditioning = dinkster_inference.hooks.set_hooks_for_conditioning(conditioning, shared_hooks)
-        combined.extend(dinkster_inference.hooks.set_conds_props(
-            [conditioning], region.get('strength', 1.0), 'default', mask=region['mask'], hooks=region.get('hooks', None))[0])
+        mask, strengths = region.get('mask', None), region.get('frame_strengths', None)
+        if strengths is not None:
+            mask = _with_frame_strengths(mask, strengths)
+        elif mask is None:
+            raise ValueError("A region needs a mask or frame strengths.")
+        placed = dinkster_inference.hooks.set_conds_props(
+            [conditioning], region.get('strength', 1.0), 'default', mask=mask, hooks=region.get('hooks', None))[0]
+        if strengths is not None or (mask.ndim == 3 and mask.shape[0] != 1):
+            placed = [[cond, dict(options, mask_per_frame=True)] for cond, options in placed]
+        combined.extend(placed)
     return dinkster_inference.hooks.set_default_conds_and_combine([combined], [base])[0]
+
+
+def _with_frame_strengths(mask, strengths):
+    """A mask of one picture per frame from frame strengths and an optional mask over the picture or over the same frames."""
+    strengths = tuple(float(value) for value in strengths)
+    if not strengths or not all(math.isfinite(value) for value in strengths):
+        raise ValueError("Frame strengths must be a nonempty finite sequence")
+    if not all(0.0 <= value <= 1.0 for value in strengths):
+        # a frame's weight is its share of the blend with the base; more than all of it does not make the region stronger
+        raise ValueError("Frame strengths of a region must lie between 0 and 1. A stronger effect belongs in the strength of the region's hooks.")
+    weights = torch.tensor(strengths).reshape(-1, 1, 1)
+    if mask is None:
+        return weights
+    if mask.ndim not in (2, 3) or (mask.ndim == 3 and mask.shape[0] not in (1, len(strengths))):
+        raise ValueError(f"A mask of shape {tuple(mask.shape)} cannot be combined with {len(strengths)} frame strengths: "
+                         "give one picture, or one picture per frame strength.")
+    return weights.to(device=mask.device, dtype=mask.dtype) * mask
