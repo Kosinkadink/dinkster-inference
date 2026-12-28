@@ -41,6 +41,8 @@ library dinkster_inference/comfy_types/__init__.py
 library dinkster_inference/conds.py
 library dinkster_inference/configurable.py
 library dinkster_inference/context_windows.py
+library dinkster_inference/spatial_windows.py
+library dinkster_inference/window_dispatch.py
 library dinkster_inference/controlnet.py
 library dinkster_inference/controlnet_patches.py
 library dinkster_inference/diffusers_convert.py
@@ -485,6 +487,7 @@ tests tests-unit/memory_reservations_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_diffsynth_control_test.py
+tests tests-unit/sampler_batch_inputs_test.py
 tests tests-unit/multigpu_context_test.py
 tests tests-unit/next_block_prefetch_test.py
 tests tests-unit/prefetch_ownership_test.py
