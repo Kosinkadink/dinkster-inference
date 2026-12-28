@@ -395,21 +395,35 @@ def _happened(event):
 
 
 def unfinished(devices):
-    """Waits for all the work queued on each CUDA device of `devices`, on whatever stream,
-    and returns the error of every device whose wait failed, by device. Every device is
+    """Waits for all the work queued on each of `devices`, on whatever stream, and returns
+    the error of every device it could not show that for, by device. Every device is
     waited for, also after one has failed. With nothing returned, all of it has run.
 
-    It is the proof of last resort after a wait for marks has failed, and holds up every
-    thread that uses the devices: it is called outside locks, and on an error only."""
+    The caller had work queued that a wait for marks could not show done, so nothing is
+    taken for granted: a CUDA device is waited for also where CUDA does not look
+    initialized, and one that cannot be waited for is returned. A CUDA device without an
+    index stands for whichever one a thread worked on, so every CUDA device is waited
+    for, and it is returned where one of them fails. What runs on the CPU has run when
+    the call that ran it returns. Of any other device, and of one the caller cannot
+    name (None), nothing can be shown here.
+
+    It is the proof of last resort, and holds up every thread that uses the devices: it
+    is called outside locks, and on an error only."""
     failed = {}
-    if not torch.cuda.is_initialized():
-        return failed
     for device in dict.fromkeys(devices):
-        if device.type == "cuda":
+        if device is not None and device.type == "cpu":
+            continue
+        if device is None or device.type != "cuda":
+            failed[device] = RuntimeError(f"work queued on {device} cannot be waited for")
+            continue
+        each = [device]
+        if device.index is None:
+            each += [torch.device("cuda", index) for index in range(torch.cuda.device_count())]
+        for one in each:
             try:
-                torch.cuda.synchronize(device)
+                torch.cuda.synchronize(one)
             except BaseException as error:
-                failed[device] = error
+                failed.setdefault(device, error)
     return failed
 
 
@@ -418,21 +432,39 @@ def quarantine(devices, error):
     to have run, and `error` is why. Every load of a model to one of them and every
     placement there is refused from now on with `DEVICE_UNPROVEN`. A job that cannot
     end does this itself; so does a caller with no job that could not prove its own
-    work done, which keeps what that work uses."""
+    work done, which keeps what that work uses.
+
+    A device without an index closes every device of its kind, since it stands for
+    whichever one a thread worked on. A device the caller cannot name (None), or no
+    device at all, closes every device but the CPU: nothing can be shown healthy. The
+    CPU is never closed, because nothing is queued on it."""
     with LOCK:
-        for device in devices:
-            _QUARANTINED.setdefault(device, error)
+        for device in list(devices) or [None]:
+            if device is None or device.type != "cpu":
+                _QUARANTINED.setdefault(device, error)
 
 
 def quarantined(device):
-    """The error that left the work queued on `device` unproven, or None."""
+    """The error that left the work queued on `device` unproven, or None.
+
+    A device with an index is closed by its own entry, by one of its kind without an
+    index and by one nobody could name; a named device of its kind with another index
+    leaves it open. A device without an index, which may be any of its kind, is closed
+    by every entry of its kind, and a device the caller cannot name (None) by every
+    entry."""
     with LOCK:
-        return _QUARANTINED.get(device)
+        if device is not None and device.type == "cpu":
+            return None
+        for closed, error in _QUARANTINED.items():
+            if closed is None or device is None or (closed.type == device.type and (
+                    closed.index is None or device.index is None or closed.index == device.index)):
+                return error
+        return None
 
 
 def _ensure_proven(device, requested):
     """Refuses `requested` bytes on a device that is quarantined."""
-    error = _QUARANTINED.get(device)
+    error = quarantined(device)
     if error is not None:
         raise AdmissionRefused(
             f"work queued on {device} was never shown to have run ({error!r}), and nothing is loaded or placed "

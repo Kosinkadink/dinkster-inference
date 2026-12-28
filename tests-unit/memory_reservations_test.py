@@ -1210,7 +1210,6 @@ def devices(monkeypatch):
         if device in devices.lost:
             raise RuntimeError("device lost")
 
-    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: True)
     monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
     monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
     monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {})
@@ -1380,6 +1379,51 @@ def test_a_refusal_that_only_a_job_that_never_ends_causes_is_not_temporary(world
     assert (called, released) == ([GIB], [GIB]) and memory_reservations.reserved(OTHER) == 0
     with pytest.raises(RuntimeError, match="ended"):
         job.on_release(fails)
+def test_a_device_closed_without_an_index_or_a_name_closes_every_device_it_may_be(world, devices, monkeypatch):
+    any_cuda, cpu, other_kind, error = torch.device("cuda"), torch.device("cpu"), torch.device("mps"), RuntimeError("lost")
+    closed = memory_reservations.quarantined
+
+    def closes(*entries):
+        monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+        memory_reservations.quarantine(entries, error)
+        return [device for device in (DEVICE, OTHER, any_cuda, other_kind, None, cpu) if closed(device) is error]
+
+    # A device closed by its index leaves a named peer open. The device without an index may be
+    # it, and so may one nobody can name. The CPU queues nothing and is never closed.
+    assert closes(OTHER, cpu) == [OTHER, any_cuda, None]
+    mm.load_models_gpu([Patcher(world, GIB)])
+    for patcher in (Patcher(world, GIB, device=OTHER), Patcher(world, GIB, device=any_cuda)):
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            mm.load_models_gpu([patcher])
+        assert refused.value.reason == memory_reservations.DEVICE_UNPROVEN and refused.value.__cause__ is error
+    # Closed without an index, it is every device of its kind.
+    assert closes(any_cuda) == [DEVICE, OTHER, any_cuda, None]
+    with pytest.raises(memory_reservations.AdmissionRefused, match="never shown"), memory_reservations.job() as mine:
+        mine.place(working={DEVICE: GIB})
+    # With a device nobody could name, or none named at all, nothing but the CPU is known to be healthy.
+    assert closes(None) == closes() == [DEVICE, OTHER, any_cuda, other_kind, None]
+
+    # A device is waited for although CUDA does not look initialized: work was queued, and a wait
+    # that cannot be made shows nothing. Nor can a device of another kind, or one without a name.
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(torch.cuda, "is_initialized", lambda: False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    devices.lost = {OTHER}
+    assert list(memory_reservations.unfinished([cpu, DEVICE, other_kind, None])) == [other_kind, None]
+    # Without an index every CUDA device is waited for, after one has failed too.
+    devices.lost = {DEVICE}
+    devices.waited.clear()
+    assert list(memory_reservations.unfinished([any_cuda])) == [any_cuda] and devices.waited == [any_cuda, DEVICE, OTHER]
+    devices.lost = set()
+    assert not memory_reservations.unfinished([any_cuda, DEVICE, cpu])
+    # A job whose wait failed and whose device cannot be waited for is kept.
+    devices.lost = {DEVICE}
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with memory_reservations.job() as job:
+            job.place(working={DEVICE: GIB})
+    assert memory_reservations._JOBS == [job] and str(closed(DEVICE)) == "device lost"
+    memory_reservations._JOBS.clear()
 
 
 def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(world, monkeypatch):
