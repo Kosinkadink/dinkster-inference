@@ -14,7 +14,7 @@ returns one whose forward cuts the packed rows into one contiguous share per dev
 - inside a block, `Attention.forward` runs unchanged on the share, and its attention call
   reaches `sequence_exchange.SequenceExchange` through `optimized_attention_override`.
   The exchange is the only part that knows Ulysses from Ring. A rank runs the
-  process-wide attention function, as the exchange's contract says;
+  explicitly supplied whole-attention callback or the process-wide attention function;
 - conditions run one after another, each over all devices: a `CALC_COND_BATCH` wrapper
   takes the copies away from the CFG pool's scheduler for the call.
 
@@ -75,7 +75,8 @@ class _Forward:
         self.rope = [None] * len(devices)
         self.segments = [None] * len(devices)
         self.queues = [None] * len(devices)
-        self.exchange = SequenceExchange(len(devices), run.split.mode, partial=run.split.partial, update=run.split.update)
+        self.exchange = SequenceExchange(len(devices), run.split.mode, partial=run.split.partial, update=run.split.update,
+                                         attend=run.split.attend)
         self.options = [{**args["transformer_options"], "optimized_attention_override": self.exchange.rank(rank)}
                         for rank in range(len(devices))]
         self.last = len(run.models[0].blocks) - 1
@@ -145,11 +146,13 @@ class _Forward:
         outputs: list = [None] * len(run.devices)
         errors = []
         try:
-            if self.shares[0] is None:
-                self._take(0)
-            outputs[0] = self._guarded(0, index, lambda: original_block({
-                **args, "img": self.shares[0], "t_emb": self.t_emb[0], "mod_segments": self.segments[0],
-                "rope_freqs": self.rope[0], "transformer_options": {**self.options[0], "block_index": index}})["img"])
+            def primary():
+                if self.shares[0] is None:
+                    self._take(0)
+                return original_block({
+                    **args, "img": self.shares[0], "t_emb": self.t_emb[0], "mod_segments": self.segments[0],
+                    "rope_freqs": self.rope[0], "transformer_options": {**self.options[0], "block_index": index}})["img"]
+            outputs[0] = self._guarded(0, index, primary)
         except BaseException as error:
             errors.append(error)
         for rank in range(1, len(run.devices)):
@@ -184,10 +187,11 @@ class _Count(dict):
 class SequenceSplit:
     """The state `split_sequence` registers on a model patcher."""
 
-    def __init__(self, mode, partial, update):
+    def __init__(self, mode, partial, update, attend=None):
         self.mode = mode
         self.partial = partial
         self.update = update
+        self.attend = attend
         # (exchange, devices, rows per device) -> forwards that ran so.
         self.ran: dict[tuple, int] = _Count()
 
@@ -216,7 +220,7 @@ class SequenceSplit:
         return {"img": forward.join() if index == forward.last else forward}
 
 
-def split_sequence(model, mode="ulysses", partial=None, update=None):
+def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None):
     """A clone of `model` whose MiniMax-H3 forward is split by rows over its devices, and
     the record of how its forwards ran.
 
@@ -224,6 +228,10 @@ def split_sequence(model, mode="ulysses", partial=None, update=None):
     attends over one part of a row's keys and returns the log of the row's weight there,
     and takes `update`, the kernel that joins the parts, as
     `sequence_exchange.SequenceExchange` describes them.
+
+    Ulysses optionally takes an explicit whole-attention callback
+    `attend(q, k, v, scale=None) -> out`, all in [B,H,S,D] order. Without it the
+    process-wide attention backend is used. No backend is selected automatically.
     """
     from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
 
@@ -231,6 +239,8 @@ def split_sequence(model, mode="ulysses", partial=None, update=None):
         raise SplitRefused(f"unknown sequence split {mode!r}; expected 'ulysses' or 'ring'")
     if mode == "ring" and partial is None:
         raise SplitRefused("Ring needs an attention kernel that returns a row's log weight")
+    if attend is not None and (mode != "ulysses" or not callable(attend)):
+        raise SplitRefused("only Ulysses takes a callable whole-attention backend")
     diffusion_model = model.get_model_object("diffusion_model")
     if not isinstance(diffusion_model, MiniMaxH3Model):
         raise SplitRefused(f"{type(diffusion_model).__name__} is not a MiniMax-H3 model")
@@ -238,7 +248,7 @@ def split_sequence(model, mode="ulysses", partial=None, update=None):
     if any(key[0] == "double_block" for key in replaced):
         raise SplitRefused("the model already has a block replacement")
     model = model.clone()
-    split = SequenceSplit(mode, partial if mode == "ring" else None, update if mode == "ring" else None)
+    split = SequenceSplit(mode, partial if mode == "ring" else None, update if mode == "ring" else None, attend)
     for index in range(len(diffusion_model.blocks)):
         model.set_model_patch_replace(split.block, "dit", "double_block", index)
     model.add_wrapper_with_key(dinkster_inference.patcher_extension.WrappersMP.CALC_COND_BATCH, RUN, split.calc_cond_batch)
