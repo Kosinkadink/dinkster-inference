@@ -4552,7 +4552,7 @@ class Cleanup:
         self.loading = [model.shared.clone()]
         assert torch.equal(contextvars.Context().run(sample, self.loading[0]), model.with_injection)
         gc.collect()
-        assert model.seen()[2:] == ("flipped", 1) and len(mm.current_loaded_models) == 1
+        assert model.seen()[2:] == ("flipped", 1)
         self.loading[0].pinned.update(PINNED)
         assert self.joining.pinned is self.loading[0].pinned
         self.loaded = model.seen()
@@ -4693,31 +4693,44 @@ def test_a_patcher_that_goes_while_its_model_is_busy_does_its_work_afterwards(wo
     else:
         with memory_reservations.LOCK:
             goes()
+        # No callback of that work runs under the lock, and letting go of it does none:
+        # whoever looks next does the work.
+        assert cleanup.since_the_load() == (("flipped", 1), [])
+        memory_reservations.settle()
     assert seen == [(("flipped", 1), [])]
     state, done = cleanup.since_the_load()
     assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
 
 
+@pytest.mark.parametrize("goes", ["before, and waits for a run that nobody says is over", "on the thread, at a pin"])
 @pytest.mark.parametrize("taking", ["eviction", "reset"])
-def test_a_thread_that_takes_pins_does_no_work_of_a_patcher_that_has_gone(world, monkeypatch, taking):
-    """The work of a patcher that has gone waits for a run of its model, which is over when
-    what it queued has run: nobody says so. A thread then takes pins of another model. It
-    lets go of the lock at each pin and may be inside a page-out, so it does none of that
-    work, and whoever looks next does it."""
+def test_a_thread_that_takes_pins_does_no_work_of_a_patcher_that_has_gone(world, monkeypatch, taking, goes):
+    """A thread takes pins of one model while the work of a patcher of another model is to
+    do: it waited for a run of its model, which is over when what it queued has run, or
+    the patcher goes on the thread itself. The thread may be inside a page-out, so it
+    does none of that work, and whoever looks next does it."""
     cleanup = Cleanup(monkeypatch)
     pinned = Pinned(monkeypatch, "weights" if taking == "eviction" else "patches")
-    running, run_by_a_job = [True], memory_reservations._run_by_a_job
-    waited_for = cleanup.model.base.model
-    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: (running[0] and model is waited_for) or run_by_a_job(model))
-    dropping = dropped_on_a_thread(cleanup.loading)
-    dropping.start()
-    dropping.join(10)
-    assert not dropping.is_alive() and cleanup.since_the_load() == (("flipped", 1), [])
-    running[0] = False
+    if goes != "on the thread, at a pin":
+        running, run_by_a_job = [True], memory_reservations._run_by_a_job
+        waited_for = cleanup.model.base.model
+        monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: (running[0] and model is waited_for) or run_by_a_job(model))
+        dropping = dropped_on_a_thread(cleanup.loading)
+        dropping.start()
+        dropping.join(10)
+        assert not dropping.is_alive() and cleanup.since_the_load() == (("flipped", 1), [])
+        running[0] = False
     at_a_pin = []
     pinned_memory = model_patcher.dinkster_inference.pinned_memory
     flush = pinned_memory.flush_pin
-    monkeypatch.setattr(pinned_memory, "flush_pin", lambda module, module_pin: at_a_pin.append(cleanup.since_the_load()) or flush(module, module_pin))
+
+    def seen_at_a_pin(module, module_pin):
+        cleanup.loading.clear()
+        gc.collect()
+        at_a_pin.append(cleanup.since_the_load())
+        return flush(module, module_pin)
+
+    monkeypatch.setattr(pinned_memory, "flush_pin", seen_at_a_pin)
     pinned.take(taking)
     assert at_a_pin and all(seen == (("flipped", 1), []) for seen in at_a_pin)
     assert cleanup.since_the_load() == (("flipped", 1), [])
@@ -5117,3 +5130,82 @@ def test_aimdo_loads_spend_only_physical_room_after_pressure_reclaim(world, monk
         mm.load_models_gpu([model])
         assert model.loaded_size() == (13 if backend == "partial" else 10)
         assert state.cached[OTHER] == (197 if backend == "partial" else 200)
+
+
+def test_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed(world, monkeypatch):
+    """The patchers that loaded two models go together, and the work of the first is
+    cancelled in the middle. Whoever looked gets that error. The second model is not left
+    as one a finalizer is at work on: its pins can be taken, its work is still to do and
+    is done by whoever looks next, and it runs."""
+    first, second = Cleanup(monkeypatch), Cleanup(monkeypatch)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    first.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    # A run of both models is stood in for while they go, so the work of both waits and is
+    # claimed at once by whoever looks next.
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    for going in (first, second):
+        going.loading.clear()
+        gc.collect()
+    standing[0] = False
+    assert [left.model for left in memory_reservations._LEFT] == [first.model.base.model, second.model.base.model]
+    with pytest.raises(asyncio.CancelledError) as raised:
+        memory_reservations.settle()
+    assert raised.value is cancelled
+    assert not memory_reservations.finalizing(first.model.base.model)
+    assert not memory_reservations.finalizing(second.model.base.model)
+    # The work of the second is neither done nor lost, and waits while its pins are taken.
+    assert [left.model for left in memory_reservations._LEFT] == [second.model.base.model]
+    with memory_reservations.taking_pins(second.joining) as taken:
+        assert taken
+        memory_reservations.settle()
+        assert second.since_the_load() == (("flipped", 1), [])
+    memory_reservations.settle()
+    state, done = second.since_the_load()
+    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert not memory_reservations._LEFT
+    b = Job()
+    assert torch.equal(b.run(sample, second.joining), second.model.with_injection)
+    b.end()
+
+
+def test_a_job_ends_although_work_of_a_finalizer_was_cancelled_while_a_block_joined_it(world, monkeypatch):
+    """A patcher has gone and its work is still to do while a block joins a job, and that
+    work is cancelled wherever it is done. Whoever did it gets the error, once. The block
+    is not left counted as inside the job: the job ends with its last block, and gives
+    back what it reserved."""
+    cleanup = Cleanup(monkeypatch)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    cleanup.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    a = Job()
+    a.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=4 * GIB)
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    # A run of the model is stood in for while its patcher goes, so the work waits for
+    # whoever looks next.
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    cleanup.loading.clear()
+    gc.collect()
+    standing[0] = False
+    assert [left.model for left in memory_reservations._LEFT] == [cleanup.model.base.model]
+
+    def joins():
+        with memory_reservations.job():
+            pass
+
+    raised = []
+    for step in (lambda: a.run(joins), a.end, memory_reservations.settle):
+        try:
+            step()
+        except asyncio.CancelledError as error:
+            raised.append(error)
+    assert raised == [cancelled] and not memory_reservations._LEFT
+    assert memory_reservations.reserved(DEVICE) == 0 and not memory_reservations._JOBS
