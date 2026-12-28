@@ -256,16 +256,20 @@ def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
                "multigpu_clones": {d: SimpleNamespace(model=m) for d, m in zip(devices, models)}}
     pool = CountingPool(devices)
     options["multigpu_thread_pool"] = pool
+    cleanups = []
+    temporal.callbacks = {"callbacks": {"execute_cleanup": {None: [lambda *args: cleanups.append(pool.pending)]}}}
     try:
-        if kind == "composite":
+        if kind in ("temporal", "composite"):
             # An exception must drain the other worker's result before the next call.
             models[0].fail = True
             with pytest.raises(RuntimeError, match="window forward failed"):
                 calc_cond_batch(primary, conds, full, torch.ones(1), options)
             assert pool.pending == 0
+            assert cleanups == [0]
         actual = calc_cond_batch(primary, conds, full, torch.ones(1), options)
         assert pool.maximum == len(devices)
         assert pool.pending == 0
+        assert cleanups == ([0, 0] if kind != "spatial" else [])
         assert all(m.calls for m in models)
         assert not primary.calls
     finally:
@@ -590,10 +594,15 @@ def test_ordered_device_jobs_drains_before_exit_and_reuses_pool(failure):
         pool.shutdown()
 
 
-def test_spatial_workers_never_allocate_from_foreign_noncontiguous_sources():
+@pytest.mark.parametrize("kind", ["spatial", "temporal_batch", "temporal_video"])
+def test_window_workers_never_allocate_from_foreign_noncontiguous_sources(kind):
     # CPU indices stand for two worker owners; all real operations remain on CPU.
-    full = torch.arange(77.0).reshape(1, 1, 11, 7).transpose(-1, -2)
-    spatial, control_view = full + 10, full + 100
+    control_view = torch.arange(77.0).reshape(1, 1, 11, 7).transpose(-1, -2) + 100
+    full = (control_view - 100 if kind == "spatial" else
+            torch.arange(385.0).reshape(5, 1, 11, 7).transpose(-1, -2))
+    if kind == "temporal_video":
+        full = full.permute(1, 0, 2, 3).unsqueeze(0)
+    spatial = full + 10
     assert all(not t.is_contiguous() for t in (full, spatial, control_view))
     sources = {t.untyped_storage().data_ptr() for t in (full, spatial, control_view)}
     allocating = {torch.ops.aten.index.Tensor, torch.ops.aten._to_copy.default,
@@ -615,22 +624,34 @@ def test_spatial_workers_never_allocate_from_foreign_noncontiguous_sources():
             return super()._worker_loop(device, work_q, result_q)
 
     class Model(LocalModel):
+        latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+
+        def resize_cond_for_context_window(self, *args, **kwargs):
+            return None
+
         def apply_model(self, x, timestep, c_concat, c_view, transformer_options):
             return x + c_concat + c_view.mean() + transformer_options["control_view"].mean()
 
     model = Model()
-    handler = SpatialContextHandler(4, 5, 1, 2)
+    handler = (SpatialContextHandler(4, 5, 1, 2) if kind == "spatial" else
+               IndexListContextHandler(
+                   ContextSchedule("reference", lambda *args: [[3, 1, 2], [4, 0, 2], [2, 2, 0]]),
+                   get_matching_fuse_method("flat"), context_length=3, context_overlap=1,
+                   dim=2 if kind == "temporal_video" else 0, causal_window_fix=False))
     conditions = [[{"uuid": "view", "model_conds": {
         "c_concat": CONDNoiseShape(spatial), "c_view": CONDRegular(control_view),
     }}]]
     pool = GuardedPool(devices)
     options = {"context_handler": handler, "multigpu_thread_pool": pool,
                "multigpu_clones": {device: SimpleNamespace(model=Model()) for device in devices},
-               "transformer_options": {"control_view": control_view}}
+               "transformer_options": {"control_view": control_view, "sample_sigmas": torch.tensor([0.5, 0.0])}}
+    expected = full + spatial + 2 * control_view.mean()
+    original_control = control_view.clone()
     try:
         output, = calc_cond_batch(model, conditions, full, torch.tensor([0.5]), options)
-        torch.testing.assert_close(output, 2 * full + 286, rtol=0, atol=0)
+        torch.testing.assert_close(output, expected, rtol=0, atol=0)
         assert pool.pending == 0 and pool.maximum == 2
-        torch.testing.assert_close(control_view, full + 100, rtol=0, atol=0)
+        torch.testing.assert_close(spatial, full + 10, rtol=0, atol=0)
+        torch.testing.assert_close(control_view, original_control, rtol=0, atol=0)
     finally:
         pool.shutdown()

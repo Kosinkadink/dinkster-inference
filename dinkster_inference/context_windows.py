@@ -6,6 +6,7 @@ import collections
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
 from contextlib import closing
+from functools import partial
 import logging
 import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
@@ -602,26 +603,27 @@ class IndexListContextHandler(ContextHandlerABC):
         for callback in dinkster_inference.patcher_extension.get_all_callbacks(IndexListCallbacks.EXECUTE_START, self.callbacks):
             callback(self, model, x_in, conds, timestep, model_options)
 
-        # accumulate results from each context window
-        with closing(evaluate_window_jobs(
-            self.evaluate_context_windows, calc_cond_batch, model, conds, x_in,
-            timestep, enumerated_context_windows, model_options,
-            window_state=window_state, total_windows=total_windows,
-        )) as results:
-            for result in results:
-                # result.sub_conds_out is per-cond, per-modality: list[list[Tensor]]
-                for mod_idx in range(num_modalities):
-                    mod_out = [result.sub_conds_out[ci][mod_idx].to(accum_device) for ci in range(len(conds))]
-                    modality_window = result.window.get_window_for_modality(mod_idx)
-                    self.combine_context_window_results(
-                        window_state.latents[mod_idx], mod_out, result.sub_conds, modality_window,
-                        result.window_idx, total_windows, timestep,
-                        accum[mod_idx], counts[mod_idx], biases[mod_idx])
-                    del mod_out
-                del result
-
-        # fuse accumulated results into final conds
         try:
+            # accumulate results from each context window
+            with closing(evaluate_window_jobs(
+                self.evaluate_context_windows, calc_cond_batch, model, conds, x_in,
+                timestep, enumerated_context_windows, model_options,
+                prepare=partial(self.prepare_context_windows, window_state=window_state, total_windows=total_windows),
+                window_state=window_state, total_windows=total_windows,
+            )) as results:
+                for result in results:
+                    # result.sub_conds_out is per-cond, per-modality: list[list[Tensor]]
+                    for mod_idx in range(num_modalities):
+                        mod_out = [result.sub_conds_out[ci][mod_idx].to(accum_device) for ci in range(len(conds))]
+                        modality_window = result.window.get_window_for_modality(mod_idx)
+                        self.combine_context_window_results(
+                            window_state.latents[mod_idx], mod_out, result.sub_conds, modality_window,
+                            result.window_idx, total_windows, timestep,
+                            accum[mod_idx], counts[mod_idx], biases[mod_idx])
+                        del mod_out
+                    del result
+
+            # fuse accumulated results into final conds
             result_out = []
             for ci in range(len(conds)):
                 finalized = []
@@ -748,23 +750,14 @@ class IndexListContextHandler(ContextHandlerABC):
 
         return pack(state)[0]
 
-    def evaluate_context_windows(self, calc_cond_batch: Callable, model: BaseModel, x_in: torch.Tensor, conds,
-                                timestep: torch.Tensor, enumerated_context_windows: list[tuple[int, IndexListContextWindow]],
-                                model_options, window_state: WindowingState, total_windows: int = None,
-                                device=None, first_device=None):
-        """Evaluate context windows and return per-cond, per-modality outputs in ContextResults.sub_conds_out
-
-        For each window:
-        1. Builds windows (for each modality if multimodal)
-        2. Slices window for each modality
-        3. Injects concatenated latent guide frames where present
-        4. Packs together if needed and calls model
-        5. Unpacks and strips any guides from outputs
-        """
+    def prepare_context_windows(self, model, x_in, conds, timestep,
+                                enumerated_context_windows, model_options, *, window_state,
+                                total_windows=None, device=None, first_device=None):
+        """Slice and copy temporal payloads on the caller before worker execution."""
         x = window_state.latents[0]
         model_options = copy_window_value(model_options, device)
 
-        results: list[ContextResults] = []
+        prepared = []
         for window_idx, window in enumerated_context_windows:
             # allow processing to end between context window executions for faster Cancel
             dinkster_inference.model_management.throw_exception_if_processing_interrupted()
@@ -832,8 +825,25 @@ class IndexListContextHandler(ContextHandlerABC):
             # if multimodal, patch latent_shapes in conds for correct unpacking in model
             window_state.patch_latent_shapes(sub_conds, sub_shapes)
 
+            prepared.append((window_idx, window, sub_x, sub_conds, sub_timestep, model_options,
+                             sub_shapes, guide_frame_counts_per_modality, anchor_applied))
+        return prepared
+
+    def evaluate_context_windows(self, calc_cond_batch: Callable, model: BaseModel, x_in: torch.Tensor, conds,
+                                timestep: torch.Tensor, enumerated_context_windows: list[tuple[int, IndexListContextWindow]],
+                                model_options, window_state: WindowingState, total_windows: int = None,
+                                device=None, first_device=None, prepared_windows=None):
+        """Evaluate local windows, then unpack modalities and strip anchors and guides."""
+        if prepared_windows is None:
+            prepared_windows = self.prepare_context_windows(
+                model, x_in, conds, timestep, enumerated_context_windows, model_options,
+                window_state=window_state, total_windows=total_windows, device=device, first_device=first_device)
+        results: list[ContextResults] = []
+        for (window_idx, window, sub_x, sub_conds, sub_timestep, options,
+             sub_shapes, guide_frame_counts_per_modality, anchor_applied) in prepared_windows:
+            dinkster_inference.model_management.throw_exception_if_processing_interrupted()
             # call model on window
-            sub_conds_out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, model_options)
+            sub_conds_out = calc_cond_batch(model, sub_conds, sub_x, sub_timestep, options)
 
             # unpack outputs
             out_per_modality = [dinkster_inference.utils.unpack_latents(sub_conds_out[i], sub_shapes) for i in range(len(sub_conds_out))]
