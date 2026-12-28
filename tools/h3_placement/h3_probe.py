@@ -50,6 +50,12 @@ p.add_argument("--fast-disk", choices=["auto", "on", "off"], default="auto", hel
 p.add_argument("--idle-s", type=float, default=0.0, help="seconds the process stays idle with its models after the last run")
 p.add_argument("--span", type=int, default=0, help="run only the first N blocks; the rest pass their rows through")
 p.add_argument("--span-queue", action="store_true", help="with --span: the block loop's prefetch queue holds the span only")
+p.add_argument("--split-at", type=int, default=0, help="with --lora: the LoRA model samples the first N steps and the model without it the rest")
+p.add_argument("--trace-adapters", type=int, default=0, help="print the first N LoRA adapter calls and count them all")
+p.add_argument("--lora-skip", default=None, help="leave out the LoRA tensors whose name contains this")
+p.add_argument("--bypass-until", type=int, default=None, help="with --lora-mode bypass: the LoRA paths add nothing after N steps")
+p.add_argument("--split-fresh", action="store_true", help="with --split-at: the second part samples a clone whose weights are loaded again")
+p.add_argument("--trace-fused", action="store_true", help="count, by step, the fused activation and linear calls that ran and that fell back")
 p.add_argument("--log-info", action="store_true", help="print the library's INFO log lines")
 p.add_argument("--json", default=None)
 p.add_argument("--save", default=None, help="file the last run's latent streams are saved to")
@@ -176,9 +182,62 @@ if a.governor:
 t0 = time.perf_counter()
 model = dinkster_inference.sd.load_diffusion_model(a.ckpt)
 load_s = time.perf_counter() - t0
+adapter_calls = [0]
+if a.trace_adapters:
+    from dinkster_inference.weight_adapter.lora import LoRAAdapter
+
+    _h = LoRAAdapter.h
+
+    def traced_h(self, x, base_out):
+        out = _h(self, x, base_out)
+        if adapter_calls[0] < a.trace_adapters:
+            v = self.weights
+            print("ADAPTER", json.dumps({
+                "call": adapter_calls[0], "x": [list(x.shape), str(x.dtype), float(x.float().norm())],
+                "base": float(base_out.float().norm()), "h": float(out.float().norm()),
+                "multiplier": getattr(self, "multiplier", None), "alpha": None if v[2] is None else float(v[2]),
+                "rank": v[1].shape[0], "up": [list(v[0].shape), str(v[0].dtype), float(v[0].float().norm())],
+                "down": [list(v[1].shape), str(v[1].dtype), float(v[1].float().norm())]}))
+        adapter_calls[0] += 1
+        return out
+
+    LoRAAdapter.h = traced_h
+
+fused = {"ran": 0, "fell_back": 0, "plain": 0, "by_step": []}
+if a.trace_fused:
+    import dinkster_inference.ops as _ops
+
+    _try = _ops._try_quantized_linear_input_act
+    _lia = _ops.linear_input_act
+
+    def traced_try(*args, **kwargs):
+        out = _try(*args, **kwargs)
+        fused["fell_back" if out is NotImplemented else "ran"] += 1
+        return out
+
+    def traced_lia(linear, *args, **kwargs):
+        before = fused["ran"] + fused["fell_back"]
+        out = _lia(linear, *args, **kwargs)
+        if fused["ran"] + fused["fell_back"] == before:
+            fused["plain"] += 1
+        return out
+
+    _ops._try_quantized_linear_input_act = traced_try
+    _ops.linear_input_act = traced_lia
+
+adapters_off = [False]
+if a.bypass_until is not None:
+    from dinkster_inference.weight_adapter.lora import LoRAAdapter as _Adapter
+
+    _plain_h = _Adapter.h
+    _Adapter.h = lambda self, x, base_out: torch.zeros_like(base_out) if adapters_off[0] else _plain_h(self, x, base_out)
+
 hooks = None
+base_model = model
 if a.lora:
     lora = dinkster_inference.utils.load_torch_file(a.lora, safe_load=True)
+    if a.lora_skip:
+        lora = {k: v for k, v in lora.items() if a.lora_skip not in k}
     if a.lora_mode == "patch":
         model, _ = dinkster_inference.sd.load_lora_for_models(model, None, lora, a.lora_strength, 0.0)
     elif a.lora_mode == "bypass":
@@ -192,6 +251,12 @@ if a.lora:
             keyframes.add(dinkster_inference.hooks.HookKeyframe(strength=1.0, start_percent=0.0))
             keyframes.add(dinkster_inference.hooks.HookKeyframe(strength=0.0, start_percent=a.hook_until))
             hooks.set_keyframes_on_hooks(keyframes)
+if a.split_fresh:
+    import uuid
+
+    base_model = base_model.clone()
+    base_model.patches_uuid = uuid.uuid4()
+
 if a.span:
     import dinkster_inference.model_prefetch as _mp
 
@@ -268,12 +333,30 @@ for run, which in enumerate(sequence):
         # Device work is queued; without the wait a step's time is when it was queued.
         torch.cuda.synchronize(device)
         step_at.append(time.perf_counter())
+        fused["by_step"].append([fused["ran"], fused["fell_back"], fused["plain"]])
+        if a.save:
+            for name, value in (("x0", x0), ("x", x)):
+                parts = value.unbind() if getattr(value, "is_nested", False) else [value]
+                torch.save([t.detach().float().cpu() for t in parts], f"{a.save}.step{len(step_at)}.{name}.pt")
+        if a.bypass_until is not None and len(step_at) >= a.bypass_until:
+            adapters_off[0] = True
         step_bytes.append(counts["device_bytes"])
 
+    adapters_off[0] = a.bypass_until == 0
+    fused["by_step"] = []
     noise = dinkster_inference.sample.prepare_noise(latent, a.seed)
     t0 = time.perf_counter()
-    out = dinkster_inference.sample.sample(model, noise, a.steps, a.cfg, "euler", "simple", positive, negative, latent,
-                                           callback=callback, disable_pbar=True, seed=a.seed)
+    if a.split_at:
+        part = dinkster_inference.sample.sample(model, noise, a.steps, a.cfg, "euler", "simple", positive, negative, latent,
+                                                start_step=0, last_step=a.split_at, force_full_denoise=False,
+                                                callback=callback, disable_pbar=True, seed=a.seed)
+        none = nested_tensor.NestedTensor(tuple(torch.zeros_like(t) for t in noise.unbind()))
+        out = dinkster_inference.sample.sample(base_model, none, a.steps, a.cfg, "euler", "simple", positive, negative, part,
+                                               disable_noise=True, start_step=a.split_at, last_step=a.steps, force_full_denoise=True,
+                                               callback=callback, disable_pbar=True, seed=a.seed)
+    else:
+        out = dinkster_inference.sample.sample(model, noise, a.steps, a.cfg, "euler", "simple", positive, negative, latent,
+                                               callback=callback, disable_pbar=True, seed=a.seed)
     torch.cuda.synchronize(device)
     t1 = time.perf_counter()
     steps = [round(b - c, 4) for b, c in zip(step_at, [t0] + step_at[:-1])]
@@ -291,6 +374,8 @@ for run, which in enumerate(sequence):
         "weight_bytes_to_device_by_step": [b - c for b, c in zip(step_bytes, [0] + step_bytes[:-1])],
         "page_locked_bytes": mm.TOTAL_PINNED_MEMORY,
         "weight_copies_to_device": counts["device_calls"],
+        "adapter_calls": adapter_calls[0],
+        "fused_calls_ran_fell_back_plain_by_step": list(fused["by_step"]),
         "weight_bytes_to_host": counts["host_bytes"],
         "weight_bytes_read_from_file": counts["file_reads"],
         "torch_peak_allocated": torch.cuda.max_memory_allocated(device),

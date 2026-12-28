@@ -21,6 +21,14 @@ PYTHONPATH=<this repository> python tools/h3_placement/h3_probe.py --ckpt <h3 di
   `--no-page-lock` turns page-locked host copies off. `--ckpt-b` with `--sequence a,b,a`
   alternates two models on the device.
 - Hooks: `--lora FILE --lora-mode patch|bypass|hook`, `--context-length N`.
+- Scheduled LoRA: `--lora-mode hook --hook-until P` puts the LoRA on the conditioning as a
+  weight hook that ends at share P of sampling. References for it: `--lora-mode bypass
+  --bypass-until N` (the bypass paths add nothing after N steps), `--split-at N` (the LoRA
+  model samples N steps and the model without it the rest, as two sampling calls) and
+  `--lora-skip NAME` (leave out LoRA tensors, such as `token_refiner`, which a hook never
+  reaches). `--save FILE` also writes each step's input and denoised latents beside FILE.
+  `--trace-adapters N` and `--trace-fused` count LoRA and fused linear calls.
+  `count_lora_layers.py` lists the layers a LoRA reaches.
 - `--span N` runs only the first N blocks (the rest pass their rows through); with
   `--span-queue` the block loop's prefetch queue holds that span only, which shows what a
   device keeps when it executes part of the model. `--log-info` prints the library's log.
