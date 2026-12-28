@@ -358,6 +358,18 @@ def wrapped_vae(model, pool, *, owned=False):
     vae.upscale_index_formula = vae.upscale_ratio if owned else None
     vae.process_output = lambda output: output
     vae.memory_used_decode = lambda shape, dtype: 64 * 1024
+    vae.memory_used_encode = vae.memory_used_decode
+    vae.downscale_ratio = vae.upscale_ratio
+    vae.latent_channels = 24 if owned else model.in_channels
+    vae.pad_channel_value = None
+    vae.process_input = lambda pixels: pixels
+    vae.working_dtypes = [torch.float32]
+    vae.not_video = False
+    vae.size = None
+    vae.downscale_index_formula = vae.upscale_index_formula
+    vae.crop_input = False
+    vae.format_encoded = None
+    vae.audio_sample_rate = 44100
     model.requires_grad_(False)
     patchers = [model_patcher.ModelPatcher(replica, device, torch.device("cpu"))
                 for device, replica in zip(pool.devices, (model, deepcopy(model)))]
@@ -630,6 +642,23 @@ def test_minimax_vae_caller_preserves_rolling_row_batches_and_output_order(frame
     assert torch.isfinite(dispatched).all()
     torch.testing.assert_close(dispatched, serial, rtol=0, atol=0)
     torch.testing.assert_close(tiled_entry, serial, rtol=0, atol=0)
+    if frames == 7:
+        monkeypatch.setattr(sd.model_management, "get_all_torch_devices", lambda **kwargs: pool.devices)
+        branch = vae.with_execution_preferences(max_gpus=2, strategy="exact:2:require:spatial")
+        seen = []
+        evaluate = MiniMaxH3VideoVAE.decode_tile_batch
+
+        def record(model, tile):
+            seen.append((id(model), threading.get_ident()))
+            return evaluate(model, tile)
+
+        with monkeypatch.context() as patch, torch.inference_mode():
+            patch.setattr(MiniMaxH3VideoVAE, "decode_tile_batch", record)
+            torch.testing.assert_close(branch.decode(samples), serial, rtol=0, atol=0)
+        assert len({model for model, _ in seen}) == 2
+        assert all(thread != caller for _, thread in seen)
+        assert getattr(vae, "_execution_preferences", None) is None
+        assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
     if frames == 8:
         replica = vae.patcher.get_additional_models_with_key("multigpu")[0]
         def cancelled(tile):
@@ -744,7 +773,57 @@ def test_vae_preferences_reach_ordinary_calls_without_changing_other_branches(me
 
         with monkeypatch.context() as patch:
             patch.setattr(TAESD, method, oom)
-            with pytest.raises(RuntimeError, match="Required VAE batch execution.*recovery is disabled"):
+            with pytest.raises(RuntimeError, match="Required VAE execution.*recovery is disabled"):
                 getattr(branch, method)(samples)
         assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
         torch.testing.assert_close(getattr(branch, method)(samples), expected, rtol=1e-5, atol=1e-6)
+
+
+def test_spatial_preferences_keep_explicit_tiling_separate_from_ordinary_decode_and_encode(pool, tmp_path, monkeypatch, caplog):
+    from dinkster_inference.taesd.taesd import TAESD
+
+    original = TAESD()
+    rng = torch.Generator().manual_seed(2374)
+    weights = {key: torch.randn(value.shape, generator=rng) * 0.01
+               for key, value in original.state_dict().items()}
+    weights["vae_scale"].fill_(1)
+    checkpoint = tmp_path / "spatial.pt"
+    torch.save(weights, checkpoint)
+    vae = sd.VAE(sd=weights, device=pool.devices[0], dtype=torch.float32)
+    vae.patcher.cached_patcher_init = (sd.load_vae_patcher, (str(checkpoint), None, pool.devices[0]))
+    monkeypatch.setattr(sd.model_management, "get_all_torch_devices", lambda **kwargs: pool.devices)
+    monkeypatch.setattr(sd.model_management, "capture_worker_call", lambda fn: torch.inference_mode()(fn))
+    samples = torch.arange(4 * 9 * 13).reshape(1, 4, 9, 13).float() / 100
+    required = vae.with_execution_preferences(max_gpus=2, strategy="exact:2:require:spatial")
+    preferred = vae.with_execution_preferences(max_gpus=2, strategy="spatial")
+    settings = dict(tile_x=6, tile_y=6, overlap=2)
+    existing_threads = {thread.ident for thread in threading.enumerate()}
+    with torch.inference_mode():
+        serial = vae.decode_tiled(samples, **settings)
+        actual = required.decode_tiled(samples, **settings)
+        torch.testing.assert_close(actual, serial, rtol=0, atol=0)
+        with pytest.raises(ValueError, match="ordinary decode has no spatial tile adapter"):
+            required.decode(samples)
+        with pytest.raises(ValueError, match="decode, not encode"):
+            required.encode(torch.zeros(1, 24, 32, 3))
+        video = samples.unsqueeze(2).expand(-1, -1, 5, -1, -1)
+        with pytest.raises(ValueError, match="cannot substitute for temporal tile splitting"):
+            required.decode_tiled(video, tile_t=4, **settings)
+        with pytest.raises(ValueError, match="cannot substitute for temporal tile splitting"):
+            required.decode_tiled(video, 6, 6, 2, 4)
+        torch.testing.assert_close(preferred.decode(samples), vae.decode(samples), rtol=0, atol=0)
+        assert "Keeping ordinary VAE execution" in caplog.text
+        with memory_reservations.executing([vae.patcher]):
+            with pytest.raises(memory_reservations.AdmissionRefused):
+                Context().run(required.decode_tiled, samples, **settings)
+        def fail(model, tile):
+            raise RuntimeError("spatial worker failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TAESD, "decode", fail)
+            with pytest.raises(RuntimeError, match="spatial worker failed"):
+                required.decode_tiled(samples, **settings)
+        torch.testing.assert_close(required.decode_tiled(samples, **settings), serial, rtol=0, atol=0)
+        assert vae.patcher.get_additional_models_with_key("multigpu") == []
+        assert all(memory_reservations.reserved(device) == 0 for device in pool.devices)
+        assert not any(thread.ident not in existing_threads and thread.name.endswith("(_worker_loop)") for thread in threading.enumerate())

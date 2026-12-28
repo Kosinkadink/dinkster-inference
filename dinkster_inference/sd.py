@@ -539,7 +539,7 @@ def _runs_vae(operation):
                 except model_management.OOM_EXCEPTION as error:
                     if self._execution_preferences[1]:
                         # Node callers must not turn Require into tiled/untiled recovery.
-                        raise RuntimeError("Required VAE batch execution ran out of memory; execution recovery is disabled") from error
+                        raise RuntimeError("Required VAE execution ran out of memory; execution recovery is disabled") from error
                     raise
             return operation(self, *args, **kwargs)
     return run

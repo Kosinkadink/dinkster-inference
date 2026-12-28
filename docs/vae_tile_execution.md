@@ -108,6 +108,16 @@ devices. An explicit limit must be between 2 and 8 and match an exact count.
 These preferences need no native runtime. Explicit device placement remains
 the Select VAE Device caller's existing patcher-routing path.
 
+The inference-only `spatial` method uses the same count/policy prefixes and
+owns a call-scoped `tile_pool` over independent replicas. Ordinary `decode`
+uses it only for decoders exposing `decode_tile_batch`; it does not turn a
+generic untiled decode into `decode_tiled`. Explicit `decode_tiled` can use
+the shared spatial tiler. Generic video tiles must span the whole temporal
+axis; distributing temporal tiles is not this method. Model-owned MiniMax
+rolling stays serial around its spatial decoder callbacks. Encode refuses
+spatial replica execution. The recovered selector has no spatial control;
+this library capability does not reinterpret its Batch items or Video chunks.
+
 Ordinary encode/decode and their tiled entry points consume the preference.
 Batch execution requires a 4-D image batch, checked picture independence,
 enough device work and independent reloadable weights (or prepared replicas).

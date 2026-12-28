@@ -1,4 +1,4 @@
-"""Branch-local VAE preferences and bounded independent-image execution."""
+"""Branch-local VAE preferences for independent images and spatial decode."""
 
 from contextlib import closing
 from copy import copy
@@ -19,7 +19,7 @@ def preferences(max_gpus, strategy):
     required = strategy.startswith("require:")
     if required:
         strategy = strategy.removeprefix("require:")
-    if strategy not in ("auto", "batch", "chunks"):
+    if strategy not in ("auto", "batch", "chunks", "spatial"):
         raise ValueError(f"Unsupported VAE execution method: {strategy}")
     if max_gpus is not None and (type(max_gpus) is not int or not 2 <= max_gpus <= 8):
         raise ValueError("Parallel VAE execution needs between 2 and 8 GPUs")
@@ -41,16 +41,33 @@ def execute(vae, operation, samples, *args, **kwargs):
     if strategy == "chunks":
         return unavailable("this VAE has no independent temporal chunk execution adapter; spatial tiles are a different method")
     encode = operation.__name__.startswith("encode")
-    independent = vae.encode_independent_images if encode else getattr(vae, "decode_independent_images", False)
-    if not independent or samples.ndim != 4 or vae.latent_dim != 2:
-        return unavailable("batch items require a checked independent-image encoder or decoder and a 4-D image batch")
+    spatial = strategy == "spatial"
+    if spatial:
+        if encode:
+            return unavailable("spatial replica dispatch supports decode, not encode")
+        owned = hasattr(vae.first_stage_model, "decode_tile_batch")
+        if operation.__name__ == "decode" and not owned:
+            return unavailable("ordinary decode has no spatial tile adapter; use explicit decode_tiled instead")
+        if samples.ndim not in (4, 5) or vae.extra_1d_channel is not None or (vae.handles_tiling and not owned):
+            return unavailable("this decoder has no supported spatial replica tile entry")
+        if not owned and samples.ndim == 5:
+            tile_t = kwargs.get("tile_t", args[3] if len(args) > 3 else None)
+            if (999 if tile_t is None else max(2, tile_t)) < samples.shape[2]:
+                return unavailable("spatial replica execution cannot substitute for temporal tile splitting")
+        if owned and (getattr(vae.first_stage_model, "noncausal", False) or not getattr(vae.first_stage_model, "tiling", True)):
+            return unavailable("this decoder has disabled spatial replica tiling")
+    else:
+        independent = vae.encode_independent_images if encode else getattr(vae, "decode_independent_images", False)
+        if not independent or samples.ndim != 4 or vae.latent_dim != 2:
+            return unavailable("batch items require a checked independent-image encoder or decoder and a 4-D image batch")
     options = kwargs.get("vae_options", args[0] if args and isinstance(args[0], dict) else {})
     if kwargs.get("tile_pool") is not None or any(key in options for key in ("tile_pool", "tile_workers")):
-        return unavailable("batch execution cannot replace an explicit spatial tile pool")
+        return unavailable("a VAE execution preference cannot replace an explicit spatial tile pool")
     devices = [vae.device, *[device for device in model_management.get_all_torch_devices() if device != vae.device]]
-    devices = devices[:min(samples.shape[0], limit or len(devices))]
+    work_limit = len(devices) if spatial else samples.shape[0]
+    devices = devices[:min(work_limit, limit or len(devices))]
     if len(devices) < 2 or (exact is not None and len(devices) != exact):
-        return unavailable("not enough devices and independent batch items for the requested GPU count")
+        return unavailable("not enough devices or independent work for the requested GPU count")
     prepared = {patcher.load_device: patcher for patcher in [vae.patcher, *vae.patcher.get_additional_models_with_key("multigpu")]}
     if not set(devices).issubset(prepared) and vae.patcher.cached_patcher_init is None:
         return unavailable("this loader cannot recreate independent VAE weights")
@@ -61,7 +78,17 @@ def execute(vae, operation, samples, *args, **kwargs):
     prepared = {item.load_device: item for item in [patcher, *patcher.get_additional_models_with_key("multigpu")]}
     selected = [prepared[device] for device in devices]
     if len({id(item.model) for item in selected}) != len(selected):
-        return unavailable("batch workers need independent VAE models")
+        return unavailable("replica workers need independent VAE models")
+    if spatial:
+        routed = copy(vae)
+        routed.patcher = patcher
+        routed._execution_preferences = None
+        routed._execution_no_fallback = required
+        pool = MultiGPUThreadPool(devices)
+        try:
+            return getattr(routed, operation.__name__)(samples, *args, **{**kwargs, "tile_pool": pool})
+        finally:
+            pool.shutdown()
     workers = {}
     for device, item in zip(devices, selected):
         worker = copy(vae)
