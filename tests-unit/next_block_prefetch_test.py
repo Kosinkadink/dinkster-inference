@@ -627,7 +627,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
 
 @pytest.mark.parametrize("mode", ["cold", "pressure", "unregistered", "short", "selection_replace",
                                   "consume_loss", "consume_replace", "cancel", "copy_error", "loaded", "fast",
-                                  "steal_race", "unregister_race", "truncate_race", "late_loss", "late_unproven"])
+                                  "steal_race", "unregister_race", "truncate_race", "late_loss", "late_unproven", "diagnostics"])
 @pytest.mark.parametrize("convert", [False, True])
 def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypatch, mode, convert):
     """Demand can warm a mixed unit; a refused source never disables future lookahead."""
@@ -840,6 +840,23 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
             assert torch.equal(weight, module.weight.to(dtype))
             assert torch.equal(bias, module.bias.to(dtype))
 
+    diagnostics = None
+    if mode == "diagnostics":
+        from tools.compare_block_streaming import SourceDiagnostics
+
+        diagnostics = SourceDiagnostics(torch.nn.ModuleList([current, candidate]), [current, candidate])
+        stage_next = prefetch._stage_next
+
+        def observe_stage(queue, device):
+            roots = queue[1] if len(queue) > 1 else None
+            selected = [module for module in roots.modules() if hasattr(module, "_v")] if roots is not None else []
+            with diagnostics.scope("stage", 1, selected) as row:
+                reason = stage_next(queue, device)
+                row.update(has_next=roots is not None, admitted=queue.staged is not None, reason=reason)
+                return reason
+
+        monkeypatch.setattr(prefetch, "_stage_next", observe_stage)
+
     for pass_index in range(4):
         if pass_index == 1 and mode in ("unregistered", "short"):
             entry = target._pins["weights"]
@@ -852,7 +869,7 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
             expected_stage = False
         expected_error = asyncio.CancelledError if mode == "cancel" and pass_index == 1 else RuntimeError if mode in ("copy_error", "late_unproven") and pass_index == 1 else None
         with pytest.raises(expected_error) if expected_error else nullcontext():
-            with prefetch.graph_execution():
+            with prefetch.graph_execution(), diagnostics.install() if diagnostics is not None else nullcontext():
                 queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
 
                 def run_current():
@@ -922,9 +939,134 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
                 module._pins["weights-loaded"] = module._pins.pop("weights")
     assert 3 in staged_passes, "a cold/refused unit permanently lost lookahead"
     assert not speculative_registrations
+    if diagnostics is not None:
+        report = diagnostics.report()
+        assert report["lookahead"]["admitted_units"] == len(staged_passes) == 3
+        for phase in ("stage", "demand"):
+            totals = report["totals"][phase]
+            assert sum(totals["source_bytes"].values()) == sum(size for _, kind, size in copies if kind == phase)
+            assert totals["source_components"]["existing_registered_packed"] > 0
+        assert report["totals"]["stage"]["source_components"] == {"existing_registered_packed": 9}
     if eviction is not None:
         patcher, requester, size, truncated = eviction
         assert real_pin_memory(requester, subset="weights", size=size) is True
         assert patcher.unregister_inactive_pins(size, subsets=["weights"]) == size
         assert patcher.partially_unload_ram(size, subsets=["weights"]) == size
         assert truncated
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_source_diagnostics_preserve_calls_and_separate_stage_from_demand(monkeypatch, fail):
+    from tools.compare_block_streaming import SourceDiagnostics
+    from dinkster_inference import memory_management as memory, model_patcher
+
+    class Quantized:
+        device = torch.device("cpu")
+        nbytes = 12
+
+        def __init__(self):
+            self.codes = torch.tensor([2, 3, 5], dtype=torch.uint8)
+            self.codes.file_backed = True
+            self.scale = torch.tensor([7.0])
+
+        def __tensor_flatten__(self):
+            return ["codes", "scale"], None
+
+    modules = torch.nn.ModuleList([torch.nn.Module() for _ in range(7)])
+    for module in modules:
+        module.weight = torch.tensor([11.0, -13.0])
+    modules[0]._pins = {"weights": {"pin": torch.tensor([17, 19], dtype=torch.uint8), "registered": True}}
+    modules[1]._pins = {"weights": {"pin": torch.tensor([23, 29, 31], dtype=torch.uint8), "registered": False}}
+    modules[3].weight.file_backed = True
+    modules[4].weight = torch.empty(5, device="meta")
+    modules[5].weight = Quantized()
+    modules[6]._pins = {"weights": {"pin": torch.zeros(17, dtype=torch.uint8), "registered": True}}
+    runtime_calls = []
+    runtime = SimpleNamespace(cudaHostRegister=lambda *args: runtime_calls.append(("register", args)) or 0,
+                              cudaHostUnregister=lambda *args: runtime_calls.append(("unregister", args)) or 0)
+    monkeypatch.setattr(torch.cuda, "cudart", lambda: runtime)
+    monkeypatch.setattr(memory, "QuantizedTensor", Quantized)
+    monkeypatch.setattr(memory, "read_tensor_file_slice_into", lambda tensor, *args, **kwargs: getattr(tensor, "file_backed", False))
+
+    copied = []
+
+    def gather(tensors, dest, **kwargs):
+        for tensor in tensors:
+            for part in (getattr(tensor, name) for name in tensor.__tensor_flatten__()[0]) if isinstance(tensor, Quantized) else [tensor]:
+                memory.read_tensor_file_slice_into(part, dest)
+                if part.device.type == "cpu":
+                    copied.append(part.clone())
+        return "gathered"
+
+    def unregister(patcher, *args, **kwargs):
+        torch.cuda.cudart().cudaHostUnregister(modules[6]._pins["weights"]["pin"].data_ptr())
+        modules[6]._pins["weights"]["registered"] = False
+        return 17
+
+    def unload(patcher, *args, **kwargs):
+        del modules[6]._pins["weights"]["pin"]
+        return 17
+
+    def cast(selected, *args, **kwargs):
+        if selected == [modules[2]]:
+            return mm.cast_to_gathered([modules[2].weight], torch.empty(8, dtype=torch.uint8))
+        pin = modules[1]._pins["weights"]["pin"]
+        torch.cuda.cudart().cudaHostRegister(pin.data_ptr(), pin.nbytes, 1)
+        modules[1]._pins["weights"]["registered"] = True
+        for module in selected[:6]:
+            source = module._pins["weights"]["pin"] if hasattr(module, "_pins") else module.weight
+            assert mm.cast_to_gathered([source], torch.empty(32, dtype=torch.uint8)) == "gathered"
+        patcher = SimpleNamespace(model=modules)
+        model_patcher.ModelPatcherDynamic.unregister_inactive_pins(patcher, 17)
+        model_patcher.ModelPatcherDynamic.partially_unload_ram(patcher, 17)
+        if fail:
+            raise RuntimeError("diagnostic control")
+        return "cast"
+
+    monkeypatch.setattr(mm, "cast_to_gathered", gather)
+    monkeypatch.setattr(ops, "cast_modules_with_vbar", cast)
+    monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "unregister_inactive_pins", unregister)
+    monkeypatch.setattr(model_patcher.ModelPatcherDynamic, "partially_unload_ram", unload)
+    diagnostics = SourceDiagnostics(modules, list(modules))
+    with diagnostics.install():
+        with pytest.raises(RuntimeError, match="diagnostic control") if fail else nullcontext():
+            with diagnostics.scope("stage", 1, list(modules)) as row:
+                row.update(has_next=True, admitted=not fail, reason="copy_error" if fail else "staged")
+                assert ops.cast_modules_with_vbar(list(modules)) == "cast"
+        assert ops.cast_modules_with_vbar([modules[2]]) == "gathered"
+    assert ops.cast_modules_with_vbar is cast and mm.cast_to_gathered is gather
+    assert torch.cuda.cudart() is runtime
+    assert [kind for kind, _ in runtime_calls] == ["register", "unregister"]
+    assert len(copied) == 7
+    assert torch.equal(copied[0], torch.tensor([17, 19], dtype=torch.uint8))
+    report = diagnostics.report()
+    stage, demand = report["totals"]["stage"], report["totals"]["demand"]
+    assert stage["source_components"] == {"existing_registered_packed": 1, "new_registered_packed": 1,
+                                           "pageable": 2, "file": 2, "unknown": 1}
+    assert stage["pin_events"]["registration_successes"] == 1
+    assert stage["pin_events"]["registration_bytes"] == 3
+    assert stage["pin_events"]["unregister_inactive_pins_bytes"] == 17
+    assert stage["pin_events"]["partially_unload_ram_bytes"] == 17
+    assert demand == {"source_components": {"pageable": 1}, "source_bytes": {"pageable": 8}, "pin_events": {}}
+    assert report["lookahead"]["lost_lookahead_units"] == int(fail)
+
+
+def test_source_trace_reports_unlinked_copies_without_changing_byte_totals(tmp_path):
+    import json
+    from tools.compare_block_streaming import trace_summary
+
+    events = [
+        {"cat": "user_annotation", "name": "next_block_transfer_1", "pid": 1, "tid": 2, "ts": 4, "dur": 8},
+        {"cat": "user_annotation", "name": "source_gather_3_0", "pid": 1, "tid": 2, "ts": 5, "dur": 5},
+        {"cat": "cuda_runtime", "pid": 1, "tid": 2, "ts": 6, "args": {"correlation": 10}},
+        {"cat": "gpu_memcpy", "name": "Memcpy HtoD", "ts": 20, "dur": 3, "args": {"correlation": 10, "bytes": 11}},
+        {"cat": "gpu_memcpy", "name": "Memcpy HtoD", "ts": 22, "dur": 4, "args": {"correlation": 99, "bytes": 7}},
+        {"cat": "kernel", "ts": 20, "dur": 10},
+    ]
+    path = tmp_path / "trace.json"
+    path.write_text(json.dumps({"traceEvents": events}))
+    summary = trace_summary(path)
+    assert summary["h2d_events"] == 2 and summary["h2d_bytes"] == 18
+    assert summary["staged_h2d_bytes"] == 11
+    assert summary["source_gather_h2d"] == [{"scope_id": 3, "gather_id": 0, "h2d_events": 1, "h2d_bytes": 11}]
+    assert summary["h2d_without_launch_events"] == 1 and summary["h2d_without_launch_bytes"] == 7
