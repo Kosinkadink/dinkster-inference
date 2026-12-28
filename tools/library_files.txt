@@ -290,6 +290,7 @@ library dinkster_inference/rmsnorm.py
 library dinkster_inference/sample.py
 library dinkster_inference/sampler_helpers.py
 library dinkster_inference/samplers.py
+library dinkster_inference/sampling_seed.py
 library dinkster_inference/sd.py
 library dinkster_inference/sd1_clip.py
 library dinkster_inference/sd1_clip_config.json
@@ -468,6 +469,7 @@ tests tests-unit/memory_reservations_cuda.py
 tests tests-unit/memory_reservations_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
+tests tests-unit/multigpu_context_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
