@@ -44,7 +44,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -82,7 +82,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         base_addr = 0
 
         def get_watermark(self):
-            return 4 if stop in ("resident_capacity", "cast_capacity") else 0
+            return 4
 
         def get_residency(self):
             return [1] * 4
@@ -96,18 +96,23 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         s._pin_state = {"fast_disk": False}
     if stop == "cast_capacity":
         modules[1].weight._model_dtype = torch.float64
+    if stop == "capacity":
+        for s in modules:
+            s.weight._model_dtype = torch.float64
 
     def stream(device):
         return next(cursor)
 
-    def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None):
+    def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False):
         selected = offload_stream or mm.get_offload_stream(device)
-        assert all(s in computed for s in pending.get(selected, ()))
+        assert all(s in computed or not hasattr(s, "_prefetch") for s in pending.get(selected, ()))
         pending[selected] = list(unit)
         for s in unit:
-            assert s not in copied
+            assert s not in copied or stop and stop.startswith("stale_") and s is modules[1]
             copied.append(s)
-            s._prefetch = {"signature": None, "ready": False, "value": s.weight.clone()}
+            record = s._prefetch if prefaulted else {}
+            record.update(signature=None, ready=False, value=s.weight.clone())
+            s._prefetch = record
         if stop == "copy" and unit[0] is modules[1]:
             raise RuntimeError("copy failed")
         return selected, False
@@ -128,6 +133,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         s: SimpleNamespace(size=lambda: 1 if stop in ("capacity", "resident_capacity", "cast_capacity") else 4096) for s in streams
     })
     monkeypatch.setattr(prefetch.dinkster_inference.ops, "cast_modules_with_vbar", cast)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda allocation: "new")
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
     monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
@@ -166,6 +173,19 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
             assert modules[1] in copied and not modules[1]._prefetch["ready"]
         if s is modules[0] and stop == "cast_capacity":
             assert modules[1] not in copied
+        if s is modules[0] and stop and stop.startswith("stale_"):
+            if stop == "stale_weight":
+                modules[1].weight.data.fill_(17)
+                modules[1].weight = torch.nn.Parameter(modules[1].weight.detach().clone())
+            elif stop == "stale_signature":
+                modules[1]._v_signature = "changed"
+            elif stop == "stale_dtype":
+                modules[1].weight._model_dtype = torch.float64
+            elif stop == "stale_patch":
+                modules[1].weight_function = [lambda weight: weight]
+            else:
+                vbar, address, size = modules[1]._v
+                modules[1]._v = (vbar, address + 1, size)
         if stop == "core":
             raise RuntimeError("cancelled")
 
@@ -190,8 +210,8 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 prefetch.prefetch_queue_pop(queue, device, s, core=lambda: run(s), enable_graph=graph_requested)
                 prefetch.MALLOC_GRAPHS.clear()
             prefetch.prefetch_queue_pop(queue, device, None)
-            assert output == [3, 14, 15, 36]
-            assert copied == modules
+            assert output == [3, 119 if stop == "stale_weight" else 14, 15, 36]
+            assert copied == (modules[:2] + modules[1:] if stop and stop.startswith("stale_") else modules)
     finally:
         prefetch.MALLOC_GRAPHS.clear()
         prefetch.cleanup_prefetch_queues()
@@ -206,7 +226,17 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
     completed = set()
     computed = set()
     modules = [torch.nn.Linear(3, 1, bias=False), torch.nn.Linear(7, 1, bias=False)]
-    vbar = SimpleNamespace(base_addr=0, get_watermark=lambda: 0)
+
+    class VBar:
+        base_addr = 0
+
+        def get_watermark(self):
+            return 1
+
+        def get_residency(self):
+            return [1]
+
+    vbar = VBar()
     for index, module in enumerate(modules):
         module._v = (vbar, index * 1024, 1024)
         module._v_signature = None
@@ -259,6 +289,8 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: SimpleNamespace(size=lambda: 4096) for stream in (demand, staged)})
     monkeypatch.setattr(prefetch.dinkster_inference.ops, "cast_modules_with_vbar", cast)
     monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda allocation: "pinned")
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
     monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
     monkeypatch.setattr(reservations, "marked", lambda streams: [])
 
@@ -286,3 +318,140 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert next_job is not job
         assert not prefetch.PREFETCH_QUEUES and not mm.PENDING_VBAR_CASTS
         assert all(transfer() is None for transfer in transfers)
+
+
+@pytest.mark.parametrize("boundary", [None, "refused", "error", "cancel", "watermark", "group_miss", "placement", "signature_contents"])
+def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins(monkeypatch, boundary):
+    device = torch.device("cuda:0")
+    faults, pins, copies, released = [], [], [], []
+
+    class VBar:
+        base_addr = 0
+
+        def get_watermark(self):
+            return 1
+
+        def get_residency(self):
+            return [1]
+
+    class Stream:
+        def __init__(self):
+            self.device = device
+
+        def wait_stream(self, other):
+            pass
+
+        def synchronize(self):
+            pass
+
+        def as_context(self, stream):
+            return nullcontext()
+
+    current = torch.nn.Linear(3, 1, bias=False)
+    candidate = torch.nn.Sequential(*(torch.nn.Linear(n, 1, bias=False) for n in (5, 7, 9)))
+    modules = [current, *candidate]
+    vbar = VBar()
+    for index, module in enumerate(modules):
+        module.weight.data.fill_(index + 2)
+        module._v = (vbar, index * 1024, 1024)
+        module._v_signature = bytearray(b"old")
+        module._pin_state = {"fast_disk": False}
+        module._combined_linear = None
+    original_allocations = [module._v for module in modules]
+    if boundary == "watermark":
+        candidate[-1]._v = (vbar, 32 << 20, 1024)
+    if boundary == "group_miss":
+        group = SimpleNamespace(linears=list(candidate), _v_weight=object())
+        for module in candidate:
+            module._combined_linear = group
+
+    def fault(allocation):
+        faults.append(allocation)
+        if allocation is candidate[-1]._v:
+            if boundary == "refused":
+                return None
+            if boundary == "error":
+                raise RuntimeError("candidate fault failed")
+            if boundary == "cancel":
+                raise asyncio.CancelledError()
+        pins.append(allocation)
+        return bytearray(b"old" if boundary == "group_miss" and allocation is candidate[0]._v else b"new")
+
+    def unpin(allocation):
+        assert allocation in pins
+        pins.remove(allocation)
+        released.append(allocation)
+
+    real_gather = mm.cast_to_gathered
+
+    def gather(sources, dest, **kwargs):
+        owner = next(module for module in modules if sources[0] is module.weight)
+        if owner is not current:
+            assert current._v in pins
+            assert all(module._v in pins for module in candidate)
+        copies.append(owner)
+        real_gather(sources, dest, **kwargs)
+
+    compute, demand, staging = Stream(), Stream(), Stream()
+    monkeypatch.setattr(mm, "NUM_STREAMS", 2)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
+    monkeypatch.setattr(mm, "current_stream", lambda device: compute)
+    monkeypatch.setattr(mm, "get_offload_stream", lambda device: demand)
+    monkeypatch.setattr(mm, "sync_stream", lambda device, stream: stream.synchronize())
+    monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
+    monkeypatch.setattr(mm, "cast_to_gathered", gather)
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: SimpleNamespace(size=lambda: 4096) for stream in (demand, staging)})
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.comfy_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: torch.empty(1024, dtype=torch.uint8))
+    monkeypatch.setattr(prefetch, "PREFETCH_QUEUES", [])
+    monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", {})
+
+    def run_current():
+        assert torch.equal(prefetch.dinkster_inference.memory_management.interpret_gathered_like([current.weight], current._prefetch["xfer_dest"])[0], current.weight)
+        if boundary in ("refused", "error", "watermark"):
+            assert copies == [current] and pins == [current._v]
+            assert queue.staged is None
+        else:
+            assert copies == modules
+            if boundary == "placement":
+                candidate[0]._v = (vbar, 8192, 1024)
+            elif boundary == "signature_contents":
+                candidate[0]._v_signature[0] = 42
+
+    with pytest.raises(asyncio.CancelledError) if boundary == "cancel" else nullcontext():
+        with prefetch.graph_execution():
+            queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
+            prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
+            if boundary in (None, "group_miss", "placement", "signature_contents"):
+                # The current pin retires before demand casting after a discard.
+
+                def gather_candidate(sources, dest, **kwargs):
+                    copies.append(next(module for module in candidate if sources[0] is module.weight))
+                    real_gather(sources, dest, **kwargs)
+
+                monkeypatch.setattr(mm, "cast_to_gathered", gather_candidate)
+
+                def run_candidate():
+                    for module in candidate:
+                        value = prefetch.dinkster_inference.memory_management.interpret_gathered_like([module.weight], module._prefetch["xfer_dest"])[0]
+                        assert torch.equal(value, module.weight)
+
+                prefetch.prefetch_queue_pop(queue, device, candidate, core=run_candidate)
+                expected = modules + list(candidate) if boundary in ("placement", "signature_contents") else modules
+                assert copies == expected
+    assert not pins
+    assert all(not hasattr(module, "_prefetch") for module in modules)
+    if boundary == "cancel":
+        assert copies == [current]
+    if boundary == "placement":
+        assert original_allocations[1] in released
+    if boundary == "watermark":
+        assert faults == [current._v]
+    if boundary in (None, "group_miss", "refused", "error", "cancel"):
+        assert faults == original_allocations

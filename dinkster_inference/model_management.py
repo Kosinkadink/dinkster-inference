@@ -1487,7 +1487,7 @@ def cleanup_cast_module(s):
             if lowvram_fn is not None:
                 lowvram_fn.clear_prepared()
         if prefetch["signature"] is not None:
-            comfy_aimdo.model_vbar.vbar_unpin(s._v)
+            comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
     finally:
         delattr(s, "_prefetch")
 
