@@ -416,6 +416,7 @@ documentation docs/quantization.md
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
+tests tests-unit/block_placement_reservations_test.py
 tests tests-unit/block_placement_test.py
 tests tests-unit/checkpoint_metadata_test.py
 tests tests-unit/comfy_quant/test_mixed_precision.py
