@@ -55,16 +55,25 @@ owner meanwhile would attach a model of its own, or have its values replaced und
 
 Code that opens no job reserves nothing and is protected from nothing but that, and still
 leaves alone what jobs reserved. With no job open, loads and frees are sized as without
-this module.
+this module. `exclusive` and `executing` open a job for the length of their block where
+the caller has none.
 
 A caller that runs a model says so with `executing`, from before it prepares the run
 until it has cleaned up, and sampling does. A run keeps state on the model, so a second
-job that would run the same model meanwhile is refused, loaded or not, while a job that
-only loads it still joins the loaded weights.
+run of the same model meanwhile is refused, loaded or not: by another job, by a caller
+with no job, which has a job for the length of its run, and by the same job from a
+context the run did not start. A job that only loads the model still joins the loaded
+weights.
+
+A load in a job that the device runs out of memory for, after the load has unloaded what
+it could, is refused with `DeviceExhausted`, raised from the out-of-memory error and one
+itself, with the model taken off the device again. Nothing is refused for exhaustion
+before it has happened.
 
 This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
-two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
-for an allocation that goes beyond what a job reserved.
+two jobs that run one text encoder, VAE or control model at once are not kept apart. It
+does not choose which weights comfy-aimdo evicts for an allocation that goes beyond what
+a job reserved.
 """
 
 import contextlib
@@ -86,12 +95,13 @@ _JOBS = []
 WORKING_MEMORY = "working_memory"  # a load's minimum working memory does not fit
 PLACEMENT = "placement"  # a share stated with `MemoryJob.place` does not fit
 MODEL_IN_USE = "model_in_use"  # another job holds the model: it is not patched, unloaded or changed under it
+EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
 
 
 class AdmissionRefused(RuntimeError):
     """A load or a placement was refused, and nothing of it was loaded or reserved.
 
-    `reason` is `WORKING_MEMORY`, `PLACEMENT` or `MODEL_IN_USE`. `requested` and
+    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE` or `EXHAUSTED`. `requested` and
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
@@ -105,6 +115,12 @@ class AdmissionRefused(RuntimeError):
         self.requested = int(requested)
         self.available = int(max(0, available))
         self.temporary = temporary
+
+
+class DeviceExhausted(AdmissionRefused, torch.OutOfMemoryError):
+    """The refusal of a load that the device ran out of memory for, with reason `EXHAUSTED`.
+    It is the out-of-memory error it was raised from as well, so callers that recover from
+    that error still do."""
 
 
 def serialized(function):
@@ -125,7 +141,7 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Models the job has to itself, inside an `exclusive` block.
         self.alone = weakref.WeakSet()
-        # Models the job runs, inside `executing` blocks, and how many of its blocks run each.
+        # The run of each model the job runs, inside `executing` blocks.
         self.running = weakref.WeakKeyDictionary()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
@@ -616,46 +632,93 @@ def exclusive(patchers, places=()):
                 me.alone.difference_update(taken)
 
 
+class _Run:
+    """One run of a model by a job: the blocks that are inside it."""
+    blocks = 0
+
+
+# The runs the calling context is inside: its own, and those of the context it was copied from.
+_RUNS = contextvars.ContextVar("dinkster_inference_model_runs", default=frozenset())
+
+
 @contextlib.contextmanager
 def executing(patchers):
     """Says that the calling context's job runs the models of `patchers` for the length of a
     `with` block: from before it prepares them, through their forwards, until it has
-    cleaned up. A run keeps state on the model itself, so two jobs do not run one model at
+    cleaned up. A run keeps state on the model itself, so one model is not run twice at
     once: until the block is left, a job that would run one of them, through the same
     patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
     or not. So is a job that would unload or change one, or load one the running job has
     not loaded yet.
 
+    Inside one job a run belongs to the context that started it and to every context
+    copied from that one afterwards: the thread a pool hands the run's work to, a task the
+    run starts. A block for the same model entered from one of those is part of the run,
+    which is over when the last of its blocks is left. A block entered from any other
+    context of the job is another run of the model, and is refused the same way.
+
     Loaded weights are still shared. A job that only loads a model another job runs, as
     the same patcher or a clone that leaves the model as it is, joins the loaded model
     as before, and may run it once the other run is over.
 
-    Raises `AdmissionRefused`, with none of the models taken, where another job runs one
-    of them or has it to itself: the caller asks before it changes anything for the run.
-    Blocks of one job do not refuse each other. A caller with no job is refused the same
-    way and says nothing: no job is told of its run. Nothing waits for the block, and the
-    lock is not held inside it."""
-    with LOCK:
-        me = current()
-        for patcher in patchers:
-            _ensure_not_alone(patcher)
-            if _run_elsewhere(patcher.model):
-                raise AdmissionRefused(
-                    f"{patcher.model.__class__.__name__} is run by another job, and two jobs do not run one "
-                    "model at once; it may run when that job's run is over",
-                    MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-        run = [patcher.model for patcher in patchers] if me is not None else []
-        for model in run:
-            me.running[model] = me.running.get(model, 0) + 1
+    Raises `AdmissionRefused`, with none of the models taken, where one of them is run
+    already or another job has it to itself: the caller asks before it changes anything
+    for the run. A caller with no job has one for the block, so two callers with no job
+    are told apart as two jobs are. Nothing waits for the block, and the lock is not held
+    inside it."""
+    with job() as me:
+        with LOCK:
+            inside = _RUNS.get()
+            for patcher in patchers:
+                _ensure_not_alone(patcher)
+                mine = me.running.get(patcher.model)
+                if _run_elsewhere(patcher.model) or (mine is not None and mine not in inside):
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
+                        "job, and one model is not run twice at once; it may run when that run is over",
+                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+            runs = [(patcher.model, me.running.setdefault(patcher.model, _Run())) for patcher in patchers]
+            for _, run in runs:
+                run.blocks += 1
+        entered = _RUNS.set(inside.union(run for _, run in runs))
+        try:
+            yield
+        finally:
+            _RUNS.reset(entered)
+            with LOCK:
+                for model, run in runs:
+                    run.blocks -= 1
+                    if run.blocks == 0 and me.running.get(model) is run:
+                        del me.running[model]
+
+
+@contextlib.contextmanager
+def loading(loaded_model):
+    """Wraps the load of one model by `load_models_gpu`, which has unloaded for it what it
+    could. Where the device runs out of memory all the same, a job gets a refusal in place
+    of the error: `DeviceExhausted`, raised from the error, with the device, the bytes of
+    the model as `requested` and the bytes free once the model has been taken off the
+    device again as `available`. It is temporary where another job has a claim on the
+    device. Only PyTorch's out-of-memory error counts, which is also what AIMDO raises for
+    a device that has no memory; no other error is read as one. A caller with no job gets
+    the error as it was."""
     try:
         yield
-    finally:
-        with LOCK:
-            for model in run:
-                if me.running.get(model, 0) > 1:
-                    me.running[model] -= 1
-                else:
-                    me.running.pop(model, None)
+    except torch.OutOfMemoryError as error:
+        me = current()
+        if me is None or isinstance(error, AdmissionRefused):
+            raise
+        patcher, device = loaded_model.model, loaded_model.device
+        try:
+            patcher.detach()
+        finally:
+            free = dinkster_inference.model_management.get_free_memory(device)
+            contended = _claimed(device, me)
+            raise DeviceExhausted(
+                f"{device} ran out of memory while {patcher.model.__class__.__name__} was loaded there, after the load "
+                f"had unloaded what it could; {free / 2 ** 20:.0f} MiB are free with the model taken off again; "
+                + ("it may fit when other jobs end" if contended else "no other job has a claim on the device"),
+                EXHAUSTED, device, patcher.model_size(), free, contended) from error
 
 
 def ensure_room(device, minimum):
