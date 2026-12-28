@@ -8,12 +8,14 @@ from pathlib import Path
 import subprocess
 import sys
 import textwrap
+import time
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 import generic_graph_reclaim_cuda as harness
+from tools import run_generic_graph_reclaim as launcher
 
 
 def test_mapped_cuda_provenance_hashes_unique_files_with_spaces(tmp_path, monkeypatch):
@@ -114,6 +116,218 @@ def test_no_trim_setup_persists_provenance_without_loading_native(tmp_path, inco
     assert result.returncode == 0, result.stdout + result.stderr
     rows = json.loads(report.read_text())["mapped_cuda_libraries"]
     assert len(rows) == 4 and ("error" in rows[0]) is incomplete
+
+
+@pytest.fixture
+def qwen_packet(tmp_path, monkeypatch):
+    payload = tmp_path / "payload"
+    product = tmp_path / "product"
+    payload.mkdir()
+    product.mkdir()
+    entry = payload / "probe.py"
+    entry.write_text("def run(case, emit):\n    raise RuntimeError('CPU gate test must not execute payload')\n")
+    claim_tool = tmp_path / "claim-tool"
+    claim_tool.write_text("CPU fixture, never executed\n")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    config = checkpoint / "config.json"
+    config.write_text('{"hidden_size": 32}\n')
+    packet = dict(schema=1, launcher_pin="a" * 40, case_order=list(launcher.QWEN_CASES),
+                  python=str(Path(sys.executable).resolve()), claim_tool_sha256=launcher.digest(claim_tool),
+                  gpu_uuid=launcher.UUIDS[1], workload=dict(range=[2, 3], dtype="float32",
+                      checkpoint=dict(root=str(checkpoint), files={"config.json": launcher.digest(config)})),
+                  limits=dict(timeout_seconds=30, device_delta_mib=3072, free_mib=5000, recovery_mib=32),
+                  payload=dict(root=str(payload), pin="b" * 40, entrypoint="probe.py", sha256=launcher.digest(entry)),
+                  product=dict(root=str(product), pin=launcher.QWEN_PRODUCT, checkout_pin="e" * 40))
+    args = SimpleNamespace(case="replayed-control", pin=packet["launcher_pin"], packet=tmp_path / "packet.json",
+                           python=Path(sys.executable), claim_tool=claim_tool,
+                           clearance="qwen-payload-once-only", packet_sha256=None, validate_packet=False,
+                           approval=tmp_path / "approval.json", approval_sha256=None, output_dir=tmp_path)
+
+    def freeze():
+        args.packet.write_text(json.dumps(packet))
+        args.packet_sha256 = launcher.digest(args.packet)
+        approval = dict(id="cpu-only-fixture", packet_sha256=args.packet_sha256, launcher_pin=args.pin,
+                        expires_unix=time.time() + 3600, approval_reference="https://ampcode.com/threads/cpu-fixture")
+        args.approval.write_text(json.dumps(approval))
+        args.approval_sha256 = launcher.digest(args.approval)
+
+    pins = {str(launcher.ROOT): args.pin, str(payload): "b" * 40, str(product): "e" * 40}
+    monkeypatch.setattr(launcher, "command", lambda *cmd:
+                        pins[cmd[2]] if "rev-parse" in cmd else "probe.py" if "ls-files" in cmd else "")
+    monkeypatch.setattr(launcher, "smi", lambda: pytest.fail("CPU gate reached hardware query"))
+    monkeypatch.setattr(launcher, "idle", lambda: pytest.fail("CPU gate reached hardware query"))
+    freeze()
+    return args, packet, freeze
+
+
+@pytest.mark.parametrize("invalid", [None, "old-clearance", "missing-approval", "expired-approval",
+                                     "packet-hash", "payload-hash", "product-pin", "dirty-source",
+                                     "product-tree", "checkpoint-hash", "case-order"])
+def test_qwen_packet_requires_frozen_source_and_fresh_approval(qwen_packet, monkeypatch, invalid):
+    args, packet, freeze = qwen_packet
+    if invalid == "old-clearance":
+        args.clearance = "successor-once-only"
+    elif invalid == "missing-approval":
+        args.approval = None
+    elif invalid == "expired-approval":
+        approval = json.loads(args.approval.read_text())
+        approval["expires_unix"] = time.time() - 1
+        args.approval.write_text(json.dumps(approval))
+        args.approval_sha256 = launcher.digest(args.approval)
+    elif invalid == "packet-hash":
+        args.packet_sha256 = "0" * 64
+    elif invalid == "payload-hash":
+        packet["payload"]["sha256"] = "1" * 64
+        freeze()
+    elif invalid == "product-pin":
+        packet["product"]["pin"] = "c" * 40
+        freeze()
+    elif invalid == "dirty-source":
+        command = launcher.command
+        monkeypatch.setattr(launcher, "command", lambda *cmd: " M probe.py" if "status" in cmd else command(*cmd))
+    elif invalid == "product-tree":
+        command = launcher.command
+        monkeypatch.setattr(launcher, "command", lambda *cmd: "changed product" if "diff" in cmd else command(*cmd))
+    elif invalid == "checkpoint-hash":
+        packet["workload"]["checkpoint"]["files"]["config.json"] = "0" * 64
+        freeze()
+    elif invalid == "case-order":
+        packet["case_order"].reverse()
+        freeze()
+    if invalid:
+        with pytest.raises(AssertionError):
+            launcher.qwen_packet(args)
+    else:
+        assert launcher.qwen_packet(args)["approval"]["packet_sha256"] == args.packet_sha256
+
+
+def test_qwen_validation_and_failed_predecessor_never_query_hardware(qwen_packet, monkeypatch):
+    args, _, _ = qwen_packet
+    argv = ["launcher", "--case", "cooperative-setup-cancel", "--python", sys.executable, "--claim-tool", str(args.claim_tool),
+            "--output-dir", str(args.output_dir), "--pin", args.pin, "--clearance", args.clearance,
+            "--packet", str(args.packet), "--packet-sha256", args.packet_sha256]
+    monkeypatch.setattr(sys, "argv", [*argv, "--validate-packet"])
+    launcher.main()
+    previous = dict(status="PASS", harness_pin=args.pin, packet_sha256=args.packet_sha256,
+                    approval_sha256=args.approval_sha256)
+    (args.output_dir / "replayed-control.json").write_text(json.dumps(previous))
+    (args.output_dir / "replayed-control.recovery.json").write_text(json.dumps(dict(within_baseline_64mib=True, exit_code=-6)))
+    monkeypatch.setattr(sys, "argv", [*argv, "--approval", str(args.approval), "--approval-sha256", args.approval_sha256])
+    with pytest.raises(AssertionError):
+        launcher.main()
+
+
+def test_qwen_approval_cannot_retry_through_new_output_directory(qwen_packet, monkeypatch, tmp_path):
+    args, _, _ = qwen_packet
+    claims = tmp_path / "gpu-claims"
+    claims.mkdir()
+    (claims / "qwen-cpu-only-fixture-replayed-control.start.json").write_text("{}")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(launcher, "idle", lambda: None)
+    monkeypatch.setattr(launcher, "smi", lambda: [dict(free=8192), dict(free=16384)])
+    monkeypatch.setattr(launcher.subprocess, "Popen", lambda *a, **kw: pytest.fail("consumed approval attempted a launch"))
+    for name in ("first-output", "second-output"):
+        output = tmp_path / name
+        output.mkdir()
+        argv = ["launcher", "--case", "replayed-control", "--python", sys.executable,
+                "--claim-tool", str(args.claim_tool), "--output-dir", str(output), "--pin", args.pin,
+                "--clearance", args.clearance, "--packet", str(args.packet), "--packet-sha256", args.packet_sha256,
+                "--approval", str(args.approval), "--approval-sha256", args.approval_sha256]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(FileExistsError):
+            launcher.main()
+
+
+@pytest.mark.parametrize("mode", ["success", "failure", "warning", "timeout", "memory"])
+def test_shared_child_monitor_stops_on_warning_and_timeout(tmp_path, mode):
+    script = {"success": "print('ready')", "failure": "raise SystemExit(7)",
+              "warning": "import os,time; os.write(2,b'CUDA_WARNING: native diagnostic\\n'); time.sleep(30)",
+              "timeout": "import time; time.sleep(30)", "memory": "import time; time.sleep(30)"}[mode]
+    cmd = [sys.executable, "-c", script]
+    def memory_check():
+        raise AssertionError("device memory bound exceeded")
+
+    if mode in ("warning", "timeout", "memory"):
+        with pytest.raises(AssertionError, match={"warning": "warning/error", "timeout": "timeout", "memory": "memory bound"}[mode]):
+            launcher.run_child(cmd, dict(os.environ, CUDA_VISIBLE_DEVICES=""), tmp_path / "child.log",
+                               0.1 if mode == "timeout" else 3, memory_check=memory_check if mode == "memory" else None)
+    else:
+        assert launcher.run_child(cmd, dict(os.environ, CUDA_VISIBLE_DEVICES=""), tmp_path / "child.log", 3) == (0 if mode == "success" else 7)
+
+
+@pytest.mark.parametrize("case,invalid", [("replayed-control", ""), ("cooperative-setup-cancel", ""),
+                                         ("replay-exception", ""), ("replay-exception", "kv"),
+                                         ("replay-exception", "provenance")])
+def test_frozen_qwen_adapter_records_provenance_before_payload(tmp_path, case, invalid):
+    product = tmp_path / "product"
+    (product / "dinkster_inference").mkdir(parents=True)
+    (product / "dinkster_inference/__init__.py").write_text("")
+    report = tmp_path / f"{case}.json"
+    payload = tmp_path / "probe.py"
+    payload.write_text(textwrap.dedent(f"""
+        import json, os
+        from pathlib import Path
+        assert json.loads(Path(os.environ['TEST_REPORT']).read_text())['mapped_cuda_libraries']
+        assert os.environ['QWEN_GRAPH_CHECKPOINT']
+        retained_owner = None
+        def run(case, emit):
+            global retained_owner
+            import torch
+            control, uncertain = case == 'replayed-control', case == 'replay-exception'
+            captured = control or uncertain
+            if uncertain:
+                retained_owner = object()
+            emit('result', status='PASS', captures=int(captured), setup_forwards=2 * int(captured),
+                 replay_entries=int(captured), native_replays=int(control), resets=int(control),
+                 kv_advance=int(control) + {int(invalid == 'kv')}, retained=uncertain)
+            class NoMoreCUDA:
+                def __getattr__(self, name):
+                    raise RuntimeError('adapter performed post-payload CUDA work: ' + name)
+            torch.cuda = NoMoreCUDA()
+    """))
+    script = textwrap.dedent("""
+        import ctypes, os, sys
+        from pathlib import Path
+        from types import SimpleNamespace as NS
+        from tools import run_generic_graph_reclaim as h
+        root, case, invalid = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+        os.environ.pop('PYTHONPATH', None)
+        os.environ.update(CUDA_VISIBLE_DEVICES=h.UUIDS[1], PYTORCH_ALLOC_CONF='backend:cudaMallocAsync')
+        h.claim_receipt = lambda *args: None
+        h.qwen_packet = lambda *args: None
+        def forbidden(*args, **kwargs):
+            raise RuntimeError('must not load a second runtime')
+        ctypes.CDLL = forbidden
+        sys.modules['torch'] = NS(__version__='2.16.0+cu132', __file__=str(Path(sys.prefix) / 'torch/__init__.py'),
+            version=NS(git_version=h.TORCH_GIT), cuda=NS(device_count=lambda: 1,
+                get_device_properties=lambda _: NS(uuid=h.UUIDS[1]), get_allocator_backend=lambda: 'cudaMallocAsync'))
+        rows = [dict(kind=kind, path=str(Path(sys.prefix) / name)) for kind, name in [
+            ('runtime','libcudart.so.13'), ('driver','libcuda.so.595'), ('torch','libtorch_cuda.so'), ('torch','libc10_cuda.so')]]
+        if invalid == 'provenance':
+            rows[0]['error'] = 'changed mapping'
+        h.mapped_cuda_libraries = lambda _: rows
+        args = NS(output_dir=root, case=case, pin='test-pin', packet_sha256='packet', approval_sha256='approval')
+        packet = dict(gpu_uuid=h.UUIDS[1], workload=dict(checkpoint=dict(root=str(root))),
+                      product=dict(root=str(root / 'product')), payload=dict(root=str(root), entrypoint='probe.py'))
+        try:
+            h.qwen_payload(args, packet)
+        except AssertionError:
+            assert invalid
+        else:
+            assert not invalid
+        assert ('frozen_qwen_payload' in sys.modules) == (invalid != 'provenance')
+        if case == 'replay-exception' and not invalid:
+            assert sys.modules['frozen_qwen_payload'].retained_owner is not None
+        assert 'dinkster_aimdo' not in sys.modules
+    """)
+    env = dict(os.environ, PYTHONPATH=str(launcher.ROOT), CUDA_VISIBLE_DEVICES="", TEST_REPORT=str(report))
+    result = subprocess.run([sys.executable, "-c", script, str(tmp_path), case, invalid],
+                            env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    saved = json.loads(report.read_text())
+    assert saved["status"] == ("FAIL" if invalid else "PASS")
+    assert len(saved["mapped_cuda_libraries"]) == 4
 
 
 @pytest.fixture
