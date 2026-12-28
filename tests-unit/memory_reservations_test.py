@@ -691,6 +691,41 @@ def test_no_other_job_selects_a_model_state_while_one_is_selected(world, selects
         made.release()
 
 
+def test_a_model_state_is_not_selected_under_another_run_of_its_job(world):
+    cpu = torch.device("cpu")
+    owner = StateOwner()
+
+    def state(value):
+        made = dinkster_inference.model_state.ModelState({"k": torch.full((4,), float(value))})
+        made.owner = owner
+        return made
+
+    start = state(0)
+    model = start.load(StateValues(), cpu)
+    a = Job()
+    beside = a.run(contextvars.copy_context)
+    run = contextlib.ExitStack()
+    a.run(run.enter_context, memory_reservations.executing([start.patcher]))
+
+    # The job runs the model. Another context of the job, which is not part of that run, would
+    # replace the values the run computes with: it is refused before it has read or changed any.
+    second = state(2)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another run of this job") as refused:
+        beside.run(second.load, StateValues(), cpu)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert model.k.tolist() == [0] * 4 and start.patcher.attachments["model_state"] is start._values
+    assert second.tensors["k"].tolist() == [2] * 4 and owner.attachments["model_state_model"][1] is start.patcher
+    # The run selects for itself, from its own context and from one copied from it.
+    third = state(3)
+    assert a.run(contextvars.copy_context).run(third.load, StateValues(), cpu) is model and model.k.tolist() == [3] * 4
+    # Once the run is over, the model is the other context's to select into.
+    a.run(run.close)
+    assert beside.run(second.load, StateValues(), cpu) is model and model.k.tolist() == [2] * 4
+    a.end()
+    for made in (start, second, third):
+        made.release()
+
+
 def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is_refused(world):
     patcher = Patcher(world, 3 * GIB, patches=("style",))
     same = Patcher(world, 3 * GIB, module=patcher.model, patches=("style",))

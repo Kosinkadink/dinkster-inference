@@ -825,12 +825,22 @@ def exclusive(patchers, places=()):
     may not exist yet is put. A job that asks for one of them is refused.
 
     Raises `AdmissionRefused`, with nothing taken, where another job holds one of the
-    models or has it or one of the places to itself: the caller asks for all of them
-    before it touches any. A caller with no job has one for the block. Nothing waits for
-    the block, and loads and frees of other models go on beside it."""
+    models or has it or one of the places to itself, or where a run of the caller's own
+    job that the calling context is not part of runs one of the models: the caller asks
+    for all of them before it touches any. A call from inside the run changes the model
+    the run is the only one to use. A caller with no job has one for the block. Nothing
+    waits for the block, and loads and frees of other models go on beside it."""
     with job() as me:
         with LOCK:
             ensure_unheld(patchers)
+            inside = _RUNS.get()
+            for patcher in patchers:
+                mine = me.running.get(patcher.model)
+                if mine is not None and mine not in inside:
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another run of this job and is not unloaded "
+                        "or changed under it; it may be when that run is over",
+                        MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
             for place in places:
                 if any(place in active.alone for active in _JOBS if active is not me):
                     named = place.__class__.__name__ if isinstance(place, torch.nn.Module) else place
