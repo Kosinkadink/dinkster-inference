@@ -1,3 +1,5 @@
+import secrets
+
 import torch
 import torch.nn as nn
 
@@ -436,14 +438,19 @@ class SoftNormBottleneck(nn.Module):
     def decode(self, x, **kwargs):
         if hasattr(self, "running_std"):
             x = x * dinkster_inference.ops.cast_to_input(self.running_std, x)
+        # No seed reaches the bottleneck: both draws of one decode come from one generator with
+        # fresh entropy, never from the stream the whole process shares.
+        generator = torch.Generator(device=x.device).manual_seed(secrets.randbits(64))
         if self.noise_regularize:
             scaling = self.running_std if hasattr(self, "running_std") \
                       else x.std(dim=-1, keepdim=True)
-            noise = torch.randn_like(x) * dinkster_inference.ops.cast_to_input(scaling, x) * 1e-3
+            noise = torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator) \
+                    * dinkster_inference.ops.cast_to_input(scaling, x) * 1e-3
             x = x + noise
         if self.noise_augment_dim > 0:
             noise = dinkster_inference.ops.cast_to_input(self.noise_scaling_factor, x) * torch.randn(
-                x.shape[0], self.noise_augment_dim, x.shape[-1], device=x.device, dtype=x.dtype)
+                x.shape[0], self.noise_augment_dim, x.shape[-1], device=x.device, dtype=x.dtype,
+                generator=generator)
             x = torch.cat([x, noise], dim=1)
         return x
 

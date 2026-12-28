@@ -15,6 +15,9 @@ dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
+# Decode noise that has no seed comes from a generator private to each decode, not the process stream.
+dinkster_inference/ldm/lightricks/vae/causal_video_autoencoder.py
+dinkster_inference/ldm/audio/vae_sa3.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.

@@ -1,3 +1,4 @@
+import secrets
 import threading
 import torch
 from torch import nn
@@ -1023,7 +1024,10 @@ class ResnetBlock3D(nn.Module):
         dtype = hidden_states.dtype
 
         # similar to the "explicit noise inputs" method in style-gan
-        spatial_noise = torch.randn(spatial_shape, device=device, dtype=dtype)[None]
+        # No seed reaches the decoder: each draw uses a generator of its own with fresh entropy,
+        # never the stream the whole process shares.
+        generator = torch.Generator(device=device).manual_seed(secrets.randbits(64))
+        spatial_noise = torch.randn(spatial_shape, device=device, dtype=dtype, generator=generator)[None]
         scaled_noise = (spatial_noise * per_channel_scale)[None, :, None, ...]
         hidden_states = hidden_states + scaled_noise
 
@@ -1303,5 +1307,9 @@ class VideoVAE(nn.Module):
 
     def decode(self, x, output_buffer=None):
         if self.timestep_conditioning: #TODO: seed
-            x = torch.randn_like(x) * self.decode_noise_scale + (1.0 - self.decode_noise_scale) * x
+            # Until a seed is passed in, each decode draws from a generator of its own with fresh
+            # entropy, never from the stream the whole process shares.
+            generator = torch.Generator(device=x.device).manual_seed(secrets.randbits(64))
+            noise = torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator)
+            x = noise * self.decode_noise_scale + (1.0 - self.decode_noise_scale) * x
         return self.decoder(self.per_channel_statistics.un_normalize(x), timestep=self.decode_timestep, output_buffer=output_buffer)

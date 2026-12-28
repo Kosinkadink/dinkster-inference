@@ -468,6 +468,7 @@ tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
+tests tests-unit/vae_decode_noise_test.py
 tests tests-unit/workflow_comparison_test.py
 tooling tools/adapted_upstream_tests.json
 tooling tools/check_dependencies.py
