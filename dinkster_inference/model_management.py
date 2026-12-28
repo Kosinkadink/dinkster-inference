@@ -38,7 +38,7 @@ import comfy_aimdo.host_buffer
 import comfy_aimdo.model_vbar
 import comfy_aimdo.vram_buffer
 from dinkster_inference.internal_logging import detail
-from dinkster_inference.graph_memory import LocalResources, graph_state
+from dinkster_inference.graph_memory import LocalResources, graph_state, quarantine, ensure_device_available
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -1479,9 +1479,17 @@ def get_aimdo_cast_buffer(offload_stream, device):
     return cast_buffer
 
 def cleanup_cast_module(s):
-    prefetch = PREFETCHED_CASTS.pop(s, None)
+    error = getattr(s, "_graph_completion_error", None)
+    if error is not None:
+        raise RuntimeError("cast has unproven completion") from error
+    prefetch = PREFETCHED_CASTS.get(s)
     if prefetch is None:
         return
+    if prefetch.get("completion_error") is not None:
+        raise RuntimeError("cast has unproven completion") from prefetch["completion_error"]
+    if graph_state().resources.completion_error is not None:
+        raise RuntimeError("cast owner has unproven completion") from graph_state().resources.completion_error
+    PREFETCHED_CASTS.pop(s)
     try:
         for param_key in ("weight", "bias"):
             lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
@@ -1498,7 +1506,7 @@ def uncast_weights(offload_state):
     offload_stream, weight_a, bias_a = offload_state
     allocation = None
     if isinstance(weight_a, torch.device):
-        cast = PENDING_VBAR_CASTS.pop(bias_a, None)
+        cast = PENDING_VBAR_CASTS.get(bias_a)
         if cast is None:
             return
         allocation, _ = cast
@@ -1511,15 +1519,55 @@ def uncast_weights(offload_state):
         device = bias_a.device
     else:
         return
+    state = graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
+    first_error = None
     with cuda_device_context(device) if allocation is not None else nullcontext():
         try:
             if offload_stream is not None:
                 offload_stream.wait_stream(current_stream(device))
-        finally:
-            if allocation is not None:
+        except BaseException as error:
+            devices = {device, getattr(offload_stream, "device", device)}
+            if not completion_fallback(devices):
+                quarantine(state, devices, error, modules=[weight_a, bias_a])
+                raise
+            first_error = error
+        if allocation is not None:
+            PENDING_VBAR_CASTS.pop(bias_a, None)
+            try:
                 comfy_aimdo.model_vbar.vbar_unpin(allocation)
+            except BaseException:
+                if first_error is None:
+                    raise
+    if first_error is not None:
+        raise first_error
+
+def completion_fallback(devices):
+    """Prove completion after a failed wait, without relying on the current device.
+
+    Call only on an error path and outside locks. CPU work is synchronous. Every
+    affected CUDA device must complete; missing or unsupported devices fail closed.
+    The caller still raises its original wait error after safe cleanup.
+    """
+    complete = bool(devices)
+    for device in set(devices):
+        try:
+            if device is not None and device.type == "cpu":
+                continue
+            if device is None or device.type != "cuda":
+                complete = False
+                continue
+            torch.cuda.synchronize(device)
+        except BaseException:
+            logging.exception("Failed to prove CUDA completion on %s", device)
+            complete = False
+    return complete
 
 def cleanup_vbar_casts():
+    state = graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
     first_error = None
     for module in list(PREFETCHED_CASTS):
         try:
@@ -1530,10 +1578,11 @@ def cleanup_vbar_casts():
     for _, offload_state in list(PENDING_VBAR_CASTS.values()):
         try:
             uncast_weights(offload_state)
-        except Exception as e:
+        except BaseException as e:
             if first_error is None:
                 first_error = e
-    graph_state().patches.clear()
+    if state.resources.completion_error is None:
+        state.patches.clear()
     if first_error is not None:
         raise first_error
 
@@ -1541,6 +1590,8 @@ def reset_cast_buffers():
     global LARGEST_CASTED_WEIGHT
     global LARGEST_AIMDO_CASTED_WEIGHT
 
+    for stream in set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS):
+        ensure_device_available(getattr(stream, "device", None))
     LARGEST_CASTED_WEIGHT = (None, 0)
     LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
     for offload_stream in set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS):

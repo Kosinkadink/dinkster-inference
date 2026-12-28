@@ -56,6 +56,12 @@ and after the final group before returning. A submitted CUDA graph runs to
 completion; Python cancellation cannot interrupt its interior. Callers retain
 responsibility for the existing prefetch cleanup on cancellation and other errors.
 
+If a completion wait fails, graph and prefetch cleanup attempts explicit CUDA
+device synchronization before releasing storage, then raises the original wait
+error. If completion still cannot be proven, the process retains the affected
+resources and rejects reuse of those devices, including orphan-cast cleanup.
+Restart the process after an unproven completion failure.
+
 ## Development and upstream sync
 
 Runtime dependencies are declared only in `pyproject.toml`. Install test tools
