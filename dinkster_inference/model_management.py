@@ -1009,15 +1009,16 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
     for loaded_model in joined_models:
         total_memory_required.setdefault(loaded_model.device, 0)
 
+    idle = dinkster_inference.memory_reservations.idle_devices(models_to_load + joined_models)
     for device in total_memory_required:
-        if device != torch.device("cpu"):
+        if device != torch.device("cpu") and device not in idle:
             free_memory(total_memory_required[device] * 1.1 + extra_mem + dinkster_inference.memory_reservations.reserved(device),
                         device,
                         for_dynamic=free_for_dynamic,
                         pins_required=total_pins_required.get(device, 0))
 
     for device in total_memory_required:
-        if device != torch.device("cpu"):
+        if device != torch.device("cpu") and device not in idle:
             reserved_mem = dinkster_inference.memory_reservations.reserved(device)
             free_mem = get_free_memory(device) - reserved_mem
             if free_mem < minimum_memory_required:

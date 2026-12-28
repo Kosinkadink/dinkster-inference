@@ -579,6 +579,60 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     b.end()
 
 
+def test_a_load_reserves_no_working_memory_where_the_job_said_its_copy_runs_nothing(world):
+    # A model spread over two devices whose every block the first device keeps: the copy on the
+    # second holds nothing and runs nothing. The load asks for one figure of working memory.
+    near, far = Patcher(world, 6 * GIB, dynamic=True), Patcher(world, 6 * GIB, device=OTHER, dynamic=True)
+
+    def reserved_there():
+        return memory_reservations.reserved(OTHER)
+
+    # Keeping nothing of a model on a device does not say that nothing runs there: the load
+    # reserves its working memory on both devices, as a load that states nothing does.
+    unsaid = Job()
+    unsaid.run(memory_reservations.current).place(working={DEVICE: 3 * GIB, OTHER: 0}, weights={near: 6 * GIB, far: 0})
+    unsaid.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert reserved_there() == 3 * GIB
+    unsaid.end()
+
+    # Said of the copy, the load takes nothing on the second device: it reserves no working
+    # memory there and unloads nothing to have it.
+    resting = Patcher(world, 8 * GIB, device=OTHER)
+    mm.load_models_gpu([resting])
+    a, b = Job(), Job()
+    job = a.run(memory_reservations.current)
+    job.place(working={DEVICE: 3 * GIB}, weights={near: 6 * GIB, far: 0}, idle=[far])
+    a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert reserved_there() == 0 and b.run(memory_reservations.reserved, DEVICE) == 9 * GIB
+    assert resting.loaded_size() == 8 * GIB
+    # The second device is another job's to fill, and the copy on it is still the first job's.
+    busy = Patcher(world, 1 * GIB, device=OTHER)
+    b.run(mm.load_models_gpu, [busy], memory_required=8 * GIB)
+    assert busy.loaded_size() == 1 * GIB
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job"):
+        b.run(mm.unload_model_and_clones, far)
+    a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)  # asks nothing of the full device
+
+    # A model the job said nothing of runs there: a load that brings one needs all its working
+    # memory on that device, and does not have it beside the other job.
+    also = Patcher(world, 1 * GIB, device=OTHER)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="cuda:1 has 1024 MiB .* of working memory") as refused:
+        a.run(mm.load_models_gpu, [near, far, also], memory_required=3 * GIB)
+    assert (refused.value.device, refused.value.temporary, also.loaded_size()) == (OTHER, True, 0)
+
+    # The job plans again and gives the second device blocks. The share it states there can be
+    # no more than is left, and the copy is no longer one that runs nothing: the load asks for
+    # all its working memory there and is refused, however little the share said.
+    job.place(working={DEVICE: 3 * GIB, OTHER: 1 * GIB}, weights={near: 3 * GIB, far: 0})
+    with pytest.raises(memory_reservations.AdmissionRefused, match="cuda:1 has 1024 MiB .* of working memory") as refused:
+        a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert (refused.value.device, refused.value.temporary) == (OTHER, True)
+    b.end()
+    a.run(mm.load_models_gpu, [near, far], memory_required=3 * GIB)
+    assert reserved_there() == 3 * GIB
+    a.end()
+
+
 def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
     part, control, larger = Patcher(world, 8 * GIB, dynamic=True), Patcher(world, 1 * GIB), Patcher(world, 1 * GIB)
     a, b, c = Job(), Job(), Job()
