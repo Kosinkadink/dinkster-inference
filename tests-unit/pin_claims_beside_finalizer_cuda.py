@@ -15,10 +15,11 @@ card of the machine has a power limit in force that is a number of watts up to t
 the one visible card is the card named, the checkout is clean and at the commit named,
 dinkster-aimdo is the version named with a native file of the digest named, and nothing
 asks for another allocator. Once its device is started it checks the allocator in use,
-the native file that is loaded and the card that device 0 is, before it builds a model.
+the native file that is loaded and the card that device 0 is, before it builds a model;
+a device that does not say which card it is ends the case.
 
 This process runs each of them in a process group of its own, for 420 s at most and 1 MiB
-of output at most, kept in memory. It ends the whole group and reaps it before it goes on
+of output at most on both of its streams together, kept in memory. It ends the whole group and reaps it before it goes on
 or ends, also when it is itself told to end. Nothing here writes a file.
 
 The model is six linear layers of 128 MiB whose weights AIMDO places; one forward pins
@@ -511,23 +512,22 @@ def stop_on_signals():
 def supervise(arguments, limit, log_cap=2 ** 20, grace=10):
     """Runs a command in a process group of its own and returns what it wrote, its status
     and what was wrong with how it ran: no end within `limit` seconds, or more than
-    `log_cap` bytes written. What it wrote is kept in memory up to `log_cap` bytes and
-    nowhere else. However this ends, the whole group is ended and the process reaped
+    `log_cap` bytes written, on both of its streams together. What it wrote is kept in
+    memory up to `log_cap` bytes in all and nowhere else. However this ends, the whole group is ended and the process reaped
     first: it is asked to end and, `grace` seconds later, made to. Once this process has
     been told to end, that is how this ends, with `Stopped`, and nothing more is started."""
     if TOLD:
         raise Stopped(TOLD[0])
     child = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    kept, flooded, problems = {}, threading.Event(), []
+    kept, lock, flooded, problems = {"out": bytearray(), "err": bytearray()}, threading.Lock(), threading.Event(), []
 
     def drain(name, pipe):
-        data = bytearray()
         for chunk in iter(lambda: pipe.read1(65536), b""):
-            room = log_cap - len(data)
-            data += chunk[:room]
+            with lock:
+                room = log_cap - len(kept["out"]) - len(kept["err"])
+                kept[name] += chunk[:room]
             if len(chunk) > room:
                 flooded.set()
-        kept[name] = bytes(data)
 
     readers = [threading.Thread(target=drain, args=pair, daemon=True) for pair in (("out", child.stdout), ("err", child.stderr))]
     deadline = time.monotonic() + limit
@@ -559,11 +559,27 @@ def supervise(arguments, limit, log_cap=2 ** 20, grace=10):
         raise Stopped(TOLD[0])
     if flooded.is_set() and not problems:
         problems.append(f"the process wrote more than {log_cap} bytes")
-    return kept.get("out", b"").decode(errors="replace"), kept.get("err", b"").decode(errors="replace"), child.returncode, problems
+    with lock:
+        output, errors = bytes(kept["out"]), bytes(kept["err"])
+    return output.decode(errors="replace"), errors.decode(errors="replace"), child.returncode, problems
 
 
 class Refused(Exception):
     """The device was started and is not what the process was asked to be on."""
+
+
+def started(expect, facts):
+    """What is wrong with the device a process has started, by what the device says of
+    itself. What could not be read is wrong: a device that does not say which card it is
+    is not known to be the card named."""
+    problems = []
+    if facts.get("allocator") != "cudaMallocAsync":
+        problems.append(f"the allocator is {facts.get('allocator')!r}, not cudaMallocAsync")
+    if expect["aimdo_native_sha256"] not in facts.get("natives_loaded", {}).values():
+        problems.append(f"no loaded native file of dinkster-aimdo has the digest {expect['aimdo_native_sha256']}: {facts.get('natives_loaded')}")
+    if facts.get("device_uuid") != expect["gpu_uuid"]:
+        problems.append(f"device 0 is {facts.get('device_uuid')!r}, not {expect['gpu_uuid']}")
+    return problems
 
 
 class Device:
@@ -582,16 +598,13 @@ class Device:
         import dinkster_aimdo.control as aimdo
 
         assert aimdo.init("cuda") and aimdo.init_device(0)
-        problems, folder = [], facts["library"]["module"] + os.sep
+        folder = facts["library"]["module"] + os.sep
         with open("/proc/self/maps") as maps:
             loaded = sorted({line.split()[-1] for line in maps if line.rstrip().endswith(".so") and line.split()[-1].startswith(folder)})
         facts["natives_loaded"] = {path: digest(path) for path in loaded}
-        if expect["aimdo_native_sha256"] not in facts["natives_loaded"].values():
-            problems.append(f"no loaded native file of dinkster-aimdo has the digest {expect['aimdo_native_sha256']}: {facts['natives_loaded']}")
         uuid = getattr(torch.cuda.get_device_properties(0), "uuid", None)
         facts["device_uuid"] = None if uuid is None else "GPU-" + str(uuid)
-        if facts["device_uuid"] not in (None, expect["gpu_uuid"]):
-            problems.append(f"device 0 is {facts['device_uuid']}, not {expect['gpu_uuid']}")
+        problems = started(expect, facts)
         if problems:
             raise Refused(problems)
         from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops
