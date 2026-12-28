@@ -665,3 +665,136 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
     assert stats["live_graphs"] == 0
     assert all(graph.resets == 1 for graph in graphs)
     assert not torch.cuda.is_initialized()
+
+
+@pytest.mark.parametrize("enqueue", [0, 1])
+@pytest.mark.parametrize("winner", ["replay", "trim"])
+def test_range_first_and_later_replay_exclude_trim(monkeypatch, enqueue, winner):
+    from dinkster_inference import memory_reservations as reservations
+    from dinkster_inference import qwen_placement
+    from dinkster_inference.text_encoders.llama import FixedKV
+
+    device, other = torch.device("cuda", 0), torch.device("cuda", 1)
+    entered, release = threading.Event(), threading.Event()
+    errors, results, graphs = [], [], []
+    stats = dict(captures=0, replays=0, live_graphs=0, capture_failures=0,
+                 setup_forwards=0, warmup_seconds=0.0, capture_seconds=0.0,
+                 captures_by_device={}, replays_by_device={}, fallbacks={})
+    placement = SimpleNamespace(replay_enabled=True, replay_stats=stats)
+    cache = FixedKV(torch.zeros(1, 5, 2), torch.zeros(1, 5, 2),
+                    1, torch.tensor(0), torch.tensor(1))
+    embeds = torch.ones(1, 1, 2, dtype=torch.bfloat16)
+
+    class Stream:
+        def synchronize(self):
+            pass
+
+        def wait_stream(self, stream):
+            pass
+
+    class Graph:
+        def __init__(self):
+            self.resets = self.replays = 0
+            graphs.append(self)
+
+        def reset(self):
+            self.resets += 1
+
+        def replay(self):
+            # A replay submission, including the first after capture, must
+            # exclude target trim until the enqueue has returned.
+            assert not reservations.idle_for_pool_trim(device)
+            if self.replays == enqueue and winner == "replay":
+                entered.set()
+                assert release.wait(5)
+            self.replays += 1
+            cache.prepare(1)
+
+    @contextlib.contextmanager
+    def capture(*args, **kwargs):
+        assert not reservations.idle_for_pool_trim(device)
+        yield
+        assert not reservations.idle_for_pool_trim(device)
+
+    submission = reservations.cuda_graph_replay
+    attempts = 0
+
+    @contextlib.contextmanager
+    def replay_scope(target):
+        nonlocal attempts
+        attempt = attempts
+        attempts += 1
+        if attempt == enqueue and winner == "trim":
+            entered.set()
+            assert release.wait(5)
+        with submission(target):
+            yield
+
+    def view(*args, **kwargs):
+        cache.prepare(1)
+        return (kwargs["embeds"] + 2,)
+
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: Stream())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    monkeypatch.setattr(reservations, "cuda_graph_replay", replay_scope)
+    monkeypatch.setattr(reservations.MemoryJob, "queues_on", lambda self, *streams: None)
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+
+    def run():
+        try:
+            with reservations.job(), torch.inference_mode():
+                request = qwen_placement._StepReplay(placement)
+                try:
+                    for _ in range(enqueue + 1):
+                        results.append(request.run_range(
+                            SimpleNamespace(first=0, device=device), view,
+                            embeds, [cache], None, None))
+                finally:
+                    request.close()
+        except BaseException as error:
+            errors.append(error)
+
+    worker = threading.Thread(target=run)
+    try:
+        worker.start()
+        assert entered.wait(5), errors
+        with reservations.LOCK:
+            target_trim = reservations.pool_trim(device)
+            admitted = target_trim.__enter__()
+        try:
+            assert admitted == (winner == "trim")
+            with reservations.LOCK:
+                with reservations.pool_trim(other) as other_admitted:
+                    assert other_admitted
+            if winner == "trim":
+                release.set()
+                worker.join(5)
+                assert not worker.is_alive(), "replay waited for trim"
+        finally:
+            with reservations.LOCK:
+                target_trim.__exit__(None, None, None)
+    finally:
+        release.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    completed = enqueue + (winner == "replay")
+    assert len(results) == completed
+    assert stats["replays"] == completed and stats["captures"] == 1
+    assert cache.index == cache.seqlen.item() == 1 + completed
+    for result in results:
+        torch.testing.assert_close(result[0], embeds + 2)
+    if winner == "trim":
+        assert len(errors) == 1
+        assert isinstance(errors[0], reservations.AdmissionRefused)
+        assert errors[0].reason == reservations.DEVICE_IN_USE
+    else:
+        assert not errors
+    assert stats["live_graphs"] == 0 and graphs[0].resets == 1
+    with reservations.LOCK:
+        with reservations.pool_trim(device) as admitted:
+            assert admitted
+    assert not torch.cuda.is_initialized()

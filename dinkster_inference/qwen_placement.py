@@ -210,8 +210,9 @@ class _RangeReplay:
                     restore()
                 if self.failed:
                     return None
-            self.input.copy_(embeds)
-            self.graph.replay()
+            with memory_reservations.cuda_graph_replay(self.device):
+                self.input.copy_(embeds)
+                self.graph.replay()
             # The captured kernels prepared device counters. Python advance()
             # did not replay, so account for this token exactly once here.
             for cache in caches:
