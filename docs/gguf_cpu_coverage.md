@@ -92,12 +92,31 @@ Qwen3 needs no rotary weight permutation. No GGUF-specific Qwen forward, kernel,
 allocator or user node is added. The reader returns standard decoder names so
 existing callers own their ordinary module-key adaptation.
 
-Tokenizer arrays and chat-template execution remain caller integration work;
-accepting the weights is not a generation-support claim. All 151669 bundled
+All 151669 bundled
 Qwen token IDs and all 151387 merges match the official GGUF vocabulary; its
 remaining entries are padding. This inventory does not prove pre-tokenization
 or chat-template parity. Split-file discovery, logit parity, CUDA behavior and
 shared dynamic residency remain unverified.
+
+## Complete Qwen CPU smoke
+
+`tools/verify_qwen_gguf_cpu.py` loads the complete checkpoint strictly into the
+existing Qwen3 model with GGUFOps, runs the bundled Qwen tokenizer, a direct
+forward and two greedy generation steps. It compares the first generated token
+with direct-forward argmax and rejects nonfinite logits:
+
+```sh
+CUDA_VISIBLE_DEVICES="" DINKSTER_ACCELERATOR=cpu PYTHONPATH=. python tools/verify_qwen_gguf_cpu.py /path/to/Qwen3-8B-Q4_K_M.gguf
+```
+
+Both pinned official 8B Q4_K_M and Q5_0 files completed this CPU FP32 path with
+254 packed tensors each. The prompt `The capital of France is` round-tripped
+through the existing tokenizer as IDs [785, 6722, 315, 9625, 374]. Both produced
+finite [1, 1, 151936] logits and greedy IDs [12095, 13], decoded as ` Paris.`.
+The direct forward and generation agreed on the first token. The smoke uses
+explicit FP32 decode and compute, not the default mixed-precision policy.
+This is complete-file execution evidence, not independent reference-logit,
+quality, tokenizer/chat-template parity, speed or accelerator acceptance.
 
 ## Source comparison and missing coverage
 
@@ -141,5 +160,5 @@ Both `sd.load_clip` and `sd.load_diffusion_model` install GGUFOps and force
    overrides and verify CPU, CUDA, patches, pressure, eviction and reload.
 
 No shared memory, placement, allocator or model-forward code changes in this
-unit. Full Flux/UMT5 outputs, Qwen generation from mixed GGUF, remaining IQ types,
+unit. Full Flux/UMT5 outputs, broader Qwen generation, remaining IQ types,
 tokenizer/logit checks and real hardware residency measurements remain required.
