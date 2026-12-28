@@ -12,7 +12,10 @@ included in this repository.
 The ordinary `dinkster_inference.sd.load_diffusion_model` entry point accepts
 the released `model.safetensors.index.json` or a converted `magi2-packed.json`.
 It validates the complete released tensor inventory and logical shapes before
-mapping dense weights. The model is built on meta and assigned source tensors,
+mapping dense weights. Schema validation uses `torch.nn` on meta so AIMDO's
+unbound execution weights cannot hide required keys. Family detection sees
+the original logical bank shapes. Execution uses Dinkster operations on a
+separate meta model, then assigns source tensors,
 preserving FP32 adapters, routers and mHC alongside BF16 compute projections.
 The 72 routed banks never enter the model's dense state dict.
 

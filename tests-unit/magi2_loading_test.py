@@ -10,7 +10,7 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import model_base, sd, supported_models
+from dinkster_inference import memory_management, model_base, sd, supported_models
 from dinkster_inference.magi2_index import IndexedCheckpoint
 from safetensors.torch import save_file
 
@@ -143,19 +143,22 @@ def test_packed_wrapper_preserves_inputs_and_requires_scoped_source(monkeypatch)
     torch.testing.assert_close(actual, x + features, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("invalid", [None, "missing_dense", "missing_bank", "bank_shape", "precision"])
-def test_ordinary_loader_validates_before_reading_and_keeps_dense_precision(tmp_path, monkeypatch, invalid):
+@pytest.mark.parametrize("invalid,aimdo", [(None, False), (None, True), ("missing_dense", False), ("missing_bank", False), ("bank_shape", False), ("precision", False)])
+def test_ordinary_loader_validates_before_reading_and_keeps_dense_precision(tmp_path, monkeypatch, invalid, aimdo):
     # Contract doubles keep this public-loader test independent of model width and codecs.
+    monkeypatch.setattr(memory_management, "aimdo_enabled", aimdo)
+    monkeypatch.setattr(sd.model_detection, "detect_unet_config", lambda state, prefix: {"image_model": "magi2"})
+
     class Transformer(torch.nn.Module):
         def __init__(self, *, device, dtype, operations):
             super().__init__()
             self.dtype = dtype
             self.adapter = torch.nn.Parameter(torch.empty(2, device=device, dtype=torch.float32))
-            self.projection = torch.nn.Parameter(torch.empty(1, device=device, dtype=dtype))
+            self.projection = operations.Linear(1, 1, bias=False, device=device, dtype=dtype)
 
     tensors = {
         "adapter": {"shape": [2], "dtype": "F32", "encoding": "raw"},
-        "projection": {"shape": [1], "dtype": "BF16", "encoding": "raw"},
+        "projection.weight": {"shape": [1, 1], "dtype": "BF16", "encoding": "raw"},
     }
     for layer in range(2, 38):
         for name, shape in (("W_gate_up", [4096, 4096, 512]), ("W_down", [4096, 512, 2048])):
@@ -163,7 +166,7 @@ def test_ordinary_loader_validates_before_reading_and_keeps_dense_precision(tmp_
                 "shape": shape, "dtype": "BF16", "encoding": "int8-row",
             }
     if invalid == "missing_dense":
-        tensors.pop("projection")
+        tensors.pop("projection.weight")
     elif invalid == "missing_bank":
         tensors.pop("block.layers.37.mlp.moe_mlp.W_down")
     elif invalid == "bank_shape":
@@ -183,8 +186,8 @@ def test_ordinary_loader_validates_before_reading_and_keeps_dense_precision(tmp_
             if key == "adapter":
                 yield 0, 1, torch.tensor([1.00390625], dtype=torch.float32)
                 yield 1, 2, torch.tensor([-3.125], dtype=torch.float32)
-            elif key == "projection":
-                yield 0, 1, torch.tensor([2.5], dtype=torch.bfloat16)
+            elif key == "projection.weight":
+                yield 0, 1, torch.tensor([[2.5]], dtype=torch.bfloat16)
             else:
                 pytest.fail("Loader attempted to expand an expert bank")
 
@@ -202,5 +205,5 @@ def test_ordinary_loader_validates_before_reading_and_keeps_dense_precision(tmp_
     patcher = sd.load_diffusion_model(path, disable_dynamic=True)
     weights = patcher.model.diffusion_model.state_dict()
     torch.testing.assert_close(weights["adapter"], torch.tensor([1.00390625, -3.125]), rtol=0, atol=0)
-    assert weights["projection"].dtype == torch.bfloat16
-    assert set(weights) == {"adapter", "projection"}
+    assert weights["projection.weight"].dtype == torch.bfloat16
+    assert set(weights) == {"adapter", "projection.weight"}

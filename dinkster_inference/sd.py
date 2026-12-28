@@ -2761,6 +2761,8 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
     return model_patcher
 
 def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic, reader):
+    from types import SimpleNamespace
+    from dinkster_inference.ldm.magi2.model import Magi2Transformer
     from dinkster_inference.supported_models import MAGI2
 
     # The reader validates every file before creating the dense model's storage.
@@ -2771,8 +2773,8 @@ def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic, reade
     config.set_inference_dtype(torch.bfloat16, None)
     if model_options.get("custom_operations") is not None:
         config.custom_operations = model_options["custom_operations"]
-    model = config.get_model({}, device=torch.device("meta"))
-    expected = model.diffusion_model.state_dict()
+    # AIMDO execution modules can omit unbound weights; schema modules must not.
+    expected = Magi2Transformer(device="meta", dtype=torch.bfloat16, operations=torch.nn).state_dict()
     tensors = reader.manifest["tensors"]
     banks = {
         f"block.layers.{layer}.mlp.moe_mlp.{name}": shape
@@ -2790,6 +2792,10 @@ def _load_magi2_diffusion_model(unet_path, model_options, disable_dynamic, reade
     for key, shape in banks.items():
         if tuple(tensors[key]["shape"]) != shape or tensors[key]["dtype"] != "BF16":
             raise ValueError(f"Invalid MAGI-2 expert tensor: {key}")
+    logical = {key: SimpleNamespace(shape=desc["shape"]) for key, desc in tensors.items()}
+    if model_detection.detect_unet_config(logical, "") != {"image_model": "magi2"}:
+        raise ValueError("Checkpoint does not identify the released MAGI-2 model")
+    model = config.get_model({}, device=torch.device("meta"))
     dense = {}
     for key in expected:
         parts = [part for _, _, part in reader.iter_raw_parts(key)]
