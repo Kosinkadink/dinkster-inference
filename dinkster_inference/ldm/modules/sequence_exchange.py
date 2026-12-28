@@ -104,36 +104,46 @@ def _written(device):
 
 
 def _fetch(rows, written, device):
-    """Starts copying a peer's rows to `device` and returns them with the stream to wait
-    for before they are read, or None when they are there already.
+    """Starts copying a peer's rows to `device`. Returns them, an event that passes once
+    they have arrived and an event that passes once the peer's rows have been read; the
+    events are None when nothing is copied between devices.
 
     `rows` are contiguous and the peer's own copy, so each is one copy of memory between
     the devices and no kernel of either. The copy runs on streams of the calling thread's
     own beside both devices' work: it waits for nothing but `written`, and neither device
     waits for it, so a rank computes over its own keys while a peer's arrive.
 
-    Memory is used here on a stream other than the one it was allocated for, so each end
-    is marked for the other stream that uses it: the peer's rows are not taken for
-    something else before the copy has read them, nor the rows that arrive before the
-    part that reads them has run.
+    Memory is used here on a stream other than the one it is allocated for and freed on,
+    and nothing but the two events orders that. The caller makes the stream each end
+    belongs to wait before the end is freed: the peer's for the copy that reads its rows,
+    and the stream the rows arrive on for the part that reads them. Memory freed behind
+    such a wait can be taken again at once, so a forward queued far ahead of the devices
+    holds one call's rows and not every call's.
     """
     source = rows[0].device
     if source == device:
-        return rows, None
+        return rows, None, None
     if written is None or device.type != "cuda":
-        return [tensor.to(device) for tensor in rows], None
+        return [tensor.to(device) for tensor in rows], None, None
     there, here = _side(source), _side(device)
-    compute = torch.cuda.current_stream(device)
     with torch.cuda.stream(here):
         arrived = [torch.empty_like(tensor, device=device) for tensor in rows]
-    for sent, taken in zip(rows, arrived):
-        sent.record_stream(there)
-        taken.record_stream(compute)
     there.wait_event(written)
     with torch.cuda.stream(there), torch.cuda.stream(here):
         for sent, taken in zip(rows, arrived):
             taken.copy_(sent, non_blocking=True)
-    return arrived, here
+    copied, landed = torch.cuda.Event(), torch.cuda.Event()
+    copied.record(there)
+    landed.record(here)
+    return arrived, landed, copied
+
+
+def _settle():
+    """Waits until the copies the calling thread started have run. A rank that fails drops
+    its rows without the waits that order a copy before them, and a copy still to run
+    would write to memory that something else has taken."""
+    for stream in _SIDE.__dict__.get("streams", {}).values():
+        stream.synchronize()
 
 
 def _shares(count, ranks):
@@ -305,9 +315,11 @@ class SequenceRank:
                 raise ValueError("a Ulysses exchange needs the attention function a rank runs")
             return self._ulysses(call, q, k, v, attend)
         except SequenceExchangeEnded:
+            _settle()
             raise
         except BaseException as error:
             exchange.abort(error)
+            _settle()
             raise
 
     def _same_layout(self, call, shapes):
@@ -357,15 +369,22 @@ class SequenceRank:
         self._same_layout(call, [(part[0].transpose(1, 2).shape, part[0].dtype) for part in parts])
         if sum(part[0].shape[1] for part in parts) == 0:
             raise ValueError(f"attention call {call}: no rank holds a token")
-        if q.shape[2] == 0:
-            return q.new_empty(q.shape)
         # Its own keys, then those of each rank before it around the ring; a rank
-        # without tokens has no part.
+        # without tokens has no part, and one without queries takes none.
         sources = [(self.index - step) % exchange.ranks for step in range(exchange.ranks)]
-        sources = [source for source in sources if parts[source][0].shape[1] > 0]
+        sources = [source for source in sources if parts[source][0].shape[1] > 0 and q.shape[2] > 0]
         # Every peer's keys start on their way before the rank computes over its own.
         fetched = {source: _fetch(parts[source][:2], parts[source][2], device)
                    for source in sources if source != self.index}
+        # Ranks on different devices tell each other when the rows they took have been
+        # read: a rank's stream waits for that before the rank lets go of its rows.
+        outgoing = []
+        if len({part[0].device for part in parts}) > 1:
+            copied = exchange._meet(self.index, (call, "copied"), {source: taken[2] for source, taken in fetched.items()})
+            outgoing = [events[self.index] for events in copied if events.get(self.index) is not None]
+            del copied
+        if q.shape[2] == 0:
+            return q.new_empty(q.shape)
         out = lse = None
         if exchange.update is not None:
             b, h, rows, d = q.shape
@@ -376,13 +395,17 @@ class SequenceRank:
             if source == self.index:
                 keys, values = k, v
             else:
-                arrived, arriving = fetched.pop(source)
-                if arriving is not None:
-                    torch.cuda.current_stream(device).wait_stream(arriving)
+                arrived, landed, _ = fetched.pop(source)
+                if landed is not None:
+                    torch.cuda.current_stream(device).wait_event(landed)
                 keys, values = (tensor.transpose(1, 2) for tensor in arrived)
-                del arrived
             part, weight = exchange.partial(q, keys, values, scale)
+            if source != self.index and landed is not None:
+                # The stream the rows arrived on waits for the part that read them, and
+                # only then are they let go.
+                _side(device).wait_event(_written(device))
             del keys, values
+            arrived = None
             if exchange.update is not None:
                 last = step == len(sources) - 1
                 exchange.update(out, lse, _packed(part), weight.contiguous(), step, joined if last else None)
@@ -401,6 +424,8 @@ class SequenceRank:
             take = ~torch.isfinite(lse) & ~keep
             out = torch.where(keep.unsqueeze(-1), out, torch.where(take.unsqueeze(-1), part, joined))
             lse = torch.where(keep, lse, torch.where(take, weight, most + torch.log(total)))
+        for copied in outgoing:
+            torch.cuda.current_stream(device).wait_event(copied)
         del parts
         if exchange.update is not None:
             return joined.transpose(1, 2)
