@@ -474,6 +474,13 @@ def _left(left, marks, unmarked=None):
                              if loaded.model is not None and loaded.model.model in left.models]
             raise first_error if first_error is not None else next(iter(failed.values()))
     try:
+        with LOCK:
+            # Completion covers only outstanding storage, not every cast the job
+            # ever made. Reaped tokens must not accumulate in release callbacks.
+            for allocation in _PRIVATE_ALLOCATIONS:
+                if allocation.job is left and allocation.device.type in ("cpu", "cuda"):
+                    allocation.retire()
+            _reap_private()
         for callback in left._release:
             try:
                 callback()
@@ -685,9 +692,6 @@ class PrivateAllocation:
             self.events = tuple(events)
             self.retired = True
 
-    def completed(self):
-        self.retire()
-
 
 def _reap_private():
     _PRIVATE_ALLOCATIONS[:] = [allocation for allocation in _PRIVATE_ALLOCATIONS
@@ -717,17 +721,18 @@ def allocate_private(size, device):
                       if me is not None and allocation.job is me and allocation.device == device
                       and (allocation.storage is None or allocation.storage.expired()))
         room = _room(device, me, _kept(device, [me] if me is not None else [])) - pending
-        if me is not None:
-            room -= me.working.get(device, 0)
+        working = me.working.get(device, 0) if me is not None else 0
+        room -= working
         if size > room:
             refusal = _refusal(WORKING_MEMORY, device, size, room, me,
                                "this private cast needs {} MiB before allocation")
             # Private readers, including this job's, can release capacity. No
             # stream count or busy scratch claim bounds their simultaneous bytes.
-            refusal.temporary |= size <= management.get_total_memory(device) and (
-                (me is not None and not me.never_ends and me.working.get(device, 0) > 0)
-                or any(allocation.device == device and (allocation.job is None or not allocation.job.never_ends)
-                       for allocation in _PRIVATE_ALLOCATIONS))
+            # This job's working share cannot shrink while it retries, though.
+            refusal.temporary = size <= management.get_total_memory(device) - working and (
+                refusal.temporary or any(
+                    allocation.device == device and (allocation.job is None or not allocation.job.never_ends)
+                    for allocation in _PRIVATE_ALLOCATIONS))
             raise refusal
         allocation = PrivateAllocation(device, size, me)
         _PRIVATE_ALLOCATIONS.append(allocation)
@@ -736,9 +741,8 @@ def allocate_private(size, device):
             allocation.storage = StorageWeakRef(tensor.untyped_storage())
             if me is not None and device.type in ("cpu", "cuda"):
                 # Even a job with no load/working share must mark this device's
-                # work before its completion callback may retire the buffer.
+                # work before job completion may retire the buffer.
                 me.working.setdefault(device, 0)
-                me.on_release(allocation.completed)
         except BaseException:
             _PRIVATE_ALLOCATIONS.remove(allocation)
             raise

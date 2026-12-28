@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import gc
 import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -285,13 +286,28 @@ def test_apparent_working_headroom_is_not_allocation_coverage(monkeypatch):
             patch.setattr(torch, "empty", lambda *a, **k: pytest.fail("allocation preceded admission"))
             with pytest.raises(reservations.AdmissionRefused) as refused:
                 reservations.allocate_private(4096, DEVICE)
-        assert refused.value.available == 2048 and refused.value.temporary
+        assert refused.value.available == 2048 and not refused.value.temporary
         assert job.working == {DEVICE: 6144}
     tensor, allocation = reservations.allocate_private(4096, DEVICE)
     assert tensor.numel() == 4096
     allocation.retire()
     del tensor
     assert reservations.reserved(DEVICE) == 0
+
+
+def test_retired_private_allocations_do_not_accumulate_until_job_exit(monkeypatch):
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    references = []
+    peer = contextvars.Context()
+    with reservations.job():
+        for _ in range(64):
+            tensor, allocation = reservations.allocate_private(64, DEVICE)
+            references.append(weakref.ref(allocation))
+            allocation.retire()
+            del tensor, allocation
+            assert peer.run(reservations.reserved, DEVICE) == 0
+        gc.collect()
+        assert sum(reference() is not None for reference in references) == 0
 
 
 @pytest.fixture
@@ -315,6 +331,54 @@ def private_capacity(monkeypatch, request):
         size for storage, size in allocated if not storage.expired()))
     monkeypatch.setattr(torch, "empty", tracked_empty)
     return device
+
+
+@pytest.mark.parametrize("private_capacity", [8192], indirect=True)
+def test_private_retry_requires_capacity_beyond_the_jobs_working_share(private_capacity):
+    device = private_capacity
+    with reservations.job() as job:
+        job.place(working={device: 2048})
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(6145, device)
+        assert refused.value.available == 6144 and not refused.value.temporary
+        tensor, allocation = reservations.allocate_private(1024, device)
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(6145, device)
+        assert refused.value.available == 5120 and not refused.value.temporary
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(6144, device)
+        assert refused.value.available == 5120 and refused.value.temporary
+        allocation.retire()
+        del tensor
+        retry, allocation = reservations.allocate_private(6144, device)
+        assert retry.numel() == 6144
+        allocation.retire()
+        del retry
+
+
+@PROVEN
+@pytest.mark.parametrize("private_capacity", [8192], indirect=True)
+def test_private_job_cleanup_keeps_aliases_and_unproven_readers(monkeypatch, private_capacity, proven):
+    device = private_capacity
+    monkeypatch.setattr(reservations, "_JOBS", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    error = RuntimeError("job wait failed")
+
+    def failed_wait(marks):
+        raise error
+
+    monkeypatch.setattr(reservations, "work_done", failed_wait)
+    monkeypatch.setattr(reservations, "unfinished", lambda devices: {} if proven else {device: error})
+    peer = contextvars.Context()
+    with pytest.raises(RuntimeError, match="job wait failed"):
+        with reservations.job():
+            tensor, allocation = reservations.allocate_private(1024, device)
+            alias = tensor.view(torch.int8)
+            del tensor
+    assert peer.run(reservations.reserved, device) == 1024
+    del alias
+    assert peer.run(reservations.reserved, device) == (0 if proven else 1024)
+    assert bool(reservations.quarantined(device)) is not proven
 
 
 @pytest.mark.parametrize("private_capacity", [12288], indirect=True)
