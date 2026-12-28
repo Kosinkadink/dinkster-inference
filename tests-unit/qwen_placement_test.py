@@ -377,6 +377,31 @@ def test_default_clip_dense_qwen_continuation_is_portable_and_call_local(
                 supplied = tokens(prompt if not outputs else [])
                 original = copy.deepcopy(supplied)
                 previous = state.copy()
+                # Encoding admission must leave the loaded source and saved
+                # conversation intact, so ordinary generation can resume it.
+                clip.load_model(tokens(prompt))
+                preferred = clip.with_execution_preferences(
+                    strategy="require:layer_ranges",
+                    devices=["cpu:0", "cpu:1"],
+                    counts=[1, 2],
+                )
+                competitor = contextvars.Context()
+                held = contextlib.ExitStack()
+                try:
+                    competitor.run(
+                        held.enter_context,
+                        reservations.exclusive([], places=list(model.model.modules())),
+                    )
+                    with pytest.raises(reservations.AdmissionRefused):
+                        preferred.encode_from_tokens(tokens(prompt))
+                    assert clip.patcher in model_management.loaded_models()
+                    assert state.metadata == previous.metadata
+                    for name, tensor in previous.tensors.items():
+                        torch.testing.assert_close(
+                            state.tensors[name], tensor, rtol=0, atol=0
+                        )
+                finally:
+                    competitor.run(held.close)
                 outputs += clip.generate(
                     supplied, state=state, max_length=count, **options
                 )
