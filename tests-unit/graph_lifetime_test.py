@@ -271,7 +271,8 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
     def forward():
         with prefetch.malloc_graph_scope(backend.device):
             queue = [None, modules, None]
-            prefetch.prefetch_queue_pop(queue, backend.device, modules[0], core=core, enable_graph=True)
+            key = (tuple(id(module) for module in modules), x.device, x.dtype, tuple(x.shape), x.stride(), x.data_ptr())
+            prefetch.prefetch_queue_pop(queue, backend.device, modules[0], core=core, enable_graph=True, graph_key=key)
             prefetch.prefetch_queue_pop(queue, backend.device, None)
         return out.clone()
 
@@ -292,8 +293,16 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
             submit([240.0, -600.0])
             assert backend.residency[0] is page_identity
             assert tuple(module._v_signature for module in modules) == resolved
+            del modules[1].weight_function
+            calls_before_recovery = len(calls)
+            submit([60.0, -150.0])
+            assert len(calls) == calls_before_recovery  # removing the wrapper recovers replay
             assert len(backend.captured) == 1
+            assert backend.captured[0].resets == 0
+            x = torch.tensor([7.0, -2.0])
+            submit([210.0, -60.0])  # matching weights do not validate a changed input address
             assert backend.captured[0].resets == 1
+        assert all(graph.resets == 1 for graph in backend.captured)
     finally:
         pool.shutdown()
 

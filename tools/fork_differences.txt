@@ -7,6 +7,8 @@
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
+# CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
+# Diffusion block callers opt in to shared resident-group replay.
 dinkster_inference/model_prefetch.py
 # A model state does not read out or replace the values of a model that another job runs.
 dinkster_inference/model_state.py
@@ -39,7 +41,10 @@ dinkster_inference/model_patcher.py
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
+# H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
 dinkster_inference/ldm/minimax/model.py
+dinkster_inference/ldm/flux/model.py
+dinkster_inference/model_base.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.
