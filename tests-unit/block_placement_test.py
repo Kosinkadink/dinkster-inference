@@ -388,6 +388,19 @@ def test_a_job_refused_a_new_cut_keeps_its_first_cut_and_share_and_is_admitted_o
         assert (world.unloads, model.object_patches) == (unloads, patches)
 
 
+def test_a_job_that_prepares_a_larger_forward_moves_a_block_and_states_its_share_again(world):
+    placement, model = placed()
+    with a_job_in_its_own_context() as (job, run):
+        assert run(prepared, placement, model, job) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0}, {B})
+        # A forward of 4 GiB leaves the first device's 10 GiB room for five blocks beside
+        # the weights outside them. What the job keeps there goes down from 7 GiB to 6, and
+        # the share is admitted as stated now, not as the most the job ever stated.
+        model.model.memory_required = lambda shape, cond_shapes: 4 * GIB
+        assert run(prepared, placement, model, job) == (
+            [(A, 0, 5), (B, 5, 6)], {A: 4 * GIB, B: 4 * GIB}, {A: 6 * GIB, B: 1 * GIB}, set())
+        assert world.unloads == [model]
+
+
 @LOADED
 def test_a_model_another_job_holds_is_not_sampled_until_that_job_ends(world, loaded):
     placement, model = placed()
