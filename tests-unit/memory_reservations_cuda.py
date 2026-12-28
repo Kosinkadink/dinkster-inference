@@ -28,9 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
 
 if DYNAMIC:
-    import comfy_aimdo.control
+    import dinkster_aimdo.control
 
-    assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
+    assert dinkster_aimdo.control.init("cuda") and dinkster_aimdo.control.init_device(0)
 
 from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_prefetch, model_state, ops, samplers, utils
 
@@ -358,7 +358,7 @@ def left_in_place(report):
                 "room_gib": memory_reservations.unreserved(device) / GIB,
                 "room_for_a_plan_gib": memory_reservations.unreserved(device, unloadable=True) / GIB,
                 "sized_from_gib": b.do(memory_reservations.spendable, device, mm.get_free_memory(device),
-                                       comfy_aimdo.model_vbar.vbars_analyze(device.index)) / GIB}
+                                       dinkster_aimdo.model_vbar.vbars_analyze(device.index)) / GIB}
         assert taken or writable, "a model without a page-out callback always gives its pages"
         assert seen["free_before_gib"] < seen["working_gib"] < seen["room_for_a_plan_gib"], seen
         assert (seen["room_gib"] >= seen["working_gib"]) == taken, seen
@@ -422,7 +422,7 @@ def batching(report):
         memory they were sized from, and what that was without this module, in GiB."""
         seen = {}
         there = mm.get_free_memory(device)
-        evicted = comfy_aimdo.model_vbar.vbars_analyze(device.index) if DYNAMIC else 0
+        evicted = dinkster_aimdo.model_vbar.vbars_analyze(device.index) if DYNAMIC else 0
         for name, options, sized_from, without in (
                 ("one_device", {}, first.get_free_memory(device), there + evicted),
                 ("several_devices", {"multigpu_clones": {device: first}, "transformer_options": {"sample_sigmas": ones}},

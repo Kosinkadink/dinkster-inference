@@ -22,7 +22,7 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True  # no test here touches a device; a hidden GPU must not fail the import
 
-import comfy_aimdo.model_vbar  # noqa: E402
+import dinkster_aimdo.model_vbar  # noqa: E402
 import dinkster_inference.controlnet  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
@@ -485,8 +485,8 @@ def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monk
 
     # The state's model is one whose values AIMDO places, backed by a file, with no device behind it.
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
-    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
-    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
+    monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
+    monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
     monkeypatch.setattr(mm, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(mm, "synchronize", lambda: None)
 
@@ -958,7 +958,7 @@ def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(wo
     # Dynamic weights are evicted when an allocation needs their place, and a model
     # counts those of its device as memory for its batches.
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
-    monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: sum(
+    monkeypatch.setattr(dinkster_aimdo.model_vbar, "vbars_analyze", lambda index=None: sum(
         module.staged for module, on in world.modules.items() if on == SAMPLED))
     mine, theirs = (Patcher(world, size, device=SAMPLED, dynamic=True) for size in (4 * GIB, 2 * GIB))
     conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
