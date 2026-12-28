@@ -372,12 +372,13 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         assert all(transfer() is None for transfer in transfers)
 
 
-@pytest.mark.parametrize("boundary", [None, "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
+@pytest.mark.parametrize("boundary", [None, "finalizer", "refused", "error", "cancel", "watermark", "watermark_all", "watermark_cast", "watermark_cast_capacity", "watermark_capacity", "watermark_refused", "watermark_cancel", "watermark_copy", "group_miss", "placement", "signature_contents",
                                      "scratch", "scratch_busy", "scratch_capacity", "scratch_stale", "scratch_cancel", "scratch_copy", "scratch_replaced"])
 def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins(monkeypatch, boundary):
     device = torch.device("cuda:0")
     faults, pins, copies, released = [], [], [], []
     retained = []
+    finalized = []
 
     class VBar:
         base_addr = 0
@@ -411,6 +412,11 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
         module._v_signature = bytearray(b"old")
         module._pin_state = {"fast_disk": False}
         module._combined_linear = None
+    if boundary == "finalizer":
+        pin_state = {"fast_disk": False}
+        candidate.dynamic_pins = {device: pin_state}
+        for module in candidate:
+            module._pin_state = pin_state
     planned = boundary is not None and boundary.startswith("watermark")
     scratch = boundary is not None and boundary.startswith("scratch") or planned
     if scratch:
@@ -463,6 +469,10 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
 
     def unpin(allocation):
         assert allocation in pins
+        if boundary == "finalizer":
+            # Another observer may look while this native cleanup is underway.
+            reservations.settle()
+            assert not finalized, "finalizer cleanup raced a native unpin"
         pins.remove(allocation)
         released.append(allocation)
 
@@ -537,6 +547,13 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
             assert queue.staged is None
         else:
             assert copies == modules
+            if boundary == "finalizer":
+                patcher = SimpleNamespace(model=candidate, load_device=device)
+                reservations.leaving(patcher, lambda: finalized.append(tuple(pins)))
+                assert not finalized, "the finalizer ran while a future block was staged"
+                # Retirement belongs to the original state, not a mutable layer.
+                for module in candidate:
+                    module._pin_state = {"fast_disk": False}
             if scratch:
                 hold = mm.scratch_hold(staging, candidate[1])
                 assert hold is not None and hold.current()
@@ -567,7 +584,7 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 mm.claim_scratch(staging, device, other_reader)
             queue = prefetch.make_prefetch_queue([current, candidate], device, {"prefetch_dynamic_vbars": True})
             prefetch.prefetch_queue_pop(queue, device, current, core=run_current)
-            if boundary in (None, "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
+            if boundary in (None, "finalizer", "group_miss", "placement", "signature_contents", "scratch", "scratch_replaced", "watermark", "watermark_all", "watermark_cast"):
                 # The current pin retires before demand casting after a discard.
 
                 def gather_candidate(sources, dest, **kwargs):
@@ -577,6 +594,8 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 monkeypatch.setattr(mm, "cast_to_gathered", gather_candidate)
 
                 def run_candidate():
+                    if boundary == "finalizer":
+                        assert not finalized, "the finalizer ran before the staged consumer"
                     for module in candidate:
                         value = prefetch.dinkster_inference.memory_management.interpret_gathered_like([module.weight], mm.PREFETCHED_CASTS[module]["xfer_dest"])[0]
                         assert torch.equal(value, module.weight)
@@ -600,6 +619,9 @@ def test_candidate_admits_every_span_before_real_cast_and_releases_original_pins
                 expected = modules + list(candidate) if boundary in ("placement", "signature_contents", "scratch_replaced") else modules
                 assert copies == expected
     assert not pins
+    if boundary == "finalizer":
+        assert finalized == [()], "finalizer cleanup must follow every native unpin"
+        assert not pin_state["staging_readers"]
     assert all(module not in mm.PREFETCHED_CASTS for module in modules)
     assert not mm.SCRATCH_HOLDS
     assert all(module._pins["weights"].get("staging_readers", 0) == 0 for module in packed)

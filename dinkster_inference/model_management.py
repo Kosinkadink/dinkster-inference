@@ -1764,15 +1764,18 @@ def cleanup_cast_module(s):
         finally:
             source = prefetch.get("packed_source")
             last_of_the_model = False
-            if source is not None:
-                with dinkster_inference.memory_reservations.LOCK:
-                    source[1]["staging_readers"] -= 1
-                    if not source[1]["staging_readers"]:
-                        last_of_the_model = dinkster_inference.memory_reservations.staging_reader_gone(source[1].pop("staging_pin_state"))
             try:
                 if prefetch["signature"] is not None:
                     dinkster_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
             finally:
+                with dinkster_inference.memory_reservations.LOCK:
+                    if source is not None:
+                        source[1]["staging_readers"] -= 1
+                        if not source[1]["staging_readers"]:
+                            last_of_the_model = dinkster_inference.memory_reservations.staging_reader_gone(source[1].pop("staging_pin_state"))
+                    pins = prefetch.get("staging_pin_state")
+                    if pins is not None:
+                        last_of_the_model = dinkster_inference.memory_reservations.staging_reader_gone(pins) or last_of_the_model
                 if last_of_the_model:
                     # The work of a patcher that has gone waited for the readers.
                     dinkster_inference.memory_reservations.settle()

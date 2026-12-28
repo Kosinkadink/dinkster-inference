@@ -38,6 +38,7 @@ dinkster_inference/controlnet.py
 # Diffusion block callers opt in to shared resident-group replay.
 # Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
 # Staging claims the current scratch generation before capacity inspection or transfer.
+# Every staged VBAR member keeps its original model pin state busy until proven retirement.
 # Outside-watermark staging plans scratch destinations without faulting absent pages.
 # Planned scratch requires complete registered packed sources before speculative admission.
 # Recorder diagnostics survive peer cleanup and remain with their job and worker.
