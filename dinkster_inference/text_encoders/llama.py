@@ -924,18 +924,21 @@ class Attention(nn.Module):
                 return self.o_proj(output.view(batch_size, seq_length, self.inner_size)), fixed_cache
 
             if attention_mask is None or attention_mask.ndim < 4:
-                fixed_cache.key[:, :seq_length].copy_(xk)
-                fixed_cache.value[:, :seq_length].copy_(xv)
+                fixed_cache.key[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xk)
+                fixed_cache.value[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xv)
             else:
                 valid = attention_mask[:, 0, -1, -seq_length:] == 0
                 indices = torch.arange(seq_length, device=xk.device).expand(batch_size, -1)
                 indices = indices.masked_fill(~valid, seq_length).sort(dim=1).values.clamp_max_(seq_length - 1)
                 indices = indices.view(batch_size, seq_length, 1, 1).expand_as(xk)
-                fixed_cache.key[:, :seq_length].copy_(xk.gather(1, indices))
-                fixed_cache.value[:, :seq_length].copy_(xv.gather(1, indices))
-                fixed_cache.seqlen.copy_(valid.sum(dim=1))
+                fixed_cache.key[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xk.gather(1, indices))
+                fixed_cache.value[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xv.gather(1, indices))
+                fixed_cache.seqlen.copy_(valid.sum(dim=1) + fixed_cache.index)
 
             xq = xq.transpose(1, 2)
+            if fixed_cache.index > 0:
+                xk = fixed_cache.key[:, :fixed_cache.index + seq_length]
+                xv = fixed_cache.value[:, :fixed_cache.index + seq_length]
             xk = xk.transpose(1, 2)
             xv = xv.transpose(1, 2)
 
@@ -1213,6 +1216,7 @@ class Llama2_(nn.Module):
         spec_decode = fixed_kv and any(isinstance(kv, FixedKVState) for kv in past_key_values) and 2 <= seq_len <= SPEC_ROWS and past_len > 0 and attention_mask is None
         if seq_len > 1 and not spec_decode:  # spec verify: the staircase decode bias is causal
             causal_mask = torch.empty(past_len + seq_len, past_len + seq_len, dtype=x.dtype, device=x.device).fill_(torch.finfo(x.dtype).min / 4).triu_(1)
+            causal_mask = causal_mask[-seq_len:]
             if mask is not None:
                 mask += causal_mask
             else:
@@ -1416,7 +1420,16 @@ class BaseGenerate:
         if generator is not None and "rng" in state:
             generator.set_state(torch.tensor(state["rng"], dtype=torch.uint8))
 
+    def load_generation_cache(self, cache, model_state, device, generator):
+        if isinstance(cache, KVCacheModel):
+            cache = cache.load(model_state, device)
+            self.restore_generation_state(model_state.metadata, cache, generator)
+            return cache, cache.caches
+        return cache, cache
+
     def save_generation_state(self, state, cache, ids, generator, capacity, position):
+        if not isinstance(cache, KVCacheModel):
+            return
         # pending is the last sampled token, fed at position on the next turn
         state.update(length=cache.caches[0].index, capacity=capacity, pending=ids[-1:], position=position, caches=cache.checkpoint_state(),
                      penalty_tokens=sorted(set(state.get("penalty_tokens", []) + ids)))
@@ -1440,11 +1453,8 @@ class BaseGenerate:
         max_cache_len = self.cache_capacity(state.get("length", 0) + embeds.shape[1] + max_length, state)
         initial_tokens = state.get("penalty_tokens", initial_tokens)
         generator = torch.Generator(device=device).manual_seed(seed) if do_sample else None
-        cache = past_key_values = self.init_kv_cache(embeds.shape[0], max_cache_len, device, execution_dtype)
-        if isinstance(cache, KVCacheModel):
-            cache = cache.load(model_state, device)
-            self.restore_generation_state(state, cache, generator)
-            past_key_values = cache.caches
+        cache = self.init_kv_cache(embeds.shape[0], max_cache_len, device, execution_dtype)
+        cache, past_key_values = self.load_generation_cache(cache, model_state, device, generator)
 
         generated_token_ids = []
         pbar = dinkster_inference.utils.ProgressBar(max_length)
@@ -1528,8 +1538,10 @@ class BaseGenerate:
         finally:
             dinkster_inference.model_prefetch.cleanup_prefetch_queues()
 
-        if isinstance(cache, KVCacheModel):
-            self.save_generation_state(state, cache, generated_token_ids, generator, max_cache_len, cache.caches[0].index if next_pos is None else next_pos)
+        if generated_token_ids:
+            if not isinstance(cache, KVCacheModel):
+                cache = past_key_values
+            self.save_generation_state(state, cache, generated_token_ids, generator, max_cache_len, self.model.get_past_len(past_key_values) if next_pos is None else next_pos)
         return generated_token_ids
 
     def processed_probs(self, logits, temperature, top_k, top_p, min_p):
