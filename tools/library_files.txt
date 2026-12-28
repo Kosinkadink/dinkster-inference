@@ -410,6 +410,8 @@ library dinkster_inference/weight_adapter/lora.py
 library dinkster_inference/weight_adapter/oft.py
 tooling docs/ledger.md
 documentation docs/quantization.md
+documentation docs/qwen_decode_experiment.md
+documentation docs/qwen_decode_results.json
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
@@ -477,5 +479,6 @@ tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
 tooling tools/inference_release.py
 tooling tools/library_files.txt
+tooling tools/qwen_decode_probe.py
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
