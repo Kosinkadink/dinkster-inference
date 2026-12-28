@@ -535,7 +535,7 @@ class Decoder(nn.Module):
         c, (ts, hs, ws), to = self._output_scale
         return (input_shape[0], c, input_shape[2] * ts - to, input_shape[3] * hs, input_shape[4] * ws)
 
-    def run_up(self, idx, sample_ref, ended, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size):
+    def run_up(self, idx, sample_ref, ended, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size, generator=None):
         sample = sample_ref[0]
         sample_ref[0] = None
         if idx >= len(self.up_blocks):
@@ -557,9 +557,9 @@ class Decoder(nn.Module):
         up_block = self.up_blocks[idx]
         if ended:
             mark_conv3d_ended(up_block)
-        if self.timestep_conditioning and isinstance(up_block, UNetMidBlock3D):
+        if isinstance(up_block, (UNetMidBlock3D, ResnetBlock3D)):
             sample = checkpoint_fn(up_block)(
-                sample, causal=self.causal, timestep=scaled_timestep
+                sample, causal=self.causal, timestep=scaled_timestep, generator=generator
             )
         else:
             sample = checkpoint_fn(up_block)(sample, causal=self.causal)
@@ -574,19 +574,20 @@ class Decoder(nn.Module):
             # when we are not chunking, detach our x so the callee can free it as soon as they are done
             next_sample_ref = [sample]
             del sample
-            self.run_up(idx + 1, next_sample_ref, ended, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size)
+            self.run_up(idx + 1, next_sample_ref, ended, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size, generator=generator)
             return
         else:
             samples = torch.chunk(sample, chunks=num_chunks, dim=2)
 
             for chunk_idx, sample1 in enumerate(samples):
-                self.run_up(idx + 1, [sample1], ended and chunk_idx == len(samples) - 1, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size)
+                self.run_up(idx + 1, [sample1], ended and chunk_idx == len(samples) - 1, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size, generator=generator)
 
     def forward_orig(
         self,
         sample: torch.FloatTensor,
         timestep: Optional[torch.Tensor] = None,
         output_buffer: Optional[torch.Tensor] = None,
+        generator: Optional[torch.Generator] = None,
     ) -> torch.FloatTensor:
         r"""The forward method of the `Decoder` class."""
         batch_size = sample.shape[0]
@@ -638,7 +639,7 @@ class Decoder(nn.Module):
 
         max_chunk_size = get_max_chunk_size(sample.device)
 
-        self.run_up(0, [sample], True, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size)
+        self.run_up(0, [sample], True, timestep_shift_scale, scaled_timestep, checkpoint_fn, output_buffer, output_offset, max_chunk_size, generator=generator)
 
         return output_buffer
 
@@ -726,6 +727,7 @@ class UNetMidBlock3D(nn.Module):
         hidden_states: torch.FloatTensor,
         causal: bool = True,
         timestep: Optional[torch.Tensor] = None,
+        generator: Optional[torch.Generator] = None,
     ) -> torch.FloatTensor:
         timestep_embed = None
         if self.timestep_conditioning:
@@ -745,7 +747,7 @@ class UNetMidBlock3D(nn.Module):
             )
 
         for resnet in self.res_blocks:
-            hidden_states = resnet(hidden_states, causal=causal, timestep=timestep_embed)
+            hidden_states = resnet(hidden_states, causal=causal, timestep=timestep_embed, generator=generator)
 
         return hidden_states
 
@@ -1016,14 +1018,14 @@ class ResnetBlock3D(nn.Module):
         self.temporal_cache_state={}
 
     def _feed_spatial_noise(
-        self, hidden_states: torch.FloatTensor, per_channel_scale: torch.FloatTensor
+        self, hidden_states: torch.FloatTensor, per_channel_scale: torch.FloatTensor, generator=None
     ) -> torch.FloatTensor:
         spatial_shape = hidden_states.shape[-2:]
         device = hidden_states.device
         dtype = hidden_states.dtype
 
         # similar to the "explicit noise inputs" method in style-gan
-        spatial_noise = torch.randn(spatial_shape, device=device, dtype=dtype)[None]
+        spatial_noise = torch.randn(spatial_shape, device=device, dtype=dtype, generator=generator)[None]
         scaled_noise = (spatial_noise * per_channel_scale)[None, :, None, ...]
         hidden_states = hidden_states + scaled_noise
 
@@ -1034,6 +1036,7 @@ class ResnetBlock3D(nn.Module):
         input_tensor: torch.FloatTensor,
         causal: bool = True,
         timestep: Optional[torch.Tensor] = None,
+        generator: Optional[torch.Generator] = None,
     ) -> torch.FloatTensor:
         hidden_states = input_tensor
         batch_size = hidden_states.shape[0]
@@ -1063,7 +1066,7 @@ class ResnetBlock3D(nn.Module):
 
         if self.inject_noise:
             hidden_states = self._feed_spatial_noise(
-                hidden_states, self.per_channel_scale1.to(device=hidden_states.device, dtype=hidden_states.dtype)
+                hidden_states, self.per_channel_scale1.to(device=hidden_states.device, dtype=hidden_states.dtype), generator=generator
             )
 
         hidden_states = self.norm2(hidden_states)
@@ -1079,7 +1082,7 @@ class ResnetBlock3D(nn.Module):
 
         if self.inject_noise:
             hidden_states = self._feed_spatial_noise(
-                hidden_states, self.per_channel_scale2.to(device=hidden_states.device, dtype=hidden_states.dtype)
+                hidden_states, self.per_channel_scale2.to(device=hidden_states.device, dtype=hidden_states.dtype), generator=generator
             )
 
         input_tensor = self.norm3(input_tensor)
@@ -1150,6 +1153,7 @@ class processor(nn.Module):
 
 class VideoVAE(nn.Module):
     comfy_has_chunked_io = True
+    comfy_decode_rng = "random"
 
     def __init__(self, version=0, config=None):
         super().__init__()
@@ -1301,7 +1305,10 @@ class VideoVAE(nn.Module):
     def decode_output_shape(self, input_shape):
         return self.decoder.decode_output_shape(input_shape)
 
-    def decode(self, x, output_buffer=None):
-        if self.timestep_conditioning: #TODO: seed
-            x = torch.randn_like(x) * self.decode_noise_scale + (1.0 - self.decode_noise_scale) * x
-        return self.decoder(self.per_channel_statistics.un_normalize(x), timestep=self.decode_timestep, output_buffer=output_buffer)
+    def decode(self, x, output_buffer=None, generator=None):
+        if generator is None:
+            generator = torch.Generator(device=x.device)
+            generator.seed()
+        if self.timestep_conditioning:
+            x = torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator) * self.decode_noise_scale + (1.0 - self.decode_noise_scale) * x
+        return self.decoder(self.per_channel_statistics.un_normalize(x), timestep=self.decode_timestep, output_buffer=output_buffer, generator=generator)

@@ -433,17 +433,20 @@ class SoftNormBottleneck(nn.Module):
             return x, {}
         return x
 
-    def decode(self, x, **kwargs):
+    def decode(self, x, generator=None, **kwargs):
+        if generator is None and (self.noise_regularize or self.noise_augment_dim > 0):
+            generator = torch.Generator(device=x.device)
+            generator.seed()
         if hasattr(self, "running_std"):
             x = x * dinkster_inference.ops.cast_to_input(self.running_std, x)
         if self.noise_regularize:
             scaling = self.running_std if hasattr(self, "running_std") \
                       else x.std(dim=-1, keepdim=True)
-            noise = torch.randn_like(x) * dinkster_inference.ops.cast_to_input(scaling, x) * 1e-3
+            noise = torch.randn(x.shape, device=x.device, dtype=x.dtype, generator=generator) * dinkster_inference.ops.cast_to_input(scaling, x) * 1e-3
             x = x + noise
         if self.noise_augment_dim > 0:
             noise = dinkster_inference.ops.cast_to_input(self.noise_scaling_factor, x) * torch.randn(
-                x.shape[0], self.noise_augment_dim, x.shape[-1], device=x.device, dtype=x.dtype)
+                x.shape[0], self.noise_augment_dim, x.shape[-1], device=x.device, dtype=x.dtype, generator=generator)
             x = torch.cat([x, noise], dim=1)
         return x
 
@@ -479,6 +482,8 @@ class PatchedPretransform(nn.Module):
 
 class SA3AudioVAE(nn.Module):
     """SA3 VAE. State dict keys match checkpoint after stripping 'pretransform.model.'"""
+
+    comfy_decode_rng = "random"
 
     def __init__(self, channels=256, transformer_depths=12, sinusoidal_blocks=8,
                  sliding_window=None, decoder_conv_mapping=False,
@@ -526,8 +531,8 @@ class SA3AudioVAE(nn.Module):
         x = self.bottleneck.encode(x)
         return x
 
-    def decode(self, x):
-        x = self.bottleneck.decode(x)
+    def decode(self, x, generator=None):
+        x = self.bottleneck.decode(x, generator=generator)
         x = self.decoder(x)
         x = self._pretransform_decode(x)
         return x

@@ -473,6 +473,8 @@ class CausalDiffusionVAE(nn.Module):
     diffusion decoder. Interface mirrors ``causal_video_autoencoder.VideoVAE``.
     """
 
+    comfy_decode_rng = "fixed"
+
     def __init__(self, config=None):
         super().__init__()
         if config is None:
@@ -517,8 +519,7 @@ class CausalDiffusionVAE(nn.Module):
         means, logvar = torch.chunk(self.encoder(x, device=device), 2, dim=1)
         return self.per_channel_statistics.normalize(means)
 
-    def decode(self, x):
-        # Fixed-seed noise so decodes are reproducible TODO: expose?
-        generator = torch.Generator(device=x.device)
-        generator.manual_seed(0)
+    def decode(self, x, generator=None):
+        if generator is None:
+            generator = torch.Generator(device=x.device).manual_seed(0)
         return self.decoder(self.per_channel_statistics.un_normalize(x), generator=generator)
