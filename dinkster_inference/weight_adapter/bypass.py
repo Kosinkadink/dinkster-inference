@@ -16,6 +16,7 @@ This is useful for:
 """
 
 import logging
+import weakref
 from typing import Optional, Union
 
 import torch
@@ -23,10 +24,32 @@ import torch.nn as nn
 
 import dinkster_inference.model_management
 from .base import WeightAdapterBase, WeightAdapterTrainBase
+from .lora import LoRAAdapter
 from dinkster_inference.patcher_extension import PatcherInjection
 
 # Type alias for adapters that support bypass mode
 BypassAdapter = Union[WeightAdapterBase, WeightAdapterTrainBase]
+
+
+def parse_bypass_target(key, offset=None, function=None):
+    """Normalize a weight target and its optional dim-0 output-row slice."""
+    if isinstance(key, tuple):
+        if len(key) not in (2, 3) or offset is not None or function is not None:
+            raise ValueError("Malformed or duplicate bypass target metadata")
+        key, offset, *functions = key
+        function = functions[0] if functions else None
+    if not isinstance(key, str):
+        raise ValueError("A bypass target must name a weight")
+    if function is not None:
+        raise ValueError("Bypass targets do not support weight transforms")
+    if offset is not None:
+        if not isinstance(offset, tuple) or len(offset) != 3 or any(type(value) is not int for value in offset):
+            raise ValueError("A bypass slice must contain integer (dimension, start, length)")
+        if offset[0] != 0:
+            raise ValueError("Bypass slices support output rows only (dimension 0)")
+        if offset[1] < 0 or offset[2] <= 0:
+            raise ValueError("A bypass slice needs a nonnegative start and positive length")
+    return key, offset
 
 
 def get_module_type_info(module: nn.Module) -> dict:
@@ -120,14 +143,28 @@ class BypassForwardHook:
         module: nn.Module,
         adapter: BypassAdapter,
         multiplier: float = 1.0,
+        output_slice=None,
     ):
         self.module = module
         self.adapter = adapter
         self.multiplier = multiplier
+        self.output_slice = output_slice
         self.original_forward = None
 
         # Determine layer type and conv params from module class (works for quantized layers)
         module_info = get_module_type_info(module)
+
+        if output_slice is not None:
+            if module_info["is_conv"] or not hasattr(module, "in_features") or not hasattr(module, "out_features"):
+                raise ValueError("Output-sliced bypass needs a linear layer")
+            if type(adapter) is not LoRAAdapter or any(value is not None for value in adapter.weights[3:]):
+                raise ValueError("Output-sliced bypass supports plain linear LoRA only, without mid, DoRA or reshape parts")
+            _, start, length = output_slice
+            if start + length > module.out_features:
+                raise ValueError("Bypass slice exceeds the layer's output rows")
+            up, down = adapter.weights[:2]
+            if up.ndim != 2 or down.ndim != 2 or up.shape != (length, down.shape[0]) or down.shape[1] != module.in_features:
+                raise ValueError("Output-sliced LoRA shape does not match its linear slice")
 
         # Set multiplier and layer type info on adapter for use in h()
         adapter.multiplier = multiplier
@@ -171,6 +208,12 @@ class BypassForwardHook:
 
         # Default bypass: g(f(x) + h(x, f(x)))
         base_out = self.original_forward(x, *args, **kwargs)
+        if self.output_slice is not None:
+            _, start, length = self.output_slice
+            end = start + length
+            selected = base_out[..., start:end]
+            updated = self.adapter.g(selected + self.adapter.h(x, selected))
+            return torch.cat((base_out[..., :start], updated, base_out[..., end:]), dim=-1)
         h_out = self.adapter.h(x, base_out)
         return self.adapter.g(base_out + h_out)
 
@@ -283,12 +326,12 @@ class BypassInjectionManager:
     """
 
     def __init__(self):
-        self.adapters: dict[str, tuple[BypassAdapter, float]] = {}
+        self.adapters: dict[tuple[str, Optional[tuple]], tuple[BypassAdapter, float]] = {}
         self.hooks: list[BypassForwardHook] = []
 
     def add_adapter(
         self,
-        key: str,
+        key: Union[str, tuple],
         adapter: BypassAdapter,
         strength: float = 1.0,
     ):
@@ -300,6 +343,7 @@ class BypassInjectionManager:
             adapter: The weight adapter (LoRAAdapter, LoKrAdapter, etc.)
             strength: Multiplier for adapter effect
         """
+        key, output_slice = parse_bypass_target(key)
         # Remove .weight suffix if present for module lookup
         module_key = key
         if module_key.endswith(".weight"):
@@ -308,7 +352,7 @@ class BypassInjectionManager:
                 f"[BypassManager] Stripped .weight suffix: {key} -> {module_key}"
             )
 
-        self.adapters[module_key] = (adapter, strength)
+        self.adapters[(module_key, output_slice)] = (adapter, strength)
         logging.debug(
             f"[BypassManager] Added adapter: {module_key} (type={type(adapter).__name__}, strength={strength})"
         )
@@ -355,7 +399,7 @@ class BypassInjectionManager:
         )
         logging.debug(f"[BypassManager] Model type: {type(model).__name__}")
 
-        for key, (adapter, strength) in self.adapters.items():
+        for (key, output_slice), (adapter, strength) in self.adapters.items():
             logging.debug(f"[BypassManager] Looking for module: {key}")
             module = self._get_module_by_key(model, key)
 
@@ -372,27 +416,40 @@ class BypassInjectionManager:
             logging.debug(
                 f"[BypassManager] Creating hook for {key} (module type={type(module).__name__}, weight shape={module.weight.shape})"
             )
-            hook = BypassForwardHook(module, adapter, multiplier=strength)
+            hook = BypassForwardHook(module, adapter, multiplier=strength, output_slice=output_slice)
             self.hooks.append(hook)
 
         logging.debug(f"[BypassManager] Created {len(self.hooks)} hooks")
+
+        installed_hooks = weakref.WeakKeyDictionary()
 
         # Create single injection that manages all hooks
         def inject_all(model_patcher):
             logging.debug(
                 f"[BypassManager] inject_all called, injecting {len(self.hooks)} hooks"
             )
-            for hook in self.hooks:
-                hook.inject()
-                logging.debug(
-                    f"[BypassManager] Injected hook for {type(hook.module).__name__}"
-                )
+            installed = []
+            try:
+                for hook in self.hooks:
+                    # An inherited manager may already belong to an active source.
+                    if hook.original_forward is None:
+                        installed.append(hook)
+                    hook.inject()
+            except BaseException:
+                for hook in reversed(installed):
+                    try:
+                        hook.eject()
+                    except BaseException:
+                        logging.exception("Failed to roll back a bypass hook")
+                raise
+            if installed:
+                installed_hooks.setdefault(model_patcher, []).extend(installed)
 
         def eject_all(model_patcher):
             logging.debug(
                 f"[BypassManager] eject_all called, ejecting {len(self.hooks)} hooks"
             )
-            for hook in self.hooks:
+            for hook in reversed(installed_hooks.pop(model_patcher, ())):
                 hook.eject()
 
         return [PatcherInjection(inject=inject_all, eject=eject_all)]
@@ -439,6 +496,7 @@ def create_bypass_injections_from_patches(
                 continue
 
             combined_strength = strength * patch_strength
-            manager.add_adapter(key, adapter, strength=combined_strength)
+            weight_key, output_slice = parse_bypass_target(key, offset=offset, function=function)
+            manager.add_adapter((weight_key, output_slice), adapter, strength=combined_strength)
 
     return manager.create_injections(model)

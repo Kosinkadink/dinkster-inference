@@ -1,7 +1,7 @@
 # Upstream sync provenance
 
 Upstream fork point: `comfyanonymous/ComfyUI` commit
-`b893c8950700d42762c6ce08dbd7acf659a384be`.
+`f0c5e28f8d8e083bff003c144175964b94e40eaf`.
 
 The sync and release tools read this exact upstream identity.
 
@@ -17,7 +17,8 @@ The sync and release tools read this exact upstream identity.
 | `tests-unit/comfy_test/`, `tests-unit/comfy_quant/` | same paths |
 | `QUANTIZATION.md` | `docs/quantization.md` |
 
-Imports are renamed and non-ASCII source text is escaped. Left out:
+Imports are renamed (`comfy` to `dinkster_inference`, `comfy_aimdo` to
+`dinkster_aimdo`) and non-ASCII source text is escaped. Left out:
 
 - every other upstream path;
 - Markdown files inside the copied directories;
@@ -41,6 +42,14 @@ commit above, the entries of added and removed upstream files in
 `pyproject.toml` when upstream's `requirements.txt` changes that dependency's
 specifier. Everything else is fork-owned: the `comfy` alias, packaging, tools,
 workflows and documents.
+
+`dinkster-aimdo` is the exception among the dependencies. It replaces
+upstream's `comfy-aimdo`, and its pin is this fork's own: the sync never moves
+it. The sync records upstream's `comfy-aimdo` requirement in
+`tools/replaced_requirements.txt` instead. That file is a guarded path, so a
+sync in which upstream moves the requirement opens a draft pull request that
+names the file and is not merged automatically. An owner then pins the
+Dinkster build that answers the new requirement.
 
 ## Adapted upstream tests in stable releases
 

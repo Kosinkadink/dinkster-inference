@@ -36,7 +36,7 @@ def test_dummy_owners_share_one_allocation_recorder(monkeypatch):
     monkeypatch.setattr(prefetch, "_warmup_blas", lambda device: None)
     monkeypatch.setattr(prefetch.dinkster_inference.model_management, "current_stream", lambda device: None)
     monkeypatch.setattr(prefetch.dinkster_inference.model_management, "synchronize", lambda: None)
-    monkeypatch.setattr(prefetch.comfy_aimdo.malloc_graph, "record", lambda *args: AllocationGraph())
+    monkeypatch.setattr(prefetch.dinkster_aimdo.malloc_graph, "record", lambda *args: AllocationGraph())
     module = torch.nn.Module()
     owners = {key: {} for key in (8, 16)}
     for key in (8, 16, 8, 16):
@@ -112,14 +112,14 @@ def test_dummy_owners_warm_replay_invalidate_and_cleanup_independently(monkeypat
     monkeypatch.setattr(prefetch.torch.cuda, "stream", lambda stream: contextlib.nullcontext())
     monkeypatch.setattr(prefetch.torch.cuda, "graph", lambda *args, **kwargs: contextlib.nullcontext())
     monkeypatch.setattr(prefetch.torch.cuda, "CUDAGraph", capture)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_fault", lambda block: residency[0])
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
-    monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", lambda block: residency[0])
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def run(key):
         queue = [None, module, None]
         prefetch.prefetch_queue_pop(queue, device, owners[key], core=lambda: executed.append(key),
-                                   enable_graph=True, malloc_scope="block")
+                                   enable_graph=True, malloc_scope="block", graph_key=key)
         prefetch.prefetch_queue_pop(queue, device, None, malloc_scope="block")
         assert not hasattr(owners[key], "_v_block_faulted")
 

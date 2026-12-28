@@ -25,7 +25,7 @@ def test_restore_loaded_backups_restores_buffer_to_its_own_module(monkeypatch):
             super().__init__()
             self.register_buffer("sigmas", sigmas)
 
-    monkeypatch.setattr(dinkster_inference.model_patcher.comfy_aimdo.host_buffer, "HostBuffer", mock.MagicMock())
+    monkeypatch.setattr(dinkster_inference.model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", mock.MagicMock())
     cpu = torch.device("cpu")
     model = nn.Module()
     model.model_loaded_weight_memory = 0

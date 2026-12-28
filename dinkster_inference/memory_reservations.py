@@ -126,9 +126,6 @@ DEVICE_IN_USE = "device_in_use"  # another job uses the device, and AIMDO's stat
 EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
 DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown to have run
 
-# The error of the wait that left the work queued on a device unproven, by device.
-_QUARANTINED = {}
-
 # comfy-aimdo keeps the state of a device (the pins, residency and watermark of each VBAR, and
 # the list of VBARs) without a lock. A call into a VBAR on one thread and an allocation on the
 # device on another fault or corrupt it (Kosinkadink/comfy-vibe-station#2374, comment
@@ -136,6 +133,9 @@ _QUARANTINED = {}
 # a rule about who runs, apart from what is reserved: turned off, jobs share a device by the
 # memory they reserved, as they do without AIMDO.
 ONE_JOB_PER_AIMDO_DEVICE = True
+
+# The error of the wait that left the work queued on a device unproven, by device.
+_QUARANTINED = {}
 
 # The device of a model whose patcher names a CUDA device without its index, by the model:
 # the one the thread that placed or loaded it was on.
@@ -178,6 +178,18 @@ def _name(patcher):
         return known
 
 
+def placed_device(patcher):
+    """The model's retained placement device, without resolving a name on this thread.
+
+    Cleanup and pin ownership may run after the job ends, on another CUDA device.
+    An unresolved placement keeps its original name, as in reservation accounting.
+    """
+    device = patcher.load_device
+    if device.type == "cuda" and device.index is None:
+        return _NAMED.get(patcher.model, device)
+    return device
+
+
 def _on(loaded):
     """The device a loaded model is on, with the index its name was resolved to when it was
     placed or loaded. Nothing is resolved here: this is asked on any thread."""
@@ -214,12 +226,33 @@ class DeviceExhausted(AdmissionRefused, torch.OutOfMemoryError):
 
 
 def serialized(function):
-    """Runs `function` for one thread at a time, together with every other function so
-    marked: they read a device's free memory and act on it."""
+    """Runs load/free generator phases under LOCK, and yielded waits without it.
+
+    Nested load/free phases use yield from on the undecorated generator. An
+    external caller already holding LOCK skips optional waits rather than
+    releasing a lock it owns or synchronizing under it.
+    """
     @functools.wraps(function)
     def call(*args, **kwargs):
-        with LOCK:
-            return function(*args, **kwargs)
+        locked = LOCK._is_owned()
+        phases = function(*args, **kwargs)
+        error = None
+        try:
+            while True:
+                with LOCK:
+                    try:
+                        wait = phases.throw(error) if error is not None else next(phases)
+                    except StopIteration as done:
+                        return done.value
+                error = None
+                if not locked:
+                    try:
+                        wait()
+                    except BaseException as failure:
+                        error = failure
+        finally:
+            with LOCK:
+                phases.close()
     return call
 
 
@@ -235,6 +268,8 @@ class MemoryJob:
         self.running = weakref.WeakKeyDictionary()
         # Devices the job uses, where one job at a time uses a device.
         self.devices = set()
+        # Per device, the pieces of work the job handed to a pool's thread that are not done.
+        self.at_work = {}
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -461,6 +496,7 @@ def _left(left, marks, unmarked=None):
                     first_error = error
     finally:
         with LOCK:
+            completed_models = list(left.models)
             _JOBS[:] = [active for active in _JOBS if active is not left]
             left.working.clear()
             left.models.clear()
@@ -471,6 +507,15 @@ def _left(left, marks, unmarked=None):
             left.streams.clear()
             left.queued.clear()
             left._release.clear()
+    # A reset may have left this job's live pins alone. Its completion is now
+    # proven and its ownership is gone, so retry deferred reclaim outside LOCK.
+    for reclaim in (lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
+                    dinkster_inference.model_management.reclaim_reset_backing):
+        try:
+            reclaim()
+        except BaseException as error:
+            if first_error is None:
+                first_error = error
     # The error that kept this block from marking is on its way out of the block already.
     if first_error is not None and first_error is not unmarked:
         raise first_error
@@ -713,7 +758,7 @@ def _room(device, me, mine, unloadable=False):
             gives_way += max(0, _placed(patcher) - mine.get(module, 0))
         elif unloadable and module not in mine:
             gives_way += patcher.loaded_size()
-    return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
+    return dinkster_inference.model_management.get_free_memory_for_load(device) + gives_way - _reserved(device, me, mine)
 
 
 def _claimed(device, me):
@@ -899,14 +944,92 @@ def ensure_unheld(patchers):
 
 
 def _ensure_not_alone(patcher):
-    """Refuses to load, plan for, unload or change `patcher`'s model while a job other than
-    the calling context's has it to itself."""
+    """Refuses to load, plan for, run, unload or change `patcher`'s model while a job other
+    than the calling context's has it to itself, or another thread is taking pinned memory
+    from it (`taking_pins`)."""
+    _ensure_not_trimming(placed_device(patcher))
     me = _CURRENT.get()
     if any(patcher.model in active.alone for active in _JOBS if active is not me):
         raise AdmissionRefused(
             f"{patcher.model.__class__.__name__} is another job's alone while that job copies or changes it; "
             "it may be loaded or changed when that is done",
             MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+    if _TAKING_PINS.get(id(patcher.model), (threading.get_ident(),))[0] != threading.get_ident():
+        raise AdmissionRefused(
+            f"another thread is taking pinned memory from {patcher.model.__class__.__name__}, which nobody was using; "
+            "it may be loaded, run or changed when that is done",
+            MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+
+
+# The models a thread is taking pinned memory from, by `id`, with the thread, the device of
+# the model and the device the thread has work on.
+_TAKING_PINS = {}
+
+
+def _pins_in_use(me, patcher):
+    """Whether somebody other than the calling thread may be using the pinned memory of
+    `patcher`'s model: a job other than `me` that holds the model, runs it or has it to
+    itself, a run of `me` that the calling context is not part of, or a pool's thread that
+    has work of `me` on the model's device, where the caller is not that thread."""
+    model = patcher.model
+    if any(model in active.models or model in active.running or model in active.alone for active in _JOBS if active is not me):
+        return True
+    if me is None:
+        return False
+    run = me.running.get(model)
+    if run is not None and run not in _RUNS.get():
+        return True
+    device = placed_device(patcher)
+    return ((model in me.models or run is not None) and me.at_work.get(device, 0) > 0
+            and _AT_WORK.get() != device)
+
+
+@contextlib.contextmanager
+def taking_pins(patcher):
+    """Claims the pinned host memory of `patcher`'s model for the calling thread, for the
+    length of a `with` block in which the caller frees pins of it or unregisters them, and
+    yields whether it got the claim. A caller that did not get it leaves the model alone
+    and goes on to the next.
+
+    Pinned memory is one budget for the process, so a thread that needs some takes it from
+    any loaded model. The pins of a model are a stack that one thread at a time may change,
+    and the thread that runs the model adds to it. So there is no claim on a model that a
+    job other than the caller's holds, runs or has to itself, on one that another run of
+    the caller's job runs, or on one another thread has the claim on. A model nobody uses
+    is anyone's to take pins from, and a job takes them from its own.
+
+    A job that runs a model on several devices has a pool's thread on each. While one of
+    them has work on a device, the job's models there are that thread's: it takes pins
+    from them itself, and the job's other threads leave them alone. A device without work
+    is not handed any while another of the job's threads has the claim on a model of the
+    job there (`hand_over`).
+
+    While the claim stands, a job that would load the model, plan for it, run it, unload it
+    or change it is refused with `MODEL_IN_USE`, temporary: it would start on the stack the
+    caller is changing. Whether there is a claim is decided in one step with those, under
+    the lock, and the lock is not held inside the block.
+
+    Nothing waits here. Pins are also taken inside a load, and inside a page-out that the
+    library runs while it holds a lock of its own, so a thread that waited for the lock a
+    load holds could wait for good. Where the lock is not free at once the caller gets no
+    claim, as where the model is in use, and falls back as it does wherever no pin can be
+    had."""
+    key, taken = id(patcher.model), False
+    if LOCK.acquire(blocking=False):
+        try:
+            taken = (not _trimming(placed_device(patcher)) and key not in _TAKING_PINS
+                     and not _pins_in_use(_CURRENT.get(), patcher))
+            if taken:
+                _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
+        finally:
+            LOCK.release()
+    try:
+        yield taken
+    finally:
+        if taken:
+            # Without the lock: this ends a claim and admits nothing, and a thread that holds
+            # the lock may be waiting for this one.
+            del _TAKING_PINS[key]
 
 
 @contextlib.contextmanager
@@ -943,6 +1066,12 @@ def exclusive(patchers, places=()):
                     raise AdmissionRefused(
                         f"{named} is another job's alone while that job changes it; it may be changed when that is done",
                         MODEL_IN_USE, None, 0, 0, True)
+                mine = me.running.get(place)
+                if _run_elsewhere(place) or (mine is not None and mine not in _RUNS.get()):
+                    raise AdmissionRefused(
+                        f"{place.__class__.__name__} is run by another job, or by another run of this job; "
+                        "it may be changed when that run is over",
+                        MODEL_IN_USE, None, 0, 0, True)
             taken = [mine for mine in [*(patcher.model for patcher in patchers), *places] if mine not in me.alone]
             me.alone.update(taken)
         try:
@@ -962,7 +1091,7 @@ _RUNS = contextvars.ContextVar("dinkster_inference_model_runs", default=frozense
 
 
 @contextlib.contextmanager
-def executing(patchers):
+def executing(patchers, *, places=()):
     """Says that the calling context's job runs the models of `patchers` for the length of a
     `with` block: from before it prepares them, through their forwards, until it has
     cleaned up. A run keeps state on the model itself, so one model is not run twice at
@@ -977,6 +1106,10 @@ def executing(patchers):
     which is over when the last of its blocks is left. A block entered from any other
     context of the job is another run of the model, and is refused the same way.
 
+    `places` are shared objects no patcher wraps, such as bare control modules and their
+    mutable wrappers. They share the same run lifetime and conflict with `exclusive`.
+    Repeated objects, including a place also named by a patcher, are claimed once.
+
     Loaded weights are still shared. A job that only loads a model another job runs, as
     the same patcher or a clone that leaves the model as it is, joins the loaded model
     as before, and may run it once the other run is over.
@@ -989,15 +1122,24 @@ def executing(patchers):
     with job() as me:
         with LOCK:
             inside = _RUNS.get()
-            for patcher in patchers:
-                _ensure_not_alone(patcher)
-                mine = me.running.get(patcher.model)
-                if _run_elsewhere(patcher.model) or (mine is not None and mine not in inside):
+            models = {patcher.model: patcher for patcher in patchers}
+            for place in places:
+                models.setdefault(place, None)
+            for model, patcher in models.items():
+                if patcher is not None:
+                    _ensure_not_alone(patcher)
+                elif any(model in active.alone for active in _JOBS if active is not me):
                     raise AdmissionRefused(
-                        f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
+                        f"{model.__class__.__name__} is another job's alone while that job changes it; "
+                        "it may run when that is done", MODEL_IN_USE, None, 0, 0, True)
+                mine = me.running.get(model)
+                if _run_elsewhere(model) or (mine is not None and mine not in inside):
+                    raise AdmissionRefused(
+                        f"{model.__class__.__name__} is run by another job, or by another run of this "
                         "job, and one model is not run twice at once; it may run when that run is over",
-                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-            runs = [(patcher.model, me.running.setdefault(patcher.model, _Run())) for patcher in patchers]
+                        MODEL_IN_USE, patcher.load_device if patcher is not None else None,
+                        patcher.model_size() if patcher is not None else 0, 0, True)
+            runs = [(model, me.running.setdefault(model, _Run())) for model in models]
             for _, run in runs:
                 run.blocks += 1
         entered = _RUNS.set(inside.union(run for _, run in runs))
@@ -1056,12 +1198,86 @@ def used_elsewhere(device):
     uses a device."""
     me = _CURRENT.get()
     with LOCK:
-        return _one_job_per_device(device) and _used_by_another(me, device)
+        return _trimming(device) or (_one_job_per_device(device) and _used_by_another(me, device))
+
+
+_TRIMMING = set()
+_CAPTURING = {}
+
+
+def _trimming(device):
+    return any(_may_be(device, target) for target in _TRIMMING)
+
+
+def _ensure_not_trimming(device):
+    if _trimming(device):
+        raise AdmissionRefused(
+            f"{device} is reclaiming cached memory; it may be used when that finishes",
+            DEVICE_IN_USE, device, 0, 0, True)
+
+
+def idle_for_pool_trim(device):
+    """Whether a pressure trim may reclaim this device's cached working memory.
+
+    Called under LOCK before taking a target exclusion. Existing pool work,
+    including this job's, must finish first. Foreign reservations and pin
+    reclamation remain protected. Without containment jobless work is untracked.
+    """
+    me = _CURRENT.get()
+    with LOCK:
+        return (ONE_JOB_PER_AIMDO_DEVICE
+                and not _trimming(device)
+                and not any(_may_be(device, closed) for closed in _QUARANTINED)
+                and not _used_by_another(me, device)
+                and not any(_may_be(device, handed) for handed in _HANDED)
+                and not any(_may_be(device, captured) for captured in _CAPTURING)
+                and not any(_may_be(device, there) for _, there, _ in _TAKING_PINS.values()))
+
+
+@contextlib.contextmanager
+def cuda_graph_capture(device):
+    """Fence a CUDA capture against native pressure waits, apart from AIMDO graphs.
+
+    Enter before capture_begin and leave after capture_end, including on errors.
+    No lock is held while the capture runs. Raw caller captures must use this
+    scope too: a current-stream query cannot see another thread's capture.
+    """
+    device = _resolved(device)
+    with LOCK:
+        _ensure_not_trimming(device)
+        _CAPTURING[device] = _CAPTURING.get(device, 0) + 1
+    try:
+        yield
+    finally:
+        with LOCK:
+            _CAPTURING[device] -= 1
+            if not _CAPTURING[device]:
+                del _CAPTURING[device]
+
+
+@contextlib.contextmanager
+def pool_trim(device):
+    """Exclude target admission, handoff and pin changes while a trim waits unlocked.
+
+    Enter and leave under the serialized phase lock. The exclusion survives
+    the yielded wait, and is removed on failure or cancellation as on success.
+    """
+    admitted = idle_for_pool_trim(device)
+    if admitted:
+        _TRIMMING.add(device)
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            _TRIMMING.remove(device)
 
 
 def _use(me, devices):
     """Takes `devices` for the job `me`, or for none where `me` is None, once no other job uses
     any of them."""
+    devices = list(devices)
+    for device in devices:
+        _ensure_not_trimming(device)
     devices = [device for device in devices if _one_job_per_device(device)]
     for device in devices:
         _ensure_proven(device, 0)
@@ -1092,6 +1308,13 @@ def use_devices(devices):
 
 # Per device, the pool whose thread has unfinished work there and how many pieces of it.
 _HANDED = {}
+# The device a pool's thread works on, in the context of the work it was handed.
+_AT_WORK = contextvars.ContextVar("dinkster_inference_device_at_work", default=None)
+
+
+def work_on(device):
+    """Says that the calling context is work a pool handed to its thread for `device`."""
+    _AT_WORK.set(device)
 
 
 def hand_over(device, pool):
@@ -1103,28 +1326,46 @@ def hand_over(device, pool):
     within one job. Work a pool hands to its one thread for the device runs in turn.
 
     A device is the same one under every name it may have (`_may_be`): work handed over for
-    a device named without its index is on every device of that kind."""
-    if not _one_job_per_device(device):
-        return lambda: None
+    a device named without its index is on every device of that kind.
+
+    Under every rule, the calling job counts the work as unfinished on `device` until the
+    thread is done with it (`taking_pins`), and the work is refused with `MODEL_IN_USE`,
+    temporary, while a thread for another device is taking pinned memory from a model the
+    job holds or runs on `device`: the work would add to the pins that thread is changing.
+    That thread took them while the device had no work, and is done with them shortly."""
+    me, busy = current(), None
     with LOCK:
-        me = current()
-        named = me is not None and device in me.devices
-        _use(me, [device])
-        if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
-            if me is not None and not named:
-                me.devices.discard(device)  # refused, the job uses no more than it did
-            raise AdmissionRefused(
-                f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
-                "device at the same time while AIMDO places its memory; it may be used when that work is done",
-                DEVICE_IN_USE, device, 0, 0, True)
-        busy = _HANDED.setdefault(device, [pool, 0])
-        busy[1] += 1
+        if me is not None:
+            for model in (*me.models, *me.running):
+                _, there, taker = _TAKING_PINS.get(id(model), (None, None, None))
+                if there == device and taker != device:
+                    raise AdmissionRefused(
+                        f"another thread of this job is taking pinned memory from {model.__class__.__name__} on {device}, "
+                        "and no work is handed to the device under it; it may be when that is done",
+                        MODEL_IN_USE, device, 0, 0, True)
+        if _one_job_per_device(device):
+            named = me is not None and device in me.devices
+            _use(me, [device])
+            if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
+                if me is not None and not named:
+                    me.devices.discard(device)  # refused, the job uses no more than it did
+                raise AdmissionRefused(
+                    f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
+                    "device at the same time while AIMDO places its memory; it may be used when that work is done",
+                    DEVICE_IN_USE, device, 0, 0, True)
+            busy = _HANDED.setdefault(device, [pool, 0])
+            busy[1] += 1
+        if me is not None:
+            me.at_work[device] = me.at_work.get(device, 0) + 1
 
     def done():
         with LOCK:
-            busy[1] -= 1
-            if busy[1] == 0 and _HANDED.get(device) is busy:
-                del _HANDED[device]
+            if busy is not None:
+                busy[1] -= 1
+                if busy[1] == 0 and _HANDED.get(device) is busy:
+                    del _HANDED[device]
+            if me is not None:
+                me.at_work[device] -= 1
     return done
 
 

@@ -63,7 +63,7 @@ def vbar(monkeypatch):
     def unpin(v):
         state.pinned.remove(v)
 
-    model_vbar = dinkster_inference.ops.comfy_aimdo.model_vbar
+    model_vbar = dinkster_inference.ops.dinkster_aimdo.model_vbar
     monkeypatch.setattr(model_vbar, "vbar_fault", fault)
     monkeypatch.setattr(model_vbar, "vbar_unpin", unpin)
     monkeypatch.setattr(model_vbar, "vbar_signature_compare", lambda a, b: a is not None and a == b)
@@ -92,11 +92,11 @@ def test_failed_cast_leaves_a_record_that_cleanup_releases(vbar, failing_cast):
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
         dinkster_inference.ops.cast_modules_with_vbar([s], None, "cpu", None, False)
     assert vbar.pinned == ["weight"]
-    assert s._prefetch == {"signature": "new", "resident": False}
+    assert dinkster_inference.model_management.PREFETCHED_CASTS[s] == {"signature": "new", "resident": False, "allocation": "weight"}
 
     dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, [s])
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
 
 
 def test_cleanup_does_not_unpin_a_failed_fault(vbar, failing_cast):
@@ -106,7 +106,7 @@ def test_cleanup_does_not_unpin_a_failed_fault(vbar, failing_cast):
         dinkster_inference.ops.cast_modules_with_vbar([s], None, "cpu", None, False)
     dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, [s])
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
 
 
 def test_batch_failure_cleanup_releases_every_faulted_module(vbar, failing_cast):
@@ -116,7 +116,7 @@ def test_batch_failure_cleanup_releases_every_faulted_module(vbar, failing_cast)
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
         dinkster_inference.ops.cast_modules_with_vbar([resident, missed, untouched], None, "cpu", None, True, return_faulted=True)
     assert vbar.pinned == ["resident", "missed"]
-    assert not hasattr(untouched, "_prefetch")
+    assert untouched not in dinkster_inference.model_management.PREFETCHED_CASTS
 
     dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, [resident, missed, untouched])
     assert vbar.pinned == []
@@ -128,11 +128,11 @@ def test_group_failure_cleanup_releases_peers_faulted_up_front(vbar, failing_cas
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
         dinkster_inference.ops.cast_modules_with_vbar(members, None, "cpu", None, True, return_faulted=True)
     assert vbar.pinned == ["a", "b", "c"]
-    assert all(m._prefetch["resident"] is False for m in members)
+    assert all(dinkster_inference.model_management.PREFETCHED_CASTS[m]["resident"] is False for m in members)
 
     dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, members)
     assert vbar.pinned == []
-    assert all(not hasattr(m, "_prefetch") for m in members)
+    assert all(m not in dinkster_inference.model_management.PREFETCHED_CASTS for m in members)
 
 
 def test_fault_error_mid_group_cleanup_releases_earlier_peers(vbar):
@@ -157,30 +157,30 @@ def test_prefetch_queue_cleanup_releases_a_partial_record(vbar, failing_cast):
         dinkster_inference.ops.cast_modules_with_vbar([s], None, "cpu", None, True, return_faulted=True)
     dinkster_inference.model_prefetch.cleanup_prefetch_queues()
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
 
 
 def test_direct_cast_failure_releases_pin_and_record(vbar, failing_cast, monkeypatch):
     s = _module("weight")
-    s.weight = torch.zeros(4)
+    s.weight = torch.empty(4, device="meta")
     s.bias = None
     monkeypatch.setattr(dinkster_inference.model_management, "is_device_cpu", lambda device: False)
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
-        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("meta"), bias_dtype=torch.float32, offloadable=True)
+        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("cpu"), bias_dtype=torch.float32, offloadable=True)
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
 
 
 def test_direct_cast_resolve_failure_releases_pin_and_record(vbar, monkeypatch):
     s = _module("weight")
-    s.weight = torch.zeros(4)
+    s.weight = torch.empty(4, device="meta")
     s.bias = None
 
     def cast(modules, *args, **kwargs):
         for m in modules:
-            m._prefetch = {"signature": dinkster_inference.ops.comfy_aimdo.model_vbar.vbar_fault(m._v), "resident": False}
+            dinkster_inference.model_management.PREFETCHED_CASTS[m] = {"signature": dinkster_inference.ops.dinkster_aimdo.model_vbar.vbar_fault(m._v), "resident": False}
 
     def resolve(*args, **kwargs):
         raise RuntimeError("Allocation on device failed")
@@ -189,9 +189,9 @@ def test_direct_cast_resolve_failure_releases_pin_and_record(vbar, monkeypatch):
     monkeypatch.setattr(dinkster_inference.ops, "cast_modules_with_vbar", cast)
     monkeypatch.setattr(dinkster_inference.ops, "resolve_cast_module_with_vbar", resolve)
     with pytest.raises(RuntimeError, match="Allocation on device failed"):
-        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("meta"), bias_dtype=torch.float32, offloadable=True)
+        dinkster_inference.ops.cast_bias_weight(s, dtype=torch.float32, device=torch.device("cpu"), bias_dtype=torch.float32, offloadable=True)
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
 
 
@@ -207,7 +207,7 @@ def test_global_cleanup_releases_direct_cast_after_layer_failure(vbar, direct_ca
             dinkster_inference.model_prefetch.cleanup_prefetch_queues()
 
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
     assert not dinkster_inference.model_management.PENDING_VBAR_CASTS
 
@@ -224,7 +224,7 @@ def test_global_cleanup_releases_first_cast_when_second_cast_fails(vbar, direct_
             direct_cast(second)
         finally:
             dinkster_inference.model_prefetch.cleanup_prefetch_queues()
-    assert not hasattr(second, "_prefetch")
+    assert second not in dinkster_inference.model_management.PREFETCHED_CASTS
 
     assert vbar.pinned == []
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
@@ -242,7 +242,7 @@ def test_direct_cast_cleanup_preserves_stream_wait_and_unpins_once(vbar, direct_
         if wait_fails:
             raise RuntimeError("stream wait failed")
 
-    stream = SimpleNamespace(wait_stream=wait)
+    stream = SimpleNamespace(wait_stream=wait, synchronize=lambda: None)
     current_stream = object()
     cast_modules = dinkster_inference.ops.cast_modules_with_vbar
 
@@ -257,7 +257,7 @@ def test_direct_cast_cleanup_preserves_stream_wait_and_unpins_once(vbar, direct_
     torch.testing.assert_close(torch.nn.functional.linear(torch.ones((1, 2)), *result[:2]), torch.full((1, 2), 2.0), rtol=0, atol=0)
     state = result[2]
     assert dinkster_inference.model_management.PENDING_VBAR_CASTS[state[2]] == (s._v, state)
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
 
     def release():
@@ -274,7 +274,7 @@ def test_direct_cast_cleanup_preserves_stream_wait_and_unpins_once(vbar, direct_
     assert waited == [current_stream]
     assert vbar.pinned == []
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_management.PENDING_VBAR_CASTS
 
     dinkster_inference.model_prefetch.cleanup_prefetch_queues()
@@ -290,11 +290,11 @@ def test_direct_cast_context_cleans_up_when_layer_raises(vbar, monkeypatch):
 
     with pytest.raises(RuntimeError, match="mat1 and mat2 shapes"):
         with dinkster_inference.ops.CastBiasWeightContext(s, input, offloadable=True) as (weight, bias):
-            assert not hasattr(s, "_prefetch")
+            assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
             torch.nn.functional.linear(input, weight, bias)
 
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
     assert not dinkster_inference.model_management.PENDING_VBAR_CASTS
 
@@ -330,11 +330,11 @@ def test_prefetch_queue_keeps_ownership_of_prefetched_cast(vbar, direct_cast):
     assert not dinkster_inference.model_management.PENDING_VBAR_CASTS
     assert result[2] == (None, None, None)
     assert vbar.pinned == ["resident"]
-    assert hasattr(s, "_prefetch")
+    assert s in dinkster_inference.model_management.PREFETCHED_CASTS
 
     dinkster_inference.model_prefetch.cleanup_prefetch_queues()
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
 
 
@@ -343,7 +343,7 @@ def test_direct_cast_miss_tracks_only_successful_fault(vbar, direct_cast, monkey
     s = _resident_module()
     vbar.fault = lambda v: signature
     gathered = torch.empty(dinkster_inference.memory_management.vram_aligned_size(s.weight), dtype=torch.uint8)
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda v, device: gathered)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
     monkeypatch.setattr(dinkster_inference.model_management, "get_offload_stream", lambda device: None)
@@ -354,11 +354,11 @@ def test_direct_cast_miss_tracks_only_successful_fault(vbar, direct_cast, monkey
     assert vbar.pinned == ([s._v] if signature is not None else [])
     assert len(dinkster_inference.model_management.PENDING_VBAR_CASTS) == int(signature is not None)
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     dinkster_inference.ops.uncast_bias_weight(s, *result)
     dinkster_inference.model_prefetch.cleanup_prefetch_queues()
     assert vbar.pinned == []
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
     assert not dinkster_inference.model_management.PENDING_VBAR_CASTS
 
@@ -372,7 +372,7 @@ def test_direct_cast_clears_prepared_patch_state_before_returning(vbar, direct_c
     assert cleared == ["weight"]
     dinkster_inference.ops.uncast_bias_weight(s, *result)
     assert cleared == ["weight"]
-    assert not hasattr(s, "_prefetch")
+    assert s not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert vbar.pinned == []
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
 
@@ -401,7 +401,7 @@ def test_global_cleanup_releases_direct_casts_when_other_cleanup_fails(vbar, dir
     if unpin_fails:
         def unpin(v):
             raise RuntimeError("direct unpin failed")
-        monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
+        monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
     direct_cast(s)
     with pytest.raises(RuntimeError, match="cleanup failed"):
         dinkster_inference.model_prefetch.cleanup_prefetch_queues()
@@ -413,7 +413,7 @@ def test_global_cleanup_releases_direct_casts_when_other_cleanup_fails(vbar, dir
 def test_global_cleanup_continues_after_direct_unpin_failure(vbar, direct_cast, monkeypatch):
     first = _resident_module("resident-first")
     second = _resident_module("resident-second")
-    unpin = dinkster_inference.ops.comfy_aimdo.model_vbar.vbar_unpin
+    unpin = dinkster_inference.ops.dinkster_aimdo.model_vbar.vbar_unpin
     calls = []
 
     def failing_unpin(v):
@@ -422,7 +422,7 @@ def test_global_cleanup_continues_after_direct_unpin_failure(vbar, direct_cast, 
             raise RuntimeError("unpin failed")
         unpin(v)
 
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", failing_unpin)
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_unpin", failing_unpin)
     direct_cast(first)
     direct_cast(second)
     with pytest.raises(RuntimeError, match="unpin failed"):
@@ -430,8 +430,8 @@ def test_global_cleanup_continues_after_direct_unpin_failure(vbar, direct_cast, 
     assert calls == [first._v, second._v]
     assert vbar.pinned == [first._v]
     assert not dinkster_inference.model_prefetch.PREFETCH_QUEUES
-    assert not hasattr(first, "_prefetch")
-    assert not hasattr(second, "_prefetch")
+    assert first not in dinkster_inference.model_management.PREFETCHED_CASTS
+    assert second not in dinkster_inference.model_management.PREFETCHED_CASTS
     assert not dinkster_inference.model_management.PENDING_VBAR_CASTS
     dinkster_inference.model_prefetch.cleanup_prefetch_queues()
     assert calls == [first._v, second._v]
@@ -459,7 +459,7 @@ def test_direct_cast_cleanup_does_not_call_prefetcher(vbar, direct_cast, failing
     with pytest.raises(RuntimeError, match="VRAM grow failed"):
         direct_cast(missed)
     assert vbar.pinned == []
-    assert not hasattr(missed, "_prefetch")
+    assert missed not in dinkster_inference.model_management.PREFETCHED_CASTS
 
 
 def test_prefetch_global_cleanup_releases_direct_casts(vbar, direct_cast):
@@ -579,8 +579,8 @@ def test_global_cleanup_uses_cast_device_and_restores_previous_device(vbar, monk
     monkeypatch.setattr(torch.cuda, "current_device", lambda: active[0])
     monkeypatch.setattr(torch.cuda, "set_device", set_device)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: f"compute-{active[0]}")
-    monkeypatch.setattr(dinkster_inference.ops.comfy_aimdo.model_vbar, "vbar_unpin", unpin)
-    stream = SimpleNamespace(wait_stream=lambda current: events.append(("wait", current)))
+    monkeypatch.setattr(dinkster_inference.ops.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
+    stream = SimpleNamespace(wait_stream=lambda current: events.append(("wait", current)), synchronize=lambda: None)
     vbar.pinned.append("allocation")
     state = (stream, torch.device("cuda:1"), object())
     dinkster_inference.model_management.PENDING_VBAR_CASTS[state[2]] = ("allocation", state)
@@ -610,11 +610,12 @@ def test_ordinary_cast_remains_compilable_without_graph_breaks(vbar, fullgraph):
 
 
 def test_prefix_cache_layer_cleans_slots_when_pinning_fails(monkeypatch):
-    slot = SimpleNamespace(comfy_cast_weights=True)
+    slot = torch.nn.Module()
+    slot.comfy_cast_weights = True
 
     def pin_modules(modules, device):
         for m in modules:
-            m._prefetch = {"signature": "new", "resident": False}
+            dinkster_inference.model_management.PREFETCHED_CASTS[m] = {"signature": "new", "resident": False}
         raise RuntimeError("Pin registration failed")
     cleaned = []
     monkeypatch.setattr(dinkster_inference.model_prefetch, "pin_modules", pin_modules)
@@ -637,7 +638,7 @@ def test_resolve_failure_does_not_record_the_new_signature():
     def lowvram(x):
         raise RuntimeError("LoRA patch failed")
     s.weight_lowvram_function = lowvram
-    s._prefetch = {"signature": "new", "resident": False, "xfer_dest": xfer_dest, "cast_dest": None,
+    dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"signature": "new", "resident": False, "xfer_dest": xfer_dest, "cast_dest": None,
                    "cast_geometry": geometry, "needs_cast": False}
     with pytest.raises(RuntimeError, match="LoRA patch failed"):
         dinkster_inference.ops.resolve_cast_module_with_vbar(s, torch.float32, torch.device("cpu"), torch.float32, None, False)
@@ -694,7 +695,7 @@ def test_linear_input_act_patches_once_and_reuses_resident_weight(monkeypatch):
     monkeypatch.setattr(dinkster_inference.model_management, "is_device_cpu", lambda device: False)
     layer.weight = torch.nn.Parameter(layer.weight.to("meta"), requires_grad=False)
     layer._v = object()
-    layer._prefetch = {"resident": False, "signature": "new", "xfer_dest": buffer, "cast_geometry": geometry, "needs_cast": False}
+    dinkster_inference.model_management.PREFETCHED_CASTS[layer] = {"resident": False, "signature": "new", "xfer_dest": buffer, "cast_geometry": geometry, "needs_cast": False}
     layer.seed_key = "layer"
     calls = []
 
@@ -706,7 +707,7 @@ def test_linear_input_act_patches_once_and_reuses_resident_weight(monkeypatch):
     layer.register_forward_pre_hook(lambda *args: calls.append("forward"))
     x = torch.ones(1, 256)
     first = dinkster_inference.ops.linear_input_act(layer, x, None)
-    assert layer._prefetch["resident"] and layer._v_signature == "new"
+    assert dinkster_inference.model_management.PREFETCHED_CASTS[layer]["resident"] and layer._v_signature == "new"
     assert calls == [torch.float32]
     torch.testing.assert_close(first, torch.full((1, 32), 257.0))
 

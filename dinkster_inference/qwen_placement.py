@@ -172,7 +172,10 @@ class _RangeReplay:
                     )
                     started = time.perf_counter()
                     self.graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(self.graph, stream=stream):
+                    with (
+                        memory_reservations.cuda_graph_capture(self.device),
+                        torch.cuda.graph(self.graph, stream=stream),
+                    ):
                         # RoPE reads the device-side length BEFORE the existing
                         # forward prepares its shared position/seqlen counters.
                         self.output = self.view(
@@ -190,6 +193,10 @@ class _RangeReplay:
                     placement.replay_stats["live_graphs"] += 1
                     counts = placement.replay_stats["captures_by_device"]
                     counts[str(self.device)] = counts.get(str(self.device), 0) + 1
+                except memory_reservations.AdmissionRefused:
+                    # Target exclusion also forbids eager fallback. The request
+                    # owner releases every shard graph before propagating it.
+                    raise
                 except RuntimeError as error:
                     # No replay has run. Roll back setup, release the graph, and
                     # let the unchanged eager forward consume this token once.

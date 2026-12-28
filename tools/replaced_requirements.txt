@@ -1,0 +1,6 @@
+# Upstream distributions that this library replaces with a Dinkster build, as upstream's
+# requirements.txt declares them at the commit in docs/ledger.md. The pin of the Dinkster
+# build in pyproject.toml is this fork's own. The sync never moves it: it rewrites the line
+# below, and a change to this file stops the automatic merge (UPSTREAM_SYNC_GUARDED_PATHS)
+# until an owner has decided which Dinkster build answers the new requirement.
+comfy-aimdo==0.6.2 -> dinkster-aimdo
