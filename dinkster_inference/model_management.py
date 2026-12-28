@@ -38,7 +38,7 @@ import comfy_aimdo.host_buffer
 import comfy_aimdo.model_vbar
 import comfy_aimdo.vram_buffer
 from dinkster_inference.internal_logging import detail
-from dinkster_inference.graph_memory import LocalResources, graph_state, quarantine
+from dinkster_inference.graph_memory import LocalResources, ensure_device_available, graph_state, quarantine
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -1441,6 +1441,7 @@ def _register_cross_step(module):
 def get_cast_buffer(offload_stream, device, size, ref):
     global LARGEST_CASTED_WEIGHT
 
+    ensure_device_available(device)
     if offload_stream is not None:
         wf_context = offload_stream
         if hasattr(wf_context, "as_context"):
@@ -1471,6 +1472,7 @@ def get_cast_buffer(offload_stream, device, size, ref):
     return cast_buffer
 
 def get_aimdo_cast_buffer(offload_stream, device):
+    ensure_device_available(device)
     cast_buffer = STREAM_AIMDO_CAST_BUFFERS.get(offload_stream, None)
     if cast_buffer is None:
         cast_buffer = comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
@@ -1478,6 +1480,9 @@ def get_aimdo_cast_buffer(offload_stream, device):
     return cast_buffer
 
 def cleanup_cast_module(s):
+    error = graph_state().resources.completion_error
+    if error is not None:
+        raise RuntimeError("cast owner has unproven completion") from error
     prefetch = getattr(s, "_prefetch", None)
     if prefetch is None:
         return
@@ -1537,11 +1542,11 @@ def uncast_weights(offload_state):
         raise first_error
 
 def completion_fallback(devices):
-    """Prove completion after a failed wait, without relying on the current device.
+    """Prove completion after failed async work, independent of the current device.
 
     Call only on an error path and outside locks. CPU work is synchronous. Every
     affected CUDA device must complete; missing or unsupported devices fail closed.
-    The caller still raises its original wait error after safe cleanup.
+    The caller still raises its original error after safe cleanup.
     """
     complete = bool(devices)
     for device in set(devices):
@@ -1558,6 +1563,9 @@ def completion_fallback(devices):
     return complete
 
 def cleanup_vbar_casts():
+    error = graph_state().resources.completion_error
+    if error is not None:
+        raise RuntimeError("cast owner has unproven completion") from error
     first_error = None
     for _, offload_state in list(PENDING_VBAR_CASTS.values()):
         try:
@@ -1631,6 +1639,7 @@ def get_offload_stream(device):
     if torch.compiler.is_compiling():
         return None
 
+    ensure_device_available(device)
     if device in STREAMS:
         ss = STREAMS[device]
         #Sync the oldest stream in the queue with the current

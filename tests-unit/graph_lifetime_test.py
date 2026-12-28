@@ -227,6 +227,40 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
             prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
         graph_memory.ensure_device_available(torch.device("cuda:2"))
         assert not {"current", "candidate", "pending-pin", "orphan", "reset"}.intersection(order)
+        cached = torch.empty(8, dtype=torch.int8)
+        native = object()
+        stream = object()
+        untouched = torch.nn.Module()
+        untouched._v = "untouched"
+        untouched._prefetch = {"signature": "pinned"}
+        with monkeypatch.context() as guards:
+            guards.setattr(management, "STREAM_CAST_BUFFERS", {stream: cached})
+            guards.setattr(management, "STREAM_AIMDO_CAST_BUFFERS", {stream: native})
+            guards.setattr(management, "STREAMS", {devices[0]: [consumer, staged]})
+            guards.setattr(management, "stream_counters", {devices[0]: 0})
+            guards.setattr(management, "NUM_STREAMS", 2)
+            guards.setattr(consumer, "wait_stream", lambda other: order.append("reused-stream"), raising=False)
+            guards.setattr(state, "casts", {})
+            for acquire in (
+                lambda: management.get_cast_buffer(stream, devices[0], 4, None),
+                lambda: management.get_aimdo_cast_buffer(stream, devices[0]),
+                lambda: management.get_offload_stream(devices[0]),
+                lambda: management.cleanup_cast_module(untouched),
+                management.cleanup_vbar_casts,
+            ):
+                with pytest.raises(RuntimeError, match="unproven completion") as blocked:
+                    acquire()
+                assert blocked.value.__cause__ is error
+            assert management.STREAM_CAST_BUFFERS == {stream: cached}
+            assert management.STREAM_AIMDO_CAST_BUFFERS == {stream: native}
+            assert management.stream_counters == {devices[0]: 0}
+            assert untouched._prefetch == {"signature": "pinned"}
+            assert not {"untouched", "reused-stream"}.intersection(order)
+            guards.setattr(management, "NUM_STREAMS", 0)
+            assert management.get_offload_stream(devices[0]) is None
+            guards.setattr(management, "NUM_STREAMS", 2)
+            guards.setattr(torch.compiler, "is_compiling", lambda: True)
+            assert management.get_offload_stream(devices[0]) is None
         for device in devices:
             assert reservations.quarantined(device) is error
             with reservations.job() as job:
