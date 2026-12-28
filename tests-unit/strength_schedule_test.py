@@ -37,6 +37,14 @@ def test_explicit_hook_policy_holds_partial_starts_and_job_isolation():
     assert evaluate_schedule(schedule, 12, policy='control').value.strength == 1
     assert evaluate_schedule(schedule, 4, policy='control').value.strength == 7
     assert evaluate_schedule(schedule, 8, policy='control').value.strength == 3
+    equal = compile_schedule((10, 8, 5), (StrengthValue(2), StrengthValue(2), StrengthValue(7)))
+    first = evaluate_schedule(equal, 10, policy='hooks', max_sigma=10)
+    same = evaluate_schedule(equal, 8, policy='hooks', state=first.state, max_sigma=10)
+    assert same.value.strength == 2 and not same.changed
+    different = evaluate_schedule(equal, 5, policy='hooks', state=same.state, max_sigma=10)
+    assert different.value.strength == 7 and different.changed
+    partial_equal = evaluate_schedule(equal, 8, policy='hooks', max_sigma=8)
+    assert partial_equal.value.strength == 2 and not partial_equal.changed
     for maximum, sigmas in ((12, (12, 4, 4, 3, 1)), (4, (4, 4, 3, 1)),
                              (10, (10, 8, 8, 7, 4, 1))):
         hooks = HookKeyframeGroup()
