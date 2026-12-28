@@ -246,9 +246,11 @@ def test_a_clone_made_before_the_cut_changed_takes_the_cut_in_use(world):
 
 
 def prepared(placement, model, job):
-    """A sampling prepared inside `job`: the cut, and what the job reserved."""
+    """A sampling prepared inside `job`: the cut, what the job reserved, and the devices
+    whose copy it said runs nothing."""
     placement.prepare_sampling(lambda *args: None, model, [1, 4, 8, 8], {})
-    return ranges(placement.spans), dict(job.working), {device: sum(kept.values()) for device, kept in job.weights.items()}
+    return (ranges(placement.spans), dict(job.working), {device: sum(kept.values()) for device, kept in job.weights.items()},
+            {device for device, models in job.idle.items() if len(models)})
 
 
 def in_a_job_of_its_own(placement, model):
@@ -275,13 +277,14 @@ def another_job(working):
 
 
 def test_a_cut_by_room_plans_beside_another_jobs_reservation_and_states_its_share(world):
-    # Alone, the first device keeps the model and the second reserves nothing.
-    assert in_a_job_of_its_own(*placed_by_room()) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0})
+    # Alone, the first device keeps the model, and the second reserves nothing: its copy
+    # runs nothing, so a load takes no working memory there.
+    assert in_a_job_of_its_own(*placed_by_room()) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0}, {B})
     # Beside a job that reserved 6 of the first device's 10 GiB, 4 are left there: 2 to run
     # a forward, 1 for the weights outside the blocks, and one block.
     with another_job({A: 6 * GIB}):
         assert in_a_job_of_its_own(*placed_by_room()) == (
-            [(A, 0, 1), (B, 1, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 2 * GIB, B: 5 * GIB})
+            [(A, 0, 1), (B, 1, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 2 * GIB, B: 5 * GIB}, set())
 
 
 def test_a_refused_cut_changes_nothing_and_is_admitted_when_the_other_job_ends(world):
@@ -298,7 +301,7 @@ def test_a_refused_cut_changes_nothing_and_is_admitted_when_the_other_job_ends(w
         assert (ranges(placement.spans), placement.room, world.unloads, model.object_patches) == ([(A, 0, 6)], None, [], patches)
         assert dict(other.working) == {A: 9 * GIB}
     # The same request once that job has ended.
-    assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0})
+    assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 7 * GIB, B: 0}, {B})
 
 
 def test_a_cut_another_job_runs_stays_until_that_job_ends(world):
@@ -312,10 +315,10 @@ def test_a_cut_another_job_runs_stays_until_that_job_ends(world):
             # A second sampling finds 2 GiB there. By room its blocks would all go to the
             # second device, but the first job runs the model as it is cut: the cut stays,
             # nothing is unloaded, and the sampling stages the weights the first device runs.
-            assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 0, B: 0})
+            assert in_a_job_of_its_own(placement, model) == ([(A, 0, 6)], {A: 2 * GIB, B: 0}, {A: 0, B: 0}, {B})
             assert world.unloads == []
         # The first job has ended and the third takes what it had reserved: the same
         # sampling now moves the blocks.
         third.place(working={A: 14 * GIB})
-        assert in_a_job_of_its_own(placement, model) == ([(B, 0, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 0, B: 6 * GIB})
+        assert in_a_job_of_its_own(placement, model) == ([(B, 0, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 0, B: 6 * GIB}, set())
         assert world.unloads == [model]
