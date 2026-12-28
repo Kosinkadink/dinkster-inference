@@ -13,12 +13,33 @@ The bookkeeping hangs on the two attributes ComfyUI already maintains:
   being current (withdraw). Reading it asks the offloader first, so a weight the offloader
   saved reads as having no signature, and its pin, if that is where it went, is marked dirty.
 - `_pin_subset`: set when a pin is created for the weight (save there from now on).
-`release_pin()` and `discard()` cover the two places that bypass them.
+`release_pin()` and `discard()` cover the two places that bypass them. Pin eviction
+holds the module's lock through the redirect, flush and free, so another registration
+cannot select its destination while that destination is being destroyed.
 """
+import contextlib
 import logging
+import threading
+import weakref
 
 import dinkster_inference.memory_management
 import dinkster_inference.ops
+
+
+_LOCKS = weakref.WeakKeyDictionary()
+_LOCKS_LOCK = threading.Lock()
+
+
+def lock(module):
+    """Guards a writable weight's registration and the lifetime of its pin destination."""
+    if not isinstance(module, dinkster_inference.ops.WritableWeight):
+        return contextlib.nullcontext()
+    # Keep locks out of module state so copying a module does not copy an unpicklable lock.
+    with _LOCKS_LOCK:
+        held = _LOCKS.get(module)
+        if held is None:
+            held = _LOCKS[module] = threading.RLock()
+        return held
 
 
 def _withdraw(module):
@@ -84,17 +105,19 @@ def _collect(module):
 
 
 def _get_signature(module):
-    _collect(module)
-    try:
-        return module.__dict__["_v_signature"]
-    except KeyError:
-        raise AttributeError("_v_signature") from None
+    with lock(module):
+        _collect(module)
+        try:
+            return module.__dict__["_v_signature"]
+        except KeyError:
+            raise AttributeError("_v_signature") from None
 
 
 def _set_signature(module, signature):
-    _collect(module)
-    module.__dict__["_v_signature"] = signature
-    _refresh(module)
+    with lock(module):
+        _collect(module)
+        module.__dict__["_v_signature"] = signature
+        _refresh(module)
 
 
 def _get_pin_subset(module):
@@ -105,25 +128,28 @@ def _get_pin_subset(module):
 
 
 def _set_pin_subset(module, subset):
-    module.__dict__["_pin_subset"] = subset
-    if _collect(module) is not None:
-        _refresh(module)
+    with lock(module):
+        module.__dict__["_pin_subset"] = subset
+        if _collect(module) is not None:
+            _refresh(module)
 
 
 def release_pin(module, subset):
-    """Call before the RAM pin of `subset` is flushed and freed: what is saved from then on goes to the file."""
+    """Redirects saves to the file. Hold lock(module) until the pin is flushed and freed."""
     if isinstance(module, dinkster_inference.ops.WritableWeight):
-        registered = _collect(module)
-        if registered is not None and registered[2] == subset:
-            _refresh(module, without=subset)
+        with lock(module):
+            registered = _collect(module)
+            if registered is not None and registered[2] == subset:
+                _refresh(module, without=subset)
 
 
 def discard(modules):
     """Call before `_v` and `_v_signature` are removed from modules without being reset."""
     for module in modules:
         if isinstance(module, dinkster_inference.ops.WritableWeight):
-            _collect(module)
-            _withdraw(module)
+            with lock(module):
+                _collect(module)
+                _withdraw(module)
 
 
 dinkster_inference.ops.WritableWeight._v_signature = property(_get_signature, _set_signature)
