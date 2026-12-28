@@ -98,6 +98,7 @@ import dinkster_inference.conds
 import dinkster_inference.ops
 from enum import Enum
 from . import utils
+import dinkster_inference.model_patcher
 import dinkster_inference.latent_formats
 import dinkster_inference.model_sampling
 import math
@@ -260,8 +261,9 @@ class BaseModel(torch.nn.Module):
             xc = utils.unpack_latents(xc, extra_conds.pop("latent_shapes"))
 
         transformer_options = transformer_options.copy()
+        patcher = dinkster_inference.model_patcher.current_patcher(self)
         transformer_options["prefetch_dynamic_vbars"] = (
-            self.current_patcher is not None and self.current_patcher.is_dynamic()
+            patcher is not None and patcher.is_dynamic()
         )
 
         model_output = self.diffusion_model(xc, t, context=context, control=control, transformer_options=transformer_options, **extra_conds)

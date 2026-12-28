@@ -206,7 +206,7 @@ def finalize_default_conds(model: 'BaseModel', hooked_to_run: dict[dinkster_infe
             # replace p's mult with calculated mult
             p = p._replace(mult=mult)
             if p.hooks is not None:
-                model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                dinkster_inference.model_patcher.current_patcher(model).prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
             hooked_to_run.setdefault(p.hooks, list())
             hooked_to_run[p.hooks] += [(p, i)]
 
@@ -249,7 +249,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
                 if p is None:
                     continue
                 if p.hooks is not None:
-                    model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                    dinkster_inference.model_patcher.current_patcher(model).prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
                 hooked_to_run.setdefault(p.hooks, list())
                 hooked_to_run[p.hooks] += [(p, i)]
         default_conds.append(default_c)
@@ -257,7 +257,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
 
-    model.current_patcher.prepare_state(timestep, model_options)
+    dinkster_inference.model_patcher.current_patcher(model).prepare_state(timestep, model_options)
 
     # run every hooked_to_run separately
     for hooks, to_run in hooked_to_run.items():
@@ -272,7 +272,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
             to_batch_temp.reverse()
             to_batch = to_batch_temp[:1]
 
-            free_memory = model.current_patcher.get_free_memory(x_in.device)
+            free_memory = dinkster_inference.model_patcher.current_patcher(model).get_free_memory(x_in.device)
             for i in range(1, len(to_batch_temp) + 1):
                 batch_amount = to_batch_temp[:len(to_batch_temp)//i]
                 input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
@@ -310,7 +310,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
             c = cond_cat(c)
             timestep_ = torch.cat([timestep] * batch_chunks)
 
-            transformer_options = model.current_patcher.apply_hooks(hooks=hooks)
+            transformer_options = dinkster_inference.model_patcher.current_patcher(model).apply_hooks(hooks=hooks)
             if 'transformer_options' in model_options:
                 transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
                                                                                  model_options['transformer_options'],
@@ -398,7 +398,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                 if p is None:
                     continue
                 if p.hooks is not None:
-                    model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                    dinkster_inference.model_patcher.current_patcher(model).prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
                 hooked_to_run.setdefault(p.hooks, list())
                 hooked_to_run[p.hooks] += [(p, i)]
         default_conds.append(default_c)
@@ -406,7 +406,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
 
-    model.current_patcher.prepare_state(timestep, model_options)
+    dinkster_inference.model_patcher.current_patcher(model).prepare_state(timestep, model_options)
 
     devices = list(model_options['multigpu_clones'].keys())
     device_batched_hooked_to_run: dict[torch.device, list[tuple[dinkster_inference.hooks.HookGroup, tuple]]] = {}
@@ -508,7 +508,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                     c = cond_cat(c, device=device)
                     timestep_ = torch.cat([timestep.to(device)] * batch_chunks)
 
-                    transformer_options = model_current.current_patcher.apply_hooks(hooks=hooks)
+                    transformer_options = dinkster_inference.model_patcher.current_patcher(model_current).apply_hooks(hooks=hooks)
                     if 'transformer_options' in model_options:
                         transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
                                                                                         model_options['transformer_options'],
@@ -904,7 +904,7 @@ def pre_run_control(model, conds):
     # Per-device model lookup so multigpu control clones get the matching
     # diffusion_model (e.g. QwenFunControlNet stashes it into extra_args).
     device_models: dict = {}
-    patcher = getattr(model, "current_patcher", None)
+    patcher = dinkster_inference.model_patcher.current_patcher(model)
     if patcher is not None:
         for p in patcher.get_additional_models_with_key("multigpu"):
             device_models[p.load_device] = p.model

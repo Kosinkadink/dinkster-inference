@@ -42,6 +42,10 @@ dinkster_inference/sd.py
 # Configuration-only hooks do not enumerate or allocate weight-patching state.
 # The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
 dinkster_inference/model_patcher.py
+# Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
+dinkster_inference/model_base.py
+# Fused linear calls use the invoking context's adapter selection without changing shared flags.
+dinkster_inference/ops.py
 # Configuration and supported forward-adapter hooks keep capable dynamic patchers.
 # Unsupported hooks keep the entire conditioning on the static delegate.
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.

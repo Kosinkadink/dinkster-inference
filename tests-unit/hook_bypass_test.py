@@ -1,5 +1,8 @@
 """Weight hooks on the dynamic patcher: same result as patched weights, without touching the weights."""
 import copy
+import concurrent.futures
+import contextlib
+import threading
 from unittest import mock
 
 import pytest
@@ -15,10 +18,160 @@ import dinkster_inference.hooks
 import dinkster_inference.model_patcher
 import dinkster_inference.ops
 from dinkster_inference import hooks, sampler_helpers, samplers
+from dinkster_inference import memory_reservations, multigpu
 from dinkster_inference.controlnet import ControlBase
 from dinkster_inference.weight_adapter.lora import LoRAAdapter
 
 CPU = torch.device("cpu")
+
+
+@pytest.mark.parametrize("route", ["direct", "worker", "single_sampler", "multi_sampler"])
+@pytest.mark.parametrize("failure", [RuntimeError, dinkster_inference.model_management.InterruptProcessingException])
+@pytest.mark.parametrize("same_patcher", [False, True])
+def test_overlapping_hook_calls_keep_selection_and_cleanup_local(monkeypatch, route, failure, same_patcher):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = dinkster_inference.ops.manual_cast.Linear(12, 12)
+            self.current_patcher = None
+
+        def memory_required(self, *args, **kwargs):
+            return 0
+
+        def apply_model(self, x, timestep, transformer_options):
+            output = dinkster_inference.ops.linear_input_act(self.projection, x.movedim(1, -1), None)
+            if transformer_options.get("fail"):
+                raise failure("cancelled or failed forward")
+            return output.movedim(-1, 1)
+
+    model = Model()
+    weight = (torch.arange(144, dtype=torch.float32).reshape(12, 12) % 9 - 4) / 8
+    bias = torch.arange(12, dtype=torch.float32) / 4
+    model.load_state_dict({"projection.weight": weight, "projection.bias": bias})
+    # Exercise the weight-direct fused route on CPU too: without local dispatch it
+    # bypasses module forward and silently omits the selected LoRA.
+    monkeypatch.setattr(dinkster_inference.ops, "_fp16_linear_wanted", lambda x: True)
+    patchers = [dynamic_patcher(model, monkeypatch) for _ in range(3)]
+    if same_patcher:
+        patchers = [patchers[0]] * 3
+    x = torch.arange(24, dtype=torch.float32).reshape(1, 12, 1, 2) / 13
+    up = (torch.arange(36, dtype=torch.float32).reshape(12, 3) % 5 - 2) / 8
+    down = (torch.arange(36, dtype=torch.float32).reshape(3, 12) % 7 - 3) / 4
+    patches = {"projection.weight": LoRAAdapter(set(), (up, down, 1.5, None, None, None))}
+    groups = [hook_group(p, patches, strength, 1.0)[0]
+              for p, strength in zip(patchers[:2], (0.7, -0.4))] + [None]
+    expected = []
+    for strength in (0.7, -0.4, 0.0):
+        up, down, alpha = patches["projection.weight"].weights[:3]
+        merged = weight + (up @ down) * (alpha / down.shape[0]) * strength
+        expected.append(torch.nn.functional.linear(x.movedim(1, -1), merged, bias).movedim(-1, 1))
+    entered = threading.Barrier(3)
+    called = threading.Barrier(3)
+    failed = threading.Event()
+    retried = threading.Event()
+    first_applied = threading.Event()
+    second_applied = threading.Event()
+    same_group_applied = threading.Event()
+    same_group_checked = threading.Barrier(3)
+
+    def run(index):
+        patcher = patchers[index]
+        pool = multigpu.MultiGPUThreadPool([CPU]) if route in ("worker", "multi_sampler") else None
+
+        def forward(fail=False):
+            if route.endswith("sampler"):
+                options = {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0]), "fail": fail}}
+                if route == "multi_sampler":
+                    options.update(multigpu_clones={CPU: patcher}, multigpu_thread_pool=pool)
+                return samplers.calc_cond_batch(
+                    model, [[{"model_conds": {}, "hooks": groups[index], "uuid": str(index)}]],
+                    x, torch.tensor([0.5]), options,
+                )[0]
+            return model.apply_model(x, None, {"fail": fail})
+
+        try:
+            with pytest.raises(failure) if index == 0 else contextlib.nullcontext():
+                with memory_reservations.job():
+                    patcher.pre_run()
+                    if same_patcher:
+                        if index:
+                            assert same_group_applied.wait(10)
+                        # Reusing the same conditioning in another job must apply it
+                        # there, even when this patcher already selected it elsewhere.
+                        patcher.apply_hooks(groups[0])
+                        same_group_applied.set()
+                        torch.testing.assert_close(model.apply_model(x, None, {}), expected[0], rtol=1e-5, atol=1e-5)
+                        same_group_checked.wait(10)
+                    if index:
+                        assert first_applied.wait(10)
+                    if index == 2:
+                        assert second_applied.wait(10)
+                    patcher.apply_hooks(groups[index])
+                    (first_applied if index == 0 else second_applied).set()
+                    entered.wait(10)
+                    if route == "worker":
+                        proceed = threading.Event()
+
+                        def queued_forward():
+                            assert proceed.wait(10)
+                            return forward()
+
+                        pool.submit(CPU, queued_forward)
+                        # The submitted call keeps its selection even after the parent switches.
+                        patcher.apply_hooks(None)
+                        proceed.set()
+                        output, error = pool.get_result(CPU)
+                        assert error is None
+                        patcher.apply_hooks(groups[index])
+                    else:
+                        output = forward()
+                    torch.testing.assert_close(output, expected[index], rtol=1e-5, atol=1e-5)
+                    assert "forward" not in model.projection.__dict__
+                    assert model.projection.comfy_force_forward is False
+                    weights = model.dynamic_hook_adapters.device_weights
+                    called.wait(10)
+                    if index == 0:
+                        try:
+                            forward(fail=True)
+                        finally:
+                            patcher.cleanup()
+                            # Cleanup deselects, but resources live until the job ends.
+                            assert weights
+                    assert failed.wait(10)
+                    torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
+                    assert retried.wait(10)
+                    torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
+                    patcher.cleanup()
+            if index == 0:
+                assert not weights
+                failed.set()
+                with memory_reservations.job():
+                    patcher.pre_run()
+                    patcher.apply_hooks(groups[index])
+                    torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
+                    if route == "worker":
+                        proceed.clear()
+                        pool.submit(CPU, queued_forward)
+                        weights = model.dynamic_hook_adapters.device_weights
+                    patcher.cleanup()
+                if route == "worker":
+                    # The parent left its job, but the submitted invocation still owns it.
+                    assert weights
+                    proceed.set()
+                    output, error = pool.get_result(CPU)
+                    assert error is None
+                    torch.testing.assert_close(output, expected[index], rtol=1e-5, atol=1e-5)
+                    assert not weights
+                retried.set()
+        finally:
+            if pool:
+                pool.shutdown()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+        futures = [executor.submit(run, i) for i in range(3)]
+        for future in futures:
+            future.result(timeout=30)
+    torch.testing.assert_close(model.apply_model(x, None, {}), expected[2])
 
 
 def network():

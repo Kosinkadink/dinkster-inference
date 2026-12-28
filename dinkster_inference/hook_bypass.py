@@ -10,8 +10,11 @@ Everything else a weight hook can carry stays unsupported here: callers ask
 `hook_runs_as_adapter` first and keep their weight-patching path for the rest.
 """
 import copy
+import contextvars
+import threading
 
 import dinkster_inference.lora
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.ops
 import dinkster_inference.utils
@@ -61,23 +64,16 @@ def hook_runs_as_adapter(patcher, hook):
 
 
 class _ModuleAdapters:
-    """A module's forward with the adapter paths of the applied hooks added to its output."""
+    """The adapter paths selected for one module in one invocation context."""
 
     def __init__(self, module, adapters, device_weights):
         self.module = module
         self.adapters = adapters
         self.device_weights = device_weights
-        self.had_forward = "forward" in module.__dict__
-        self.forward = module.forward
-        self.force_forward = module.comfy_force_forward
         # The matrices are kept in the precision the layer's weight is stored in, as a merged LoRA would be.
         self.dtype = module.weight.dtype if module.weight.dtype.is_floating_point else None
-        # Fused callers read the weight directly; this sends them through forward.
-        module.comfy_force_forward = True
-        module.forward = self
 
-    def __call__(self, x, *args, **kwargs):
-        out = self.forward(x, *args, **kwargs)
+    def __call__(self, x, out):
         dtype = self.dtype or x.dtype
         for source, adapter in self.adapters:
             entry = self.device_weights.get(id(source), None)
@@ -91,27 +87,63 @@ class _ModuleAdapters:
             adapter.weights = None
         return out
 
-    def restore(self):
-        if self.had_forward:
-            self.module.forward = self.forward
-        else:
-            del self.module.forward
-        self.module.comfy_force_forward = self.force_forward
-
-
 class HookAdapters:
-    """The forward adapters one model currently runs with, and their device copies.
+    """Stable dispatch with invocation-local selection and job-owned device copies.
 
-    The device copies are kept across applications so a group that is applied again on a
-    later step does not transfer its matrices again. `release` drops them.
+    A copied worker context inherits a selection, not a mutable selector shared with
+    its submitter. Removing hooks never changes another context's forward. Device
+    copies survive conditioning switches and cleanup until the memory job releases
+    its last user and streams. Serialized callers without a job keep explicit cleanup.
     """
 
     def __init__(self):
-        self.applied = []
-        self.device_weights = {}
+        self._selection = contextvars.ContextVar("hook_adapter_selection", default=None)
+        self._serial = {}
+        self._serial_weights = {}
+        self._jobs = {}
+        self._lock = threading.RLock()
+
+    def __deepcopy__(self, memo):
+        # A device deepclone gets dispatch of its own, never the source job's selection.
+        clone = type(self)()
+        memo[id(self)] = clone
+        return clone
+
+    @property
+    def device_weights(self):
+        job = dinkster_inference.memory_reservations.current()
+        if job is None:
+            return self._serial_weights
+        with self._lock:
+            if job not in self._jobs:
+                weights = self._jobs[job] = {}
+
+                def release():
+                    with self._lock:
+                        self._jobs.pop(job, None)
+                        weights.clear()
+
+                job.on_release(release)
+            return self._jobs[job]
+
+    def selected(self, module):
+        job = dinkster_inference.memory_reservations.current()
+        if job is None:
+            return self._serial.get(module)
+        selection = self._selection.get()
+        if selection is not None and selection[0] is job:
+            return selection[1].get(module)
+        return None
+
+    def _dispatch(self, module, args, kwargs, output):
+        selected = self.selected(module)
+        if selected is not None:
+            return selected(args[0] if args else kwargs["input"], output)
+        return output
 
     def apply(self, model, combined_patches):
         """Add the adapter path of every patch in `combined_patches` to its module's output."""
+        selection = {}
         for key, patches in combined_patches.items():
             adapters = []
             for patch in patches:
@@ -125,15 +157,30 @@ class HookAdapters:
                     adapters.append((patch[1], adapter))
             if adapters:
                 module = dinkster_inference.utils.get_attr(model, key[:-len(".weight")])
-                self.applied.append(_ModuleAdapters(module, adapters, self.device_weights))
+                selection[module] = _ModuleAdapters(module, adapters, self.device_weights)
+        # Install once, after validation, without replacing forward or toggling fused
+        # flags. The hook itself retains no adapter or tensor from any job.
+        with self._lock:
+            for module in selection:
+                if not hasattr(module, "_dynamic_hook_adapters"):
+                    module._dynamic_hook_adapters = self
+                    module.register_forward_hook(self._dispatch, with_kwargs=True)
+        job = dinkster_inference.memory_reservations.current()
+        if job is None:
+            self._serial = selection
+        else:
+            self._selection.set((job, selection))
 
     def remove(self):
-        while self.applied:
-            self.applied.pop().restore()
+        if dinkster_inference.memory_reservations.current() is None:
+            self._serial = {}
+        else:
+            self._selection.set(None)
 
     def release(self):
         self.remove()
-        self.device_weights.clear()
+        if dinkster_inference.memory_reservations.current() is None:
+            self._serial_weights.clear()
 
     def device_bytes(self):
         return sum(t.numel() * t.element_size() for entry in self.device_weights.values() for t in entry[1:3])
