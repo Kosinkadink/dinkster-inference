@@ -13,9 +13,9 @@ returns one whose forward cuts the packed rows into one contiguous share per dev
   untouched and run on the first device over all rows;
 - inside a block, `Attention.forward` runs unchanged on the share, and its attention call
   reaches `sequence_exchange.SequenceExchange` through `optimized_attention_override`.
-  The exchange is the only part that knows Ulysses from Ring. A rank runs the
-  process-wide attention function, as the exchange's contract says, or under Ulysses
-  the whole attention `split_sequence` was given;
+  The exchange is the only part that knows Ulysses from Ring, and the only part that
+  chooses what a rank runs: the attention function the layer hands over, or under
+  Ulysses the whole attention `split_sequence` was given, which the exchange takes;
 - conditions run one after another, each over all devices: a `CALC_COND_BATCH` wrapper
   takes the copies away from the CFG pool's scheduler for the call.
 
@@ -76,8 +76,9 @@ class _Forward:
         self.rope = [None] * len(devices)
         self.segments = [None] * len(devices)
         self.queues = [None] * len(devices)
-        self.exchange = SequenceExchange(len(devices), run.split.mode, partial=run.split.partial, update=run.split.update)
-        self.options = [{**args["transformer_options"], "optimized_attention_override": run.split.override(self.exchange.rank(rank))}
+        self.exchange = SequenceExchange(len(devices), run.split.mode, partial=run.split.partial, update=run.split.update,
+                                         attend=run.split.attend)
+        self.options = [{**args["transformer_options"], "optimized_attention_override": self.exchange.rank(rank)}
                         for rank in range(len(devices))]
         self.last = len(run.models[0].blocks) - 1
         # Autograd modes belong to a thread; the other ranks take the caller's.
@@ -197,19 +198,6 @@ class SequenceSplit:
         self.attend = attend
         # (exchange, devices, rows per device) -> forwards that ran so.
         self.ran: dict[tuple, int] = _Count()
-
-    def override(self, rank):
-        """What a rank's blocks call their attention through: `rank`, the exchange's
-        handle, which runs the function it is handed over the keys of all ranks. With a
-        whole attention given, the handle is handed that in place of the model's."""
-        attend = self.attend
-        if attend is None:
-            return rank
-
-        def chosen(q, k, v, heads, **kwargs):
-            return attend(q, k, v, scale=kwargs.get("scale"))
-
-        return lambda func, *args, **kwargs: rank(chosen, *args, **kwargs)
 
     def calc_cond_batch(self, executor, model, conds, x_in, timestep, model_options):
         clones = model_options.get("multigpu_clones")
