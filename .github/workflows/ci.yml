@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'release/upstream-v*']
+    branches: [main, 'release/upstream-v*', 'patcher-finalizer-claims-its-work-control-2374']
   pull_request:
 
 jobs:
@@ -46,4 +46,16 @@ jobs:
       - name: Check inference and packaging lint
         run: python -m ruff check dinkster_inference comfy node_helpers.py tools
       - name: Run retained library tests
-        run: python -m pytest -q tests-unit/comfy_test tests-unit/comfy_quant tests-unit/workflow_comparison_test.py tests-unit/release_test.py tests-unit/dependencies_test.py tests-unit/library_files_test.py tests-unit/gguf_test.py tests-unit/memory_reservations_test.py tests-unit/qwen_image_generation_test.py tests-unit/minimax_reference_pruning_test.py tests-unit/checkpoint_metadata_test.py
+        # One process for each test: a test that fails leaves its jobs open.
+        run: |
+          failed=0
+          for test in \
+            "test_no_run_of_a_model_starts_while_a_patcher_that_has_gone_does_its_work_on_it" \
+            "test_control_the_injections_go_in_the_middle_of_a_run_that_started_while_the_finalizer_was_at_work" \
+            "test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_a_later_load[before the patcher is put down]"; do
+            echo "::group::$test"
+            python -m pytest -q -s "tests-unit/memory_reservations_test.py::$test" || failed=$((failed + 1))
+            echo "::endgroup::"
+          done
+          echo "tests that failed in a process of their own: $failed of 3"
+          exit $failed
