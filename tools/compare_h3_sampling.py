@@ -11,6 +11,7 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 import ctypes
+import fcntl
 import hashlib
 import importlib
 import importlib.machinery
@@ -99,18 +100,33 @@ def protect_parent(expected_pid):
 
 @contextmanager
 def stop_signals():
+    state = {"number": None, "cleanup": False}
+
     def stop(number, frame):
-        # A repeated stop must not interrupt child termination/reaping in finally.
-        for event in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(event, signal.SIG_IGN)
-        raise SystemExit(128 + number)
+        # Keep the first stop, including one delivered while cleanup is reaping.
+        if state["number"] is None:
+            state["number"] = number
+        if not state["cleanup"]:
+            raise SystemExit(128 + state["number"])
 
     previous = {event: signal.signal(event, stop) for event in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
-        yield
+        yield state
     finally:
         for event, handler in previous.items():
             signal.signal(event, handler)
+
+
+@contextmanager
+def output_lock(path):
+    """Exclude concurrent adapter parents from the entire output lifetime."""
+    descriptor = os.open(path / ".adapter.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another adapter owns this output directory") from None
+        yield lock.fileno()
 
 
 def headroom(total):
@@ -277,6 +293,13 @@ def observe(modules, model, side, state):
 
 def child(options):
     protect_parent(options.parent_pid)
+    if options.output_lock_fd is None:
+        raise RuntimeError("Child requires the parent's inherited output lock")
+    inherited = os.fstat(options.output_lock_fd)
+    expected = (options.output_dir / ".adapter.lock").stat(follow_symlinks=False)
+    if (inherited.st_dev, inherited.st_ino) != (expected.st_dev, expected.st_ino):
+        raise RuntimeError("Child output lock identity changed")
+    fcntl.flock(options.output_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     source = source_identity(options.approved_head)
     approved = require_preflight(options, source) if options.run else None
     # Bound a single trace/log write as well as the parent's aggregate watchdog.
@@ -296,6 +319,19 @@ def child(options):
             raise RuntimeError("Both X570 GPU power limits must be readable and at most 350 W")
     os.environ["PYTORCH_ALLOC_CONF"] = "backend:cudaMallocAsync"
     stock = options.stock if options.child == "stock" else None
+    if approved is not None:
+        # Resolve the actual import paths without executing Torch or native init.
+        package = "comfy_aimdo" if stock else "dinkster_aimdo"
+        find = importlib.machinery.PathFinder.find_spec
+        aimdo_paths = find(package).submodule_search_locations
+        control_path = Path(find(package + ".control", aimdo_paths).origin)
+        kitchen_path = Path(find("comfy_kitchen").origin).parent / "backends/cuda/_C.abi3.so"
+        torch_paths = find("torch").submodule_search_locations
+        torch_path = Path(find("torch._C", torch_paths).origin)
+        resolved = {str(path.resolve()): digest(path) for path in
+                    (control_path, control_path.with_name("aimdo.so"), kitchen_path, torch_path)}
+        if resolved != approved["identity"]["files"]:
+            raise RuntimeError("Resolved native import identities differ before device startup")
     # AIMDO precedes Torch/allocator initialization, as in the retained small run.
     control = importlib.import_module(("comfy_aimdo" if stock else "dinkster_aimdo") + ".control")
     if not cpu and not control.init("cuda"):
@@ -466,7 +502,9 @@ def child(options):
     write_json(output, record)
 
 
-def checked_process(command, environment, output, deadline):
+def checked_process(command, environment, output, deadline, stops, output_lock_fd=None):
+    if stops["number"] is not None:
+        raise SystemExit(128 + stops["number"])
     if sum(path.stat().st_size for path in output.parent.rglob("*") if path.is_file()) >= EVIDENCE - WRITE_MARGIN:
         raise RuntimeError("Insufficient evidence room for the maximum child write allowance")
     with output.open("w") as log:
@@ -475,7 +513,8 @@ def checked_process(command, environment, output, deadline):
         previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT, signal.SIGHUP})
         process = None
         try:
-            process = subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            process = subprocess.Popen(command, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                                       start_new_session=True, pass_fds=() if output_lock_fd is None else (output_lock_fd,))
             signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             while True:
                 if time.monotonic() > deadline:
@@ -490,10 +529,10 @@ def checked_process(command, environment, output, deadline):
                 except subprocess.TimeoutExpired:
                     pass
         finally:
-            handlers = {event: signal.signal(event, signal.SIG_IGN)
-                        for event in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            stops["cleanup"] = True
             try:
+                # Pending spawn-time stops are recorded, never discarded.
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
                 if process is not None and process.poll() is None:
                     os.killpg(process.pid, signal.SIGTERM)
                     try:
@@ -502,11 +541,12 @@ def checked_process(command, environment, output, deadline):
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()
             finally:
-                for event, handler in handlers.items():
-                    signal.signal(event, handler)
+                stops["cleanup"] = False
+                if stops["number"] is not None:
+                    raise SystemExit(128 + stops["number"])
 
 
-def main():
+def main(stops):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
     parser = argparse.ArgumentParser(description=__doc__)
@@ -519,6 +559,7 @@ def main():
     parser.add_argument("--run", action="store_true", help="GPU execution requires separate coordinator clearance")
     parser.add_argument("--child", choices=("normal", "packed", "stock"))
     parser.add_argument("--parent-pid", type=int)
+    parser.add_argument("--output-lock-fd", type=int)
     options = parser.parse_args()
     if options.child:
         child(options)
@@ -532,6 +573,11 @@ def main():
         raise RuntimeError("Product differs from the frozen source")
     if not options.output_dir.exists():
         options.output_dir.mkdir(parents=True)
+    with output_lock(options.output_dir) as descriptor:
+        parent(options, source, stops, descriptor)
+
+
+def parent(options, source, stops, output_lock_fd):
     if options.run:
         for side in ("normal", "packed", "stock"):
             require_preflight(argparse.Namespace(output_dir=options.output_dir, child=side,
@@ -542,7 +588,7 @@ def main():
         if digest(options.checkpoint) != CHECKPOINT_SHA:
             raise RuntimeError("Checkpoint identity changed")
     else:
-        if any(options.output_dir.iterdir()):
+        if any(path.name != ".adapter.lock" for path in options.output_dir.iterdir()):
             raise RuntimeError("Preflight output must be a new empty directory")
         if options.checkpoint.stat().st_size != 34038892334:
             raise RuntimeError("Checkpoint size changed")
@@ -560,13 +606,14 @@ def main():
             environment.pop("PYTHONPATH", None)
         command = [sys.executable, str(Path(__file__).resolve()), "--child", side,
                    "--approved-head", options.approved_head, "--parent-pid", str(os.getpid()),
+                   "--output-lock-fd", str(output_lock_fd),
                    "--assets", str(options.assets.resolve()), "--stock", str(options.stock.resolve()),
                    "--checkpoint", str(options.checkpoint.resolve()), "--output-dir", str(options.output_dir.resolve())]
         if options.run:
             command.extend(["--run", "--approved-preflight-sha256", options.approved_preflight_sha256])
         suffix = "" if options.run else "-preflight"
         checked_process(command, environment, options.output_dir / f"{side}{suffix}.log",
-                        min(outer_deadline, time.monotonic() + 3600))
+                        min(outer_deadline, time.monotonic() + 3600), stops, output_lock_fd)
         records[side] = json.loads((options.output_dir / f"{side}{suffix}.json").read_text())
         if records[side]["inputs"] != records["normal"]["inputs"]:
             raise RuntimeError("Initial noise, sigmas or saved inputs differ")
@@ -609,5 +656,5 @@ def main():
 
 
 if __name__ == "__main__":
-    with stop_signals():
-        main()
+    with stop_signals() as stops:
+        main(stops)
