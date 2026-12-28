@@ -1368,15 +1368,15 @@ class VAE:
                       weights={patcher: patcher.model_size() for patcher in replicas.values()})
             model_management.load_models_gpu(list(replicas.values()), memory_required=memory_used,
                                              force_full_load=self.disable_offload)
-            def callback(device, model):
+            def callback(model):
                 decode = model.decode_tile_batch if self.handles_tiling else model.decode
                 def evaluate(tile):
                     if self.handles_tiling:
                         return decode(tile)
-                    output = decode(tile.to(device=device, dtype=self.vae_dtype))
+                    output = decode(tile.to(dtype=self.vae_dtype))
                     return output.to(dtype=self.vae_output_dtype())
                 return evaluate
-            yield {device: callback(device, patcher.model) for device, patcher in replicas.items()}
+            yield {device: callback(patcher.model) for device, patcher in replicas.items()}
 
     def decode_tiled_(self, samples, tile_x=64, tile_y=64, overlap = 16, *, tile_workers=None, tile_pool=None):
         steps = samples.shape[0] * dinkster_inference.utils.get_tiled_scale_steps(samples.shape[3], samples.shape[2], tile_x, tile_y, overlap)

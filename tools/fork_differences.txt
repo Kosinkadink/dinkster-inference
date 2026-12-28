@@ -28,6 +28,7 @@ dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
 # Shared VAE tiles use bounded ordered callbacks on the caller-owned device pool.
+# Ordinary tile views move on the caller before worker readiness is marked.
 dinkster_inference/utils.py
 # MiniMax row batches preserve rolling and blending while using prepared replicas.
 # The caller packs and transfers bounded batches so workers allocate only on their own device.

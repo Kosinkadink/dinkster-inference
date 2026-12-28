@@ -241,8 +241,19 @@ def test_vae_caller_replicas_preserve_full_decode_and_release_after_failure(pool
     model = torch.nn.Conv2d(2, 3, 1)
     model.decode = model.forward
     vae = wrapped_vae(model, pool)
-    samples = torch.arange(2 * 2 * 9 * 13).reshape(2, 2, 9, 13).float() / 100
+    samples = (torch.arange(2 * 2 * 9 * 26).reshape(2, 2, 9, 26).float() / 100)[..., ::2]
     settings = dict(tile_x=6, tile_y=6, overlap=2)
+    caller_thread, transfers = threading.get_ident(), []
+    to = torch.Tensor.to
+
+    def recorded_to(tensor, *args, **kwargs):
+        destination = kwargs.get("device", args[0] if args else None)
+        result = to(tensor, *args, **kwargs)
+        if tensor.ndim == 4 and tensor.shape[1] == 2 and isinstance(destination, torch.device):
+            transfers.append((threading.get_ident(), tensor.is_contiguous(), result is tensor))
+        return result
+
+    monkeypatch.setattr(torch.Tensor, "to", recorded_to)
     with torch.inference_mode():
         full = model(samples).movedim(1, -1)
         serial = vae.decode_tiled(samples, **settings)
@@ -251,6 +262,38 @@ def test_vae_caller_replicas_preserve_full_decode_and_release_after_failure(pool
             assert memory_reservations.current() is caller
         torch.testing.assert_close(dispatched, serial, rtol=0, atol=0)
         torch.testing.assert_close(dispatched, full, rtol=1e-6, atol=1e-6)
+        assert transfers and {thread for thread, _, _ in transfers} == {caller_thread}
+        assert any(not contiguous for _, contiguous, _ in transfers)
+        assert dispatched.device == torch.device("cpu")
+
+        local_pool = MultiGPUThreadPool([torch.device("cpu")])
+        try:
+            local = utils.tiled_scale(
+                samples, model, tile_x=6, tile_y=6, overlap=2,
+                upscale_amount=1, out_channels=3,
+                tile_workers={torch.device("cpu"): model}, tile_pool=local_pool,
+            )
+            torch.testing.assert_close(local.movedim(1, -1), full, rtol=1e-6, atol=1e-6)
+            assert any(not contiguous and identity for _, contiguous, identity in transfers)
+        finally:
+            local_pool.shutdown()
+
+        for channels, destination in ((2, pool.devices[1]), (3, torch.device("cpu"))):
+            failed = []
+
+            def fail_transfer(tensor, *args, **kwargs):
+                target = kwargs.get("device", args[0] if args else None)
+                if tensor.ndim == 4 and tensor.shape[1] == channels and target == destination and not failed:
+                    failed.append(True)
+                    raise RuntimeError("ordinary tile copy failed")
+                return recorded_to(tensor, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(torch.Tensor, "to", fail_transfer)
+                with pytest.raises(RuntimeError, match="ordinary tile copy failed"):
+                    vae.decode_tiled(samples, tile_pool=pool, **settings)
+            assert failed
+            torch.testing.assert_close(vae.decode_tiled(samples, tile_pool=pool, **settings), serial, rtol=0, atol=0)
 
         def cancelled(tile):
             raise RuntimeError("decode cancelled")

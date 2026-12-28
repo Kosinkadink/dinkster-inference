@@ -1217,12 +1217,15 @@ def tiled_scale_multidim(samples, function, tile=(64, 64), overlap=8, upscale_am
     def decode_tile(device, item):
         return tile_workers[device](item[0]), item[1]
 
+    def prepare_tile(device, item):
+        return item[0].to(device), item[1]
+
     def decode_tiles(items):
         if tile_workers is None:
             for sample, position in items:
                 yield function(sample), position
         else:
-            with closing(ordered_device_jobs(tile_pool, devices, items, decode_tile)) as results:
+            with closing(ordered_device_jobs(tile_pool, devices, items, decode_tile, prepare=prepare_tile)) as results:
                 yield from results
 
     if not (isinstance(upscale_amount, (tuple, list))):
