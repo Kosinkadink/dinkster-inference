@@ -1996,8 +1996,10 @@ def test_a_step_is_handed_to_every_device_or_to_none(world, monkeypatch):
     assert sorted(map(str, model.ran)) == sorted(map(str, [here, there]))
 
 
-@pytest.mark.parametrize("failure", ["a device the pool has no thread for", "a leave that fails as the step is undone"])
+@pytest.mark.parametrize("failure", ["a device the pool has no thread for", "a leave that fails as the step is undone",
+                                     "work of a patcher that has gone that is cancelled as the step is undone"])
 def test_a_step_that_is_not_handed_over_leaves_no_device_with_work_of_it(world, monkeypatch, failure):
+    cleanup = Cleanup(monkeypatch) if failure.startswith("work of a patcher") else None
     monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
     third = torch.device("cuda", 2)
@@ -2007,6 +2009,32 @@ def test_a_step_that_is_not_handed_over_leaves_no_device_with_work_of_it(world, 
     try:
         if unknown:
             expected = KeyError
+        elif failure.startswith("work of a patcher"):
+            # A patcher went while a run of its model was not shown to be over, and its work
+            # is cancelled where it is done. The run is over when the step is refused for
+            # the third device, so whoever looks first as the step is undone finds the work.
+            b.run(memory_reservations.use_devices, [third])
+            expected, cancelled = memory_reservations.AdmissionRefused, []
+            waited_for, running, run_by_a_job = cleanup.model.base.model, [True], memory_reservations._run_by_a_job
+            monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: (running[0] and model is waited_for) or run_by_a_job(model))
+
+            def cancel(*arguments):
+                cancelled.append(True)
+                raise asyncio.CancelledError("the work was cancelled")
+
+            cleanup.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+            dropping = dropped_on_a_thread(cleanup.loading)
+            dropping.start()
+            dropping.join(10)
+            assert not dropping.is_alive() and len(memory_reservations._LEFT) == 1
+            hand_over = memory_reservations.hand_over
+
+            def run_is_over_at_the_third(device, pool):
+                if device == third:
+                    running[0] = False
+                return hand_over(device, pool)
+
+            monkeypatch.setattr(memory_reservations, "hand_over", run_is_over_at_the_third)
         else:
             # Another job uses the third device, so the step is refused for it. The work of
             # the first device then fails to leave the job as the step is undone.
@@ -2032,6 +2060,9 @@ def test_a_step_that_is_not_handed_over_leaves_no_device_with_work_of_it(world, 
         # No device counts work of the step, and none was given any: what each runs next is
         # what it is handed next.
         assert not any(a.run(memory_reservations.current).at_work.values()) and memory_reservations._HANDED == {}
+        if failure.startswith("work of a patcher"):
+            # The work was looked for once and is nobody's to do again; the step got its refusal.
+            assert cancelled == [True] and not memory_reservations._LEFT
         for device in (DEVICE, OTHER):
             a.run(pool.submit, device, lambda: "next")
             assert pool.get_result(device) == ("next", None)
