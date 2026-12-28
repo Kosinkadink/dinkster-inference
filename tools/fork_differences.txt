@@ -24,6 +24,8 @@ dinkster_inference/model_management.py
 # Hint encode failures restore loaded models and never cache unencoded pixels.
 # Callers prepare batch-owned hints and effects before destination workers run learned controls.
 # Deep-cloned controls declare the same destination device as their model patcher.
+# T2I worker admission reads execution placement, which ordinary copies preserve.
+# Full hint and adapter caches retain original frames across temporal windows and CFG batches.
 dinkster_inference/controlnet.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
 # Failed completion retains graph and prefetch ownership and blocks device reuse.

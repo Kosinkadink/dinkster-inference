@@ -57,6 +57,65 @@ def test_multigpu_control_clones_declare_their_destination_and_keep_chain_local(
     assert not torch.cuda.is_initialized()
 
 
+@pytest.mark.parametrize('adapters', [(True, False), (False, True), (True, True)])
+def test_t2i_worker_placement_preserves_copies_and_mixed_chains(adapters):
+    from dinkster_inference import model_patcher, sampler_helpers
+    from dinkster_inference.window_dispatch import prepare_window_control
+
+    source_device, destination = torch.device('cuda', 2), torch.device('cuda', 1)
+    cpu = torch.device('cpu')
+    controls = [T2IAdapter(ResidualModel(), 1, 1, 'nearest-exact', device=source_device)
+                if adapter else ControlNet(torch.nn.Linear(2, 3), load_device=source_device)
+                for adapter in adapters]
+    source, previous = controls
+    source.set_previous_controlnet(previous)
+    denoiser = model_patcher.ModelPatcher(torch.nn.Linear(1, 1), source_device, cpu)
+    replica = model_patcher.ModelPatcher(torch.nn.Linear(1, 1), destination, cpu)
+    denoiser.set_additional_models('multigpu', [replica])
+
+    # CUDA device names exercise nondefault placement without CUDA allocations.
+    for control in controls:
+        copied = control.copy()
+        assert copied.load_device == source_device
+        assert prepare_window_control(copied, source_device) is copied
+        with pytest.raises(ValueError, match='complete device-local control chain'):
+            prepare_window_control(copied, destination)
+        if isinstance(copied, T2IAdapter):
+            # Admission reads the same placement that ordinary execution uses.
+            copied.device = cpu
+            assert copied.load_device == cpu
+            assert prepare_window_control(copied, cpu) is copied
+            copied.set_cond_hint(torch.tensor([[[[1., 3.], [2., 4.]]]]))
+            copied.pre_run(None, lambda percent: 1 - percent)
+            output = copied.get_control(torch.zeros(1, 1, 2, 2), torch.tensor([0.5]), {}, 1, {})
+            assert output['output'][0].device == cpu
+            torch.testing.assert_close(output['output'][0], torch.tensor([[[[11.]]]]), rtol=0, atol=0)
+            copied.cleanup()
+
+    sampler_helpers.preprocess_multigpu_conds({'positive': [{'control': source}]}, denoiser, {})
+    selected = prepare_window_control(source, destination)
+    assert selected is source.get_instance_for_device(destination)
+    assert selected.previous_controlnet is previous.get_instance_for_device(destination)
+    assert source.previous_controlnet is previous
+    for original, cloned in zip(controls, (selected, selected.previous_controlnet)):
+        assert original.load_device == source_device
+        assert cloned.load_device == destination
+        if isinstance(cloned, T2IAdapter):
+            assert cloned.device == destination
+        else:
+            assert cloned.control_model_wrapped.load_device == destination
+
+    selected.set_previous_controlnet(previous)
+    with pytest.raises(ValueError, match='complete device-local control chain'):
+        prepare_window_control(source, destination)
+    selected.set_previous_controlnet(previous.get_instance_for_device(destination))
+    adapter = selected if adapters[0] else selected.previous_controlnet
+    adapter.device = source_device
+    with pytest.raises(ValueError, match='complete device-local control chain'):
+        prepare_window_control(source, destination)
+    assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize('temporal_dim', [0, 2])
 def test_effects_follow_original_reordered_frames_windows_and_chunk_areas(temporal_dim):
     full = torch.arange(3).reshape(3, 1, 1, 1) * 100 + torch.arange(3).reshape(1, 1, 3, 1) * 10 + torch.arange(4)
@@ -236,6 +295,63 @@ def test_prepared_chain_keeps_each_batch_geometry_without_worker_preprocessing(m
     assert all(control.cond_hint is None for control in controls)
     if adapter:
         assert all(control.control_input is None for control in controls)
+
+
+@pytest.mark.parametrize('adapter', [False, True])
+@pytest.mark.parametrize('prepared', [False, True])
+def test_temporal_hints_follow_original_frames_without_shrinking_cache(adapter, prepared):
+    from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping
+
+    class Model(ResidualModel):
+        calls = 0
+
+        def forward(self, hint, **kwargs):
+            self.calls += 1
+            return super().forward(hint, **kwargs)
+
+    # The asymmetric convolution yields 4 * frame_base + 11 independently
+    # of the selection code: 2*(base+1) - (base+3) + 3*(base+4).
+    image = torch.tensor([[[[1., 3.], [2., 4.]]]])
+    bases = torch.tensor([2., 7., 13., 19., 31.]).reshape(5, 1, 1, 1)
+    for singleton in (False, True):
+        learned = Model()
+        if adapter:
+            control = T2IAdapter(learned, 1, 1, 'nearest-exact', device=torch.device('cpu'))
+        else:
+            control = ControlNet(compression_ratio=1)
+            control.control_model = learned
+        control.set_cond_hint(image + bases[:1] if singleton else image + bases)
+        control.pre_run(SimpleNamespace(model_sampling=SimpleNamespace(
+            timestep=lambda t: t, calculate_input=lambda t, x: x)), lambda p: 1 - p)
+        t, cond = torch.tensor([0.5]), {'c_crossattn': torch.zeros(1, 1, 1)}
+        for indices, expected_rows in (
+            ((3, 1, 2), (87., 39., 63.)),
+            ((4, 0), (135., 19.)),
+            ((3, 1, 2), (87., 39., 63.)),
+            ((2, 3, 1), (63., 87., 39.)),
+            ((1, 2, 3), (39., 63., 87.)),
+        ):
+            mapping = WindowMapping((5, 1, 2, 2), (
+                WindowAxisMapping('temporal', 0, indices, 5),))
+            options = {'context_window_mapping': (mapping,)}
+            x = torch.zeros(2 * len(indices), 1, 2, 2)
+            if prepared:
+                options['control_inputs'] = control.prepare_inputs(x, t, cond, 2, options)
+            out = control.get_control(x, t, cond, 2, options)['output'][0]
+            expected = (19.,) * len(indices) if singleton else expected_rows
+            torch.testing.assert_close(out.expand(x.shape[0], 1, 1, 1),
+                                       torch.tensor(expected * 2).reshape(-1, 1, 1, 1), rtol=0, atol=0)
+        # Without a window, preserve ordinary prefix/CFG broadcasting, even
+        # after a shorter batch and without rebuilding learned adapter features.
+        for rows, expected in ((3, (19., 39., 63.)), (2, (19., 39.)), (3, (19., 39., 63.))):
+            x = torch.zeros(rows * 2, 1, 2, 2)
+            out = control.get_control(x, t, cond, 2, {})['output'][0]
+            expected = (19.,) * rows if singleton else expected
+            torch.testing.assert_close(out.expand(rows * 2, 1, 1, 1),
+                                       torch.tensor(expected * 2).reshape(-1, 1, 1, 1), rtol=0, atol=0)
+        if adapter:
+            assert learned.calls == 1
+        control.cleanup()
 
 
 @pytest.mark.parametrize('adapter', [False, True])
