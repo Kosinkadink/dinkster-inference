@@ -403,10 +403,9 @@ def _stage_next(queue, device):
     return "staged"
 
 def cleanup_prefetched_modules(module, comfy_modules):
-    for owned in (module, *comfy_modules):
-        error = getattr(owned, "_graph_completion_error", None)
-        if error is not None:
-            raise RuntimeError("prefetch owner has unproven completion") from error
+    state = _graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("prefetch owner has unproven completion") from state.resources.completion_error
     # Always drop the _prefetch marker, even if unpinning fails: a stale marker makes cast_bias_weight
     # skip the fresh cast and read the old transfer state. Clean up every module, then raise the first error.
     first_error = None
@@ -416,18 +415,23 @@ def cleanup_prefetched_modules(module, comfy_modules):
         except Exception as e:
             if first_error is None:
                 first_error = e
-    for block in getattr(module, "_v_blocks_faulted", ()):
+    batches = state.block_pins.get(module, [])
+    blocks = batches.pop(0) if batches else ()
+    if not batches:
+        state.block_pins.pop(module, None)
+    for block in blocks:
         try:
             comfy_aimdo.model_vbar.vbar_unpin(block)
         except Exception as e:
             if first_error is None:
                 first_error = e
-    if hasattr(module, "_v_blocks_faulted"):
-        del module._v_blocks_faulted
     if first_error is not None:
         raise first_error
 
 def fault_graph_blocks(module, blocks):
+    state = _graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("graph owner has unproven completion") from state.resources.completion_error
     signatures = []
     pinned = []
     try:
@@ -437,7 +441,9 @@ def fault_graph_blocks(module, blocks):
                 return None
             pinned.append(block)
             signatures.append(signature)
-        module._v_blocks_faulted = pinned
+        # Each successful acquisition has a matching release, including callers
+        # that fault the same root more than once before publishing a queue.
+        state.block_pins.setdefault(module, []).append(pinned)
         pinned = []
         return signatures
     finally:
@@ -594,6 +600,14 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
             # Keep unpinning the other queues; report the first failure once they are done.
             if first_error is None:
                 first_error = e
+    # A failure between graph faulting and queue publication still owns its pins.
+    for module in list(state.block_pins):
+        for _ in range(len(state.block_pins[module])):
+            try:
+                cleanup_prefetched_modules(module, [])
+            except Exception as e:
+                if first_error is None:
+                    first_error = e
     try:
         dinkster_inference.model_management.cleanup_vbar_casts()
     except BaseException as e:
@@ -682,6 +696,23 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     comfy_modules = [s for root in prefetch_modules if root is not None for s in root.modules() if hasattr(s, "_v")]
     runtime_weights = any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
+    # Retire the previous use before acquiring this use's graph pins. The same
+    # root can transition from an eager queue head with no graph pins to replay.
+    consumed = queue[0]
+    if consumed is not None:
+        consumer_stream = getattr(queue, "consumer_stream", None)
+        if consumer_stream is not None:
+            # Native unpin has no deferred-release event. A queued offload wait
+            # cannot protect a host-side unpin/remap of the previous consumer.
+            consumer_stream.synchronize()
+        offload_stream, prefetch_state = consumed
+        if offload_stream is not None:
+            offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
+        prefetched_module, consumed_modules = prefetch_state
+        if consumed_modules is not None:
+            cleanup_prefetched_modules(prefetched_module, consumed_modules)
+    queue.pop(0)
+
     signatures = None
     graph_hit = False
     graph = _graph_state().graphs.get(module, getattr(module, "_comfy_graph", None)) if enable_graph else None
@@ -720,21 +751,6 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
             _malloc_graph_break()
         if malloc_graph.iterate(malloc_scope if module is not None and not graph_hit else None):
             _malloc_graph_break()
-
-    consumed = queue[0]
-    if consumed is not None:
-        consumer_stream = getattr(queue, "consumer_stream", None)
-        if consumer_stream is not None:
-            # Native unpin has no deferred-release event. A queued offload wait
-            # cannot protect a host-side unpin/remap of the previous consumer.
-            consumer_stream.synchronize()
-        offload_stream, prefetch_state = consumed
-        if offload_stream is not None:
-            offload_stream.wait_stream(dinkster_inference.model_management.current_stream(device))
-        prefetched_module, consumed_modules = prefetch_state
-        if consumed_modules is not None:
-            cleanup_prefetched_modules(prefetched_module, consumed_modules)
-    queue.pop(0)
 
     if isinstance(queue, _PrefetchQueue) and dinkster_inference.model_management.is_device_cuda(device):
         queue.consumer_stream = dinkster_inference.model_management.current_stream(device)
