@@ -3,7 +3,10 @@
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
     python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming [--one-job]]
-                                                             [--trace [--lag private|all] [--markers FILE]] [--watchdog SECONDS]
+                                                             [--trace [--lag private|all [--lag-by products|sleep] [--lag-ms N]] [--markers FILE]]
+                                                             [--watchdog SECONDS]
+    python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--device N] [--rounds N] [--lag-by products|sleep] [--lag-ms N]
+                                                             [--markers FILE] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
@@ -89,6 +92,12 @@ report also says what the process ran (`identity`).
              the weight, and a copy that is not made to wait for that read then begins
              before it. Nothing is made to wait that would not wait without it, and no
              memory is kept longer. The trace says how long each layer was held back.
+  --lag-by   With --lag: what the work is. `products` are products of two matrices by
+             the device's linear algebra library, about --lag-ms of them (ten where not
+             said); this is what is done unless asked otherwise. `sleep` is one kernel
+             that only spins, for about --lag-ms, and reads and writes no memory
+             (`torch.cuda._sleep`), so the layers are held back with none of that
+             library's work but their own.
   --markers  With --trace: writes every record and mark of the trace to FILE as it is
              made, a line each, so a process that never gets to read its trace has left
              what its threads handed the device and in which order. Eight seconds
@@ -99,6 +108,16 @@ report also says what the process ran (`identity`).
   --one-job  With --streaming: one job runs its model alone, the same rounds, and
              nothing else is checked. With --lag it says whether a device held back
              behind one job's threads gets through what a second job is not there for.
+  --torch-only
+             Nothing of this library and no AIMDO is brought into the process, and none
+             of the checks above are run. Two threads hand the device what the two jobs
+             of the streaming way hand it for each layer, with PyTorch alone
+             (`TorchOnly`), every layer held back as with --lag all, and with the same
+             marks, markers and watchdog. Every forward must equal its model alone. It
+             prints what it measured, then TWO_THREADS_ONE_DEVICE_TORCH_ONLY_PASS, or
+             the same with FAILED and the error. It says whether a device that stops
+             under two jobs held back also stops with no job and no library there; it
+             says nothing of what the library does.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -141,6 +160,9 @@ ON_DEVICE = __name__ == "__main__"
 STREAMING = "--streaming" in sys.argv
 TRACE = "--trace" in sys.argv
 LAG = sys.argv[sys.argv.index("--lag") + 1] if "--lag" in sys.argv else None
+LAG_BY = sys.argv[sys.argv.index("--lag-by") + 1] if "--lag-by" in sys.argv else "products"
+LAG_MS = float(sys.argv[sys.argv.index("--lag-ms") + 1]) if "--lag-ms" in sys.argv else 10.0
+TORCH_ONLY = "--torch-only" in sys.argv
 MARKERS = sys.argv[sys.argv.index("--markers") + 1] if "--markers" in sys.argv else None
 ONE_JOB = "--one-job" in sys.argv
 WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
@@ -154,13 +176,14 @@ if ON_DEVICE:
 
 import torch
 
-if ON_DEVICE:
+if ON_DEVICE and not TORCH_ONLY:
     import dinkster_aimdo.control
 
     assert dinkster_aimdo.control.init("cuda") and dinkster_aimdo.control.init_device(INDEX)
     dinkster_aimdo.control.set_log_warning()
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops
+if not TORCH_ONLY:
+    from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops
 
 MIB = 2 ** 20
 WIDTH, LAYERS = 4096, 8  # a model of eight layers of 32 MiB
@@ -296,28 +319,48 @@ class Clock:
 
 
 class Lag:
-    """Work for the stream that computes, to hold the device back behind the threads: a
-    product of two matrices into a third, all three made once and kept, so the work takes
-    no memory when it is done and frees none. How long one product takes is measured when
-    this is made, with the device waited for, and `repeats` of them take about
-    `milliseconds`. `work` waits for nothing."""
+    """Work for the stream that computes, to hold the device back behind the threads.
+    `work` waits for nothing, takes no memory when it is done and frees none. By
+    `products` it is a product of two matrices into a third, all three made once and
+    kept: how long one takes is measured when this is made, with the device waited for,
+    and `repeats` of them take about `milliseconds`. By `sleep` it is one kernel that
+    spins for `cycles` and touches no memory: how many cycles take `milliseconds` is
+    measured the same way, and what one such kernel then took must be within a fifth of
+    what was asked. `unit` is the milliseconds of one."""
 
-    def __init__(self, clock, way, milliseconds=10.0, size=4096, most=16):
+    def __init__(self, clock, way, by="products", milliseconds=10.0, size=4096, most=16):
         assert way in ("private", "all"), "--lag is private or all"
-        self.way, self.milliseconds = way, milliseconds
-        self.one, self.other, self.into = (torch.ones(size, size, device=clock.device) for _ in range(3))
+        assert by in ("products", "sleep"), "--lag-by is products or sleep"
+        self.clock, self.way, self.by, self.milliseconds, self.repeats, self.cycles = clock, way, by, milliseconds, 1, None
+        if by == "products":
+            self.one, self.other, self.into = (torch.ones(size, size, device=clock.device) for _ in range(3))
+            self.unit = self.measured()
+            self.repeats = max(1, min(most, round(milliseconds / self.unit))) if self.unit > 0 else most
+        else:
+            self.cycles = 1000000
+            for _ in range(3):
+                took = self.measured()
+                assert took > 0, "a sleep took no time by the device's clock"
+                self.cycles = max(1, round(self.cycles * milliseconds / took))
+            self.unit = self.measured()
+            assert 0.8 * milliseconds <= self.unit <= 1.2 * milliseconds, f"a sleep that was to take {milliseconds} ms took {self.unit:.3f} ms"
+
+    def measured(self):
+        """The milliseconds one `work(1)` takes, of four, with the device waited for."""
         self.work(2)
-        clock.settle()
-        begun = clock.mark(None)
+        self.clock.settle()
+        begun = self.clock.mark(None)
         self.work(4)
-        done = clock.mark(None)
-        clock.settle()
-        self.unit = (clock.at(done) - clock.at(begun)) / 4
-        self.repeats = max(1, min(most, round(milliseconds / self.unit))) if self.unit > 0 else most
+        done = self.clock.mark(None)
+        self.clock.settle()
+        return (self.clock.at(done) - self.clock.at(begun)) / 4
 
     def work(self, repeats):
         for _ in range(repeats):
-            torch.mm(self.one, self.other, out=self.into)
+            if self.cycles is None:
+                torch.mm(self.one, self.other, out=self.into)
+            else:
+                torch.cuda._sleep(self.cycles)
 
 
 class Trace:
@@ -711,7 +754,8 @@ class Trace:
         if self.lag is not None:
             held = [write for write in writes if write["lag"] is not None and write["round"] is not None]
             each = sorted(write["lag"] for write in held)
-            told["lag"] = {"way": self.lag.way, "asked_ms": self.lag.milliseconds, "one_ms": round(self.lag.unit, 4), "repeats": self.lag.repeats,
+            told["lag"] = {"way": self.lag.way, "by": self.lag.by, "cycles": self.lag.cycles,
+                           "asked_ms": self.lag.milliseconds, "one_ms": round(self.lag.unit, 4), "repeats": self.lag.repeats,
                            "layers": [sum(write["job"] == job for write in held) for job in ("first", "second")],
                            "ms": {"least": each[0], "median": each[len(each) // 2], "most": each[-1]} if each else None,
                            "copies_begun_while_another_layer_was_held_back": sum(
@@ -834,7 +878,7 @@ class Device:
         self.trace = None
         if trace:
             clock = Clock(self.device)
-            self.trace = Trace(clock, Lag(clock, LAG) if LAG is not None else None, open(MARKERS, "w", buffering=1) if MARKERS else None)
+            self.trace = Trace(clock, Lag(clock, LAG, LAG_BY, LAG_MS) if LAG is not None else None, open(MARKERS, "w", buffering=1) if MARKERS else None)
             self.trace.install()
         self.input = torch.randn(1, WIDTH, generator=torch.Generator().manual_seed(7)).to(torch.float16)
         import dinkster_aimdo.model_vbar
@@ -925,6 +969,167 @@ class Device:
         mm.free_memory(1e30, self.device)
         mm.soft_empty_cache()
         assert memory_reservations._JOBS == [] and mm.current_loaded_models == []
+
+
+class TorchOnly:
+    """What two jobs that stream hand the device for each layer, with PyTorch alone: no
+    model of the library, no AIMDO, no reservation. A model is `layers` weights in host
+    memory, each with pinned host memory to go through. A forward does, for each layer,
+    what the trace of the streaming way shows the library doing, in that order:
+
+      turn     the next of the two offload streams, under a lock, and the one before it
+               made to wait for the calling thread's work in the stream that computes;
+      claim    that stream's scratch, where no layer holds it, or memory of the layer's
+               own, new from the allocator;
+      copy     the weight to pinned host memory and from there to that memory, in the
+               offload stream, not waited for;
+      sync     the stream that computes made to wait for the offload stream, then the
+               trace's marks with the lag between them (`Trace.reads`);
+      compute  the layer, in the stream that computes;
+      release  the offload stream made to wait for the stream that computes, and the
+               scratch free for the next claim. Memory of the layer's own is kept until
+               the device has got to a mark in each of the two streams, looked for when
+               the next such memory is taken.
+
+    At the forward's end the thread waits for the device. What it does not do is anything
+    the library does on the host between these: place weights, pin, reserve, evict."""
+
+    def __init__(self, device, trace, streams, compute, settle, width=WIDTH, layers=LAYERS, dtype=torch.float16):
+        self.device, self.trace, self.streams, self.compute, self.settle = device, trace, streams, compute, settle
+        self.width, self.layers, self.dtype = width, layers, dtype
+        self.lock, self.turn, self.held, self.kept = threading.Lock(), 0, {}, []
+        self.scratch = {id(stream): torch.empty(width, width, dtype=dtype, device=device) for stream in streams}
+        self.input = torch.randn(1, width, generator=torch.Generator().manual_seed(7)).to(dtype)
+
+    def model(self, seed):
+        values = torch.Generator().manual_seed(seed)
+        weights = [(torch.randn(self.width, self.width, generator=values) / self.width ** 0.5).to(self.dtype) for _ in range(self.layers)]
+        return [(weight, torch.empty_like(weight).pin_memory() if self.device.type == "cuda" else torch.empty_like(weight)) for weight in weights]
+
+    def recorded(self, stream):
+        """A mark of the library's kind in `stream`: the device says when it got there."""
+        record = getattr(stream, "record_event", None)
+        return record() if record is not None else stream
+
+    def forward(self, model):
+        trace, current, key = self.trace, self.compute(), self.trace.clock.key
+        trace.forward(None)
+        with torch.inference_mode():
+            entered = self.input.to(self.device)
+            for index, (weight, pin) in enumerate(model):
+                trace.begins(index)
+                with self.lock:
+                    oldest = self.streams[self.turn]
+                    self.turn = (self.turn + 1) % len(self.streams)
+                    stream = self.streams[self.turn]
+                oldest.wait_stream(current)
+                trace.note("turn", lambda: {"stream": key(stream)})
+                with self.lock:
+                    found = self.held.get(id(stream))
+                    hold = self.held.setdefault(id(stream), object()) if found is None else None
+                trace.note("claim", lambda: {"stream": key(stream), "hold": named(hold), "found": named(hold if hold is not None else found)})
+                if hold is None:
+                    with self.lock:
+                        self.kept = [(memory, marks) for memory, marks in self.kept if not all(getattr(mark, "query", lambda: True)() for mark in marks)]
+                    into = torch.empty(self.width, self.width, dtype=self.dtype, device=self.device)
+                    trace.local.private = True
+                    trace.note("private", lambda: {"stream": key(stream), "at": place(into)})
+                else:
+                    into = self.scratch[id(stream)]
+                called, begun = time.perf_counter(), trace.mark(stream)
+                with stream.as_context(stream) if hasattr(stream, "as_context") else stream:
+                    pin.copy_(weight)
+                    into.copy_(pin, non_blocking=True)
+                trace.note("copy", lambda: {"stream": key(stream), "called": called, "begun": begun, "done": trace.mark(stream),
+                                            "from": [place(weight)], "host": place(pin), "at": place(into)})
+                self.recorded(stream)
+                current.wait_stream(stream)
+                trace.note("sync", lambda: {"stream": key(stream), **trace.reads()})
+                entered = torch.nn.functional.linear(entered, into)
+                trace.computed()
+                stream.wait_stream(current)
+                with self.lock:
+                    if hold is None:
+                        self.kept.append((into, [self.recorded(stream), self.recorded(current)]))
+                    else:
+                        del self.held[id(stream)]
+                trace.note("release", lambda: {"hold": named(hold), "ordered": True, "kept": False})
+                into = None
+                trace.ended(index, entered)
+        self.settle()
+        return entered.float().cpu()
+
+
+def apart(bench, rounds, report):
+    """Runs each of two models of `bench` alone, then both at once on a thread each,
+    `rounds` forwards each, and puts what it measured in `report` before anything about it
+    is asserted. Raises the error a thread ended by, or that forwards differ from the
+    model alone."""
+    trace, clock = bench.trace, bench.trace.clock
+    models, alone = [bench.model(1), bench.model(2)], []
+    come_to("the models are made")
+
+    def threaded(call, *given):
+        gave = []
+        thread = threading.Thread(target=lambda: gave.append(call(*given)), daemon=True)
+        thread.start()
+        thread.join(LIMIT)
+        assert gave, "a forward alone did not end, or ended by an error"
+        return gave[0]
+
+    for model in models:
+        alone.append(threaded(bench.forward, model))
+        come_to("its forward alone is done")
+    assert not torch.equal(alone[0], alone[1]), "two models give one output, so outputs would tell nothing"
+    go, start, gave = threading.Event(), threading.Barrier(2), [([], None), ([], None)]
+
+    def job(index, model):
+        outputs = []
+        try:
+            assert go.wait(LIMIT)
+            start.wait(LIMIT)
+            for _ in range(rounds):
+                outputs.append(bench.forward(model))
+            gave[index] = (outputs, None)
+        except BaseException as error:
+            gave[index] = (outputs, error)
+
+    threads = [threading.Thread(target=job, args=(index, model), daemon=True) for index, model in enumerate(models)]
+    for thread in threads:
+        thread.start()
+    trace.wrote("jobs", *(thread.ident for thread in threads))
+    since = time.perf_counter()
+    come_to("the overlap begins")
+    go.set()
+    for thread in threads:
+        thread.join()
+    ended = time.perf_counter()
+    come_to(f"the overlap is over, the threads gave {[len(outputs) for outputs, _ in gave]} forwards")
+    bench.settle()
+    mine = [[record for record in trace.records if record["thread"] == thread.ident and since <= record["when"] <= ended] for thread in threads]
+    held = [[{"lagged": clock.at(record["lag"]), "first": clock.at(record["first"])} for record in records if record["kind"] == "sync" and record.get("lag") is not None]
+            for records in mine]
+    each = sorted(layer["first"] - layer["lagged"] for layers in held for layer in layers)
+    begun = [clock.at(record["begun"]) for records in mine for record in records if record["kind"] == "copy" and record.get("begun") is not None]
+    differing = [[{"round": index, "values": int((output != alone[whose]).sum()), "of": output.numel()}
+                  for index, output in enumerate(outputs) if not torch.equal(output, alone[whose])] for whose, (outputs, _) in enumerate(gave)]
+    errors = [error for _, error in gave if error is not None]
+    report["overlap"] = {
+        "rounds": rounds, "seconds": ended - since, "forwards_each_thread_gave": [len(outputs) for outputs, _ in gave],
+        "forwards_that_differ_from_the_model_alone": differing, "errors_the_threads_ended_by": [f"{type(error).__name__}: {error}" for error in errors],
+        "layers_left": [sum(record["kind"] == "release" for record in records) for records in mine],
+        "layers_that_took_memory_of_their_own": [sum(record["kind"] == "private" for record in records) for records in mine]}
+    report["trace"] = {
+        "records": len(trace.records), "marks": len(trace.marks), "errors": trace.errors,
+        "lag": {"way": trace.lag.way, "by": trace.lag.by, "cycles": trace.lag.cycles, "asked_ms": trace.lag.milliseconds, "one_ms": round(trace.lag.unit, 4),
+                "repeats": trace.lag.repeats, "layers": [len(layers) for layers in held],
+                "ms": {"least": each[0], "median": each[len(each) // 2], "most": each[-1]} if each else None,
+                "copies_begun_while_another_layer_was_held_back": sum(any(layer["lagged"] <= at < layer["first"] for layers in held for layer in layers) for at in begun)}}
+    if errors:
+        raise errors[0]
+    for rounds_that_differ, whose in zip(differing, ("first", "second")):
+        assert not rounds_that_differ, f"forwards {[each['round'] for each in rounds_that_differ]} of the {whose} thread's model differ from the model alone"
+    return report
 
 
 def demand():
@@ -1268,27 +1473,62 @@ def identity():
             "native_libraries": {path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in mapped}}
 
 
+def asks_before_the_watchdog(trace):
+    """A process that is still here shortly before its watchdog ends it says how far the device got."""
+    if trace is not None and MARKERS is not None:
+        asking = threading.Timer(max(1.0, WATCHDOG - 8 - (time.perf_counter() - BEGAN)), trace.stalled, [MARKERS + ".stall"])
+        asking.daemon = True
+        asking.start()
+
+
+def torch_only():
+    library = sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
+    assert not library, f"--torch-only is to run with nothing of the library in the process, and has {library[:4]}"
+    device = torch.device("cuda", INDEX)
+    assert torch.cuda.mem_get_info(device)[0] > 3 * 2 ** 30, "this needs a device with 3 GiB free"
+    clock = Clock(device)
+    trace = Trace(clock, Lag(clock, "all", LAG_BY, LAG_MS), open(MARKERS, "w", buffering=1) if MARKERS else None)
+    bench = TorchOnly(device, trace, [torch.cuda.Stream(device=device, priority=0) for _ in range(2)],
+                      lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device))
+    come_to(f"the bench is made, and one {'product' if LAG_BY == 'products' else 'sleep'} of the lag takes {trace.lag.unit:.3f} ms")
+    asks_before_the_watchdog(trace)
+    report = {"way": "torch_only", "device": torch.cuda.get_device_name(device), "torch": torch.__version__, "allocator": torch.cuda.get_allocator_backend(),
+              "identity": identity()}
+    rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
+    try:
+        apart(bench, rounds, report)
+        report["library_modules_in_the_process"] = sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
+        assert not report["library_modules_in_the_process"], "the library came into the process"
+    except BaseException as error:
+        report["error"] = f"{type(error).__name__}: {error}"
+        sys.stdout.write(json.dumps(report, indent=1, default=str) + "\n")
+        sys.stdout.write("TWO_THREADS_ONE_DEVICE_TORCH_ONLY_FAILED " + " ".join(report["error"].split()) + "\n")
+        sys.stdout.flush()
+        raise
+    sys.stdout.write(json.dumps(report, indent=1) + "\n")
+    sys.stdout.write("TWO_THREADS_ONE_DEVICE_TORCH_ONLY_PASS\n")
+    faulthandler.cancel_dump_traceback_later()
+
+
 def main():
     pinned = re.search(r'"dinkster-aimdo==([^"]+)"', (ROOT / "pyproject.toml").read_text()).group(1)
     version = importlib.metadata.version("dinkster-aimdo")
     assert version == pinned, f"this runs two jobs on one device, which needs dinkster-aimdo {pinned}; this is {version}"
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
+    assert LAG is not None or not {"--lag-by", "--lag-ms"} & set(sys.argv), "--lag-by and --lag-ms say what --lag does, and need --lag"
     assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
     come_to("the library is in")
     bench = Device(INDEX, streaming=STREAMING, trace=TRACE)
-    come_to("the bench is made" + (f", and one product of the lag takes {bench.trace.lag.unit:.3f} ms" if getattr(getattr(bench, "trace", None), "lag", None) else ""))
+    come_to("the bench is made" + (f", and one {'product' if LAG_BY == 'products' else 'sleep'} of the lag takes {bench.trace.lag.unit:.3f} ms"
+                                   if getattr(getattr(bench, "trace", None), "lag", None) else ""))
     free = mm.get_free_memory(bench.device)
     assert free > 3 * 2 ** 30, "this needs a device with 3 GiB free"
     way = "STREAMING_ONE_JOB" if ONE_JOB else "STREAMING" if STREAMING else "AS_RUN"
-    # A process that is still here shortly before its watchdog ends it says how far the device got.
-    if getattr(bench, "trace", None) is not None and MARKERS is not None:
-        asking = threading.Timer(max(1.0, WATCHDOG - 8 - (time.perf_counter() - BEGAN)), bench.trace.stalled, [MARKERS + ".stall"])
-        asking.daemon = True
-        asking.start()
+    asks_before_the_watchdog(getattr(bench, "trace", None))
     report = {"way": way.lower(), "device": torch.cuda.get_device_name(bench.device), "free_gib": free / 2 ** 30, "torch": torch.__version__,
               "dinkster_aimdo": version, "allocator": torch.cuda.get_allocator_backend()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
@@ -1307,4 +1547,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    torch_only() if TORCH_ONLY else main()

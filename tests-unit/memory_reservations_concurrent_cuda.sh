@@ -12,7 +12,22 @@
 # out of order, or the given number of processes have run. Run alone on the device, from
 # the tree this file is in.
 #
-#   memory_reservations_concurrent_cuda.sh <python> <directory for the logs> [processes at most, default and most 20]
+#   memory_reservations_concurrent_cuda.sh <python> <directory for the logs> [processes at most, default and most 20] [apart]
+#
+# With `apart` it runs two processes at most, which take apart a stall of both jobs with
+# every layer held back:
+#
+#   --torch-only                    first: two threads hand the device what the two jobs
+#                                   hand it, with PyTorch alone and the same products
+#                                   holding every layer back. Nothing of the library and
+#                                   no AIMDO is in that process, which is checked.
+#   --lag all --lag-by sleep        then: both jobs, every layer held back as long by a
+#                                   kernel that only spins, in place of the products.
+#
+# The first stops everything unless it ends with every forward right. A stall in it says
+# a device can stop so with no library there, not that the library cannot stop one as
+# well; the second ending well says the products are part of the stall, and nothing of a
+# wrong output.
 #
 # EXPECT_TREE, EXPECT_SCRIPT and EXPECT_LIB are the tree's commit and the sha256 of the
 # device script and of the installed native AIMDO library; EXPECT_TORCH is PyTorch's
@@ -59,13 +74,18 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/.." && pwd)
-PY=${1:?python} LOGS=${2:?directory for the logs} MOST=${3:-20}
+PY=${1:?python} LOGS=${2:?directory for the logs} MOST=${3:-20} ARMS=${4:-held-back}
 SCRIPT=$HERE/memory_reservations_concurrent_cuda.py
 START=$(date +%s)
 ALL=570 EACH=60 WATCH=40
+# The milliseconds a sleep holds a layer back: what the lag's products take for a layer on an RTX 5070 Ti.
+SLEEP=9.0
 case $MOST in ''|*[!0-9]*) echo "STOP: the number of processes is not a number"; exit 3 ;; esac
 if [ "$MOST" -lt 1 ] || [ "$MOST" -gt 20 ]; then
     echo "STOP: from 1 to 20 processes are run"; exit 3
+fi
+if [ "$ARMS" != held-back ] && { [ "$ARMS" != apart ] || [ "$MOST" -gt 2 ]; }; then
+    echo "STOP: the fourth argument is apart or nothing, and apart runs two processes at most"; exit 3
 fi
 mkdir -p "$LOGS" || exit 3
 unset PYTHONHOME PYTHONPATH PYTORCH_CUDA_ALLOC_CONF PYTORCH_ALLOC_CONF
@@ -174,20 +194,16 @@ except Exception as error:
 PYEOF
 }
 
-# One process, ended after the given seconds, that holds back the given layers, of both
-# jobs or of one: its output to a log, then what the log says. Returns 0 where the process
-# ran what was checked and nothing differed, 10 where a forward differed, 11 where none
-# did and a copy was out of order, 12 where the process stalled, 4 where all stops for
-# another reason. TALLY is then how often the process had the reuse that is
-# looked at; how often the other job's copy was there asked for before the device had done
-# the earlier layer, in the earlier copy's stream and in another; and how often that was
-# so of the copies of the two jobs into a stream's scratch.
-one() {
-    name=$1 seconds=$2 lag=$3 jobs=$4
+# One process of the device script with the given arguments, ended after the given
+# seconds, its output to a log and the device's utilization sampled beside it. `code` is
+# then its exit status. Returns 12 where the process stalled, with what it left said.
+ran() {
+    name=$1 seconds=$2
+    shift 2
     began=$(date +%s)
     nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used --format=csv,noheader -lms 250 > "$LOGS/$name.utilization.txt" 2>&1 &
     sampler=$!
-    timeout "$seconds" "$PY" -u "$SCRIPT" --rounds 12 --streaming --trace --lag "$lag" --watchdog "$WATCH" --markers "$LOGS/$name.markers.txt" $( [ "$jobs" = 1 ] && echo --one-job ) 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
+    timeout "$seconds" "$PY" -u "$SCRIPT" --rounds 12 --watchdog "$WATCH" --markers "$LOGS/$name.markers.txt" "$@" 2>&1 | head -c 16777216 > "$LOGS/$name.txt"
     code=${PIPESTATUS[0]}
     kill "$sampler" 2>/dev/null
     wait "$sampler" 2>/dev/null
@@ -201,9 +217,77 @@ one() {
         echo "$name: after it was ended the device has $(used) MiB in use ($BASE before) and $(others) process(es) computing on it"
         return 12
     fi
-    said=$("$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$lag" "$jobs" <<'PYEOF'
+    return 0
+}
+
+# One process of two threads with PyTorch alone, ended after the given seconds, then what
+# its log says. Returns 0 where the process ran what was checked, with nothing of the
+# library and no AIMDO in it, and every forward was right; 12 where it stalled; 4 where
+# all stops for another reason.
+plain() {
+    ran "$1" "$2" --torch-only || return 12
+    "$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$TORCH" "$code" "$name" <<'PYEOF'
+import json, sys
+log, script, torch, code, name = sys.argv[1:]
+ROUNDS, LAYERS = 12, 8
+lines = open(log, errors="replace").read().splitlines()
+last = max((index for index, line in enumerate(lines) if line.startswith("TWO_THREADS_ONE_DEVICE_TORCH_ONLY_")), default=None)
+first = next((index for index, line in enumerate(lines) if line == "{"), None)
+if last is None or first is None or first > last:
+    print(f"{name}: no report in the log")
+    sys.exit(4)
+print(f"{name}: {lines[last][:600]}")
+try:
+    report = json.loads("\n".join(lines[first:last]))
+except ValueError as error:
+    print(f"{name}: the report cannot be read: {error}")
+    sys.exit(4)
+identity, overlap, trace = report.get("identity", {}), report.get("overlap", {}), report.get("trace", {})
+ran = (report.get("way") == "torch_only" and identity.get("script_sha256") == script and identity.get("library_modules_outside_this_tree") == []
+       and identity.get("native_libraries") == {} and report.get("library_modules_in_the_process") == []
+       and report.get("torch") == torch and report.get("allocator") == "cudaMallocAsync")
+print(f"{name}: ran what was checked: {ran}; modules of the library in the process: {report.get('library_modules_in_the_process')}; "
+      f"native AIMDO libraries: {identity.get('native_libraries')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
+print(f"{name}: forwards each thread gave {overlap.get('forwards_each_thread_gave')}; forwards that differ {json.dumps(overlap.get('forwards_that_differ_from_the_model_alone'))}; "
+      f"errors the threads ended by {overlap.get('errors_the_threads_ended_by')}; layers left {overlap.get('layers_left')}; "
+      f"layers that took memory of their own {overlap.get('layers_that_took_memory_of_their_own')}")
+held = trace.get("lag") if isinstance(trace, dict) else None
+print(f"{name}: trace records {trace.get('records')}, marks {trace.get('marks')}, errors {trace.get('errors')}; held back: {json.dumps(held)}")
+right = (code == "0" and lines[last] == "TWO_THREADS_ONE_DEVICE_TORCH_ONLY_PASS" and "error" not in report
+         and overlap.get("forwards_each_thread_gave") == [ROUNDS, ROUNDS] and overlap.get("forwards_that_differ_from_the_model_alone") == [[], []]
+         and overlap.get("errors_the_threads_ended_by") == [] and overlap.get("layers_left") == [ROUNDS * LAYERS] * 2)
+whole = (trace.get("errors") == [] and isinstance(held, dict) and held.get("way") == "all" and held.get("by") == "products"
+         and isinstance(held.get("repeats"), int) and held["repeats"] >= 1 and held.get("one_ms", 0) > 0
+         and held.get("layers") == [ROUNDS * LAYERS] * 2 and isinstance(held.get("ms"), dict))
+sys.exit(0 if ran and right and whole else 4)
+PYEOF
+    told=$?
+    if [ "$code" != 0 ] && [ "$code" != 1 ]; then
+        echo "STOP: $name ended with $code"; tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -25 | cut -c1-600; return 4
+    fi
+    if [ "$told" != 0 ]; then
+        echo "STOP: $name did not run what was checked, did not give every forward right, or its report or trace is not whole"; tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -25 | cut -c1-600; return 4
+    fi
+    if [ "$(others)" != 0 ] || [ "$(used)" -gt $(( BASE + 64 )) ]; then
+        echo "STOP: the device did not come back to idle after $name"; return 4
+    fi
+    return 0
+}
+
+# One process, ended after the given seconds, that holds back the given layers, of both
+# jobs or of one, by products or by a sleep, then what its log says. Returns 0 where it
+# ran what was checked and nothing differed, 10 where a forward differed, 11 where none
+# did and a copy was out of order, 12 where the process stalled, 4 where all stops for
+# another reason. TALLY is then how often the process had the reuse that is
+# looked at; how often the other job's copy was there asked for before the device had done
+# the earlier layer, in the earlier copy's stream and in another; and how often that was
+# so of the copies of the two jobs into a stream's scratch.
+one() {
+    lag=$3 jobs=$4 by=$5
+    ran "$1" "$2" --streaming --trace --lag "$lag" $( [ "$jobs" = 1 ] && echo --one-job ) $( [ "$by" = sleep ] && echo --lag-by sleep --lag-ms "$SLEEP" ) || return 12
+    said=$("$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$lag" "$jobs" "$by" <<'PYEOF'
 import json, re, sys
-log, script, lib, libsha, torch, code, name, lag, jobs = sys.argv[1:]
+log, script, lib, libsha, torch, code, name, lag, jobs, by = sys.argv[1:]
 ROUNDS, LAYERS, WHOSE = 12, 8, ("first", "second")[:int(jobs)]
 lines = open(log, errors="replace").read().splitlines()
 last = max((index for index, line in enumerate(lines) if line.startswith("DISTINCT_MODELS_ONE_DEVICE_")), default=None)
@@ -285,7 +369,7 @@ def whole():
         return "the reuse that is looked at is not counted"
     # Held back: the layers the process was asked to hold back, each for a time that is known.
     held = trace.get("lag")
-    if not isinstance(held, dict) or held.get("way") != lag or not isinstance(held.get("repeats"), int) or held["repeats"] < 1 or not held.get("one_ms", 0) > 0:
+    if not isinstance(held, dict) or held.get("way") != lag or held.get("by") != by or not isinstance(held.get("repeats"), int) or held["repeats"] < 1 or not held.get("one_ms", 0) > 0:
         return f"the layers were not held back as asked: {json.dumps(held)[:300]}"
     expected = [ROUNDS * LAYERS if lag == "all" else job["weights_copied_to"].get("private memory", 0) for job in jobs]
     slowed = [sum(copy["job"] == job and copy["lag_ms"] != "-" and (lag == "all" or copy["to"] == "private_memory") for copy in inside) for job in WHOSE]
@@ -364,12 +448,19 @@ for (( number = 1; number <= MOST; number++ )); do
     if [ "$left" -lt "$EACH" ]; then
         summed; echo "OUT-OF-TIME $(( number - 1 )) traced processes, none differed, that reuse $TOTAL times, $(( $(date +%s) - START )) s"; exit 7
     fi
-    case $number in
-        1) lag=all jobs=1 name=traced-1-one-job-all ;;
-        2) lag=all jobs=2 name=traced-2-all ;;
+    by=products
+    case $ARMS:$number in
+        apart:1) lag=all jobs=0 name=traced-1-torch-only ;;
+        apart:*) lag=all jobs=2 by=sleep name=traced-$number-all-sleep ;;
+        *:1) lag=all jobs=1 name=traced-1-one-job-all ;;
+        *:2) lag=all jobs=2 name=traced-2-all ;;
         *) lag=private jobs=2 name=traced-$number-private ;;
     esac
-    one "$name" "$EACH" "$lag" "$jobs"
+    if [ "$jobs" = 0 ]; then
+        plain "$name" "$EACH"
+    else
+        one "$name" "$EACH" "$lag" "$jobs" "$by"
+    fi
     told=$?
     [ "$told" = 12 ] && { summed; echo "STALLED $name, $(( $(date +%s) - START )) s"; exit 8; }
     [ "$told" = 4 ] && { summed; exit 4; }

@@ -1318,7 +1318,7 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
         assert told["lag"] is None and held_back == []
     else:
         assert held_back == [2, 4] + [8] * sum(slowed)
-        assert told["lag"] == {"way": lag, "asked_ms": 2, "one_ms": 0.25, "repeats": 8, "layers": [6, 4] if lag == "all" else [5, 3],
+        assert told["lag"] == {"way": lag, "by": "products", "cycles": None, "asked_ms": 2, "one_ms": 0.25, "repeats": 8, "layers": [6, 4] if lag == "all" else [5, 3],
                                "ms": {"least": 1.0, "median": 1.0, "most": 11.0}, "copies_begun_while_another_layer_was_held_back": 2}
     assert [round.split()[:2] + round.split()[-1:] for round in evidence["rounds"]] == [
         ["first", "0", "0"], ["first", "1", "1"], ["first", "2", "1"], ["second", "0", "1"], ["second", "1", "1"]]
@@ -1389,3 +1389,94 @@ def test_the_two_job_device_scripts_trace_reads_one_job_alone(streams, monkeypat
     assert again["rounds_in_flight_beside_the_other_job"] == [0] and again["the_copy_before"] == again["every_earlier_copy"] == {}
     assert again["outside_those_rounds"] == {"the_copy_before": {"in_order": 6, "not_in_order": 0, "not_timed": 0}, "every_earlier_copy": {"in_order": 12, "not_in_order": 0, "not_timed": 0}}
     assert told["lag"]["layers"] == [6, 0] and len(told["evidence"]["rounds"]) == 3
+
+
+@pytest.mark.parametrize("streams", [2], indirect=True)
+@pytest.mark.parametrize("held", [False, True], ids=["a stream's scratch", "memory of the layer's own"])
+def test_the_device_scripts_torch_only_way_makes_the_streams_wait_as_the_library_does(streams, monkeypatch, held):
+    script = device_script()
+    waits = []
+
+    class Told(Stream):
+        """A stream that says who is made to wait for whom."""
+
+        def wait_stream(self, other):
+            super().wait_stream(other)
+            waits.append((self, other))
+
+    def told():
+        """The waits since the last asking, with each stream by when it was first seen."""
+        seen, said = [], []
+        for pair in waits:
+            seen.extend(stream for stream in pair if stream is not compute and not any(stream is each for each in seen))
+            said.append(tuple("compute" if stream is compute else f"offload {next(index for index, each in enumerate(seen) if each is stream)}" for stream in pair))
+        waits.clear()
+        return said
+
+    compute = Told(DEVICE)
+    monkeypatch.setattr(mm, "new_stream", Told)
+    monkeypatch.setattr(mm, "current_stream", lambda device: compute)
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    layers, given = [Missed(1), Missed(2), Missed(3)], torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+    for layer in layers:
+        layer.bias = None
+
+    # The library: another layer first, so that its streams are there and the largest
+    # weight it has cast, which it takes a second turn for, is none of these; then a forward.
+    def forward():
+        entered = given
+        for layer in layers:
+            weight, bias, state = cast(layer)
+            entered = torch.nn.functional.linear(entered, weight, bias)
+            ops.uncast_bias_weight(layer, weight, bias, state)
+        return entered
+
+    first = Missed(7)
+    ops.uncast_bias_weight(first, *cast(first))
+    holders = [cast(Missed(8)), cast(Missed(9))] if held else []
+    waits.clear()
+    theirs, library = forward(), told()
+    assert holders or len(mm.SCRATCH_HOLDS) == 0
+
+    # PyTorch alone: the same layers, with streams of its own.
+    trace = script.Trace(Ticks(), script.Lag(Ticks(), "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Told(DEVICE), Told(DEVICE)], lambda: compute, lambda: None, width=4, layers=3, dtype=torch.float32)
+    bench.input = given
+    if held:
+        bench.held = {id(stream): object() for stream in bench.streams}
+    mine = bench.forward([(layer.weight, torch.empty_like(layer.weight)) for layer in layers])
+
+    assert len(library) == 9 and told() == library
+    assert torch.equal(mine, theirs)
+    assert [record["kind"] for record in trace.records].count("private") == (3 if held else 0)
+
+
+@pytest.mark.parametrize("each_ms", [1e-9, 3e-6, 4e-4], ids=["a billion cycles a millisecond", "a third of a million", "2500"])
+def test_the_device_scripts_lag_by_sleep_takes_what_it_was_asked_to(monkeypatch, each_ms):
+    script = device_script()
+
+    class Counted:
+        """A device whose time goes on only while it sleeps: a little for each sleep, and so much for each cycle."""
+
+        device, now = DEVICE, 0.0
+
+        def mark(self, stream):
+            return self.now
+
+        def settle(self):
+            pass
+
+        def at(self, mark):
+            return mark
+
+    clock = Counted()
+    monkeypatch.setattr(torch.cuda, "_sleep", lambda cycles: setattr(clock, "now", clock.now + 0.02 + cycles * each_ms))
+    lag = script.Lag(clock, "all", "sleep", 9.0)
+    before = clock.now
+    lag.work(lag.repeats)
+    assert lag.repeats == 1 and abs(clock.now - before - 9.0) < 0.1 and abs(lag.unit - 9.0) < 0.1
+
+    # A sleep that takes no longer for more cycles cannot be made to take what is asked.
+    monkeypatch.setattr(torch.cuda, "_sleep", lambda cycles: setattr(clock, "now", clock.now + 0.5))
+    with pytest.raises(AssertionError, match="was to take 9.0 ms took 0.500 ms"):
+        script.Lag(clock, "all", "sleep", 9.0)
