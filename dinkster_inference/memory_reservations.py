@@ -125,8 +125,14 @@ class _Lock:
 
     def acquire(self, blocking=True, timeout=-1):
         self._thread.taken = getattr(self._thread, "taken", 0) + 1
-        if self._lock.acquire(blocking, timeout):
-            return True
+        try:
+            if self._lock.acquire(blocking, timeout):
+                return True
+        except BaseException:
+            # Not taken, and the thread does not have it: the error goes on as it is, and
+            # the next thread that lets go of the lock looks for work.
+            self._thread.taken -= 1
+            raise
         self._let_go()
         return False
 
@@ -1046,32 +1052,46 @@ def _do(taken):
     """Does the work of the patchers of the models whose claims `_claim_work` returned, also
     of those that go meanwhile, and gives the claims back. Returns whether there were any.
     A thread that has the lock gives them back at once and looks again when it lets go
-    of the lock."""
+    of the lock. Work that raises what is no `Exception`, as a cancellation does, ends
+    this: the claims that are left are given back, with the work of their patchers still
+    to do for whoever looks next, and the error goes on as it is."""
     if LOCK.mine():
         for claim, _ in taken:
             claim.release()
         return False
-    for claim, model in taken:
-        try:
-            while True:
-                entry = next((left for left in list(_LEFT) if left.model is model), None)
-                if entry is None:
-                    break
-                patcher = entry.patcher
-                try:
-                    entry.work()
-                except Exception:
-                    logging.exception("The work of the finalizer of a patcher failed")
-                finally:
-                    record = _APPLIED.get(model)
-                    if record is not None and record[1][0] == id(patcher) and record[0]() in (None, patcher):
-                        # Its `id` is another patcher's from now on.
-                        record[1][0] = None
-                    _LEFT.remove(entry)
-                    entry.patcher = entry.work = patcher = None
-        finally:
+    given_back = 0
+    try:
+        for claim, model in taken:
+            try:
+                given_back += 1
+                _do_for(model)
+            finally:
+                claim.release()
+    finally:
+        for claim, _ in taken[given_back:]:
             claim.release()
     return bool(taken)
+
+
+def _do_for(model):
+    """Does the work of the patchers of `model` that have gone, also of those that go
+    meanwhile. Called with the claim of the model."""
+    while True:
+        entry = next((left for left in list(_LEFT) if left.model is model), None)
+        if entry is None:
+            break
+        patcher = entry.patcher
+        try:
+            entry.work()
+        except Exception:
+            logging.exception("The work of the finalizer of a patcher failed")
+        finally:
+            record = _APPLIED.get(model)
+            if record is not None and record[1][0] == id(patcher) and record[0]() in (None, patcher):
+                # Its `id` is another patcher's from now on.
+                record[1][0] = None
+            _LEFT.remove(entry)
+            entry.patcher = entry.work = patcher = None
 
 
 def settle():
