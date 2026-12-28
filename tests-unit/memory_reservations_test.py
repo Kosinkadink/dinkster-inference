@@ -1873,6 +1873,33 @@ def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch)
         pool.shutdown()
 
 
+def test_retained_worker_error_does_not_keep_released_call_arguments(world):
+    device = torch.device('cpu')
+    pool = MultiGPUThreadPool([device])
+    tensor = torch.ones(1)
+    reference = weakref.ref(tensor)
+
+    def fail(payload):
+        try:
+            raise RuntimeError('evaluation failed')
+        finally:
+            payload = None
+
+    try:
+        pool.submit(device, fail, tensor)
+        del tensor
+        result, retained = pool.get_result(device)
+        assert result is None and str(retained) == 'evaluation failed'
+        assert retained.__traceback__ is not None
+        # A second call proves the worker finished its own finally, without
+        # dropping the first error or clearing the traceback the caller needs.
+        pool.submit(device, lambda: 7)
+        assert pool.get_result(device) == (7, None)
+        assert reference() is None
+    finally:
+        pool.shutdown()
+
+
 @pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")  # a join that only the collector undoes
 def test_a_call_is_wrapped_by_the_host_before_its_work_joins_the_job(world, monkeypatch):
     cpu = torch.device("cpu")
@@ -1963,7 +1990,8 @@ def test_a_step_is_handed_to_every_device_or_to_none(world, monkeypatch):
     assert sorted(map(str, model.ran)) == sorted(map(str, [here, there]))
 
 
-def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch):
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch, wrapped):
     here, there = torch.device("cpu"), SAMPLED
     caller, made, copies = threading.current_thread(), [], []
 
@@ -1976,6 +2004,8 @@ def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch
             if function is torch.cat:
                 made.append(("concatenated", threading.current_thread()))
                 return result
+            if function is torch.Tensor.narrow:
+                return result
             return result.as_subclass(torch.Tensor) if isinstance(result, torch.Tensor) else result
 
         def to(self, device, *arguments, **named):
@@ -1986,7 +2016,7 @@ def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch
         def to(self, device, *arguments, **named):
             if device == self.device:
                 return self
-            copies.append((self.device, device, threading.current_thread()))
+            copies.append((self.device, device, threading.current_thread(), tuple(self.shape)))
             return torch.zeros(self.shape, device=device)
 
     class Model(Sampled):
@@ -2004,7 +2034,9 @@ def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch
     ones = torch.ones(1, device=here)
     options = {"multigpu_clones": {here: model, there: model}, "multigpu_thread_pool": pool,
                "transformer_options": {"sample_sigmas": ones}}
-    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    if wrapped:
+        options['model_function_wrapper'] = lambda apply, arguments: apply(arguments['input'], arguments['timestep'], **arguments['c'])
+    conds = [[{"model_conds": {}, "uuid": i, "area": (2, 2, i % 2, i % 3)}] for i in range(4)]
     try:
         out = samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=here).as_subclass(Input), ones, options)
     finally:
@@ -2018,8 +2050,143 @@ def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch
     assert [step for step, _ in made[ran:]] == ["ran", "ran"] and caller not in [thread for _, thread in made[ran:]]
     # The output of the other device comes to the first on the thread that called, after both
     # threads returned, for the same reason.
-    assert [output.device for output in out] == [here, here]
-    assert copies == [(there, here, caller)]
+    assert [output.device for output in out] == [here] * 4
+    assert copies == [(there, here, caller, (2, 4, 2, 2))]
+
+
+def test_a_refused_round_runs_no_worker_and_the_pool_is_reused(world, monkeypatch):
+    first, second = torch.device("cpu", 0), torch.device("cpu", 1)
+    started = threading.Event()
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            started.set()
+            return x
+
+    model = Model(0)
+    pool = MultiGPUThreadPool([first, second])
+    admit = pool._admit
+    failure = RuntimeError("second submission refused")
+
+    def refuse_second(device, *arguments):
+        if device == second:
+            raise failure
+        return admit(device, *arguments)
+
+    ones = torch.ones(1)
+    options = {"multigpu_clones": {first: model, second: model}, "multigpu_thread_pool": pool,
+               "transformer_options": {"sample_sigmas": ones}}
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    monkeypatch.setattr(pool, "_admit", refuse_second)
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8), ones, options)
+        assert raised.value is failure
+        assert not started.is_set(), "no worker may start a refused round"
+        monkeypatch.setattr(pool, "_admit", admit)
+        outputs = samplers.calc_cond_batch(model, conds, torch.full((1, 4, 8, 8), 3.0), ones, options)
+        assert all(torch.equal(output, torch.full_like(output, 3.0)) for output in outputs)
+    finally:
+        pool.shutdown()
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_cfg_stream_handoffs_cover_prepared_hints_and_nested_worker_outputs(world, monkeypatch, wrapped):
+    caller = threading.get_ident()
+    devices = (torch.device("cpu", 0), torch.device("cpu", 1))
+    streams, records, prepared, produced = {}, [], [], []
+
+    class Stream:
+        device = torch.device("cpu")
+
+        def __init__(self):
+            self.work = []
+
+        def wait_event(self, event):
+            for work in event.work:
+                work()
+
+        def synchronize(self):
+            pytest.fail("handoff must not synchronize a stream on the host")
+
+    class Event:
+        def record(self, stream):
+            self.work = tuple(stream.work)
+
+    def current(device):
+        return streams.setdefault((device, threading.get_ident()), Stream())
+
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {
+        (device, threading.get_ident()): current(device) for device in devices
+    })
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda tensor, stream: records.append((tensor, stream)))
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a, **k: pytest.fail("device-wide synchronization"))
+
+    class Control(dinkster_inference.controlnet.ControlBase):
+        def __init__(self, value):
+            super().__init__()
+            self.value = value
+            self.pre_run(None, lambda p: 1 - p)
+
+        def _prepare_inputs(self, x, t, cond, batched_number, options):
+            assert threading.get_ident() == caller
+            hint = torch.zeros(1)
+            device = options['multigpu_thread_device']
+            prepared.append((device, hint))
+            value = self.value
+            current(device).work.append(lambda: hint.fill_(value))
+            return {'hint': hint}
+
+        def get_control(self, x, t, cond, batched_number, options):
+            return options['control_inputs'][self]['hint']
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, control, transformer_options):
+            assert threading.get_ident() != caller and len(prepared) % 2 == 0
+            device = transformer_options['multigpu_thread_device']
+            output = torch.zeros_like(x)
+            produced.append((device, output))
+            value = control.item() * 3
+            current(device).work.append(lambda: output.fill_(value))
+            return output
+
+    # CPU tensors use the actual CPU device, while cpu:0/cpu:1 identify distinct
+    # pool workers. The selected producer streams are not their worker streams.
+    controls = (Control(2), Control(5))
+    model, pool = Model(0), MultiGPUThreadPool(list(devices))
+    options = {'multigpu_clones': dict.fromkeys(devices, model), 'multigpu_thread_pool': pool,
+               'transformer_options': {'sample_sigmas': torch.ones(1)}}
+    if wrapped:
+        options['model_function_wrapper'] = lambda apply, arguments: apply(arguments['input'], arguments['timestep'], **arguments['c'])
+    areas = ((2, 2, 0, 0), (2, 2, 1, 2))
+    conds = [[{'model_conds': {}, 'uuid': (i, j), 'control': control, 'area': area}
+              for j, area in enumerate(areas)] for i, control in enumerate(controls)]
+    try:
+        for values in ((2, 5), (4, 7)):
+            for control, value in zip(controls, values):
+                control.value = value
+            outputs = samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 3, 4), torch.tensor([0.5]), options)
+            for output, value in zip(outputs, values):
+                expected = torch.zeros_like(output)
+                expected[..., :2, :2] = value * 3
+                expected[..., 1:3, 2:4] = value * 3
+                torch.testing.assert_close(output, expected, rtol=0, atol=0)
+        for device, hint in prepared:
+            assert any(tensor is hint and stream is worker
+                       for tensor, stream in records
+                       for (stream_device, thread), worker in streams.items()
+                       if stream_device == device and thread != caller)
+        for device, output in produced:
+            # Each real list[thread_result] carries one unsplit two-chunk tensor.
+            # Its actual storage needs caller recording before transfer/chunking.
+            assert output.device == torch.device('cpu')
+            assert output.shape == (2, 4, 2, 2)
+            assert any(tensor.data_ptr() == output.data_ptr() and stream is streams[device, caller]
+                       for tensor, stream in records)
+        assert 'control_inputs' not in options['transformer_options']
+    finally:
+        pool.shutdown()
 
 
 def sampled_model():
@@ -2885,6 +3052,43 @@ def test_a_pool_thread_takes_no_pinned_memory_from_the_model_its_jobs_other_thre
     finally:
         go_on.set()
         pool.shutdown()
+
+
+def test_ordered_round_admits_the_next_device_before_the_first_worker_takes_its_pins(world, monkeypatch):
+    from dinkster_inference.window_dispatch import ordered_device_jobs
+
+    monkeypatch.setattr(mm, 'set_torch_device', lambda device: None)
+    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    there = Patcher(world, GIB, device=OTHER, dynamic=True)
+    job, attempted = Job(), threading.Event()
+    claims = []
+    enqueue = pool._work_queues[DEVICE].put
+
+    def first_runs_before_peer_enqueue(item):
+        enqueue(item)
+        if item is not None:
+            assert attempted.wait(10)
+
+    def evaluate(device, value):
+        if value == 2:
+            with memory_reservations.taking_pins(there) as claimed:
+                claims.append(claimed)
+            attempted.set()
+        return value * 3
+
+    monkeypatch.setattr(pool._work_queues[DEVICE], 'put', first_runs_before_peer_enqueue)
+    try:
+        job.run(mm.load_models_gpu, [there])
+        there.pinned = GIB
+        # The second round has only one device. No dispatcher-wide hold or retry
+        # is needed after the first round releases its device admissions.
+        outputs = job.run(lambda: list(ordered_device_jobs(pool, [DEVICE, OTHER], [2, 5, 7], evaluate)))
+        assert claims == [False]
+        assert outputs == [6, 15, 21] and there.pinned == GIB
+    finally:
+        attempted.set()
+        pool.shutdown()
+        job.end()
 
 
 def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_model_there(world, monkeypatch):

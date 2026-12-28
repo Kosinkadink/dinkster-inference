@@ -149,7 +149,8 @@ def test_zimage_split_checkpoint_and_source_capabilities(count, inpaint, broken)
 
 
 @torch.inference_mode()
-def test_zimage_fixed_and_scheduled_recurrence_matches_direct_block_math(models):
+@pytest.mark.parametrize('prepared', [False, True])
+def test_zimage_fixed_and_scheduled_recurrence_matches_direct_block_math(models, prepared):
     base, patcher = models
     image = torch.linspace(0, 1, 48).reshape(1, 3, 4, 4)
     inpaint = 1 - image
@@ -167,6 +168,8 @@ def test_zimage_fixed_and_scheduled_recurrence_matches_direct_block_math(models)
     text = torch.ones(1, 2, 256)
     for timestep, scale, weights in ((0.51, 0.6, (1, 1, 1)), (0.5, 0.15, (2, 0.5, 1.5))):
         options = {}
+        if prepared:
+            options['control_inputs'] = control.prepare_inputs(torch.zeros(1, 16, 4, 4), torch.tensor([timestep]), {}, 1, options)
         control.get_control(torch.zeros(1, 16, 4, 4), torch.tensor([timestep]), {}, 1, options)
         callback = options['patches']['double_block'][0]
         # Reusing this evaluation for a second forward must restart recurrence.
