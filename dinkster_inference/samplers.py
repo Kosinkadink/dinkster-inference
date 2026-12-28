@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dinkster_inference.model_management
+import dinkster_inference.model_prefetch
 from .k_diffusion import sampling as k_diffusion_sampling
 from .extra_samplers import uni_pc
 from typing import TYPE_CHECKING, Callable, NamedTuple, Any
@@ -9,11 +10,14 @@ if TYPE_CHECKING:
     from dinkster_inference.model_base import BaseModel
     from dinkster_inference.controlnet import ControlBase
 import torch
+from dataclasses import dataclass
+from contextlib import closing
 from functools import partial
 import collections
 import math
 import logging
 import functools
+import dinkster_inference.controlnet
 import dinkster_inference.memory_reservations
 import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
@@ -23,6 +27,7 @@ import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
 import dinkster_inference.utils
+from dinkster_inference.window_dispatch import ordered_device_jobs
 from dinkster_inference import sampling_seed
 from dinkster_inference.internal_logging import detail
 import scipy.stats
@@ -207,7 +212,7 @@ def finalize_default_conds(model: 'BaseModel', hooked_to_run: dict[dinkster_infe
             # replace p's mult with calculated mult
             p = p._replace(mult=mult)
             if p.hooks is not None:
-                model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                dinkster_inference.model_patcher.current_patcher(model).prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
             hooked_to_run.setdefault(p.hooks, list())
             hooked_to_run[p.hooks] += [(p, i)]
 
@@ -225,13 +230,93 @@ def _calc_cond_batch_outer(model: BaseModel, conds: list[list[dict]], x_in: torc
     return executor.execute(model, conds, x_in, timestep, model_options)
 
 def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tensor, timestep: torch.Tensor, model_options: dict[str]):
-    # NOTE: keep in sync with _calc_cond_batch_multigpu below. Shared logic
-    # (hooked_to_run accumulation, memory-fit batching, per-chunk output
-    # aggregation) is duplicated there with per-device scheduling layered on top.
     if 'multigpu_clones' in model_options:
         return _calc_cond_batch_multigpu(model, conds, x_in, timestep, model_options)
-    out_conds = [None] * len(conds)
-    out_counts = [None] * len(conds)
+    return _eval_cond_batches(model, _cond_batches(model, conds, x_in, timestep, model_options),
+                              x_in, timestep, model_options, len(conds))
+
+
+class CondBatch(NamedTuple):
+    hooks: Any
+    input_x: torch.Tensor
+    conditioning: dict
+    timestep: torch.Tensor
+    items: list
+    control_inputs: Any = None
+
+
+@dataclass
+class PreparedCondBatch:
+    """One ordinary call's inputs, kept until its destination worker has returned."""
+    x_in: torch.Tensor
+    timestep: torch.Tensor
+    model_options: dict
+    num_conds: int
+    batches: list[CondBatch] | None
+
+    def close(self):
+        """Release an undispatched plan, or one whose worker has drained.
+
+        The dispatcher must also release its tensor traversal snapshot. Never close
+        a plan while its worker is running or another user still needs its inputs.
+        """
+        if self.batches is not None:
+            self.batches.clear()
+            self.batches = None
+        self.x_in = self.timestep = self.model_options = None
+
+
+def prepare_cond_batch_inputs(model, conds, x_in, timestep, model_options):
+    """Freeze ordinary batches and prepare their controls before dispatching a worker.
+
+    CALC_COND_BATCH wrappers may change inputs or call their continuation more than
+    once, depending on its outputs. They cannot be preplanned: callers must retain
+    ordinary serial execution for those calls. Hooks are applied by the evaluator,
+    in batch order; only their transformer options are read here.
+    """
+    if dinkster_inference.patcher_extension.get_all_wrappers(
+            dinkster_inference.patcher_extension.WrappersMP.CALC_COND_BATCH, model_options, is_model_options=True):
+        raise ValueError("CALC_COND_BATCH wrappers require ordinary serial execution")
+    if 'multigpu_clones' in model_options:
+        raise ValueError("Ordinary batch preparation requires options without multigpu_clones")
+    batches = []
+    try:
+        for batch in _cond_batches(model, conds, x_in, timestep, model_options):
+            control = batch.items[-1][0].control
+            prepared = {}
+            if control is not None:
+                hook_options = dinkster_inference.hooks.create_transformer_options_from_hooks(
+                    dinkster_inference.model_patcher.current_patcher(model), batch.hooks)
+                options = _cond_batch_options(batch, x_in, timestep, model_options, hook_options)
+                prepared = control.prepare_inputs(batch.input_x, batch.timestep,
+                                                  {**batch.conditioning, 'transformer_options': options},
+                                                  len(batch.items), options)
+            batches.append(batch._replace(control_inputs=prepared))
+    except BaseException:
+        batches.clear()
+        raise
+    return PreparedCondBatch(x_in, timestep, model_options, len(conds), batches)
+
+
+def calc_cond_batch_prepared(model, prepared: PreparedCondBatch):
+    """Evaluate exactly the caller's batches, never falling back to hint preparation.
+
+    The plan is single-use. Batch-owned hints and inputs are released on return or
+    error; the caller must wait for its worker before releasing the outer call.
+    """
+    if prepared.batches is None:
+        raise RuntimeError("Prepared conditioning batches have already been consumed")
+    batches, prepared.batches = prepared.batches, None
+    try:
+        return _eval_cond_batches(model, batches, prepared.x_in, prepared.timestep,
+                                  prepared.model_options, prepared.num_conds, prepared_inputs=True)
+    finally:
+        batches.clear()
+        prepared.close()
+
+
+def _cond_batches(model, conds, x_in, timestep, model_options):
+    # Lazy for serial calls: each fit query runs after the previous forward.
     # separate conds by matching hooks
     hooked_to_run: dict[dinkster_inference.hooks.HookGroup,list[tuple[tuple,int]]] = {}
     default_conds = []
@@ -250,7 +335,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
                 if p is None:
                     continue
                 if p.hooks is not None:
-                    model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                    dinkster_inference.model_patcher.current_patcher(model).prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
                 hooked_to_run.setdefault(p.hooks, list())
                 hooked_to_run[p.hooks] += [(p, i)]
         default_conds.append(default_c)
@@ -258,7 +343,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
 
-    model.current_patcher.prepare_state(timestep, model_options)
+    dinkster_inference.model_patcher.current_patcher(model).prepare_state(timestep, model_options)
 
     # run every hooked_to_run separately
     for hooks, to_run in hooked_to_run.items():
@@ -273,7 +358,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
             to_batch_temp.reverse()
             to_batch = to_batch_temp[:1]
 
-            free_memory = model.current_patcher.get_free_memory(x_in.device)
+            free_memory = dinkster_inference.model_patcher.current_patcher(model).get_free_memory(x_in.device)
             for i in range(1, len(to_batch_temp) + 1):
                 batch_amount = to_batch_temp[:len(to_batch_temp)//i]
                 input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
@@ -286,80 +371,77 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
                     to_batch = batch_amount
                     break
 
-            input_x = []
-            mult = []
-            c = []
-            cond_or_uncond = []
-            uuids = []
-            area = []
-            control = None
-            patches = None
-            for x in to_batch:
-                o = to_run.pop(x)
-                p = o[0]
-                input_x.append(p.input_x)
-                mult.append(p.mult)
-                c.append(p.conditioning)
-                area.append(p.area)
-                cond_or_uncond.append(o[1])
-                uuids.append(p.uuid)
-                control = p.control
-                patches = p.patches
+            items = [to_run.pop(x) for x in to_batch]
+            yield CondBatch(hooks, torch.cat([p.input_x for p, _ in items]),
+                            cond_cat([p.conditioning for p, _ in items]),
+                            torch.cat([timestep] * len(items)), items)
 
-            batch_chunks = len(cond_or_uncond)
-            input_x = torch.cat(input_x)
-            c = cond_cat(c)
-            timestep_ = torch.cat([timestep] * batch_chunks)
 
-            transformer_options = model.current_patcher.apply_hooks(hooks=hooks)
-            if 'transformer_options' in model_options:
-                transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
-                                                                                 model_options['transformer_options'],
-                                                                                 copy_dict1=False)
+def _cond_batch_options(batch, x_in, timestep, model_options, transformer_options):
+    if 'transformer_options' in model_options:
+        transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(
+            transformer_options, model_options['transformer_options'], copy_dict1=False)
+    patches = batch.items[-1][0].patches
+    if patches is not None:
+        transformer_options['patches'] = dinkster_inference.patcher_extension.merge_nested_dicts(
+            transformer_options.get('patches', {}), patches)
+    transformer_options['cond_or_uncond'] = [index for _, index in batch.items]
+    transformer_options['uuids'] = [p.uuid for p, _ in batch.items]
+    transformer_options['cond_areas'] = tuple(None if p.area is None else tuple(p.area) for p, _ in batch.items)
+    transformer_options['cond_full_shape'] = tuple(x_in.shape[2:])
+    transformer_options['sigmas'] = timestep
+    return transformer_options
 
-            if patches is not None:
-                transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
-                    transformer_options.get("patches", {}),
-                    patches
-                )
 
-            transformer_options["cond_or_uncond"] = cond_or_uncond[:]
-            transformer_options["uuids"] = uuids[:]
-            transformer_options["sigmas"] = timestep
+def _eval_cond_batches(model, batches, x_in, timestep, model_options, num_conds, prepared_inputs=False):
+    out_conds = [None] * num_conds
+    out_counts = [None] * num_conds
+    for batch in batches:
+        batch_chunks = len(batch.items)
+        input_x, timestep_ = batch.input_x, batch.timestep
+        c = batch.conditioning.copy()
+        cond_or_uncond = [index for _, index in batch.items]
+        area = [p.area for p, _ in batch.items]
+        mult = [p.mult for p, _ in batch.items]
+        transformer_options = _cond_batch_options(
+            batch, x_in, timestep, model_options,
+            dinkster_inference.model_patcher.current_patcher(model).apply_hooks(hooks=batch.hooks))
+        c['transformer_options'] = transformer_options
+        if prepared_inputs:
+            transformer_options['control_inputs'] = batch.control_inputs
+        control = batch.items[-1][0].control
+        if control is not None:
+            c['control'] = control.get_control(input_x, timestep_, c, batch_chunks, transformer_options)
 
-            c['transformer_options'] = transformer_options
+        if 'model_function_wrapper' in model_options:
+            output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
+        else:
+            output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
 
-            if control is not None:
-                c['control'] = control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
-
-            if 'model_function_wrapper' in model_options:
-                output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
+        for o in range(batch_chunks):
+            cond_index = cond_or_uncond[o]
+            a = area[o]
+            if out_conds[cond_index] is None:
+                # allocated after the model call instead of up front so the latent sized buffers don't add to its peak memory
+                out_conds[cond_index] = torch.zeros_like(x_in)
+                out_counts[cond_index] = x_in.new_full((), 1e-37)
+            if torch.is_tensor(mult[o]) and out_counts[cond_index].ndim == 0:
+                # area and mask weights vary over the input, so the count needs the full shape
+                out_counts[cond_index] = out_counts[cond_index].expand_as(x_in).clone()
+            if a is None:
+                out_conds[cond_index] += output[o] * mult[o]
+                out_counts[cond_index] += mult[o]
             else:
-                output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
-
-            for o in range(batch_chunks):
-                cond_index = cond_or_uncond[o]
-                a = area[o]
-                if out_conds[cond_index] is None:
-                    # allocated after the model call instead of up front so the latent sized buffers don't add to its peak memory
-                    out_conds[cond_index] = torch.zeros_like(x_in)
-                    out_counts[cond_index] = x_in.new_full((), 1e-37)
-                if torch.is_tensor(mult[o]) and out_counts[cond_index].ndim == 0:
-                    # area and mask weights vary over the input, so the count needs the full shape
-                    out_counts[cond_index] = out_counts[cond_index].expand_as(x_in).clone()
-                if a is None:
-                    out_conds[cond_index] += output[o] * mult[o]
-                    out_counts[cond_index] += mult[o]
-                else:
-                    out_c = out_conds[cond_index]
-                    out_cts = out_counts[cond_index]
-                    dims = len(a) // 2
-                    for i in range(dims):
-                        out_c = out_c.narrow(i + 2, a[i + dims], a[i])
-                        out_cts = out_cts.narrow(i + 2, a[i + dims], a[i])
-                    out_c += output[o] * mult[o]
-                    out_cts += mult[o]
-            del output  # not kept alive through the next model call when the conds run in separate batches
+                out_c = out_conds[cond_index]
+                out_cts = out_counts[cond_index]
+                dims = len(a) // 2
+                for i in range(dims):
+                    out_c = out_c.narrow(i + 2, a[i + dims], a[i])
+                    out_cts = out_cts.narrow(i + 2, a[i + dims], a[i])
+                out_c += output[o] * mult[o]
+                out_cts += mult[o]
+        # Release serial inputs as well before the iterator sizes the next batch.
+        del output, batch, input_x, timestep_, c, transformer_options
 
     for i in range(len(out_conds)):
         if out_conds[i] is None:  # no output for this cond, e.g. outside its timestep range
@@ -399,7 +481,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                 if p is None:
                     continue
                 if p.hooks is not None:
-                    model.current_patcher.prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
+                    dinkster_inference.model_patcher.current_patcher(model).prepare_hook_patches_current_keyframe(timestep, p.hooks, model_options)
                 hooked_to_run.setdefault(p.hooks, list())
                 hooked_to_run[p.hooks] += [(p, i)]
         default_conds.append(default_c)
@@ -407,7 +489,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
 
-    model.current_patcher.prepare_state(timestep, model_options)
+    dinkster_inference.model_patcher.current_patcher(model).prepare_state(timestep, model_options)
 
     devices = list(model_options['multigpu_clones'].keys())
     device_batched_hooked_to_run: dict[torch.device, list[tuple[dinkster_inference.hooks.HookGroup, tuple]]] = {}
@@ -477,129 +559,134 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
         cond_or_uncond: Any
         error: Exception = None
 
-    def _batch_inputs(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple]):
-        """The latents and the conds of each batch of `batch_tuple`, concatenated and on `device`."""
-        return [(torch.cat([x[0].input_x for x in to_batch]).to(device), cond_cat([x[0].conditioning for x in to_batch], device=device))
-                for _, to_batch in batch_tuple]
+    full_shape = tuple(x_in.shape[2:])
 
-    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result], inputs: list):
+    def _batch_options(device: torch.device, transformer_options: dict, patches, cond_or_uncond: list, uuids: list, areas: tuple):
+        """The transformer options of a batch on `device`, over those its hooks gave."""
+        if 'transformer_options' in model_options:
+            transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
+                                                                            model_options['transformer_options'],
+                                                                            copy_dict1=False)
+
+        if patches is not None:
+            transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
+                transformer_options.get("patches", {}),
+                patches
+            )
+
+        transformer_options["cond_or_uncond"] = cond_or_uncond[:]
+        transformer_options["uuids"] = uuids[:]
+        transformer_options["cond_areas"] = areas
+        transformer_options["cond_full_shape"] = full_shape
+        transformer_options["sigmas"] = timestep.to(device)
+        transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
+        transformer_options["multigpu_thread_device"] = device
+        return transformer_options
+
+    def _batch_inputs(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple]):
+        """Prepare batch tensors and control inputs on the caller before dispatch.
+
+        Control inputs are keyed by each destination wrapper in the chain. Hook
+        options are available here, but weight hooks run only on the worker.
+        """
+        inputs = []
+        for hooks, to_batch in batch_tuple:
+            input_x = torch.cat([x[0].input_x for x in to_batch]).to(device)
+            c = cond_cat([x[0].conditioning for x in to_batch], device=device)
+            timestep_ = torch.cat([timestep.to(device)] * len(to_batch))
+            areas = tuple(tuple(x[0].area) if x[0].area is not None else None for x in to_batch)
+            control, prepared = to_batch[-1][0].control, None
+            if control is not None:
+                transformer_options = _batch_options(
+                    device, dinkster_inference.hooks.create_transformer_options_from_hooks(
+                        dinkster_inference.model_patcher.current_patcher(model_options["multigpu_clones"][device].model), hooks),
+                    to_batch[-1][0].patches, [x[1] for x in to_batch], [x[0].uuid for x in to_batch], areas)
+                prepared = control.get_instance_for_device(device).prepare_inputs(
+                    input_x, timestep_, {**c, 'transformer_options': transformer_options}, len(to_batch), transformer_options)
+            inputs.append((input_x, c, timestep_, prepared, areas))
+        return inputs
+
+    def _handle_batch(device: torch.device, batch_tuple: tuple[dinkster_inference.hooks.HookGroup, tuple], results: list[thread_result], inputs: list, result_device):
         try:
             dinkster_inference.model_management.set_torch_device(device)
             model_current: BaseModel = model_options["multigpu_clones"][device].model
+            inputs = iter(inputs)
             # run every hooked_to_run separately
             with torch.no_grad():
                 for hooks, to_batch in batch_tuple:
                     mult = []
                     cond_or_uncond = []
                     uuids = []
-                    area = []
                     control: ControlBase = None
                     patches = None
                     for x in to_batch:
                         o = x
                         p = o[0]
                         mult.append(p.mult)
-                        area.append(p.area)
                         cond_or_uncond.append(o[1])
                         uuids.append(p.uuid)
                         control = p.control
                         patches = p.patches
 
                     batch_chunks = len(cond_or_uncond)
-                    input_x, c = inputs.pop(0)
-                    timestep_ = torch.cat([timestep.to(device)] * batch_chunks)
+                    input_x, c, timestep_, control_inputs, area = next(inputs)
 
-                    transformer_options = model_current.current_patcher.apply_hooks(hooks=hooks)
-                    if 'transformer_options' in model_options:
-                        transformer_options = dinkster_inference.patcher_extension.merge_nested_dicts(transformer_options,
-                                                                                        model_options['transformer_options'],
-                                                                                        copy_dict1=False)
-
-                    if patches is not None:
-                        transformer_options["patches"] = dinkster_inference.patcher_extension.merge_nested_dicts(
-                            transformer_options.get("patches", {}),
-                            patches
-                        )
-
-                    transformer_options["cond_or_uncond"] = cond_or_uncond[:]
-                    transformer_options["uuids"] = uuids[:]
-                    transformer_options["sigmas"] = timestep.to(device)
-                    transformer_options["sample_sigmas"] = transformer_options["sample_sigmas"].to(device)
-                    transformer_options["multigpu_thread_device"] = device
+                    transformer_options = _batch_options(device, dinkster_inference.model_patcher.current_patcher(model_current).apply_hooks(hooks=hooks), patches, cond_or_uncond, uuids, area)
 
                     cast_transformer_options(transformer_options, device=device)
                     c['transformer_options'] = transformer_options
 
                     if control is not None:
+                        transformer_options['control_inputs'] = control_inputs
                         device_control = control.get_instance_for_device(device)
                         c['control'] = device_control.get_control(input_x, timestep_, c, len(cond_or_uncond), transformer_options)
 
-                    # A thread for another device does not copy to `output_device`: that allocates
-                    # there while the thread of that device runs its model. The caller copies,
-                    # once every thread has returned.
-                    result_device = output_device if model_options.get("multigpu_thread_pool") is None else device
                     if 'model_function_wrapper' in model_options:
-                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).to(result_device).chunk(batch_chunks)
+                        output = model_options['model_function_wrapper'](model_current.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond})
                     else:
-                        output = model_current.apply_model(input_x, timestep_, **c).to(result_device).chunk(batch_chunks)
-                    # TODO: non-NVIDIA support -- the `.to(output_device)` copies
-                    # above are async on CUDA, so the main thread's aggregation
-                    # could race with in-flight transfers. CUDA-only QA has not
-                    # surfaced this in practice, but before extending multigpu
-                    # beyond NVIDIA add a `torch.cuda.synchronize(output_device)`
-                    # here (guarded by `output_device.type == "cuda"`).
+                        output = model_current.apply_model(input_x, timestep_, **c)
+                    if result_device is not None:
+                        output = output.to(result_device).chunk(batch_chunks)
+                    # Pooled outputs stay on the worker device until the shared
+                    # dispatcher hands them to the caller's consuming stream.
                     results.append(thread_result(output, mult, area, batch_chunks, cond_or_uncond))
         except Exception as e:
             results.append(thread_result(None, None, None, None, None, error=e))
             raise
 
 
-    def _handle_batch_pooled(device, batch_tuple, inputs):
+    def _handle_batch_pooled(device, job):
+        batch_tuple, inputs = job
         worker_results = []
-        _handle_batch(device, batch_tuple, worker_results, inputs)
+        _handle_batch(device, batch_tuple, worker_results, inputs, None)
         return worker_results
 
     results: list[thread_result] = []
     thread_pool: dinkster_inference.multigpu.MultiGPUThreadPool = model_options.get("multigpu_thread_pool")
 
-    # A pool's thread allocates on its own device only. Concatenating a batch allocates on the
-    # device its pieces are on, and copying a view from there can as well: beside the thread that
-    # runs a model on that device, that is a second thread allocating there. So the caller makes
-    # the inputs of every device before the first thread starts.
-    pool_inputs = {}
     if thread_pool is not None:
-        pool_inputs = {device: _batch_inputs(device, batch_tuple) for device, batch_tuple in device_batched_hooked_to_run.items()}
-
-    # Submit all GPU work to pool threads
-    pool_devices = []
-    for device, batch_tuple in device_batched_hooked_to_run.items():
-        if thread_pool is not None:
-            thread_pool.submit(device, _handle_batch_pooled, device, batch_tuple, pool_inputs.pop(device))
-            pool_devices.append(device)
-        else:
-            # Fallback: no pool, run everything on main thread
-            _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple))
-
-    # Collect results from pool workers. Every device is waited for before an error is
-    # raised: the caller unloads and cleans up next, and no worker may still be running.
-    failed = None
-    for device in pool_devices:
-        worker_results, error = thread_pool.get_result(device)
-        if error is not None:
-            failed = failed or error
-            continue
-        results.extend(worker_results)
-    if failed is not None:
-        raise failed
+        devices = tuple(device_batched_hooked_to_run)
+        jobs = ((batch_tuple, _batch_inputs(device, batch_tuple))
+                for device, batch_tuple in device_batched_hooked_to_run.items())
+        if devices:
+            with closing(ordered_device_jobs(thread_pool, devices, jobs, _handle_batch_pooled)) as batches:
+                for worker_results in batches:
+                    results.extend(worker_results)
+    else:
+        for device, batch_tuple in device_batched_hooked_to_run.items():
+            _handle_batch(device, batch_tuple, results, _batch_inputs(device, batch_tuple), output_device)
 
     for output, mult, area, batch_chunks, cond_or_uncond, error in results:
         if error is not None:
             raise error
+        if thread_pool is not None:
+            output = output.to(output_device).chunk(batch_chunks)
         for o in range(batch_chunks):
             cond_index = cond_or_uncond[o]
             a = area[o]
+            chunk = output[o]
             if a is None:
-                out_conds[cond_index] += output[o].to(output_device) * mult[o]
+                out_conds[cond_index] += chunk * mult[o]
                 out_counts[cond_index] += mult[o]
             else:
                 out_c = out_conds[cond_index]
@@ -608,7 +695,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
                 for i in range(dims):
                     out_c = out_c.narrow(i + 2, a[i + dims], a[i])
                     out_cts = out_cts.narrow(i + 2, a[i + dims], a[i])
-                out_c += output[o].to(output_device) * mult[o]
+                out_c += chunk * mult[o]
                 out_cts += mult[o]
 
     for i in range(len(out_conds)):
@@ -917,7 +1004,7 @@ def pre_run_control(model, conds):
     # Per-device model lookup so multigpu control clones get the matching
     # diffusion_model (e.g. QwenFunControlNet stashes it into extra_args).
     device_models: dict = {}
-    patcher = getattr(model, "current_patcher", None)
+    patcher = dinkster_inference.model_patcher.current_patcher(model)
     if patcher is not None:
         for p in patcher.get_additional_models_with_key("multigpu"):
             device_models[p.load_device] = p.model
@@ -1116,10 +1203,6 @@ def preprocess_conds_hooks(conds: dict[str, list[dict[str]]]):
                     hooks: dinkster_inference.hooks.HookGroup = kk.get('hooks', None)
                     to_replace = hook_replacement.setdefault((control, hooks), [])
                     to_replace.append(kk)
-    # if nothing to replace, do nothing
-    if len(hook_replacement) == 0:
-        return
-
     # for optimal sampling performance, common ControlNets + hook combos should have identical hooks
     # on the cond dicts
     for key, conds_to_modify in hook_replacement.items():
@@ -1130,6 +1213,25 @@ def preprocess_conds_hooks(conds: dict[str, list[dict[str]]]):
         if hooks is not None:
             for cond in conds_to_modify:
                 cond['hooks'] = hooks
+
+    # Own mutable keyframe holds per sampling job, while keeping shared schedules
+    # shared across its conditionings, context windows and device replicas.
+    job_groups = {}
+    job_keyframes = {}
+    for cond_list in conds.values():
+        for cond in cond_list:
+            group = cond.get("hooks")
+            if group is None:
+                continue
+            if group not in job_groups:
+                clone = group.clone()
+                for hook in clone.hooks:
+                    keyframes = hook.hook_keyframe
+                    if keyframes not in job_keyframes:
+                        job_keyframes[keyframes] = keyframes.clone()
+                    hook.hook_keyframe = job_keyframes[keyframes]
+                job_groups[group] = clone
+            cond["hooks"] = job_groups[group]
 
 def filter_registered_hooks_on_conds(conds: dict[str, list[dict[str]]], model_options: dict[str]):
     '''Modify 'hooks' on conds so that only hooks that were registered remain. Properly accounts for
@@ -1221,16 +1323,39 @@ def _runs_its_model(sample):
     with state kept on the model: the patcher of the run and the markers of staged layers.
     For all of that the model is its job's to run, or the sampling is refused before it
     has changed anything: a second job that sampled the model meanwhile, through this
-    patcher or a clone, would end both runs or change what they return."""
+    patcher or a clone, would end both runs or change what they return. Conditioning
+    controls share that lifetime, including their cached hints and error cleanup."""
     @functools.wraps(sample)
     def sampled(self, *args, **kwargs):
-        with dinkster_inference.memory_reservations.executing([self.model_patcher]):
-            return sample(self, *args, **kwargs)
+        models = [self.model_patcher]
+        controls = []
+        for conds in self.original_conds.values():
+            for control in dinkster_inference.sampler_helpers.get_models_from_cond(conds, "control"):
+                controls.append(control)
+                for patcher in control.get_models():
+                    models.extend([patcher, *patcher.get_nested_additional_models()])
+        identities = set()
+        while controls:
+            control = controls.pop()
+            if control in identities:
+                continue
+            identities.add(control)
+            if isinstance(control, dinkster_inference.controlnet.T2IAdapter):
+                identities.add(control.t2i_model)
+            if control.previous_controlnet is not None:
+                controls.append(control.previous_controlnet)
+            controls.extend(control.multigpu_clones.values())
+        with dinkster_inference.memory_reservations.exclusive((), places=identities):
+            with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models)), places=identities):
+                return sample(self, *args, **kwargs)
     return sampled
 
 
 class CFGGuider:
+    supports_model_hooks = True
+
     def __init__(self, model_patcher: ModelPatcher):
+        self._source_model_patcher = model_patcher
         self.model_patcher = model_patcher
         self.model_options = model_patcher.model_options
         self.original_conds = {}
@@ -1243,10 +1368,30 @@ class CFGGuider:
         self.cfg = cfg
 
     def inner_set_conds(self, conds):
-        for k in conds:
-            if self.model_patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_has_hooks(conds[k]):
-                self.model_patcher = self.model_patcher.get_non_dynamic_delegate()
-            self.original_conds[k] = dinkster_inference.sampler_helpers.convert_cond(conds[k])
+        patcher = self._source_model_patcher
+        # Model bindings apply to every role, before capability routing sees the run.
+        model_hooks = patcher.get_attachment("model_hooks")
+        if model_hooks is not None:
+            combined = {}
+            attached = {}
+            for role, entries in conds.items():
+                attached[role] = []
+                for tensor, metadata in entries:
+                    local = metadata.get("hooks")
+                    if local not in combined:
+                        combined[local] = dinkster_inference.hooks.HookGroup.combine_all_hooks([model_hooks, local])
+                    attached[role].append([tensor, {**metadata, "hooks": combined[local]}])
+            conds = attached
+        # Revalidate against the source even after a previous call selected a delegate.
+        # Roles omitted by this call remain part of the run.
+        updated = {**self.original_conds, **{
+            k: dinkster_inference.sampler_helpers.convert_cond(entries) for k, entries in conds.items()
+        }}
+        if patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_requires_static_patcher(
+                [[None, entry] for entries in updated.values() for entry in entries], patcher):
+            patcher = patcher.get_non_dynamic_delegate()
+        self.model_patcher = patcher
+        self.original_conds.update(updated)
 
     def __call__(self, *args, **kwargs):
         return self.outer_predict_noise(*args, **kwargs)
@@ -1319,12 +1464,10 @@ class CFGGuider:
                 for multigpu_patcher in multigpu_patchers:
                     multigpu_patcher.cleanup()
 
-        dinkster_inference.sampler_helpers.cleanup_models(self.conds, self.loaded_models)
-        del self.inner_model
-        del self.loaded_models
         return output
 
     @_runs_its_model
+    @dinkster_inference.model_prefetch.graph_execution()
     def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
         if sigmas.shape[-1] == 0:
             return latent_image
@@ -1371,11 +1514,12 @@ class CFGGuider:
             self.conds[k] = list(map(lambda a: a.copy(), self.original_conds[k]))
         preprocess_conds_hooks(self.conds)
 
+        self.loaded_models = []
+        orig_model_options = self.model_options
+        orig_hook_mode = self.model_patcher.hook_mode
         try:
-            orig_model_options = self.model_options
             self.model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
             # if one hook type (or just None), then don't bother caching weights for hooks (will never change after first step)
-            orig_hook_mode = self.model_patcher.hook_mode
             if get_total_hook_groups_in_conds(self.conds) <= 1:
                 self.model_patcher.hook_mode = dinkster_inference.hooks.EnumHookMode.MinVram
             dinkster_inference.sampler_helpers.prepare_model_patcher(self.model_patcher, self.conds, self.model_options)
@@ -1387,12 +1531,16 @@ class CFGGuider:
             )
             output = executor.execute(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
         finally:
-            cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
-            self.model_options = orig_model_options
-            self.model_patcher.hook_mode = orig_hook_mode
-            self.model_patcher.restore_hook_patches()
-
-        del self.conds
+            try:
+                dinkster_inference.sampler_helpers.cleanup_models(self.conds, self.loaded_models)
+            finally:
+                self.__dict__.pop("inner_model", None)
+                del self.loaded_models
+                del self.conds
+                cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
+                self.model_options = orig_model_options
+                self.model_patcher.hook_mode = orig_hook_mode
+                self.model_patcher.restore_hook_patches()
 
         if len(latent_shapes) > 1:
             output = dinkster_inference.nested_tensor.NestedTensor(dinkster_inference.utils.unpack_latents(output, latent_shapes))

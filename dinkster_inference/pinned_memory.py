@@ -3,8 +3,8 @@ import bisect
 import dinkster_inference.model_management
 import dinkster_inference.memory_management
 import dinkster_inference.utils
-import comfy_aimdo.host_buffer
-import comfy_aimdo.torch
+import dinkster_aimdo.host_buffer
+import dinkster_aimdo.torch
 import torch
 
 def flush_pin(module, module_pin):
@@ -55,11 +55,11 @@ def _steal_pin(module, stack, buckets, size, priority, subset):
     _add_to_bucket(module, module_pin, buckets, size, priority)
     return True
 
-def get_pin(module, subset="weights"):
+def get_pin(module, subset="weights", *, register=True):
     pins = module.__dict__.get("_pins")
     module_pin = None if pins is None else pins.get(subset)
     pin = None if module_pin is None else module_pin.get("pin")
-    if pin is None or module_pin["registered"] or dinkster_inference.model_management.DISABLE_PINNED_MEMORY:
+    if pin is None or not register or module_pin["registered"] or dinkster_inference.model_management.DISABLE_PINNED_MEMORY:
         return pin
 
     _, _, stack_split, pinned_size, *_ = module._pin_state[subset]
@@ -112,7 +112,7 @@ def pin_memory(module, subset="weights", size=None):
     try:
         hostbuf.extend(size=size, register=False)
         extended = True
-        pin = comfy_aimdo.torch.hostbuf_to_tensor(hostbuf)[offset:offset + size]
+        pin = dinkster_aimdo.torch.hostbuf_to_tensor(hostbuf)[offset:offset + size]
         pin.untyped_storage()._comfy_hostbuf = hostbuf
         if torch.cuda.cudart().cudaHostRegister(pin.data_ptr(), size, 1) != 0:
             dinkster_inference.model_management.discard_cuda_async_error()

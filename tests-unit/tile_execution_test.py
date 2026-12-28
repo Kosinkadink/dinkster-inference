@@ -32,7 +32,7 @@ def pool():
         workers.shutdown()
 
 
-def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_submission(pool, monkeypatch):
+def test_ordered_jobs_wait_for_stream_handoffs_and_refuse_partial_round(pool, monkeypatch):
     streams, records, prepared = {}, [], []
     caller = threading.get_ident()
 
@@ -96,7 +96,7 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_submission(pool,
 
     entered, release, draining = (threading.Event() for _ in range(3))
     get_result = pool.get_result
-    submit = pool.submit
+    admit = pool._admit
 
     def held(device, item):
         entered.set()
@@ -105,9 +105,8 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_submission(pool,
 
     def fail_second(device, *args):
         if device == pool.devices[1]:
-            assert entered.wait(30)
             raise RuntimeError("second device submission failed")
-        return submit(device, *args)
+        return admit(device, *args)
 
     def result(device):
         draining.set()
@@ -115,24 +114,24 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_submission(pool,
 
     with monkeypatch.context() as patch:
         patch.setattr(pool, "get_result", result)
-        patch.setattr(pool, "submit", fail_second)
+        patch.setattr(pool, "_admit", fail_second)
         with ThreadPoolExecutor(max_workers=1) as executor:
             pending = executor.submit(lambda: list(ordered_device_jobs(
                 pool, pool.devices, [11, 13], held, prepare=prepare)))
             try:
-                assert draining.wait(30)
-                assert not pending.done()
+                with pytest.raises(RuntimeError, match="second device submission failed"):
+                    pending.result(timeout=30)
+                assert not entered.is_set()
+                assert not draining.is_set()
             finally:
                 release.set()
-            with pytest.raises(RuntimeError, match="second device submission failed"):
-                pending.result(timeout=30)
     reused = list(ordered_device_jobs(pool, pool.devices, [17, 19], evaluate, prepare=prepare))
     assert [item.sub_conds_out[0].item() for item in reused] == [51, 57]
 
 
 def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool, monkeypatch):
     prepared, pending, consumed = [], set(), []
-    submit, get_result = pool.submit, pool.get_result
+    submit_each, get_result = pool.submit_each, pool.get_result
 
     def prepare(device, value):
         assert not pending, "caller preparation overlapped an outstanding worker"
@@ -140,17 +139,17 @@ def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool
         assert len(prepared) - len(consumed) <= len(pool.devices)
         return value
 
-    def enqueue(device, *args):
+    def enqueue(calls):
         assert len(prepared) == min(len(consumed) + len(pool.devices), 5)
-        pending.add(device)
-        return submit(device, *args)
+        pending.update(calls)
+        return submit_each(calls)
 
     def collect(device):
         result = get_result(device)
         pending.remove(device)
         return result
 
-    monkeypatch.setattr(pool, "submit", enqueue)
+    monkeypatch.setattr(pool, "submit_each", enqueue)
     monkeypatch.setattr(pool, "get_result", collect)
     for result in ordered_device_jobs(pool, pool.devices, range(5), lambda device, value: value * 3, prepare=prepare):
         assert not pending, "caller assembly overlapped an outstanding worker"
@@ -183,13 +182,13 @@ def test_ordered_jobs_prepare_and_collect_bounded_rounds_before_caller_work(pool
         payloads.append(weakref.ref(tensor))
         return tensor
 
-    def reject_submission(device, *arguments):
-        # The dispatcher must release its own popped payload, independently of
+    def reject_submission(calls):
+        # The dispatcher must release its own round payloads, independently of
         # references that a submit implementation may keep in its traceback.
-        del arguments
+        calls.clear()
         raise RuntimeError("submission refused")
 
-    monkeypatch.setattr(pool, "submit", reject_submission)
+    monkeypatch.setattr(pool, "submit_each", reject_submission)
     with pytest.raises(RuntimeError, match="submission refused") as failure:
         list(ordered_device_jobs(pool, pool.devices, range(5), lambda device, value: value, prepare=payload))
     assert failure.value.__traceback__ is not None
@@ -211,6 +210,10 @@ def test_ordered_jobs_keep_consumed_plan_snapshots_until_round_drain(failure):
                 self.results[device] = (function(*arguments), None)
             except RuntimeError as error:
                 self.results[device] = (None, error.with_traceback(None))
+
+        def submit_each(self, calls):
+            for device, (function, *arguments) in calls.items():
+                self.submit(device, function, *arguments)
 
         def get_result(self, device):
             assert all(snapshot() is not None for snapshot in snapshots)
