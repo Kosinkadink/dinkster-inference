@@ -6,8 +6,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from dinkster_inference.cli_args import args
+
+args.cpu = True
+
 from dinkster_inference.ldm.magi2.conditioning import Sequence
-from dinkster_inference.ldm.magi2.sampling import append_video_tail, denoise, latent_lengths, sample_noise
+from dinkster_inference.ldm.magi2.sampling import append_video_tail, denoise, denoise_base_model, latent_lengths, sample_noise
 
 
 @pytest.mark.parametrize("fps,audio_len", [(25.0, 3), (12.5, 41)])
@@ -181,3 +185,124 @@ def test_host_noise_streams_ignore_global_rng_and_default_dtype():
         assert torch.equal(state, torch.random.get_rng_state())
     finally:
         torch.set_default_dtype(dtype)
+
+
+@torch.inference_mode()
+@pytest.mark.parametrize("fps", [12.5, 25.0])
+@pytest.mark.parametrize("locked", [False, True])
+def test_encoded_joint_sampling_through_native_wrapper(monkeypatch, fps, locked):
+    from dinkster_inference import ops, supported_models
+    from dinkster_inference.expert_tiles import ExpertTileSource, ExpertTiles
+    from dinkster_inference.ldm.magi2 import model as magi2
+
+    # Adapt the reader-free wrapper's in-memory reduced fixture to the real
+    # packed 64-lane boundary. Routing and scoped projections remain production.
+    class Transformer(torch.nn.Module):
+        def __init__(self, *, device, dtype, operations):
+            super().__init__()
+            self.dtype = dtype
+            dims = magi2.Dimensions(routed=32, heads=2, experts=256, top_k=2, intermediate=16)
+            self.moe = magi2.RoutedExperts(2, dims, device=device, operations=operations)
+            self.calls = []
+
+        def get_dynamic_vram__units(self):
+            return [self.moe], []
+
+        def forward(self, x, text, coords, modality, time_features, *, source, transformer_options):
+            assert isinstance(source, ExpertTileSource)
+            assert transformer_options["prefetch_dynamic_vbars"] is True
+            assert x.dtype == coords.dtype == time_features.dtype == torch.float32
+            assert text.dtype == torch.bfloat16
+            self.calls.append(tuple(t.clone() for t in (x, text, coords, modality, time_features)))
+            result = torch.zeros_like(x)
+            result[:, :32] = self.moe(x[:, :32].to(torch.bfloat16), source).float()
+            result[:, 40] = time_features[:, 0] * 0.125
+            result[:, 41] = coords[:, 3] * 0.01 + text[:, 0].float().sum() * 0.001
+            result[:, 63] = x[:, 63] * 0.03 + 0.01
+            result[modality == 2] = 0
+            result[modality == 0, 48:] = 0
+            return result
+
+    monkeypatch.setattr(magi2, "Magi2Transformer", Transformer)
+    config = supported_models.MAGI2({"image_model": "magi2"})
+    config.set_inference_dtype(torch.bfloat16, None)
+    model = config.get_model({}, device=torch.device("cpu"))
+    model.current_patcher = SimpleNamespace(is_dynamic=lambda: True)
+    model.diffusion_model.moe.router.weight.zero_()
+    model.diffusion_model.moe.router.expert_bias.fill_(-10)
+    model.diffusion_model.moe.router.expert_bias[[3, 11, 259, 267]] = torch.tensor([1., 2., 3., 4.])
+    model.diffusion_model.moe.router.weight[[11, 267], 0] = math.log(3)
+    operations = ops.mixed_precision_ops(compute_dtype=torch.bfloat16, full_precision_mm=True)
+    banks = [ExpertTiles(512, 16, rows, tile_size=16, operations=operations, device="cpu") for rows in (32, 16)]
+    for projection, bank in enumerate(banks):
+        for index, tile in enumerate(bank.tiles):
+            weight = torch.zeros(16, tile.out_features, 16, dtype=torch.bfloat16)
+            if projection == 0:
+                weight[:, 0, 0] = 1
+                weight[:, 16, 1] = 1
+            else:
+                weight[:, 0, 0] = torch.arange(index * 16 + 1, index * 16 + 17) / 512
+            tile.load_state_dict({"weight": weight})
+    model.expert_tiles["2"] = torch.nn.ModuleList(banks)
+
+    text = torch.tensor([1., 3., 7.], dtype=torch.bfloat16)[:, None].expand(3, 5120)
+    seq = Sequence(grid=(3, 2, 5), fps=fps, audio_len=7, text=text)
+    video = sample_noise((48, 3, 2, 5), seed=2374, stream="base_video") * 0.1
+    audio = sample_noise((7, 64), seed=2374, stream="base_audio") * 0.1
+    first = torch.linspace(0.05, 0.9, 48 * 2 * 5).reshape(48, 1, 2, 5) if locked else None
+    original_video, original_audio, original_coords = video.clone(), audio.clone(), seq.coords.clone()
+    options = {"prefetch_dynamic_vbars": False}
+    actual = denoise_base_model(model, seq, video=video, audio=audio, first_frame=first,
+                                steps=2, transformer_options=options)
+    repeated = denoise_base_model(model, seq, video=video, audio=audio, first_frame=first,
+                                  steps=2, transformer_options=options)
+    for one, two in zip(actual, repeated):
+        torch.testing.assert_close(one, two, rtol=0, atol=0)
+    assert options == {"prefetch_dynamic_vbars": False}
+    assert not hasattr(model, "magi2_source")
+    calls = model.diffusion_model.calls
+    assert len(calls) == 4
+    expected_video, expected_audio = video.clone(), audio.clone()
+    video_clock, audio_clock = (1., 7 / 8, 0.), (1., 3 / 4, 0.)
+    for step in range(2):
+        if locked:
+            expected_video[:, :1] = first
+        packed = torch.zeros(seq.valid, 64)
+        packed[:30, :48] = expected_video.permute(1, 2, 3, 0).reshape(30, 48)
+        packed[30:37] = expected_audio
+        expected_times = [0. if locked and row < 10 else video_clock[step] for row in range(30)] + [audio_clock[step]] * 7 + [0.] * 3
+        features = torch.tensor([[f(t * 1000 * math.exp(-math.log(10000) * k / 32))
+                                  for f in (math.cos, math.sin) for k in range(32)] for t in expected_times])
+        for index in (step, step + 2):
+            supplied_x, supplied_text, supplied_coords, supplied_modality, supplied_features = calls[index]
+            torch.testing.assert_close(supplied_x, packed)
+            torch.testing.assert_close(supplied_text, text, rtol=0, atol=0)
+            torch.testing.assert_close(supplied_coords, original_coords, rtol=0, atol=0)
+            assert supplied_modality.tolist() == [0] * 30 + [1] * 7 + [2] * 3
+            torch.testing.assert_close(supplied_features, features, atol=8e-5, rtol=1e-5)
+        velocity = torch.zeros_like(packed)
+        for row in range(37):
+            for column, ids in ((0, (4, 12)), (16, (260, 268))):
+                gate, up = packed[row, column:column + 2].to(torch.bfloat16).float().tolist()
+                probability = 1 / (1 + math.exp(-gate * math.log(3)))
+                clipped = min(gate, 7)
+                hidden = float(torch.tensor(clipped / (1 + math.exp(-clipped * 1.702))
+                                            * (1 + max(-7, min(up, 7))), dtype=torch.bfloat16))
+                projected = [float(torch.tensor(hidden * float(torch.tensor(i / 512, dtype=torch.bfloat16)),
+                                                dtype=torch.bfloat16)) for i in ids]
+                value = 5.16 * (0.5 * projected[0] + probability * projected[1]) / (0.5 + probability)
+                velocity[row, column] = float(torch.tensor(value, dtype=torch.bfloat16))
+        velocity[:37, 40] = features[:37, 0] * 0.125
+        velocity[:37, 41] = original_coords[:37, 3] * 0.01 + 0.011
+        velocity[30:37, 63] = packed[30:37, 63] * 0.03 + 0.01
+        expected_video -= velocity[:30, :48].reshape(3, 2, 5, 48).permute(3, 0, 1, 2) * (video_clock[step] - video_clock[step + 1])
+        expected_audio -= velocity[30:37] * (audio_clock[step] - audio_clock[step + 1])
+        if locked:
+            expected_video[:, :1] = first
+    torch.testing.assert_close(actual[0], expected_video)
+    torch.testing.assert_close(actual[1], expected_audio)
+    if locked:
+        torch.testing.assert_close(actual[0][:, :1], first, rtol=0, atol=0)
+    torch.testing.assert_close(video, original_video, rtol=0, atol=0)
+    torch.testing.assert_close(audio, original_audio, rtol=0, atol=0)
+    torch.testing.assert_close(seq.coords, original_coords, rtol=0, atol=0)

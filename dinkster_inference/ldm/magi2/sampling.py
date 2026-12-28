@@ -47,6 +47,23 @@ def sample_noise(shape, *, seed: int, stream: str, device="cpu") -> torch.Tensor
     return torch.randn(shape, generator=generator, device="cpu", dtype=torch.float32).to(device)
 
 
+def denoise_base_model(model, seq, *, video: torch.Tensor, audio: torch.Tensor,
+                       first_frame: torch.Tensor | None = None, steps: int = 16,
+                       transformer_options=None) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run encoded joint sampling through BaseModel.apply_model and its hooks.
+
+    The wrapper owns expert-source selection. The two clocks stay in packed
+    time_features; the generic single-sigma input is unused by this wrapper.
+    """
+    options = {} if transformer_options is None else transformer_options
+
+    def forward(x, text, coords, modality, time_features):
+        return model.apply_model(x, None, c_crossattn=text, transformer_options=options,
+                                 coords=coords, modality=modality, time_features=time_features)
+
+    return denoise(forward, seq, video=video, audio=audio, first_frame=first_frame, steps=steps)
+
+
 def denoise(model, seq, *, video: torch.Tensor, audio: torch.Tensor,
             first_frame: torch.Tensor | None = None, steps: int = 16) -> tuple[torch.Tensor, torch.Tensor]:
     """Run joint Euler without CFG; restore the clean I2V frame at every step.
