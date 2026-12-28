@@ -491,6 +491,7 @@ tests tests-unit/prefetch_ownership_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
+tests tests-unit/sampler_batch_inputs_test.py
 tests tests-unit/strength_schedule_test.py
 tests tests-unit/workflow_comparison_test.py
 tests tests-unit/zimage_conditioning_control_test.py

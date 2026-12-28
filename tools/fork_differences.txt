@@ -46,6 +46,7 @@ dinkster_inference/sample.py
 # The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
 # The thread of one device does not concatenate or copy its inputs on another device; the caller does, before any thread starts.
 # The controls of a batch prepare their inputs on the calling thread, before any thread starts; the thread of the device runs them.
+# Ordinary calls share lazy batching with caller-prepared window inputs and retain serial wrappers.
 # A sampling claims its denoiser and conditioning control models through error cleanup.
 # Bare adapter modules and chained control wrappers share the outer sampling execution scope.
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
