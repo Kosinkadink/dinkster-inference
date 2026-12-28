@@ -1,7 +1,9 @@
 """Exercise both real model forwards with two CPU ranks on the sampler's pool."""
 
 import copy
+import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -38,10 +40,45 @@ def fixture(adapter):
                        y=torch.randn(1, 7), guidance=torch.tensor([3.5]))
 
 
+def test_named_ring_requires_only_missing_callbacks(monkeypatch):
+    root = nn.Module()
+    root.diffusion_model, _ = fixture(h3)
+    cpu = torch.device("cpu")
+    model = ModelPatcher(root, cpu, cpu)
+
+    def bind(mode="ring", **kwargs):
+        return h3.split_sequence(model, mode, **kwargs)[1]
+
+    monkeypatch.setitem(sys.modules, "dinkster_kitchen", None)
+    assert bind(partial=torch.add).update is None
+    split = bind(kernel="bf16", partial=torch.add, update=torch.mul)
+    assert (split.partial, split.update) == (torch.add, torch.mul)
+    with pytest.raises(h3.SplitRefused, match="unknown Ring kernel"):
+        bind(kernel="fp8", partial=torch.add, update=torch.mul)
+    with pytest.raises(h3.SplitRefused, match="Ulysses"):
+        bind("ulysses", kernel="bf16")
+    with pytest.raises(h3.SplitRefused, match="Ring needs"):
+        bind()
+    with pytest.raises(h3.SplitRefused, match="dinkster_kitchen"):
+        bind(kernel="bf16")
+
+    kitchen = SimpleNamespace(ring_update=torch.mul)
+    monkeypatch.setitem(sys.modules, "dinkster_kitchen", kitchen)
+    assert bind(kernel="bf16", partial=torch.add).update is torch.mul
+    with pytest.raises(h3.SplitRefused, match="ring_partial_bf16"):
+        bind(kernel="bf16")
+    kitchen.ring_partial_ck_int8 = torch.add
+    kitchen.ring_update = None
+    with pytest.raises(h3.SplitRefused, match="update"):
+        bind(kernel="ck_int8")
+    del kitchen.ring_update
+    assert bind(kernel="ck_int8", update=torch.mul).partial is torch.add
+
+
 @pytest.mark.parametrize("adapter", [h3, flux], ids=["h3", "flux"])
 @pytest.mark.parametrize("mode", ["ulysses", "ring"])
 @pytest.mark.parametrize("failure", ["first rank", "peer", "attention"])
-def test_forward_after_worker_failure(adapter, mode, failure):
+def test_forward_after_worker_failure(adapter, mode, failure, monkeypatch):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
     pool = MultiGPUThreadPool(devices)
     errors = []
@@ -84,6 +121,11 @@ def test_forward_after_worker_failure(adapter, mode, failure):
                     out.copy_(acc)
 
             route = {"attend": kernel} if mode == "ulysses" else {"partial": kernel, "update": update}
+            if mode == "ring" and failure != "attention":
+                name = "bf16" if failure == "peer" else "ck_int8"
+                kitchen = SimpleNamespace(ring_update=update, **{"ring_partial_" + name: kernel})
+                monkeypatch.setitem(sys.modules, "dinkster_kitchen", kitchen)
+                route = {"kernel": name}
             patched, split = adapter.split_sequence(clones[devices[0]], mode, **route)
             options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
             options["transformer_options"]["wrappers"] = patched.wrappers

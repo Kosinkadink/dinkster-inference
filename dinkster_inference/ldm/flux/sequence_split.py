@@ -56,11 +56,11 @@ def _check_control(executor, x, timestep, context, y, guidance, ref_latents, con
     return executor(x, timestep, context, y, guidance, ref_latents, control, transformer_options, **kwargs)
 
 
-def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None):
+def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None, kernel=None):
     """Clone a multi-device patcher and return it with its Flux sequence dispatch record."""
     from dinkster_inference.ldm.flux.model import Flux
 
-    split = SequenceSplit(mode, partial, update, attend)
+    split = SequenceSplit(mode, partial, update, attend, kernel=kernel)
     flux = model.get_model_object("diffusion_model")
     if not isinstance(flux, Flux) or flux.params.global_modulation:
         raise SplitRefused("expected Flux with per-block modulation")
