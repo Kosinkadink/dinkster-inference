@@ -3556,3 +3556,68 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+def test_pinned_memory_is_taken_from_no_model_on_which_a_patcher_that_has_gone_does_its_work(world):
+    """The patcher that loaded a model goes while nobody uses the model, and its finalizer
+    is held up in the callback it calls before it gives up pins. A thread short of pinned
+    memory comes by meanwhile: it finds the model through the loaded model, which names
+    the patcher that has gone until its work is done, and asks for the model's pins."""
+    model = Injected()
+    at_work, go_on = threading.Event(), threading.Event()
+
+    def held_up(patcher):
+        if dropping.is_alive() and not at_work.is_set():
+            at_work.set()
+            assert go_on.wait(10)
+
+    model.shared.add_callback_with_key(patcher_extension.CallbacksMP.ON_UNLOAD_RAM, "probe", held_up)
+    a = Job()
+    loading = [model.shared.clone()]
+    dropping = dropped_on_a_thread(loading)
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    a.end()
+    listed = next(loaded for loaded in mm.current_loaded_models if loaded.model is loading[0])
+    dropping.start()
+    assert at_work.wait(10)
+    try:
+        found = listed.model
+        names = "nothing" if found is None else "its parent" if found is model.shared else "the patcher that has gone"
+        del found
+        with memory_reservations.taking_pins(model.base) as taken:
+            pass
+    finally:
+        go_on.set()
+        dropping.join(10)
+    assert not dropping.is_alive() and model.seen()[2:] == ("as loaded", 0)
+    # A dynamic patcher gives up the pins of its model when no other dynamic patcher of the
+    # model is left. The model is then found through this one alone.
+    assert names == "the patcher that has gone"
+    assert not taken, "the pins of the model were a second thread's to take while the finalizer was giving them up"
+    assert memory_reservations._TAKING_PINS == {}
+
+
+def test_a_patcher_that_has_gone_does_no_work_on_a_model_whose_pinned_memory_is_being_taken(world):
+    """A thread has the claim on the pins of a model nobody uses, and the patcher that
+    loaded the model goes on another thread meanwhile. Its work gives up pins and calls the
+    callbacks of an unload, so it waits for the claim to end."""
+    model = Injected()
+    a = Job()
+    loading = [model.shared.clone()]
+    dropping = dropped_on_a_thread(loading)
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    a.end()
+    before = model.seen()
+    with memory_reservations.taking_pins(model.base) as taken:
+        assert taken
+        dropping.start()
+        dropping.join(10)
+        assert not dropping.is_alive()
+        during = model.seen()
+    # Whoever looks next does the work; nothing is loaded and no run ends for it.
+    memory_reservations.settle()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert during == before, "the work was done on the model while another thread was taking its pins"
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert memory_reservations._TAKING_PINS == {}
