@@ -1801,6 +1801,41 @@ def test_a_refusal_that_only_a_job_that_never_ends_causes_is_not_temporary(world
         job.on_release(fails)
 
 
+@pytest.mark.parametrize("closed,target_device,neighbor_retained", [
+    (DEVICE, DEVICE, False), (torch.device("cuda"), DEVICE, True),
+    (None, DEVICE, True), (DEVICE, torch.device("cuda"), False),
+])
+@pytest.mark.parametrize("unload_all", [False, True])
+@pytest.mark.parametrize("same_job", [False, True])
+def test_quarantined_models_survive_cleanup_without_job_holds(world, monkeypatch, closed, target_device, neighbor_retained, unload_all, same_job):
+    from dinkster_inference import graph_memory
+
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    cpu = torch.device("cpu")
+    devices = (target_device, OTHER, cpu)
+    monkeypatch.setattr(mm, "get_all_torch_devices", lambda: devices)
+    models = [Patcher(world, GIB, device=device) for device in (target_device, target_device, OTHER, cpu)]
+    for model in models:
+        loaded = mm.LoadedModel(model)
+        loaded.model_load()
+        mm.current_loaded_models.append(loaded)
+    error = RuntimeError("capture completion unknown")
+    graph_memory.quarantine(graph_memory.GraphState(), [closed], error, modules=models[:2])
+    scope = memory_reservations.job() if same_job else contextlib.nullcontext()
+    with scope:
+        assert all(not memory_reservations.held(model.model) for model in models)
+        if unload_all:
+            mm.unload_all_models()
+        else:
+            for device in devices:
+                mm.free_memory(1e30, device)
+    for model, retained in zip(models, (True, True, neighbor_retained, False)):
+        assert model.loaded_size() == (GIB if retained else 0)
+        assert model.detached == (0 if retained else 1)
+        assert any(loaded.model is model for loaded in mm.current_loaded_models) == retained
+
+
 @pytest.mark.parametrize("source", ["graph", "admission"])
 def test_a_device_closed_without_an_index_or_a_name_closes_every_device_it_may_be(world, devices, monkeypatch, source):
     from dinkster_inference import graph_memory
