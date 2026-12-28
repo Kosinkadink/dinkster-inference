@@ -1143,17 +1143,30 @@ def _claim_work():
     run down before it reads the claims. So at least one of them sees the other, and work
     and a run never both go ahead. A claim that sees a run is given back. Whoever takes a
     run off again looks here afterwards, so the work is left only to a run that is there
-    after the claim was given back."""
+    after the claim was given back.
+
+    The work of the last dynamic patcher of a model gives up the pins of the model, which
+    a thread that takes pinned memory walks as well (`taking_pins`), and neither is a job.
+    They keep apart the same way: `taking_pins` puts its claim down before it reads the
+    claims here, and a claim here that sees a thread taking pins is given back. That
+    thread does not look here when it is done: it may be inside a load or a page-out. The
+    work is done by whoever looks next."""
     taken = []
     for entry in list(_LEFT):
         while not entry.done and entry.claim.acquire(blocking=False):
-            if not _run_by_a_job(entry.model):
+            if not _in_others_hands(entry.model):
                 taken.append(entry)
                 break
             entry.claim.release()
-            if _run_by_a_job(entry.model):
+            if _in_others_hands(entry.model):
                 break
     return taken
+
+
+def _in_others_hands(model):
+    """Whether the work of a patcher of `model` that has gone is to wait: a job runs the
+    model, or a thread is taking pinned memory from it (`taking_pins`)."""
+    return _run_by_a_job(model) or id(model) in _TAKING_PINS
 
 
 def _do(taken):
@@ -1299,6 +1312,10 @@ def taking_pins(patcher):
     the caller's job runs, or on one another thread has the claim on. A model nobody uses
     is anyone's to take pins from, and a job takes them from its own.
 
+    Nor is there a claim on a model while a patcher of it that has gone does its work on
+    it (`leaving`): the last dynamic patcher of a model gives up these pins itself. While
+    the claim stands that work waits.
+
     A job that runs a model on several devices has a pool's thread on each. While one of
     them has work on a device, the job's models there are that thread's: it takes pins
     from them itself, and the job's other threads leave them alone. A device without work
@@ -1321,6 +1338,10 @@ def taking_pins(patcher):
             taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
             if taken:
                 _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
+                # Read after the claim is put down (`_claim_work`).
+                if _left_at_work(patcher.model):
+                    del _TAKING_PINS[key]
+                    taken = False
         finally:
             LOCK.release()
     try:
