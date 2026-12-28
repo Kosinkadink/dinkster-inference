@@ -257,6 +257,55 @@ def test_hooks_match_patched_weights_and_leave_the_model_as_it_was(monkeypatch):
         assert "forward" not in layer.__dict__ and layer.comfy_force_forward is False
 
 
+@pytest.mark.parametrize("inference_tensors", [False, True])
+def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monkeypatch, inference_tensors):
+    model = torch.nn.Sequential(network()[0])
+    x = torch.randn(4, 12)
+    plain = model(x)
+    with torch.inference_mode(inference_tensors):
+        up = torch.randn(20, 3, dtype=torch.float64)
+        down = torch.randn(3, 12, dtype=torch.float64)
+    first = LoRAAdapter(set(), (up, down, 1.5, None, None, None))
+    second = LoRAAdapter(set(), (up, down, 4.5, None, None, None))
+    manager = dinkster_inference.hook_bypass.HookAdapters()
+    pair_bytes = (up.numel() + down.numel()) * 4
+
+    def expected(alpha, strength):
+        return plain + torch.nn.functional.linear(
+            torch.nn.functional.linear(x, down.float()), up.float()
+        ) * (alpha / 3 * strength)
+
+    try:
+        for adapter, strength in ((first, 0.75), (second, -0.25), (first, 0.5)):
+            manager.remove()
+            manager.apply(model, {"0.weight": [(strength, adapter, 1.0, None, None)]})
+            torch.testing.assert_close(model(x), expected(adapter.weights[2], strength), rtol=0, atol=0)
+            assert manager.device_bytes() == (0 if inference_tensors else pair_bytes)
+
+        original_h = LoRAAdapter.h
+        failed_adapters = []
+
+        def fail(adapter, *args):
+            failed_adapters.append(adapter)
+            raise RuntimeError("injected adapter failure")
+
+        monkeypatch.setattr(LoRAAdapter, "h", fail)
+        with pytest.raises(RuntimeError, match="injected adapter failure"):
+            model(x)
+        assert failed_adapters.pop().weights is None
+        monkeypatch.setattr(LoRAAdapter, "h", original_h)
+        torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+        with torch.inference_mode(inference_tensors):
+            up.add_(0.125)
+        torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+        assert manager.device_bytes() == (0 if inference_tensors else pair_bytes)
+    finally:
+        manager.release()
+    assert manager.device_bytes() == 0
+    assert torch.equal(model(x), plain)
+    assert first.weights[0] is up and second.weights[1] is down
+
+
 def test_only_plain_linear_loras_run_as_adapters(monkeypatch):
     model = network()
     model.conv = dinkster_inference.ops.manual_cast.Conv2d(4, 4, 1)

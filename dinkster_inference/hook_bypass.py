@@ -76,15 +76,24 @@ class _ModuleAdapters:
     def __call__(self, x, out):
         dtype = self.dtype or x.dtype
         for source, adapter in self.adapters:
-            entry = self.device_weights.get(id(source), None)
-            if entry is None or entry[1].device != x.device or entry[1].dtype != dtype:
-                up, down, alpha = source.weights[:3]
-                entry = (source, dinkster_inference.model_management.cast_to(up, dtype=dtype, device=x.device),
-                         dinkster_inference.model_management.cast_to(down, dtype=dtype, device=x.device), alpha)
-                self.device_weights[id(source)] = entry
-            adapter.weights = (*entry[1:], None, None, None)
-            out = out + adapter.h(x, out)
-            adapter.weights = None
+            matrices = []
+            for matrix in source.weights[:2]:
+                key = (id(matrix), x.device, dtype)
+                # Inference tensors have no mutation counter, so their copies cannot be reused safely.
+                version = None if matrix.is_inference() else matrix._version
+                entry = self.device_weights.get(key)
+                if version is None or entry is None or entry[1] != version:
+                    converted = dinkster_inference.model_management.cast_to(matrix, dtype=dtype, device=x.device)
+                    # Keep the source alive so Python cannot reuse its identity for another matrix.
+                    entry = (matrix, version, converted)
+                    if version is not None:
+                        self.device_weights[key] = entry
+                matrices.append(entry[2])
+            adapter.weights = (*matrices, source.weights[2], None, None, None)
+            try:
+                out = out + adapter.h(x, out)
+            finally:
+                adapter.weights = None
         return out
 
 class HookAdapters:
@@ -94,6 +103,10 @@ class HookAdapters:
     its submitter. Removing hooks never changes another context's forward. Device
     copies survive conditioning switches and cleanup until the memory job releases
     its last user and streams. Serialized callers without a job keep explicit cleanup.
+
+    Within that lifetime, matrix copies are shared by source tensor identity,
+    target device and dtype. Entries retain (source, mutation version, converted matrix),
+    never adapter alpha or strength. Untracked inference tensors bypass the cache.
     """
 
     def __init__(self):
@@ -183,4 +196,4 @@ class HookAdapters:
             self._serial_weights.clear()
 
     def device_bytes(self):
-        return sum(t.numel() * t.element_size() for entry in self.device_weights.values() for t in entry[1:3])
+        return sum(entry[2].numel() * entry[2].element_size() for entry in self.device_weights.values())
