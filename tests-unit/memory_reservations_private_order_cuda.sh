@@ -8,7 +8,7 @@
 # memory_reservations_concurrent_cuda.py of the tree this file is in, fresh each time.
 # Run alone on the device.
 #
-#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C, default all three]
+#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z, default A B C]
 #
 # Set B, the library, one job with the scratch of every stream held, so that every layer
 # takes memory of its own on the streams in turn, every layer held back by a sleep
@@ -30,16 +30,35 @@
 #   c-1-torch-read-back       the offload stream is not made to wait;
 #   c-2-torch-read-back-wait  it is (--wait).
 #
-# Six processes at most, each once.
+# Set Z, ten pairs of set C's two processes, one after the other, for how often memory a
+# layer has taken for itself does not read as the weight that was copied there:
+#
+#   z-01-no-wait, z-01-wait ... z-10-no-wait, z-10-wait
+#
+# Where a process that waits finds something, everything stops once its pair is done.
+#
+# Six processes at most for A, B and C and twenty for Z, each once.
+#
+# The model alone, which PyTorch's forwards are compared with, is a forward with every
+# weight resident on the device, read back as the host has it, and left untouched; the
+# forwards through scratch ahead of the two threads must equal it. With --read-back the
+# first row of a weight on its way to memory of its own is read from the pinned host
+# memory (source), within the offload stream behind the copy (written), and within the
+# stream that computes around the layer's compute (before, after).
 #
 # What a process had is said in a line that begins RESULT: the copies to memory of a
 # layer's own, how many of them went to memory an earlier copy went to, in another stream
 # than it, and began before that layer had computed or was to read; the forwards that
 # differ from the model alone; the copies that began, and were done, before the layer
-# ahead of them had computed; and the median of the rounds, in the device's milliseconds.
+# ahead of them had computed; the median of the rounds, in the device's milliseconds;
+# and of PyTorch alone, the layers read and the readings that differ from the weight.
 # A process found something where a forward differs and the process recorded it whole,
-# or where a copy to memory an earlier copy went to began before that layer had computed.
-# No copy to memory an earlier copy went to says nothing of the order.
+# where a copy to memory an earlier copy went to began before that layer had computed,
+# or where a reading differs. No copy to memory an earlier copy went to says nothing of
+# the order. Lines that begin DENOMINATORS, at the end and wherever everything stops,
+# count the processes of PyTorch alone that ran whole, by set and by whether they waited:
+# how many had a forward that differs, how many a reading that differs, the layers read
+# and the readings that differ of each kind.
 #
 # EXPECT_TREE, EXPECT_SCRIPT and EXPECT_LIB are this tree's commit and the sha256 of the
 # device script and of the installed native AIMDO library; EXPECT_BASE and EXPECT_WAIT
@@ -62,8 +81,8 @@
 # is run twice.
 #
 # Exit 0: every process of the sets ran, and something was found in the ones named last.
-# 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 7: out of
-# time. 8: a process stalled.
+# 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 5: a process
+# of set Z that waits found something. 7: out of time. 8: a process stalled.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/.." && pwd)
@@ -73,9 +92,9 @@ START=$(date +%s)
 ALL=570 EACH=60 WATCH=40
 # The milliseconds a sleep holds a layer back: what the lag's products take for a layer on an RTX 5070 Ti.
 SLEEP=9.0
-case $SETS in ''|*[!ABC]*) echo "STOP: the sets are of A, B and C"; exit 3 ;; esac
+case $SETS in ''|*[!ABCZ]*) echo "STOP: the sets are of A, B, C and Z"; exit 3 ;; esac
 BASE_TREE=$(cd "$BASE_TREE" 2>/dev/null && pwd) && WAIT_TREE=$(cd "$WAIT_TREE" 2>/dev/null && pwd) || { echo "STOP: a tree of the library is not there"; exit 3; }
-mkdir -p "$LOGS" || exit 3
+mkdir -p "$LOGS" && : > "$LOGS/denominators.txt" || exit 3
 unset PYTHONHOME PYTHONPATH PYTORCH_CUDA_ALLOC_CONF PYTORCH_ALLOC_CONF
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -149,9 +168,10 @@ ran() {
 # process ran what was checked and found nothing, 13 where it found something, 4 where
 # all stops.
 looked() {
-    "$PY" - "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$@" <<'PYEOF'
+    "$PY" - "$LOGS/denominators.txt" "$LOGS/$name.txt" "$SCRIPTSHA" "$LIB" "$LIBSHA" "$TORCH" "$code" "$name" "$@" <<'PYEOF'
 import json, re, statistics, sys
-log, script, lib, libsha, torch, code, name, kind, count, by, *asked = sys.argv[1:]
+tally, log, script, lib, libsha, torch, code, name, kind, count, by, *asked = sys.argv[1:]
+WHENS, readings = ("source", "written", "before", "after"), None
 ROUNDS, LAYERS, count = 12, 8, int(count)
 every = [ROUNDS * LAYERS] * count
 lines = open(log, errors="replace").read().splitlines()
@@ -184,15 +204,30 @@ if kind == "torch":
           f"read back {report.get('read_back')}; modules of the library in the process: {report.get('library_modules_in_the_process')}; "
           f"native AIMDO libraries: {identity.get('native_libraries')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
     took, errors = overlap.get("layers_that_took_memory_of_their_own"), overlap.get("errors_the_threads_ended_by")
-    back, copies = trace.get("rows_read_back"), trace.get("copies")
+    back, copies, reference = trace.get("rows_read_back"), trace.get("copies"), report.get("reference")
+    rows = sum(took) if read and isinstance(took, list) else 0
+    # The model alone is one: its weights read back as the host has them, and the forwards through scratch equal it.
+    referred = (isinstance(reference, dict) and reference.get("way") == "resident" and reference.get("weights_read_back_as_the_host_has_them") == [True, True]
+                and reference.get("forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it") == [])
+    # Every layer on memory of its own was read at each of the four places, and has its line.
+    readings = back.get("readings") if isinstance(back, dict) else None
+    read_whole = (isinstance(readings, dict) and all(isinstance(readings.get(when), dict) and readings[when].get("made") == rows
+                                                     and isinstance(readings[when].get("differ"), int) for when in WHENS)
+                  and isinstance(back.get("lines"), list) and len(back["lines"]) == rows and isinstance(back.get("stream_ids"), dict)
+                  and isinstance(back.get("differ_from_the_weight"), list)
+                  and len(back["differ_from_the_weight"]) == min(64, sum(readings[when]["differ"] for when in WHENS)))
     done = (overlap.get("forwards_each_thread_gave") == [ROUNDS] * count and overlap.get("layers_left") == every and (not own or took == every)
             and trace.get("not_whole") == 0 and isinstance(copies, list) and len(copies) == sum(every) and isinstance(trace.get("order"), dict)
-            and isinstance(trace.get("layers"), list) and isinstance(back, dict) and back.get("layers") == (sum(took) if read and isinstance(took, list) else 0)
-            and isinstance(back.get("differ_from_the_weight"), list))
+            and isinstance(trace.get("layers"), list) and isinstance(back, dict) and back.get("layers") == rows and read_whole and referred)
     lagged = isinstance(held, dict) and held.get("way") == "all" and held.get("by") == by and held.get("layers") == every and isinstance(held.get("ms"), dict)
     print(f"{name}: forwards each thread gave {overlap.get('forwards_each_thread_gave')}; layers left {overlap.get('layers_left')}; layers that took memory of their own {took}; "
           f"the device's order: {json.dumps(trace.get('order'))[:1500]}")
-    print(f"{name}: rows read back: {json.dumps(back)[:3000]}")
+    print(f"{name}: the model alone: {json.dumps(reference)[:1500]}")
+    print(f"{name}: rows read back: {json.dumps({part: value for part, value in back.items() if part != 'lines'} if isinstance(back, dict) else back)[:6000]}")
+    if read_whole:
+        # The lines of the layers a reading differs for, and the first two of the process.
+        said = [line for index, line in enumerate(back["lines"]) if index < 2 or any(each not in ("ok", "none") for each in line.split()[6:10])]
+        print(f"{name}: rows as read, {back.get('lines_are')}: {json.dumps(said[:18])}")
     print(f"{name}: layers that differ from the same layer of the model alone: {json.dumps(trace.get('layers'))[:6000]}")
     told = {(each.get("thread"), each.get("round")) for each in trace.get("layers") or [] if each.get("layers_that_differ") and isinstance(each.get("the_first_of_them"), dict)}
 else:
@@ -223,7 +258,7 @@ whole = (trace.get("errors") == [] and errors == [] and isinstance(differing, li
          and isinstance(ahead, dict) and all(isinstance(each, int) for each in ahead.values()) and ahead.get("layers_with_a_layer_before_them") == count * ROUNDS * (LAYERS - 1)
          and isinstance(rounds, dict) and len(rounds) == count * ROUNDS and all(isinstance(each, float) for each in rounds.values()))
 if not (ran and done and lagged and whole):
-    print(f"{name}: did what it was asked to: {done}; held back as asked: {lagged}; report and trace whole: {whole}")
+    print(f"{name}: did what it was asked to, with a model alone that is one: {done}; held back as asked: {lagged}; report and trace whole: {whole}")
     sys.exit(4)
 # A forward that differs is the one error a process may end by, and is recorded for each such forward.
 wrong = [[each.get("round") for each in mine] for mine in differing]
@@ -237,12 +272,18 @@ if looked_for is not None and not (code == "1" and report.get("error") == looked
     print(f"{name}: a forward differs, and the exit status, the error and what was recorded of it do not agree or are not whole")
     sys.exit(4)
 print(f"{name}: memory given again: {json.dumps(again)[:3000]}")
+differ = {when: readings[when]["differ"] for when in WHENS} if kind == "torch" else {}
 print(f"RESULT {name}: copies to memory of a layer's own {again[counts[0]]}, of them to memory an earlier copy went to {again[counts[1]]} "
       f"({again[counts[2]]} in another stream), begun before that layer had computed {again[counts[3]]}, before it was to read {again[counts[4]]}; "
       f"forwards that differ {json.dumps(wrong)}; of {ahead['layers_with_a_layer_before_them']} layers with a layer ahead, copies begun before it had computed "
       f"{ahead['copies_begun_before_that_layer_had_computed']}, done before {ahead['copies_done_before_that_layer_had_computed']}; "
-      f"median round {statistics.median(rounds.values()):.3f} ms, least {min(rounds.values()):.3f}, most {max(rounds.values()):.3f}")
-sys.exit(13 if looked_for is not None or again[counts[3]] else 0)
+      f"median round {statistics.median(rounds.values()):.3f} ms, least {min(rounds.values()):.3f}, most {max(rounds.values()):.3f}"
+      + (f"; layers read {rows}, readings that differ: " + ", ".join(f"{when} {differ[when]}" for when in WHENS) if kind == "torch" else ""))
+if kind == "torch":
+    with open(tally, "a") as out:
+        out.write(json.dumps({"name": name, "set": name[0], "waits": wait, "forward_differs": looked_for is not None, "layers_read": rows, "differ": differ,
+                              "own": again[counts[0]], "again": again[counts[1]], "early": again[counts[3]]}) + "\n")
+sys.exit(13 if looked_for is not None or again[counts[3]] or any(differ.values()) else 0)
 PYEOF
     told=$?
     if [ "$code" != 0 ] && [ "$code" != 1 ]; then
@@ -257,21 +298,40 @@ PYEOF
     return "$told"
 }
 
+# The processes of PyTorch alone that ran whole so far, by set and by whether they waited.
+counted() {
+    "$PY" - "$LOGS/denominators.txt" <<'PYEOF'
+import json, sys
+arms = {}
+for line in open(sys.argv[1]):
+    each = json.loads(line)
+    arms.setdefault((each["set"], each["waits"]), []).append(each)
+for (letter, waits), mine in sorted(arms.items()):
+    kinds = ", ".join(f"{when} {sum(each['differ'][when] for each in mine)}" for when in ("source", "written", "before", "after"))
+    print(f"DENOMINATORS set {letter.upper()} {'with' if waits else 'without'} the wait: {len(mine)} processes whole, "
+          f"{sum(each['forward_differs'] for each in mine)} with a forward that differs [{' '.join(each['name'] for each in mine if each['forward_differs'])}], "
+          f"{sum(any(each['differ'].values()) for each in mine)} with a reading that differs [{' '.join(each['name'] for each in mine if any(each['differ'].values()))}]; "
+          f"{sum(each['layers_read'] for each in mine)} layers read, readings that differ: {kinds}; "
+          f"{sum(each['own'] for each in mine)} copies to memory of a layer's own, {sum(each['again'] for each in mine)} to memory an earlier copy went to, "
+          f"{sum(each['early'] for each in mine)} begun before that layer had computed")
+PYEOF
+}
+
 FOUND="" RAN=0
 # One process by its name, then the checker's arguments after --, then the device script's.
 step() {
     if [ $(( ALL - ($(date +%s) - START) )) -lt "$EACH" ]; then
-        echo "OUT-OF-TIME before $1, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 7
+        counted; echo "OUT-OF-TIME before $1, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 7
     fi
     RAN=$(( RAN + 1 ))
     local mine=$1 check=()
     shift
     while [ "$1" != -- ]; do check+=("$1"); shift; done
     shift
-    ran "$mine" "$@" || { echo "STALLED $mine, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 8; }
+    ran "$mine" "$@" || { counted; echo "STALLED $mine, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 8; }
     looked "${check[@]}"
     told=$?
-    [ "$told" = 4 ] && { echo "STOPPED at $mine, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 4; }
+    [ "$told" = 4 ] && { counted; echo "STOPPED at $mine, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 4; }
     [ "$told" != 0 ] && FOUND="$FOUND $mine"
     return 0
 }
@@ -288,6 +348,16 @@ case $SETS in *C*)
     step c-1-torch-read-back torch 2 products 0 0 0 1 -- --torch-only --read-back
     step c-2-torch-read-back-wait torch 2 products 0 0 1 1 -- --torch-only --read-back --wait ;;
 esac
+case $SETS in *Z*)
+    for pair in 01 02 03 04 05 06 07 08 09 10; do
+        step "z-$pair-no-wait" torch 2 products 0 0 0 1 -- --torch-only --read-back
+        step "z-$pair-wait" torch 2 products 0 0 1 1 -- --torch-only --read-back --wait
+        case " $FOUND " in *" z-$pair-wait "*)
+            counted; echo "WAITED-AND-FOUND at z-$pair-wait, $RAN processes, something found in [${FOUND# }], $(( $(date +%s) - START )) s"; exit 5 ;;
+        esac
+    done ;;
+esac
+counted
 echo "PRIVATE-ORDER sets $SETS, $RAN processes, none stalled, something found in [${FOUND# }], $(( $(date +%s) - START )) s"
 [ -n "$FOUND" ] && exit 0
 exit 2

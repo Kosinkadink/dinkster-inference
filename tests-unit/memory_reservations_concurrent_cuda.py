@@ -127,7 +127,9 @@ report also says what the process ran (`identity`).
              of the checks above are run. Two threads hand the device what the two jobs
              of the streaming way hand it for each layer, with PyTorch alone
              (`TorchOnly`), every layer held back as with --lag all, and with the same
-             marks, markers and watchdog. Every forward must equal its model alone. It
+             marks, markers and watchdog. Every forward must equal its model alone,
+             which is a forward with every weight resident on the device and untouched
+             (`TorchOnly.resident`), run once the threads are done. It
              prints what it measured, then TWO_THREADS_ONE_DEVICE_TORCH_ONLY_PASS, or
              the same with FAILED and the error. It says whether a device that stops
              under two jobs held back also stops with no job and no library there; it
@@ -144,9 +146,12 @@ report also says what the process ran (`identity`).
              gives it back, as the library drops it, where otherwise it is kept until the
              device has got to the layer's marks. With --wait the offload stream is made
              to wait for the stream that computes once the memory is allocated and before
-             it is written. With --read-back the first row of a weight in memory of its
-             own is copied, in the stream that computes, just before and just after its
-             layer computes, and compared with the weight afterwards.
+             it is written. With --read-back the first row of a weight on its way to
+             memory of its own is read four times and compared with the weight
+             afterwards: the pinned host memory the copy is from; the memory within the
+             offload stream, directly behind the copy; and within the stream that
+             computes, just before and just after its layer computes. No reading waits
+             for anything, makes a stream wait, or allocates in an offload stream.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -481,6 +486,8 @@ class Trace:
         """A part of a record as the markers have it."""
         if isinstance(value, (list, tuple)):
             return [self.plain(each) for each in value]
+        if isinstance(value, dict):
+            return {name: self.plain(each) for name, each in value.items()}
         number = self.numbers.get(id(value))
         if number is not None and self.marks[number] is value:
             return {"m": number}
@@ -1093,16 +1100,26 @@ class TorchOnly:
     tensor is the only thing that has it, and it goes back to the allocator when the layer
     gives it back, as the library's does, read or not. With `wait`, the offload stream is
     made to wait for the stream that computes once the memory is allocated, before it is
-    written. With `read_back`, the first row of such memory is copied in the stream that
-    computes just before and just after the layer computes, and kept for `examined`."""
+    written.
+
+    With `read_back`, the first row of a weight on its way to such memory is read four
+    times and kept for `examined`: the pinned host memory once the copy has been asked
+    for (`source`); the memory itself within the offload stream, directly behind the
+    copy (`written`); and within the stream that computes just before and just after the
+    layer computes (`before`, `after`). No reading waits for anything or makes a stream
+    wait. `written` goes to a row of one tensor that is made here, for `readings` layers,
+    with not-a-number in every value, so that the offload streams allocate nothing and a
+    reading that was never made is told from one that read zero."""
 
     def __init__(self, device, trace, streams, compute, settle, width=WIDTH, layers=LAYERS, dtype=torch.float16,
-                 own=False, drop=False, wait=False, read_back=False):
+                 own=False, drop=False, wait=False, read_back=False, readings=None):
         self.device, self.trace, self.streams, self.compute, self.settle = device, trace, streams, compute, settle
         self.width, self.layers, self.dtype = width, layers, dtype
         self.own, self.drop, self.wait, self.read_back = own, drop, wait, read_back
         self.lock, self.turn, self.held, self.kept = threading.Lock(), 0, {id(stream): object() for stream in streams} if own else {}, []
         self.scratch = {id(stream): torch.empty(width, width, dtype=dtype, device=device) for stream in streams}
+        self.written = torch.full((2 * 12 * layers if readings is None else readings, width), float("nan"), dtype=dtype, device=device) if read_back else None
+        self.rows = itertools.count()
         self.input = torch.randn(1, width, generator=torch.Generator().manual_seed(7)).to(dtype)
 
     def model(self, seed):
@@ -1120,6 +1137,25 @@ class TorchOnly:
             return self.forward(model)
         finally:
             self.held, self.drop = held, drop
+
+    def resident(self, model):
+        """The forward the others are compared with. Every weight is copied to the device
+        by a copy that is waited for, and stays there untouched until the forward is
+        over: nothing of it goes through a stream's scratch, memory a layer takes and
+        gives back, or an offload stream, and it leaves nothing in the trace. Returns the
+        output, what each layer gave, and whether every weight read back from the device
+        as the host has it, both before the forward and after it."""
+        with torch.inference_mode():
+            weights = [torch.empty_like(weight, device=self.device).copy_(weight) for weight, _ in model]
+            self.settle()
+            intact = all(torch.equal(resident.cpu(), weight) for resident, (weight, _) in zip(weights, model))
+            entered, layers = self.input.to(self.device), []
+            for resident in weights:
+                entered = torch.nn.functional.linear(entered, resident)
+                layers.append(entered)
+            self.settle()
+            intact = intact and all(torch.equal(resident.cpu(), weight) for resident, (weight, _) in zip(weights, model))
+        return entered.float().cpu(), layers, intact
 
     def recorded(self, stream):
         """A mark of the library's kind in `stream`: the device says when it got there."""
@@ -1154,23 +1190,32 @@ class TorchOnly:
                 else:
                     into = self.scratch[id(stream)]
                 called, begun = time.perf_counter(), trace.mark(stream)
+                read, marks = ({}, {}) if self.read_back and hold is None else (None, None)
+                row = next(self.rows) if read is not None else None
                 with stream.as_context(stream) if hasattr(stream, "as_context") else stream:
                     pin.copy_(weight)
                     into.copy_(pin, non_blocking=True)
+                    if row is not None and row < len(self.written):
+                        # Within the offload stream, behind the copy and ahead of anything
+                        # this thread hands the stream next.
+                        read["written"] = self.written[row].copy_(into[0])
+                        marks["written"] = trace.mark(stream)
                 trace.note("copy", lambda: {"stream": key(stream), "called": called, "begun": begun, "done": trace.mark(stream),
                                             "from": [place(weight)], "host": place(pin), "at": place(into)})
+                if read is not None:
+                    read["source"] = pin[0].clone()
                 self.recorded(stream)
                 current.wait_stream(stream)
                 trace.note("sync", lambda: {"stream": key(stream), **trace.reads()})
-                # A reading is one copy of a row within the stream that computes, where the
-                # layer's own read is: it waits for nothing and makes no stream wait, and a
-                # mark behind each says when the device made it.
-                before, sampled = (into[0].clone(), [trace.mark(None)]) if self.read_back and hold is None else (None, [])
+                # A reading here is one copy of a row within the stream that computes, where
+                # the layer's own read is: it waits for nothing and makes no stream wait, and
+                # a mark behind each says when the device made it.
+                if read is not None:
+                    read["before"], marks["before"] = into[0].clone(), trace.mark(None)
                 entered = torch.nn.functional.linear(entered, into)
-                if before is not None:
-                    after = into[0].clone()
-                    sampled.append(trace.mark(None))
-                    trace.note("rows", lambda: {"before": before, "after": after, "weight": weight[0], "sampled": sampled})
+                if read is not None:
+                    read["after"], marks["after"] = into[0].clone(), trace.mark(None)
+                    trace.note("rows", lambda: {"read": read, "marks": marks, "weight": weight[0], "computes": key(current)})
                 trace.computed()
                 stream.wait_stream(current)
                 with self.lock:
@@ -1221,8 +1266,10 @@ def computed_with(bench, models, entered, output, whose, layer):
     return {"values_as_by_the_weight": counts, "runs": len(runs), "the_first_runs": runs[:16]}
 
 
-def examined(bench, models, threads, since, ended):
+def examined(bench, models, threads, since, ended, reference):
     """What the trace has of the overlap, read once the device has been waited for.
+    `reference` is what each layer of each model gave in the forward the threads are
+    compared with (`TorchOnly.resident`).
 
     `copies`: every layer of both threads in a line, with where its weight went and the
     device's time for the copy's beginning and end, the lag, the layer's read and its
@@ -1232,9 +1279,13 @@ def examined(bench, models, threads, since, ended):
     `layers`: for each thread and round, the layers whose output differs from the same
     layer of the model alone, and for the first of them how it differs and whose weight
     its values were computed with. `given_again`, `ahead` and `rounds_ms` are
-    `again_and_ahead` of the copies. `rows_read_back`: how many layers had the first row
-    of their weight read back, and each reading that differs from the weight, with the
-    device's time for it."""
+    `again_and_ahead` of the copies. `rows_read_back`: the layers that had the first row
+    of their weight read (`TorchOnly`), a line for each, and each reading that differs
+    from the weight. A line has the memory's address, how many copies of the process
+    went to that memory before this one, each reading as `ok`, `none` where it was not
+    made, or the values that differ as count:first-last:read-as-zero, and the device's
+    time for the copy, the readings and the layer's compute done. `stream_ids` are the
+    device's own names for the streams."""
     trace, clock = bench.trace, bench.trace.clock
     names, streams = ("first", "second"), {clock.key(stream): f"offload_{index}" for index, stream in enumerate(bench.streams)}
     whose = {thread.ident: index for index, thread in enumerate(threads)}
@@ -1276,36 +1327,64 @@ def examined(bench, models, threads, since, ended):
 
     def off(row, weight):
         """How a row read back differs from the weight's, or None: how many values, the
-        first and last of them, and how many of them were read as zero."""
+        first and last of them, and how many of them were read as zero, and as not a
+        number, which is what a reading that was never made has."""
         row, weight = row.cpu(), weight.cpu()
         wrong = (row != weight).nonzero().flatten()
-        return {"values": wrong.numel(), "of": row.numel(), "first": int(wrong[0]), "last": int(wrong[-1]), "read_as_zero": int((row[wrong] == 0).sum())} if wrong.numel() else None
+        return {"values": wrong.numel(), "of": row.numel(), "first": int(wrong[0]), "last": int(wrong[-1]),
+                "read_as_zero": int((row[wrong] == 0).sum()), "read_as_not_a_number": int(row[wrong].isnan().sum())} if wrong.numel() else None
 
+    whens = ("source", "written", "before", "after")
     rows = [record for record in trace.records if record["kind"] == "rows" and inside(record["thread"], record["when"])]
-    told["rows_read_back"] = {"layers": len(rows), "differ_from_the_weight": [
-        {"by": [names[whose[record["thread"]]], record["forward"]["number"], record["layer"]], "when": when, "sampled_ms": round(clock.at(mark), 4), **found}
-        for record in rows for when, mark in zip(("before", "after"), record["sampled"]) for found in [off(record[when], record["weight"])] if found is not None][:16]}
+    copied = [record for record in trace.records if record["kind"] == "copy"]
+    back = told["rows_read_back"] = {
+        "layers": len(rows), "readings": {when: {"made": 0, "differ": 0} for when in whens}, "differ_from_the_weight": [],
+        "stream_ids": {"computes": sorted({str(record["computes"]) for record in rows}), **{name: str(stream) for stream, name in streams.items()}},
+        "lines_are": "thread round layer stream address copies_there_before " + " ".join(whens) + " copy_begun_ms written_ms copy_done_ms before_ms after_ms layer_done_ms",
+        "lines": []}
+    for record in rows:
+        by = (whose[record["thread"]], record["forward"]["number"], record["layer"])
+        each, said = layers.get(by, {}), []
+        there = sum(copy["seq"] < each["seq"] and meet(copy["at"], each["at"]) for copy in copied) if "seq" in each else None
+        for when in whens:
+            row = record["read"].get(when)
+            found = None if row is None else off(row, record["weight"])
+            back["readings"][when]["made"] += row is not None
+            back["readings"][when]["differ"] += found is not None
+            said.append("none" if row is None else "ok" if found is None else f"{found['values']}:{found['first']}-{found['last']}:{found['read_as_zero']}")
+            if found is not None:
+                back["differ_from_the_weight"].append({
+                    "by": [names[by[0]], by[1], by[2]], "when": when, "sampled_ms": round(clock.at(record["marks"][when]), 4) if when in record["marks"] else None,
+                    "stream": each.get("stream"), "address": hex(each["at"][1]) if "at" in each else None, "copies_there_before": there, **found})
+        written, before, after = (clock.at(record["marks"][when]) if when in record["marks"] else None for when in whens[1:])
+        times = [each.get("begun"), written, each.get("copied"), before, after, each.get("done")]
+        back["lines"].append(" ".join([names[by[0]], str(by[1]), str(by[2]), str(each.get("stream")), hex(each["at"][1]) if "at" in each else "none", str(there), *said,
+                                       *("none" if at is None else f"{at:.4f}" for at in times)]))
+    back["differ_from_the_weight"] = back["differ_from_the_weight"][:64]
     told["layers"] = []
-    alone = trace.forwards[:len(threads)]
     for index, mine in enumerate(forwards):
         for forward in mine:
-            wrong = [layer for layer in sorted(forward["layers"]) if not torch.equal(forward["layers"][layer]["output"], alone[index]["layers"][layer]["output"])]
+            wrong = [layer for layer in sorted(forward["layers"]) if not torch.equal(forward["layers"][layer]["output"], reference[index][layer])]
             if wrong:
                 first = wrong[0]
                 output, entered = forward["layers"][first]["output"], forward["layers"][first - 1]["output"] if first else bench.input.to(bench.device)
                 told["layers"].append({
                     "thread": names[index], "round": forward["number"], "layers_that_differ": wrong,
-                    "the_first_of_them": {**differences(output, alone[index]["layers"][first]["output"]),
+                    "the_first_of_them": {**differences(output, reference[index][first]),
                                           **{part: value for part, value in layers.get((index, forward["number"], first), {}).items() if part in ("to", "stream")},
                                           **computed_with(bench, models, entered, output, index, first)}})
     return told
 
 
 def apart(bench, rounds, report, count=2):
-    """Runs each of two models of `bench` alone (`TorchOnly.alone`), then both at once on a
-    thread each, or the first on its thread where `count` is one, `rounds` forwards each,
-    and puts what it measured in `report` before anything about it is asserted. Raises the
-    error a thread ended by, or that forwards differ from the model alone."""
+    """Runs each of two models of `bench` through scratch (`TorchOnly.alone`), then both at
+    once on a thread each, or the first on its thread where `count` is one, `rounds`
+    forwards each, and then each model alone with its weights resident
+    (`TorchOnly.resident`), which is what the forwards are compared with: the model
+    alone. Puts what it measured in `report` before anything about it is asserted.
+    Raises the error a thread ended by, that the resident forward is no reference (a
+    weight of it did not read back, or the forwards through scratch ahead of the overlap
+    differ from it), or that forwards of the threads differ from the model alone."""
     trace, clock = bench.trace, bench.trace.clock
     models, alone = [bench.model(1), bench.model(2)], []
     come_to("the models are made")
@@ -1347,6 +1426,13 @@ def apart(bench, rounds, report, count=2):
     ended = time.perf_counter()
     come_to(f"the overlap is over, the threads gave {[len(outputs) for outputs, _ in gave]} forwards")
     bench.settle()
+    reference = [bench.resident(model) for model in models]
+    come_to("the forwards with resident weights are done")
+    ahead, alone = alone, [output for output, _, _ in reference]
+    report["reference"] = {
+        "way": "resident", "weights_read_back_as_the_host_has_them": [intact for _, _, intact in reference],
+        "forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it": [
+            {"model": index, **differences(output, alone[index])} for index, output in enumerate(ahead) if not torch.equal(output, alone[index])]}
     mine = [[record for record in trace.records if record["thread"] == thread.ident and since <= record["when"] <= ended] for thread in threads]
     held = [[{"lagged": clock.at(record["lag"]), "first": clock.at(record["first"])} for record in records if record["kind"] == "sync" and record.get("lag") is not None]
             for records in mine]
@@ -1367,11 +1453,14 @@ def apart(bench, rounds, report, count=2):
                 "ms": {"least": each[0], "median": each[len(each) // 2], "most": each[-1]} if each else None,
                 "copies_begun_while_another_layer_was_held_back": sum(any(layer["lagged"] <= at < layer["first"] for layers in held for layer in layers) for at in begun)}}
     try:
-        report["trace"].update(examined(bench, models, threads, since, ended))
+        report["trace"].update(examined(bench, models, threads, since, ended, [layers for _, layers, _ in reference]))
     except Exception as error:
         trace.failed(error)
     if errors:
         raise errors[0]
+    assert all(report["reference"]["weights_read_back_as_the_host_has_them"]), "a resident weight did not read back as the host has it, so there is no reference"
+    assert not report["reference"]["forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it"], \
+        "a forward through scratch ahead of the overlap differs from the forward with resident weights"
     for rounds_that_differ, whose in zip(differing, ("first", "second")):
         assert not rounds_that_differ, f"forwards {[each['round'] for each in rounds_that_differ]} of the {whose} thread's model differ from the model alone"
     return report
@@ -1739,17 +1828,17 @@ def torch_only():
     assert torch.cuda.get_allocator_backend() == ALLOCATOR, f"the allocator is {torch.cuda.get_allocator_backend()}, and {ALLOCATOR} was asked for"
     device = torch.device("cuda", INDEX)
     assert torch.cuda.mem_get_info(device)[0] > 3 * 2 ** 30, "this needs a device with 3 GiB free"
+    rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     clock = Clock(device)
     trace = Trace(clock, Lag(clock, "all", LAG_BY, LAG_MS), open(MARKERS, "w", buffering=1) if MARKERS else None)
     bench = TorchOnly(device, trace, [torch.cuda.Stream(device=device, priority=0) for _ in range(2)],
                       lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device),
-                      own=OWN_MEMORY, drop=DROP, wait=WAIT, read_back=READ_BACK)
+                      own=OWN_MEMORY, drop=DROP, wait=WAIT, read_back=READ_BACK, readings=2 * rounds * LAYERS)
     come_to(f"the bench is made, and one {'product' if LAG_BY == 'products' else 'sleep'} of the lag takes {trace.lag.unit:.3f} ms")
     asks_before_the_watchdog(trace)
     report = {"way": "torch_only", "threads": 1 if ONE_THREAD else 2, "device": torch.cuda.get_device_name(device), "torch": torch.__version__,
               "allocator": torch.cuda.get_allocator_backend(), "own_memory": OWN_MEMORY, "drop": DROP, "wait": WAIT, "read_back": READ_BACK,
               "identity": identity()}
-    rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     try:
         try:
             apart(bench, rounds, report, 1 if ONE_THREAD else 2)

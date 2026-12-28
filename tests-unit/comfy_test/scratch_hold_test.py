@@ -1724,8 +1724,11 @@ def test_the_device_scripts_torch_only_way_counts_memory_of_a_layers_own_given_a
 
     # One thread, three rounds of four layers, each on memory of its own and on the streams in turn.
     assert report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[]] and report["overlap"]["layers_that_took_memory_of_their_own"] == [12]
-    # The forwards they are compared with went through scratch: no layer but those twelve took memory of its own.
+    # The forwards ahead of the overlap went through scratch and the ones they are compared
+    # with had resident weights: no layer but those twelve took memory of its own.
     assert sum(record["kind"] == "private" for record in trace.records) == 12 and len(bench.held) == 2
+    assert report["reference"] == {"way": "resident", "weights_read_back_as_the_host_has_them": [True, True],
+                                   "forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it": []}
     again, ahead = report["trace"]["given_again"], report["trace"]["ahead"]
     first = again.pop("the_first_begun_before")
     least = again.pop("least_ms_from_that_layers_compute_to_the_copy")
@@ -1738,41 +1741,54 @@ def test_the_device_scripts_torch_only_way_counts_memory_of_a_layers_own_given_a
     assert not first or first[0].keys() == {"by", "at", "stream", "copy_begun_ms", "after", "its_stream", "its_layer_computed_ms"}
     assert ahead == {"layers_with_a_layer_before_them": 9, "copies_begun_before_that_layer_had_computed": 9 if early else 0,
                      "copies_done_before_that_layer_had_computed": 9 if early else 0}
-    assert sorted(report["trace"]["rounds_ms"]) == ["first 0", "first 1", "first 2"] and report["trace"]["rows_read_back"] == {"layers": 0, "differ_from_the_weight": []}
+    back = report["trace"]["rows_read_back"]
+    assert sorted(report["trace"]["rounds_ms"]) == ["first 0", "first 1", "first 2"] and (back["layers"], back["lines"], back["differ_from_the_weight"]) == (0, [], [])
     assert json.loads(json.dumps(report)) == report
 
 
-@pytest.mark.parametrize("wrong_from", ["before", "after"], ids=["before the layer reads", "once the layer has computed"])
+@pytest.mark.parametrize("wrong_from", ["source", "written", "never written", "before", "after"])
 def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of_a_layers_own(monkeypatch, wrong_from):
     script = device_script()
-    pool, works, linear = Pool(), [], torch.nn.functional.linear
+    pool, works, linear, copy_ = Pool(), [], torch.nn.functional.linear, torch.Tensor.copy_
 
-    # After the two times the lag is measured and the eight layers of the two models alone,
-    # the second layer of the first round: the first two values of its weight's memory
-    # are zero from when it is held back, or only once it has computed.
-    def mine():
-        return len(works) == 2 + 8 + 2
-
-    def work(self, repeats):
-        works.append(None)
-        if mine() and wrong_from == "before":
-            pool.blocks[0][0, :2] = 0
-
-    def computed(entered, weight):
-        output = linear(entered, weight)
-        if mine() and wrong_from == "after" and weight.shape == (8, 8):
-            weight[0, :2] = 0
-        return output
-
-    monkeypatch.setattr(script.Lag, "work", work)
+    # After the two times the lag is measured and the eight layers of the two models
+    # through scratch, the second layer of the first round. The first two values of its
+    # weight are zero in the pinned host memory the copy is from (source), in its own
+    # memory from the copy on (written), from when it is held back (before), or only once
+    # it has computed (after). Or they are right, and the reading behind the copy is never made.
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
     clock, compute = Ticks(), Stream(DEVICE)
     trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
     bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32,
                              own=True, drop=True, read_back=True)
+    weight = bench.model(1)[1][0]
+
+    def work(self, repeats):
+        works.append(None)
+        if len(works) == 8 + 2 and wrong_from == "before":
+            pool.blocks[0][0, :2] = 0
+
+    def copied(self, other, **how):
+        mine = len(works) == 8 + 1
+        if mine and wrong_from == "never written" and self.shape == (8,):
+            return self
+        copy_(self, other, **how)
+        if mine and torch.equal(other, weight) and wrong_from == ("written" if how.get("non_blocking") else "source"):
+            self[0, :2] = 0
+        return self
+
+    def computed(entered, weight):
+        output = linear(entered, weight)
+        if len(works) == 8 + 2 and wrong_from == "after" and weight.shape == (8, 8):
+            weight[0, :2] = 0
+        return output
+
+    monkeypatch.setattr(script.Lag, "work", work)
     monkeypatch.setattr(torch, "empty", pool)
+    monkeypatch.setattr(torch.Tensor, "copy_", copied)
     monkeypatch.setattr(torch.nn.functional, "linear", computed)
     report = {}
-    if wrong_from == "before":
+    if wrong_from in ("source", "written", "before"):
         with pytest.raises(AssertionError, match=r"forwards \[0\] of the first thread's model differ from the model alone"):
             script.apart(bench, 3, report, 1)
     else:
@@ -1780,17 +1796,91 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
     monkeypatch.undo()
 
     assert len(pool.blocks) == 1 and json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
-    wrong = {"by": ["first", 0, 1], "values": 2, "of": 8, "first": 0, "last": 1, "read_as_zero": 2}
-    readings = report["trace"]["rows_read_back"]["differ_from_the_weight"]
-    # A reading has the device's time for it: between the layer's mark for its read and the mark behind its compute.
+    back, whens = report["trace"]["rows_read_back"], ["source", "written", "before", "after"]
+    never = wrong_from == "never written"
+    wrong = {"by": ["first", 0, 1], "values": 8 if never else 2, "of": 8, "first": 0, "last": 7 if never else 1, "read_as_zero": 0 if never else 2,
+             "read_as_not_a_number": 8 if never else 0, "copies_there_before": 1}
+    readings = back["differ_from_the_weight"]
+    # A reading on the device has the device's time for it: the one behind the copy
+    # between the copy's beginning and its end, the two around the compute between the
+    # layer's mark for its read and the mark behind its compute.
     copy = next(line.split() for line in report["trace"]["copies"] if line.split()[:3] == ["first", "0", "1"])
-    sampled = [each.pop("sampled_ms") for each in readings]
-    assert sampled == sorted(sampled) and all(float(copy[-2]) < each < float(copy[-1]) for each in sampled)
-    assert report["trace"]["rows_read_back"] == {"layers": 12, "differ_from_the_weight": [{**wrong, "when": when} for when in ("before", "after")[wrong_from == "after":]]}
-    if wrong_from == "after":
+    sampled = [(each.pop("when"), each.pop("sampled_ms")) for each in readings]
+    told = ["written"] if never else whens[whens.index(wrong_from):]
+    assert [when for when, _ in sampled] == told
+    for when, at in sampled:
+        low, high = {"source": (None, None), "written": (copy[7], copy[8])}.get(when, (copy[-2], copy[-1]))
+        assert (at is None) if low is None else float(low) < at < float(high)
+    assert all(each.pop("stream") == copy[4] and each.pop("address") == copy[5] for each in readings) and readings == [wrong] * len(told)
+    assert back["layers"] == 12 and back["readings"] == {when: {"made": 12, "differ": int(when in told)} for when in whens}
+    # Every layer has its line: where its weight went, how many copies went there before
+    # it, each reading, and the device's times in order.
+    assert len(back["lines"]) == 12 and all(len(line.split()) == len(back["lines_are"].split()) for line in back["lines"])
+    mine = next(line.split() for line in back["lines"] if line.split()[:3] == ["first", "0", "1"])
+    said = "8:0-7:0" if never else "2:0-1:2"
+    assert mine[3:6] == [copy[4], copy[5], "1"] and mine[6:10] == [said if when in told else "ok" for when in whens]
+    assert [float(each) for each in mine[10:]] == sorted(float(each) for each in mine[10:]) and (mine[10], mine[12], mine[15]) == (copy[7], copy[8], copy[11])
+    assert [line.split()[5] for line in back["lines"]] == [str(index) for index in range(12)]
+    assert set(back["stream_ids"]) == {"computes", "offload_0", "offload_1"} and back["stream_ids"]["computes"] == [str(id(compute))]
+    assert report["reference"] == {"way": "resident", "weights_read_back_as_the_host_has_them": [True, True],
+                                   "forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it": []}
+    if wrong_from in ("after", "never written"):
         # The layer computed with the weight as it was: nothing differs.
         assert report["trace"]["layers"] == []
         return
     (told,) = report["trace"]["layers"]
     assert told["layers_that_differ"] == [1, 2, 3] and (told["the_first_of_them"]["values"], told["the_first_of_them"]["first"]) == (1, 0)
     assert told["the_first_of_them"]["values_as_by_the_weight"] == {"none": 1, "its own": 7}
+
+
+def test_the_device_scripts_torch_only_way_reads_behind_the_copy_only_where_it_has_a_row_for_it(monkeypatch):
+    script = device_script()
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    clock, compute = Ticks(), Stream(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32,
+                             own=True, read_back=True, readings=5)
+    back = script.apart(bench, 3, {}, 1)["trace"]["rows_read_back"]
+
+    # Five rows were made for twelve layers: the other seven have no reading behind the copy, and say so.
+    assert back["readings"] == {when: {"made": 5 if when == "written" else 12, "differ": 0} for when in ("source", "written", "before", "after")}
+    assert [line.split()[7] for line in back["lines"]] == ["ok"] * 5 + ["none"] * 7 and [line.split()[11] for line in back["lines"]][5:] == ["none"] * 7
+    assert back["differ_from_the_weight"] == [] and bench.written.isnan().sum() == 0
+
+
+@pytest.mark.parametrize("wrong", ["a forward through scratch", "a resident weight", "a thread's forward"])
+def test_the_device_scripts_torch_only_way_compares_with_a_forward_of_resident_weights(monkeypatch, wrong):
+    script = device_script()
+    linear, calls = torch.nn.functional.linear, []
+
+    # One thread: eight layers of the two models through scratch, twelve of the thread's
+    # three rounds, then eight with resident weights. The first layer through scratch
+    # gives something else; or the first resident weight changes once its layer has
+    # computed; or the thread's first layer gives something else.
+    def computed(entered, weight):
+        calls.append(None)
+        output = linear(entered, weight)
+        if len(calls) == 8 + 12 + 1 and wrong == "a resident weight":
+            weight[0, 0] += 1
+        return output + (len(calls) == {"a forward through scratch": 1, "a thread's forward": 8 + 1}.get(wrong))
+
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    monkeypatch.setattr(torch.nn.functional, "linear", computed)
+    clock, compute = Ticks(), Stream(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32)
+    report = {}
+    with pytest.raises(AssertionError, match={
+            "a forward through scratch": "a forward through scratch ahead of the overlap differs from the forward with resident weights",
+            "a resident weight": "a resident weight did not read back as the host has it, so there is no reference",
+            "a thread's forward": r"forwards \[0\] of the first thread's model differ from the model alone"}[wrong]):
+        script.apart(bench, 3, report, 1)
+
+    assert len(calls) >= 8 + 12 + 8 and json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
+    reference = report["reference"]
+    ahead = reference.pop("forwards_through_scratch_ahead_of_the_overlap_that_differ_from_it")
+    assert reference == {"way": "resident", "weights_read_back_as_the_host_has_them": [wrong != "a resident weight", True]}
+    assert [each["model"] for each in ahead] == ([0] if wrong == "a forward through scratch" else [])
+    # A forward through scratch that went wrong does not make the thread's forwards wrong, nor hide one that is.
+    assert [each["round"] for each in report["overlap"]["forwards_that_differ_from_the_model_alone"][0]] == ([0] if wrong == "a thread's forward" else [])
+    assert [(each["thread"], each["round"], each["layers_that_differ"]) for each in report["trace"]["layers"]] == ([("first", 0, [0, 1, 2, 3])] if wrong == "a thread's forward" else [])
