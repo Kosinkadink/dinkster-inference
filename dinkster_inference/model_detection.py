@@ -44,6 +44,23 @@ def calculate_transformer_depth(prefix, state_dict_keys, state_dict):
 def detect_unet_config(state_dict, key_prefix, metadata=None):
     state_dict_keys = list(state_dict.keys())
 
+    # The released model has fused, head-major banks and joint mHC projections.
+    # Indexed loaders expose logical bank shapes, even for packed storage.
+    if key_prefix + 'block.layers.2.mlp.moe_mlp.W_gate_up' in state_dict:
+        signature = {
+            'pre_adapter.video_embedder.weight': (24576,),
+            'post_adapter.final_linear_audio.weight': (64,),
+            'block.layers.0.mhc_attn.proj.weight': (72,),
+            'block.layers.2.attention.linear_qkv.weight': (10240,),
+            'block.layers.2.mlp.moe_mlp.router.weight': (4096,),
+            'block.layers.2.mlp.moe_mlp.W_gate_up': (4096, 4096, 512),
+            'block.layers.2.mlp.moe_mlp.W_down': (4096, 512, 2048),
+            'block.layers.39.mhc_mlp.proj.weight': (72,),
+        }
+        if all(key_prefix + name in state_dict and tuple(state_dict[key_prefix + name].shape[:len(shape)]) == shape
+               for name, shape in signature.items()):
+            return {"image_model": "magi2"}
+
     if (
         '{}cond_layer_logits'.format(key_prefix) in state_dict_keys
         and '{}latent_conditioners.0.weight'.format(key_prefix) in state_dict_keys

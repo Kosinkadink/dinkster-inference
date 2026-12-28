@@ -165,6 +165,7 @@ library dinkster_inference/ldm/lumina/controlnet.py
 library dinkster_inference/ldm/lumina/model.py
 library dinkster_inference/ldm/mage_flow/model.py
 library dinkster_inference/ldm/mage_flow/vae.py
+library dinkster_inference/ldm/magi2/model.py
 library dinkster_inference/ldm/minimax/audio_vae.py
 library dinkster_inference/ldm/minimax/controlnet.py
 library dinkster_inference/ldm/minimax/latent_upscaler.py
@@ -463,6 +464,7 @@ tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/dependencies_test.py
 tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
+tests tests-unit/magi2_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_image_generation_test.py
