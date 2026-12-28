@@ -4,6 +4,10 @@ from collections import deque
 from dataclasses import dataclass
 from functools import partial
 
+import torch
+
+from dinkster_inference.conds import CONDRegular, CONDKVCache
+
 
 @dataclass(frozen=True)
 class WindowAxisMapping:
@@ -26,6 +30,37 @@ class WindowMapping:
 
     full_shape: tuple[int, ...]
     axes: tuple[WindowAxisMapping, ...]
+
+
+def copy_window_value(value, device):
+    """Copy window-local payloads before ordinary CFG concatenates them.
+
+    Ordinary CFG does not perform the worker path's device conversion. Move
+    every conditioning payload, not only tensors that matched a window axis.
+    Copy containers and tensor storage so callbacks cannot change another job's
+    options or the caller's conditioning. Opaque device objects need an adapter.
+    """
+    if device is None:
+        return value
+
+    def local(value):
+        if isinstance(value, torch.Tensor):
+            return value.to(device=device, copy=True)
+        if isinstance(value, CONDKVCache):
+            raise ValueError("Window workers require a device-local KV-cache adapter")
+        if isinstance(value, CONDRegular):
+            return value._copy_with(local(value.cond))
+        if isinstance(value, dict):
+            return {key: local(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [local(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(local(item) for item in value)
+        if hasattr(value, "to"):
+            raise ValueError("Window workers require an adapter for mutable device objects")
+        return value
+
+    return local(value)
 
 
 def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep,

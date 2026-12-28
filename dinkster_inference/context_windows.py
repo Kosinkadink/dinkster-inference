@@ -11,7 +11,7 @@ import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
 import dinkster_inference.utils
 import dinkster_inference.conds
-from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, evaluate_window_jobs
+from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, copy_window_value, evaluate_window_jobs
 if TYPE_CHECKING:
     from dinkster_inference.model_base import BaseModel
     from dinkster_inference.model_patcher import ModelPatcher
@@ -477,7 +477,23 @@ class IndexListContextHandler(ContextHandlerABC):
         return False
 
     def prepare_control_objects(self, control: ControlBase, device=None) -> ControlBase:
-        return control.get_instance_for_device(device) if device is not None else control
+        if device is None:
+            return control
+        selected = control.get_instance_for_device(device)
+        source, current = control, selected
+        while source is not None or current is not None:
+            if source is None or current is None or source.get_instance_for_device(device) is not current:
+                raise ValueError("Window workers require a complete device-local control chain")
+            load_device = getattr(current, "load_device", None)
+            if load_device is None:
+                raise ValueError("Window worker controls must declare their load_device")
+            load_device = torch.device(load_device)
+            same_cpu = load_device.type == device.type == "cpu"
+            if (load_device != device and not same_cpu) or current.get_instance_for_device(device) is not current:
+                raise ValueError("Window workers require a complete device-local control chain")
+            source = getattr(source, "previous_controlnet", None)
+            current = getattr(current, "previous_controlnet", None)
+        return selected
 
     def get_resized_cond(self, cond_in: list[dict], x_in: torch.Tensor, window: IndexListContextWindow, device=None, model=None) -> list:
         if cond_in is None:
@@ -761,6 +777,7 @@ class IndexListContextHandler(ContextHandlerABC):
         5. Unpacks and strips any guides from outputs
         """
         x = window_state.latents[0]
+        model_options = copy_window_value(model_options, device)
 
         results: list[ContextResults] = []
         for window_idx, window in enumerated_context_windows:
@@ -825,6 +842,7 @@ class IndexListContextHandler(ContextHandlerABC):
             sub_timestep = window.get_tensor(timestep, dim=0)
             sub_timestep = sub_timestep.to(device)
             sub_conds = [self.get_resized_cond(cond, x, window, device=device, model=model) for cond in conds]
+            sub_conds = copy_window_value(sub_conds, device)
 
             # if multimodal, patch latent_shapes in conds for correct unpacking in model
             window_state.patch_latent_shapes(sub_conds, sub_shapes)

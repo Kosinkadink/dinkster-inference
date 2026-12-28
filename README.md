@@ -46,6 +46,16 @@ model and removes the nested CFG pool-dispatch keys. Results are assembled in
 submission order and pending jobs are drained after an error. No pool,
 scheduler or allocator is created by the handler.
 
+Worker jobs copy window-local conditioning payloads, including non-frame text,
+lists and nested tensor constants, onto the assigned device before ordinary
+CFG concatenation. Nested option containers and tensors, including
+`sample_sigmas`, have call-local storage. Device-keyed KV caches and opaque
+mutable `.to()` objects require adapters and fail explicitly on this path.
+Temporal worker controls must declare `load_device`; every source chain node
+must already have its corresponding device instance linked in the selected
+chain. Missing, truncated or cross-device chains fail without rewiring shared
+controls. Serial temporal calls retain the existing control behavior.
+
 Pass an existing `IndexListContextHandler` as `temporal_handler` to compose
 temporal windows with spatial tiles. The temporal loop assembles each spatially
 fused window using its existing temporal fuse method; only spatial jobs enter
@@ -109,7 +119,8 @@ would create a 16 MiB FP32 temporary per branch, or 32 MiB of total allocations;
 in-place normalization avoids those allocations. These are tensor payload counts, not
 measured transfer traffic or total peak memory: input/conditioning movement,
 model activations, tile gather/weighting buffers, output staging and allocator
-overhead also contribute. Submitted results are bounded by the worker count,
+overhead also contribute. Per-job conditioning and option copies add their
+tensor payload sizes on each worker. Submitted results are bounded by the worker count,
 not the number of windows.
 
 For BF16 `[1, 4, 17, 1024, 1024]` inputs, temporal length 8, overlap 2 and no

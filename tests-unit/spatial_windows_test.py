@@ -9,7 +9,7 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference.conds import CONDNoiseShape, CONDCrossAttn, CONDConstant, CONDRegular
+from dinkster_inference.conds import CONDNoiseShape, CONDCrossAttn, CONDConstant, CONDRegular, CONDList
 from dinkster_inference.multigpu import MultiGPUThreadPool
 from dinkster_inference.samplers import calc_cond_batch
 from dinkster_inference.spatial_windows import SpatialContextHandler
@@ -186,10 +186,21 @@ class MappingModel(LocalModel):
     def resize_cond_for_context_window(self, *args, **kwargs):
         return None
 
-    def apply_model(self, x, timestep, c_concat, transformer_options, control=None):
+    def apply_model(self, x, timestep, c_concat, c_crossattn, c_list, c_constant, transformer_options, control=None):
         if self.barrier is not None and not self.calls:
             self.barrier.wait()
         assert threading.current_thread() is not threading.main_thread()
+        prompt = torch.arange(28, dtype=x.dtype).reshape(1, 7, 4).expand(x.shape[0], -1, -1)
+        torch.testing.assert_close(c_crossattn, prompt)
+        torch.testing.assert_close(c_list[0], prompt + 2)
+        torch.testing.assert_close(c_constant["tensor"], torch.tensor([11.0]))
+        torch.testing.assert_close(transformer_options["sample_sigmas"], torch.tensor([1.0, 0.0]))
+        assert transformer_options["nested"]["list"][0].item() == 3
+        # A worker callback may update its call-local inputs without poisoning
+        # the next job, another worker, or the caller's source tensors.
+        c_constant["tensor"].add_(10)
+        transformer_options["sample_sigmas"].zero_()
+        transformer_options["nested"]["list"][0].add_(10)
         mapping, = transformer_options["context_window_mapping"]
         assert mapping.full_shape == tuple(self.full.shape)
         expected = self.full
@@ -224,13 +235,21 @@ def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
     )
     spatial = SpatialContextHandler(2, 3, 1, 1, temporal_handler=temporal if kind == "composite" else None)
     handler = temporal if kind == "temporal" else spatial
-    conds = [[{"uuid": str(sign), "model_conds": {"c_concat": CONDNoiseShape(sign * (full + 10))}}]
+    text = torch.arange(28, dtype=full.dtype).reshape(1, 7, 4)
+    constant = {"tensor": torch.tensor([11.0])}
+    conds = [[{"uuid": str(sign), "model_conds": {
+        "c_concat": CONDNoiseShape(sign * (full + 10)),
+        "c_crossattn": CONDCrossAttn(text), "c_list": CONDList([text + 2]),
+        "c_constant": CONDConstant(constant),
+    }}]
              for sign in (1, -1)]
     devices = [torch.device("cpu:0"), torch.device("cpu:1")]
     barrier = threading.Barrier(2, timeout=10)
     models = [MappingModel(full, dim, barrier) for _ in devices]
     primary = MappingModel(full, dim)
-    options = {"context_handler": handler, "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])},
+    options = {"context_handler": handler, "transformer_options": {
+        "sample_sigmas": torch.tensor([1.0, 0.0]), "nested": {"list": [torch.tensor(3)]},
+    },
                "multigpu_clones": {d: SimpleNamespace(model=m) for d, m in zip(devices, models)}}
     pool = CountingPool(devices)
     options["multigpu_thread_pool"] = pool
@@ -274,7 +293,10 @@ def test_sampler_dispatch_composition_and_per_call_mapping(dim, kind):
         if dim == 2:
             wanted = wanted.permute(1, 0, 2, 3).unsqueeze(0)
         torch.testing.assert_close(out, wanted)
-    assert set(options["transformer_options"]) == {"sample_sigmas"}
+    torch.testing.assert_close(constant["tensor"], torch.tensor([11.0]))
+    torch.testing.assert_close(options["transformer_options"]["sample_sigmas"], torch.tensor([1.0, 0.0]))
+    assert options["transformer_options"]["nested"]["list"][0].item() == 3
+    assert set(options["transformer_options"]) == {"sample_sigmas", "nested"}
 
 
 @pytest.mark.parametrize("retain", ["", "0"])
@@ -283,6 +305,8 @@ def test_control_mapping_includes_anchor_retained_rows_and_guide_suffix(retain):
     seen = []
 
     class Control:
+        load_device = torch.device("cpu")
+
         def get_instance_for_device(self, device):
             return self
 
@@ -390,3 +414,61 @@ def test_control_regional_chunk_coordinates(worker):
     finally:
         if pool is not None:
             pool.shutdown()
+
+
+@pytest.mark.parametrize("missing_link", [False, True])
+def test_window_worker_requires_complete_device_local_control_chain(missing_link):
+    calls = []
+
+    class Control:
+        load_device = torch.device("cpu")
+        previous_controlnet = None
+        device_instance = None
+
+        def get_instance_for_device(self, device):
+            return self.device_instance or self
+
+        def get_control(self, x_noisy, timestep, cond, batched_number, transformer_options):
+            if self.previous_controlnet is not None:
+                self.previous_controlnet.get_control(x_noisy, timestep, cond, batched_number, transformer_options)
+            calls.append(self)
+            return None
+
+    class IdentityModel(LocalModel):
+        latent_format = SimpleNamespace(temporal_downscale_ratio=1)
+
+        def apply_model(self, x, timestep, **kwargs):
+            return x
+
+    handler = IndexListContextHandler(
+        ContextSchedule("reference", lambda *args: [[0, 1, 2], [2, 3, 4]]),
+        get_matching_fuse_method("flat"), context_length=3, dim=0, causal_window_fix=False,
+    )
+    device = torch.device("cpu")
+    model, head, tail = IdentityModel(), Control(), Control()
+    head.previous_controlnet = tail
+    tail.load_device = torch.device("meta")  # No device allocation or GPU use.
+    if missing_link:
+        head.device_instance, tail.device_instance = Control(), Control()
+    pool = CountingPool([device])
+    options = {"context_handler": handler, "multigpu_thread_pool": pool,
+               "multigpu_clones": {device: SimpleNamespace(model=model)},
+               "transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
+    full = torch.arange(30, dtype=torch.float32).reshape(5, 1, 2, 3)
+    conditions = [[{"uuid": "chain", "control": head, "model_conds": {}}]]
+    try:
+        with pytest.raises(ValueError, match="complete device-local control chain"):
+            calc_cond_batch(model, conditions, full, torch.ones(1), options)
+        assert not calls
+        assert head.previous_controlnet is tail and tail.load_device.type == "meta"
+        if missing_link:
+            head.device_instance.previous_controlnet = tail.device_instance
+            expected = [tail.device_instance, head.device_instance] * 2
+        else:
+            tail.load_device = device
+            expected = [tail, head] * 2
+        output, = calc_cond_batch(model, conditions, full, torch.ones(1), options)
+        torch.testing.assert_close(output, full)
+        assert calls == expected
+    finally:
+        pool.shutdown()

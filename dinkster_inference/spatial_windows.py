@@ -14,7 +14,7 @@ from dinkster_inference import conds, model_management
 from dinkster_inference.context_windows import (
     ContextHandlerABC, ContextWindowABC, ContextResults, create_weights_pyramid,
 )
-from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, evaluate_window_jobs
+from dinkster_inference.window_dispatch import WindowAxisMapping, WindowMapping, copy_window_value, evaluate_window_jobs
 
 
 @dataclass(frozen=True)
@@ -136,11 +136,13 @@ class SpatialContextHandler(ContextHandlerABC):
         Results carry their window identity, so callers may deliver them in any
         completion order to combine_context_window_results.
         """
+        model_options = copy_window_value(model_options, device)
         results = []
         for window_idx, window in enumerated_context_windows:
             model_management.throw_exception_if_processing_interrupted()
             sub_x = window.get_tensor(x_in, device)
             sub_conds = [self.get_resized_cond(c, x_in, window, device) for c in conds]
+            sub_conds = copy_window_value(sub_conds, device)
             previous = model_options.get("transformer_options", {})
             mappings = previous.get("context_window_mapping", (WindowMapping(tuple(x_in.shape), ()),))
             if len(mappings) != 1:
