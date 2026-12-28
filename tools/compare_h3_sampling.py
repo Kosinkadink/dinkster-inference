@@ -1,8 +1,9 @@
-"""Bounded ordinary H3 sampling diagnostics; default to CPU preflight, never CUDA.
+"""Bounded ordinary H3/Flux sampling diagnostics; default to CPU preflight.
 
 Run with the retained X570 interpreter and rolling post2 overlay. --run belongs
 only to the exclusively claimed machine worker after coordinator clearance.
-No encoder, decoder, node host, placement or sequence adapter is imported.
+Only --prepare-flux-conditioning runs a CPU encoder. No decoder, node host,
+placement or sequence adapter is imported.
 """
 
 from __future__ import annotations
@@ -42,6 +43,13 @@ WORKFLOW_SHA = "c5611d3f5862f5a2cbf5d05dc0eacaf91ae0c1684390a683b66380faa6ec4641
 CONDITIONING_SHA = "6f9a4c909a0d55d3128ffec492c5eb9b74fd916e7a4c214bc30e0c1cea1e7513"
 CONTROL_SHA = "f7e597e5e6938161fd59ea7d4a7612e4c836587b721542f313c5c3ec08863deb"
 SHAPES = ((1, 24, 17, 48, 84), (1, 32, 2, 93))
+FLUX_SHAPE = (1, 16, 128, 128)
+FLUX_CHECKPOINT_SHA = "bafdecaeba7b787284142247841a97f26b08185c392065666d6e48c0be9762ce"
+FLUX_PROMPT = "A red fox sitting on a mossy log in a misty pine forest at dawn, soft light through the trees, detailed fur, shallow depth of field."
+FLUX_ENCODERS = {
+    "clip_l.safetensors": "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
+    "t5xxl_fp16.safetensors": "6e480b09fae049a72d2a8c5fbccb8d3e92febeb233bbe9dfe7256958a9167635",
+}
 
 
 def digest(path):
@@ -228,9 +236,38 @@ def load_modules(stock, cpu):
     return modules
 
 
-def inputs(modules, assets):
+def inputs(modules, assets, family="h3"):
     import torch
 
+    if family == "flux":
+        saved = json.loads((assets / "flux-conditioning.json").read_text())
+        conditioning = assets / "flux-conditioning.pt"
+        if (saved["prompt"] != FLUX_PROMPT or saved["encoders"] != FLUX_ENCODERS
+                or saved["guidance"] != 3.5 or digest(conditioning) != saved["sha256"]):
+            raise RuntimeError("Flux prompt, encoder or saved conditioning identity changed")
+        conds = torch.load(conditioning, map_location="cpu", weights_only=True)
+        if len(conds) != 1:
+            raise RuntimeError("Expected one Flux conditioning entry")
+        tensor, meta = conds[0]
+        if (tuple(tensor.shape) != (1, 256, 4096) or tensor.dtype != torch.float32
+                or not torch.isfinite(tensor).all() or not torch.count_nonzero(tensor)
+                or set(meta) != {"pooled_output", "guidance"} or meta["guidance"] != 3.5
+                or tuple(meta["pooled_output"].shape) != (1, 768)
+                or meta["pooled_output"].dtype != torch.float32
+                or not torch.isfinite(meta["pooled_output"]).all() or not torch.count_nonzero(meta["pooled_output"])):
+            raise RuntimeError("Unexpected or nonfinite Flux conditioning")
+        latent = torch.zeros(FLUX_SHAPE)
+        noise = modules["sample"].prepare_noise(latent, 1064)
+        config = modules["supported_models"].Flux({})
+        sampling = modules["model_base"].model_sampling(config, modules["model_base"].ModelType.FLUX)
+        sigmas = modules["samplers"].calculate_sigmas(sampling, "simple", 20).cpu()
+        manifest = {"prompt": FLUX_PROMPT, "conditioning_sha256": saved["sha256"],
+                    "encoders": FLUX_ENCODERS, "guidance": 3.5,
+                    "noise": [{"shape": list(noise.shape), "dtype": str(noise.dtype),
+                               "sha256": hashlib.sha256(noise.numpy().tobytes()).hexdigest()}],
+                    "sigmas": sigmas.tolist(), "sampling_settings": config.sampling_settings,
+                    "sampling_shift": sampling.shift}
+        return conds, latent, noise, sigmas, manifest
     workflow = assets / "inputs/workflow.json"
     conditioning = assets / "text/71ebb3cceec81f5d.pt"
     if digest(workflow) != WORKFLOW_SHA or digest(conditioning) != CONDITIONING_SHA:
@@ -260,14 +297,40 @@ def inputs(modules, assets):
     return conds, latent, noise, sigmas, manifest
 
 
+def prepare_flux_conditioning(modules, assets, encoders):
+    import torch
+
+    if any((assets / name).exists() for name in ("flux-conditioning.pt", "flux-conditioning.json")):
+        raise RuntimeError("Refusing to replace existing Flux conditioning")
+    paths = [encoders / name for name in FLUX_ENCODERS]
+    if any(digest(path) != FLUX_ENCODERS[path.name] for path in paths):
+        raise RuntimeError("Flux encoder files differ from the retained sampling workflow")
+    sd = modules["sd"]
+    with torch.inference_mode():
+        clip = sd.load_clip([str(path) for path in paths], clip_type=sd.CLIPType.FLUX,
+                            model_options={"load_device": torch.device("cpu"), "offload_device": torch.device("cpu"),
+                                           "initial_device": torch.device("cpu"), "dtype": torch.float32},
+                            disable_dynamic=True)
+        encoded = clip.encode_from_tokens(clip.tokenize(FLUX_PROMPT), return_dict=True)
+        conds = [[encoded.pop("cond").cpu(), {"pooled_output": encoded["pooled_output"].cpu(), "guidance": 3.5}]]
+    assets.mkdir(parents=True, exist_ok=True)
+    with (assets / "flux-conditioning.pt").open("xb") as output:
+        torch.save(conds, output)
+    write_json(assets / "flux-conditioning.json",
+               {"prompt": FLUX_PROMPT, "encoders": FLUX_ENCODERS, "guidance": 3.5,
+                "encoding": "CPU float32, local tokenizers, no encoder in sampler rows",
+                "sha256": digest(assets / "flux-conditioning.pt")})
+    return inputs(modules, assets, "flux")[-1]
+
+
 @contextmanager
 def observe(modules, model, side, state):
     """Observe existing calls; never create queues, pins, slots or enable flags."""
     import torch
 
-    units = list(model.blocks)
-    if len(units) != 50:
-        raise RuntimeError("The frozen H3 checkpoint must have 50 blocks")
+    units = list(model.blocks) if state["family"] == "h3" else list(model.double_blocks) + list(model.single_blocks)
+    if len(units) != (50 if state["family"] == "h3" else 57):
+        raise RuntimeError("The frozen checkpoint has an unexpected block count")
     indices = {id(unit): index for index, unit in enumerate(units)}
     with ExitStack() as stack:
         kitchen = importlib.import_module("comfy_kitchen")
@@ -390,15 +453,23 @@ def child(options):
         raise RuntimeError("Retained AIMDO version changed")
     if not stock and digest(control.__file__) != CONTROL_SHA:
         raise RuntimeError("Rolling AIMDO control identity changed")
-    conds, latent, noise, sigmas, manifest = inputs(modules, options.assets)
+    if options.prepare_flux_conditioning:
+        manifest = prepare_flux_conditioning(modules, options.assets, options.encoders)
+        write_json(options.output_dir / "normal-preflight.json",
+                   {"inputs": manifest, "identity": identity, "harness": source,
+                    "cuda_devices": 0, "cuda_available": False, "conditioning_only": True})
+        return
+    conds, latent, noise, sigmas, manifest = inputs(modules, options.assets, options.family)
     checkpoint_stat = options.checkpoint.stat()
     record = {"side": options.child, "identity": identity, "inputs": manifest, "harness": source,
               "product": STOCK if stock else PRODUCT,
               "checkpoint": {"path": str(options.checkpoint), "bytes": checkpoint_stat.st_size,
                              "mtime_ns": checkpoint_stat.st_mtime_ns},
               "cpu_preflight": cpu, "budget_bytes": BUDGET,
-              "config": {"seed": 1064, "geometry": [1344, 768, 56], "cfg": 1.0,
-                         "steps": 20, "samplings": 2, "sampler": "res_multistep", "scheduler": "simple",
+              "config": {"family": options.family, "seed": 1064,
+                         "geometry": [1344, 768, 56] if options.family == "h3" else [1024, 1024, 1], "cfg": 1.0,
+                         "steps": 20, "samplings": 2,
+                         "sampler": "res_multistep" if options.family == "h3" else "euler", "scheduler": "simple",
                          "compute": "bfloat16", "attention": "CK INT8", "graphs": False, "compiler": False,
                          "cpu_import_attention": "pytorch" if cpu else None},
               "budget_policy": "AIMDO simple headroom and model-management reserve; not a hard Torch allocation cap",
@@ -456,9 +527,9 @@ def child(options):
     guider = modules["samplers"].CFGGuider(model)
     guider.inner_set_conds({"positive": conds})
     guider.set_cfg(1.0)
-    sampler = modules["samplers"].sampler_object("res_multistep")
+    sampler = modules["samplers"].sampler_object(record["config"]["sampler"])
     state = {"profiling": False, "owners": {}, "admission": Counter(), "planned_packed": 0,
-             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20}
+             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20, "family": options.family}
     trace = options.output_dir / (options.child + "-trace.json")
     record["passes"] = []
     with observe(modules, model.model.diffusion_model, options.child, state), torch.inference_mode():
@@ -522,7 +593,8 @@ def child(options):
                 if any(len(getattr(owner, field)) for owner in state["owners"].values()
                        for field in ("queues", "prefetches", "casts")):
                     raise RuntimeError("Sampling retained invocation-owned work after return")
-                for name, tensor, shape in zip(("video", "audio"), result.unbind(), SHAPES):
+                outputs = zip(("video", "audio"), result.unbind(), SHAPES) if options.family == "h3" else [("latent", result, FLUX_SHAPE)]
+                for name, tensor, shape in outputs:
                     if tuple(tensor.shape) != shape or not bool(torch.isfinite(tensor).all()):
                         raise RuntimeError("Unexpected or nonfinite sampled latent")
                     import numpy as np
@@ -600,11 +672,17 @@ def main(stops):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--approved-head", required=True, help="Exact reviewed 40-hex harness commit, for preflight and execution")
     parser.add_argument("--approved-preflight-sha256", help="Reviewed aggregate preflight.json digest, required for --run")
+    parser.add_argument("--family", choices=("h3", "flux"), default="h3")
+    parser.add_argument("--prepare-flux-conditioning", action="store_true", help="CPU-only saved-prompt preparation, no diffusion model")
+    parser.add_argument("--encoders", type=Path, help="Existing local CLIP-L and T5 FP16 directory for preparation")
     parser.add_argument("--run", action="store_true", help="GPU execution requires separate coordinator clearance")
     parser.add_argument("--child", choices=("normal", "packed", "stock"))
     parser.add_argument("--parent-pid", type=int)
     parser.add_argument("--output-lock-fd", type=int)
     options = parser.parse_args()
+    if options.prepare_flux_conditioning and (options.run or options.family != "flux" or options.encoders is None
+                                             or options.child not in (None, "normal")):
+        parser.error("Conditioning preparation requires --family flux --encoders and forbids --run or other rows")
     if options.child:
         child(options)
         return
@@ -629,17 +707,19 @@ def parent(options, source, stops, output_lock_fd):
         # Exclusive creation also prevents retry after a child fails before its receipt.
         with (options.output_dir / "run-started.json").open("x") as marker:
             json.dump({"product": PRODUCT, "stock": STOCK, "harness": source}, marker)
-        if digest(options.checkpoint) != CHECKPOINT_SHA:
+        if digest(options.checkpoint) != (CHECKPOINT_SHA if options.family == "h3" else FLUX_CHECKPOINT_SHA):
             raise RuntimeError("Checkpoint identity changed")
     else:
         if any(path.name != ".adapter.lock" for path in options.output_dir.iterdir()):
             raise RuntimeError("Preflight output must be a new empty directory")
-        if options.checkpoint.stat().st_size != 34038892334:
+        if options.checkpoint.stat().st_size != (34038892334 if options.family == "h3" else 12327385920):
             raise RuntimeError("Checkpoint size changed")
+        if options.family == "flux" and digest(options.checkpoint) != FLUX_CHECKPOINT_SHA:
+            raise RuntimeError("Flux CPU preflight requires the exact FP8-new checkpoint")
     outer_deadline = time.monotonic() + 10800
     checkpoint_stat = options.checkpoint.stat()
     records = {}
-    for side in ("normal", "packed", "stock"):
+    for side in (("normal",) if options.prepare_flux_conditioning else ("normal", "packed", "stock")):
         now = options.checkpoint.stat()
         if (now.st_size, now.st_mtime_ns) != (checkpoint_stat.st_size, checkpoint_stat.st_mtime_ns):
             raise RuntimeError("Checkpoint changed between rows")
@@ -649,12 +729,15 @@ def parent(options, source, stops, output_lock_fd):
         if side == "stock":
             environment.pop("PYTHONPATH", None)
         command = [sys.executable, str(Path(__file__).resolve()), "--child", side,
+                   "--family", options.family,
                    "--approved-head", options.approved_head, "--parent-pid", str(os.getpid()),
                    "--output-lock-fd", str(output_lock_fd),
                    "--assets", str(options.assets.resolve()), "--stock", str(options.stock.resolve()),
                    "--checkpoint", str(options.checkpoint.resolve()), "--output-dir", str(options.output_dir.resolve())]
         if options.run:
             command.extend(["--run", "--approved-preflight-sha256", options.approved_preflight_sha256])
+        if options.prepare_flux_conditioning:
+            command.extend(["--prepare-flux-conditioning", "--encoders", str(options.encoders.resolve())])
         suffix = "" if options.run else "-preflight"
         checked_process(command, environment, options.output_dir / f"{side}{suffix}.log",
                         min(outer_deadline, time.monotonic() + 3600), stops, output_lock_fd)
@@ -669,7 +752,7 @@ def parent(options, source, stops, output_lock_fd):
             import numpy as np
             differences = {}
             for iteration in range(2):
-                for name in ("video", "audio"):
+                for name in (("video", "audio") if options.family == "h3" else ("latent",)):
                     left = np.load(options.output_dir / f"normal-{iteration}-{name}.npy")
                     right = np.load(options.output_dir / f"{side}-{iteration}-{name}.npy")
                     exact = left.dtype == right.dtype and left.shape == right.shape and np.array_equal(left, right)
