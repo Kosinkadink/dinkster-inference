@@ -124,7 +124,57 @@ from torch.multiprocessing.reductions import StorageWeakRef
 import dinkster_inference
 import dinkster_inference.patcher_extension
 
-LOCK = threading.RLock()
+class _Lock:
+    """The lock of this module, which one thread takes as often as it likes, as it does a
+    `threading.RLock`. The work of the finalizers of patchers calls callbacks and is never
+    done by a thread that has the lock (`settle`): a thread that lets go of it for good
+    looks for that work afterwards, so whoever said under the lock that a model is no
+    longer busy has looked once that is said."""
+
+    def __init__(self):
+        self._lock, self._thread = threading.RLock(), threading.local()
+
+    def mine(self):
+        """Whether the calling thread has the lock, or is about to have it or to have let
+        go of it."""
+        return getattr(self._thread, "taken", 0) > 0
+
+    def _is_owned(self):
+        # Callers ask a `threading.RLock` this, to show that a callback runs outside the lock.
+        return self._lock._is_owned()
+
+    def acquire(self, blocking=True, timeout=-1, look=True):
+        self._thread.taken = getattr(self._thread, "taken", 0) + 1
+        try:
+            if self._lock.acquire(blocking, timeout):
+                return True
+        except BaseException:
+            # Not taken, and the thread does not have it: the error goes on as it is, and
+            # the next thread that lets go of the lock looks for work.
+            self._thread.taken -= 1
+            raise
+        self._let_go(look)
+        return False
+
+    def release(self, look=True):
+        self._lock.release()
+        self._let_go(look)
+
+    def _let_go(self, look=True):
+        # Without `look` the caller is where no callback may run (`taking_pins`), and leaves
+        # the work to the next thread that lets go of the lock.
+        self._thread.taken -= 1
+        if look and not self._thread.taken and _LEFT:
+            settle()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *error):
+        self.release()
+
+
+LOCK = _Lock()
 # How many calls of the functions marked `serialized` are under way. They load and unload
 # models, any model: while one is under way no finalizer starts its work on a model.
 _CHANGING = 0
@@ -269,7 +319,7 @@ def serialized(function):
     @functools.wraps(function)
     def call(*args, **kwargs):
         global _CHANGING
-        with _looking_after(), LOCK:
+        with LOCK:
             _CHANGING += 1
             try:
                 return function(*args, **kwargs)
@@ -568,25 +618,30 @@ def _left(left, marks, unmarked=None):
                 if first_error is None:
                     first_error = error
     finally:
-        with LOCK:
-            completed_models = list(left.models)
-            _JOBS[:] = [active for active in _JOBS if active is not left]
-            left.working.clear()
-            left.models.clear()
-            left.running.clear()
-            left.ran_on.clear()
-            left.devices.clear()
-            left.weights.clear()
-            left.idle.clear()
-            left.streams.clear()
-            left.queued.clear()
-            left._release.clear()
-    # The job's completion is proven and its ownership is gone. Outside LOCK, patchers of
-    # its models that have gone, and that waited for work the job had queued, do their
-    # work, and the reclaim a reset deferred because it left this job's live pins alone is
-    # retried. Each is tried whatever the one before it did.
-    for step in (settle,
-                 lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
+        try:
+            with LOCK:
+                completed_models = list(left.models)
+                _JOBS[:] = [active for active in _JOBS if active is not left]
+                left.working.clear()
+                left.models.clear()
+                left.running.clear()
+                left.ran_on.clear()
+                left.devices.clear()
+                left.weights.clear()
+                left.idle.clear()
+                left.streams.clear()
+                left.queued.clear()
+                left._release.clear()
+        except BaseException as error:
+            # The job's completion is proven and its ownership is gone, and the lock is let
+            # go of: patchers of its models that have gone, and that waited for work the job
+            # had queued, do their work there (`_Lock`). It calls callbacks, and one that
+            # does not return must not end what follows or stand for an earlier error.
+            if first_error is None:
+                first_error = error
+    # The reclaim a reset deferred because it left this job's live pins alone is retried,
+    # outside the lock. Each step is tried whatever the one before it did.
+    for step in (lambda: dinkster_inference.model_management.reclaim_reset_pins(completed_models),
                  dinkster_inference.model_management.reclaim_reset_backing):
         try:
             step()
@@ -1147,8 +1202,7 @@ def leaving(patcher, work):
 
     The patcher is put down before anything is asked, so whoever is busy with the model
     finds it when it is done. Nothing here waits for a lock, and the work is never done
-    by a thread that has the lock of this module, nor where that lock is let go: it calls
-    callbacks. Work that waits is done by whoever looks next (`_claim_work`)."""
+    by a thread that has the lock of this module: it calls callbacks."""
     _LEFT.append(_Leaving(patcher, work))
     settle()
 
@@ -1199,20 +1253,19 @@ def _claim_work():
     takes the model to itself, a load and an unload are put down before they read the
     claim. So at least one of them sees the other, and the work and they never both go
     ahead. A claim that sees the model busy is given back, and the model is asked about
-    once more. A claim somebody else has is theirs to see to.
-
-    Work that is left waits for whoever looks next. Nobody looks where the lock is let go:
-    the work calls callbacks, and an error of one would be taken for an error of whatever
-    the lock was held for. A load, an unload and a block that is left look when they are
-    over, a run that was refused looks when it has taken itself off again, and the end of
-    a job looks once its completion is proven. A run whose blocks are left is over when
-    what it queued has run, which nobody says: its work waits for the next of those.
+    once more. Whoever is no longer busy says so under the lock and looks here when it
+    lets go of the lock, so the work is left only to somebody who is busy after the claim
+    was given back. A claim somebody else has is theirs to see to: they look here again
+    when they have given it back. A run whose blocks are left is over when what it queued
+    has run, which nobody says: the work then waits for the next thread that lets go of
+    the lock, as the end of the job does.
 
     The work of the last dynamic patcher of a model gives up the pins of the model, which
     a thread that takes pinned memory walks as well (`taking_pins`), and that thread is no
     job. It is busy with the model like the others: it puts its claim down before it
     reads the claim here. It ends its claim without the lock and looks for no work, since
-    it may be inside a load or a page-out, so its work waits for whoever looks next too."""
+    it may be inside a load or a page-out, so the work is left to the next thread that
+    lets go of the lock."""
     taken = []
     for entry in list(_LEFT):
         model, claim = entry.model, entry.claim
@@ -1229,11 +1282,11 @@ def _claim_work():
 def _do(taken):
     """Does the work of the patchers of the models whose claims `_claim_work` returned, also
     of those that go meanwhile, and gives the claims back. Returns whether there were any.
-    A thread that has the lock gives them back at once: the work is for whoever looks
-    next. Work that raises what is no `Exception`, as a cancellation does, ends
+    A thread that has the lock gives them back at once and looks again when it lets go
+    of the lock. Work that raises what is no `Exception`, as a cancellation does, ends
     this: the claims that are left are given back, with the work of their patchers still
     to do for whoever looks next, and the error goes on as it is."""
-    if LOCK._is_owned():
+    if LOCK.mine():
         for claim, _ in taken:
             claim.release()
         return False
@@ -1274,28 +1327,11 @@ def _do_for(model):
 
 def settle():
     """Does the work of the finalizers of the patchers that have gone and whose models
-    nothing is busy with. A thread that has the lock does none: that work calls
-    callbacks."""
-    if LOCK._is_owned():
+    nothing is busy with. A thread that has the lock leaves it for when it lets go."""
+    if LOCK.mine():
         return
     while _do(_claim_work()):
         pass
-
-
-@contextlib.contextmanager
-def _looking_after():
-    """Looks for the work of patchers that have gone once the block is left, whatever it
-    did: inside it the caller was busy with models, and has said under the lock that it
-    no longer is. An error of the block is the one raised."""
-    try:
-        yield
-    except BaseException:
-        try:
-            settle()
-        except BaseException:
-            logging.exception("The work of the finalizer of a patcher was ended beside another error")
-        raise
-    settle()
 
 
 def join_held(models_to_load):
@@ -1439,7 +1475,8 @@ def taking_pins(patcher):
     claim, as where the model is in use, and falls back as it does wherever no pin can be
     had."""
     key, taken = id(patcher.model), False
-    if LOCK.acquire(blocking=False):
+    # The caller may be inside a load or a page-out: it does no finalizer's work here.
+    if LOCK.acquire(blocking=False, look=False):
         try:
             taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
             if taken:
@@ -1449,7 +1486,7 @@ def taking_pins(patcher):
                     del _TAKING_PINS[key]
                     taken = False
         finally:
-            LOCK.release()
+            LOCK.release(look=False)
     try:
         yield taken
     finally:
@@ -1623,8 +1660,6 @@ def executing(patchers, *, places=()):
                     else:
                         me.running[model] = previous
         if at_work is not None:
-            # Whoever had the claim may have given it back for the run that is off again.
-            settle()
             patcher = models[at_work]
             raise AdmissionRefused(
                 f"{at_work.__class__.__name__} has the work of a patcher that has gone done on it: its "
