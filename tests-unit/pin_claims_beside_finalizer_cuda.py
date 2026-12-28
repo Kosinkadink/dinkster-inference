@@ -60,7 +60,6 @@ import contextlib
 import ctypes
 import gc
 import hashlib
-import importlib
 import importlib.metadata
 import json
 import logging
@@ -467,14 +466,13 @@ def library():
     process imports it. Starts no device."""
     import dinkster_aimdo
 
-    folder = Path(dinkster_aimdo.__file__).resolve().parent
-    version = getattr(dinkster_aimdo, "__version__", None)
-    if version is None:
-        try:
-            version = importlib.import_module("dinkster_aimdo._version").__version__
-        except Exception:
-            version = importlib.metadata.version("dinkster-aimdo")
-    return {"module": str(folder), "version": version, "natives": {str(path): digest(path) for path in sorted(folder.glob("*.so"))}}
+    natives = {path.resolve() for folder in dinkster_aimdo.__path__
+               if (path := Path(folder) / "aimdo.so").is_file()}
+    if len(natives) != 1:
+        raise RuntimeError(f"Expected one AIMDO native in the module search path, found {sorted(map(str, natives))}")
+    native = natives.pop()
+    return {"module": str(native.parent), "version": importlib.metadata.version("dinkster-aimdo"),
+            "natives": {str(native): digest(native)}}
 
 
 def command(arguments):
