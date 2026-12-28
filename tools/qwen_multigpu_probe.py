@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runs", type=int, default=6)
     parser.add_argument("--tokens", type=int, default=128)
+    parser.add_argument("--counts", nargs=2, type=int)
     args = parser.parse_args()
     if args.runs < 2 or not 1 <= args.tokens <= 512:
         parser.error("require at least two runs and 1-512 output tokens")
@@ -71,6 +72,8 @@ def main():
     started = time.perf_counter()
     inventory = checkpoint_inventory(args.model_dir, capacity=1024)
     model = load_checkpoint(inventory)
+    if args.counts and (min(args.counts) < 1 or sum(args.counts) != model.num_layers):
+        parser.error("--counts must assign every model layer to two nonempty ranges")
     load_ms = (time.perf_counter() - started) * 1000
     ids = json.loads((args.controls / "torch-8B-BF16-quiet.json").read_text())["prompt"]
     assert len(ids) == 512
@@ -122,7 +125,8 @@ def main():
             1024,
             counts=[model.num_layers]
             if label == "single"
-            else [model.num_layers // 2, model.num_layers - model.num_layers // 2],
+            else args.counts
+            or [model.num_layers // 2, model.num_layers - model.num_layers // 2],
             room=room,
         ) as (placed, placement):
             sync()

@@ -65,6 +65,39 @@ The adapter records 5,234,688 bytes of inter-range hidden movement for 8B and
 single-device execution. These are adapter copy counters, not a profiler
 claim about all driver traffic. Weights remain resident during generation.
 
+## The asymmetric 12+24 validation preserves the resident result
+
+The separately requested 8B packet uses layers 0-11 on GPU1 and 12-35 on
+GPU2, with embeddings on GPU1 and final norm/head on GPU2. It uses the same
+guarded adapter pin, actual checkpoint, 512-token prompt, BF16 KV capacity
+1024 and six 128-output requests. This is resident range evidence, separate
+from every CPU-prefix hybrid experiment. Neither timed path uses profiling
+or graph replay; both have 48 GiB allocator caps per visible card.
+
+| Placement | First token ms | Remaining 127-token decode ms | Total ms |
+| --- | ---: | ---: | ---: |
+| Single GPU2 | 26.732 | 2875.838 | 2902.676 |
+| Split GPU1+2, 12+24 | 27.019 | 2957.826 | 2984.893 |
+
+All twelve full-request token arrays match; the untimed third-step logit
+max-abs error is 0. Shortened, changed-last-token and restored prompts each
+match for eight outputs. All callback prefixes, stable KV pointers and
+layer-local cache positions pass. Each of the 128 forwards calls each range
+once and the split counts 5,234,688 hidden-transfer bytes per full request.
+
+| Owner | Parameter bytes | Live KV bytes | Peak allocated bytes | Sampled device MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Split GPU1 | 5,875,374,080 | 50,331,648 | 5,999,247,872 | 6513 |
+| Split GPU2 | 10,506,096,640 | 100,663,296 | 10,680,307,712 | 10977 |
+
+Placement loads took 1758.023 ms single and 2467.413 ms split, excluded from
+the table. During the split phase GPU1/GPU2 reached 64/47 C; GPU1 initially
+registered 76 C while idle during the single-GPU2 phase after the preceding
+claim. No hardware thermal-slowdown flag was active. Claims were released.
+Reproduce with the same probe plus `--counts 12 24`; the complete record is
+`qwen8-shared-12-24` in the results JSON. This does not extend the hardware
+verdict to newer planner heads, automatic policies or shares policies.
+
 ## Actual allocations stay below the 48 GiB caps
 
 Logical cuda:0 maps to physical GPU1; logical cuda:1 maps to physical GPU2.
