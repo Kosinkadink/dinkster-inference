@@ -24,9 +24,6 @@ PREFETCH_QUEUES = LocalResources("queues")
 GRAPH_WARMED_MODULES = LocalResources("warmed")
 GRAPH_CAPTURE_STREAMS = LocalResources("streams")
 MALLOC_GRAPHS = LocalResources("allocations")
-MALLOC_GRAPH_BREAKS = 0
-MALLOC_GRAPH_ROGUES = 0
-MALLOC_GRAPH_USED = False
 DIFFUSION_GRAPHS_WARNED = False
 
 @contextlib.contextmanager
@@ -91,8 +88,7 @@ def _release_graph_resources(resources):
         _EXECUTION.reset(token)
 
 def _malloc_graph_break():
-    global MALLOC_GRAPH_BREAKS
-    MALLOC_GRAPH_BREAKS += 1
+    _graph_state().resources.malloc_graph_breaks += 1
     logging.debug("Comfy model compiler graph break")
 
 def malloc_graph_enabled(device):
@@ -161,7 +157,6 @@ def _warmup_blas(device):
         torch.addmm(one[0], one, one)
 
 def malloc_graph_begin(device):
-    global MALLOC_GRAPH_USED
     if not malloc_graph_enabled(device):
         return
     _graph_state().devices.add(device)
@@ -196,7 +191,7 @@ def malloc_graph_begin(device):
         ck.set_allocation_context(pause_malloc_graph())
     graph._comfy_active = True
     graph._comfy_depth += 1
-    MALLOC_GRAPH_USED = True
+    _graph_state().resources.malloc_graph_used = True
 
 def malloc_graph_end():
     thread_id = threading.get_ident()
@@ -208,8 +203,6 @@ def malloc_graph_end():
         graph._comfy_active = graph._comfy_depth > 0
 
 def cleanup_malloc_graph(*, streams_done=False):
-    global MALLOC_GRAPH_ROGUES
-
     graph = MALLOC_GRAPHS.pop(_graph_state().resources.thread, None)
     first_error = None
     if graph is not None:
@@ -229,7 +222,7 @@ def cleanup_malloc_graph(*, streams_done=False):
             except Exception as error:
                 if first_error is None:
                     first_error = error
-        MALLOC_GRAPH_ROGUES += graph.rogue_count
+        _graph_state().resources.malloc_graph_rogues += graph.rogue_count
         del graph
     if first_error is not None:
         raise first_error
@@ -340,10 +333,6 @@ def _drop_graph(module, *, streams_done=False):
             del module._comfy_graph
 
 def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
-    global MALLOC_GRAPH_BREAKS
-    global MALLOC_GRAPH_ROGUES
-    global MALLOC_GRAPH_USED
-
     queues = list(PREFETCH_QUEUES)
     # Reset before walking so a failing entry can't leave stale queues behind for every later node.
     PREFETCH_QUEUES.clear()
@@ -412,11 +401,15 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
             first_error = e
     if release_graphs:
         GRAPH_WARMED_MODULES.clear()
-    if MALLOC_GRAPH_USED:
-        logging.info("Comfy model compiler graph breaks: %d, rogues: %d", MALLOC_GRAPH_BREAKS, MALLOC_GRAPH_ROGUES)
-    MALLOC_GRAPH_BREAKS = 0
-    MALLOC_GRAPH_ROGUES = 0
-    MALLOC_GRAPH_USED = False
+        # Retained recorders keep their diagnostics until their owner releases
+        # them, including rogue counts only available when the recorder ends.
+        resources = _graph_state().resources
+        if resources.malloc_graph_used:
+            logging.info("Comfy model compiler graph breaks: %d, rogues: %d",
+                         resources.malloc_graph_breaks, resources.malloc_graph_rogues)
+        resources.malloc_graph_breaks = 0
+        resources.malloc_graph_rogues = 0
+        resources.malloc_graph_used = False
     if first_error is not None:
         raise first_error
 

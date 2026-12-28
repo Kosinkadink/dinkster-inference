@@ -250,7 +250,8 @@ def test_blas_warmup_precedes_new_allocation_recordings(monkeypatch, enabled, re
         events.append("warmup")
 
     monkeypatch.setattr(prefetch, "MALLOC_GRAPHS", graphs)
-    monkeypatch.setattr(prefetch, "MALLOC_GRAPH_USED", False)
+    diagnostics = prefetch._graph_state().resources
+    monkeypatch.setattr(diagnostics, "malloc_graph_used", False)
     monkeypatch.setattr(prefetch, "GRAPH_CAPTURE_STREAMS", {device: capture_stream} if retained_capture_stream else {torch.device("cuda:0"): object()})
     monkeypatch.setattr(prefetch, "malloc_graph_enabled", lambda device: enabled)
     monkeypatch.setattr(prefetch, "_warmup_blas", warmup)
@@ -267,7 +268,7 @@ def test_blas_warmup_precedes_new_allocation_recordings(monkeypatch, enabled, re
     warmup_events = ["warmup"] + (["capture_stream", "warmup", "default_stream"] if retained_capture_stream else [])
     recording_events = warmup_events + ["record", "pop"]
     assert events == (recording_events + ["push", "pop"] + recording_events if enabled else [])
-    assert prefetch.MALLOC_GRAPH_USED == enabled
+    assert diagnostics.malloc_graph_used == enabled
 
 
 @pytest.mark.parametrize("recapture", [False, True])

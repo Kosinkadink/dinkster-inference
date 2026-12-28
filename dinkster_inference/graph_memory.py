@@ -12,6 +12,9 @@ class GraphResources:
         self.streams = {}
         self.allocations = {}
         self.graphs = weakref.WeakKeyDictionary()
+        self.malloc_graph_breaks = 0
+        self.malloc_graph_rogues = 0
+        self.malloc_graph_used = False
 
 
 class GraphState:

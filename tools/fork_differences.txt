@@ -7,6 +7,7 @@
 # A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
+# Recorder diagnostics survive peer cleanup and remain with their job and worker.
 dinkster_inference/model_prefetch.py
 # A model state does not read out or replace the values of a model that another job runs.
 dinkster_inference/model_state.py
@@ -48,3 +49,6 @@ tests-unit/comfy_quant/test_mixed_precision.py
 tests-unit/comfy_test/test_muse_glimmer.py
 # LTX graph scope assertions need deterministic fixture values pending upstream PR #18640.
 tests-unit/comfy_test/ltx_graph_test.py
+# Graph scope tests read diagnostics from the recorder's owner rather than process globals.
+tests-unit/comfy_test/model_prefetch_cleanup_test.py
+tests-unit/comfy_test/diffusion_graph_test.py
