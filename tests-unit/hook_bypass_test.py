@@ -209,7 +209,8 @@ def hook_group(patcher, patches, strength_patch, keyframe_strength):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(monkeypatch, reverse):
+@pytest.mark.parametrize("scheduled", [(False, False), (False, True), (True, False), (True, True)])
+def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(monkeypatch, reverse, scheduled):
     assert samplers.CFGGuider.supports_model_hooks is True
 
     class Model(torch.nn.Module):
@@ -239,7 +240,7 @@ def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(mo
     model = Model()
     patcher = dynamic_patcher(model, monkeypatch)
     global_group = hooks.HookGroup()
-    global_hooks = [weight_hook(-(2 ** 24), True), weight_hook(1, True)]
+    global_hooks = [weight_hook(-(2 ** 24), scheduled[0]), weight_hook(1, scheduled[1])]
     for hook in reversed(global_hooks) if reverse else global_hooks:
         global_group.add(hook)
     patcher.set_attachments("model_hooks", global_group)
@@ -254,6 +255,9 @@ def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(mo
     x = torch.tensor([[[[1.0, 2.0]]]])
     plain = x * (2 ** 24)
     active = x * (0 if reverse else 1)
+    # At sigma 10 scheduled rows are off. A constant -2**24 cancels the base;
+    # a constant +1 rounds away unless the cancellation has already happened.
+    inactive = active if not any(scheduled) else plain if scheduled[0] else torch.zeros_like(x)
 
     class Guider(samplers.CFGGuider):
         def outer_sample(self, noise, latent_image, sampler, sigmas, *args, **kwargs):
@@ -264,7 +268,7 @@ def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(mo
                             hook.initialize_timesteps(model)
             patcher.pre_run()
             try:
-                for sigma, global_prediction in ((10.0, plain), (5.0, active)):
+                for sigma, global_prediction in ((10.0, inactive), (5.0, active)):
                     options = {**self.model_options, "transformer_options": {"sample_sigmas": sigmas}}
                     positive_out, negative_out, auxiliary_out = samplers.calc_cond_batch(
                         model, list(self.conds.values()), x, torch.tensor([sigma]), options)
@@ -282,7 +286,8 @@ def test_model_carried_schedules_reach_branches_and_keep_regional_predictions(mo
     assert guider.model_patcher is patcher
     for _ in range(2):
         guider.sample(x, x, None, torch.tensor([10.0, 5.0, 0.0]))
-    assert all(hook.strength == 0.0 for hook in global_hooks)
+    assert all(hook.strength == (0.0 if is_scheduled else 1.0)
+               for hook, is_scheduled in zip(global_hooks, scheduled))
     assert positive[0][1]["hooks"] is region and "hooks" not in positive[1][1]
     torch.testing.assert_close(model.apply_model(x, None, {}), plain, rtol=0, atol=0)
 
