@@ -434,12 +434,23 @@ def _stage_next(queue, device):
                     break
                 if s in scratch_only:
                     continue
+                # Below-watermark transfers also read the model's host pins.
+                # Keep their original owner until proven cleanup, even when
+                # the caster chooses a source other than a planned packed pin.
+                with dinkster_inference.memory_reservations.LOCK:
+                    pins = s._pin_state
+                    if not dinkster_inference.memory_reservations.staging_reader(pins):
+                        refused = "packed_source_changed"
+                        break
+                    record = {"signature": None, "resident": False, "allocation": s._v,
+                              "staging_pin_state": pins}
+                    dinkster_inference.model_management.PREFETCHED_CASTS[s] = record
                 signature = dinkster_aimdo.model_vbar.vbar_fault(s._v)
                 if signature is None:
                     refused = "vbar_fault_refused"
                     break
-                dinkster_inference.model_management.PREFETCHED_CASTS[s] = {"signature": signature, "resident": False, "allocation": s._v}
-                dinkster_inference.model_management.PREFETCHED_CASTS[s]["resident"] = dinkster_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature)
+                record["signature"] = signature
+                record["resident"] = dinkster_aimdo.model_vbar.vbar_signature_compare(signature, s._v_signature)
         except Exception:
             refused = "vbar_fault_error"
         if refused is None and dinkster_inference.model_management.scratch_hold(stream, modules[0]) is not hold:
