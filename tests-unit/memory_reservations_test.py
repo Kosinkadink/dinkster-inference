@@ -6,6 +6,7 @@ same rules on a real one.
 
 import asyncio
 import contextlib
+import ctypes
 import contextvars
 import itertools
 import math
@@ -24,7 +25,8 @@ args.cpu = True  # no test here touches a device; a hidden GPU must not fail the
 import comfy_aimdo.model_vbar  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
-from dinkster_inference import memory_reservations, model_patcher, samplers  # noqa: E402
+import dinkster_inference.model_state  # noqa: E402
+from dinkster_inference import memory_reservations, model_patcher, sampler_helpers, samplers  # noqa: E402
 
 GIB = 2 ** 30
 DEVICE = torch.device("cuda", 0)
@@ -344,6 +346,87 @@ def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world, monkeypatch)
     b.run(mm.unload_model_and_clones, clone, all_devices=True)
     assert first.loaded_size() == 0
     b.end()
+
+
+def test_sampling_copies_no_control_of_which_a_model_is_held_and_does_when_the_job_ends(world, monkeypatch):
+    monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
+
+    class Control:
+        """A control as sampling prepares it for a second device."""
+
+        def __init__(self, patcher):
+            self.patcher, self.multigpu_clones, self.previous_controlnet = patcher, {}, None
+
+        def get_models(self):
+            return [self.patcher]
+
+        def deepclone_multigpu(self, device, autoregister=False):
+            self.multigpu_clones[device] = Control(self.patcher)
+
+        def get_instance_for_device(self, device):
+            return self.multigpu_clones[device]
+
+        def set_previous_controlnet(self, control):
+            self.previous_controlnet = control
+
+    free, running = Control(Patcher(world, 1 * GIB)), Control(Patcher(world, 1 * GIB))
+    model = types.SimpleNamespace(get_additional_models_with_key=lambda key: [types.SimpleNamespace(load_device=OTHER)])
+    conds = {"positive": [{"control": free}], "negative": [{"control": running}]}
+    mm.load_models_gpu([free.patcher])
+    a = Job()
+    a.run(mm.load_models_gpu, [running.patcher], memory_required=1 * GIB)
+
+    # Another job runs one of the two controls. Sampling is told so, and has copied neither.
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        sampler_helpers.preprocess_multigpu_conds(conds, model, {})
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert not free.multigpu_clones and not running.multigpu_clones
+    assert running.patcher.loaded_size() == 1 * GIB and running.patcher.detached == 0
+
+    a.end()
+    sampler_helpers.preprocess_multigpu_conds(conds, model, {})
+    assert list(free.multigpu_clones) == [OTHER] and list(running.multigpu_clones) == [OTHER]
+    assert running.patcher.loaded_size() == 0
+
+
+def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monkeypatch):
+    def write_host_to_file(file, offset, size, pointer):
+        file.seek(offset)
+        file.write(ctypes.string_at(pointer, size))
+
+    # The state's model is one whose values AIMDO places, backed by a file, with no device behind it.
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
+    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
+    monkeypatch.setattr(mm, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mm, "synchronize", lambda: None)
+
+    class Values(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("k", torch.empty(4, 8))
+
+    state = dinkster_inference.model_state.ModelState()
+    model = state.load(Values(), DEVICE)
+    earlier = state.copy()
+    state.load(Values(), DEVICE)
+    a = Job()
+    a.run(memory_reservations.current).place(weights={state.patcher: 1})
+
+    # The job runs the model with the later values. Selecting the earlier ones is refused
+    # before the later ones are read out of the model, which would end the job's use of them.
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        earlier.load(Values(), DEVICE)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert state.tensors is None and state.patcher.attachments["model_state"] is state._values
+    # A state with the values the model has is selected beside the job: the model stays as it is.
+    same = state.copy()
+    assert same.load(Values(), DEVICE) is model
+
+    a.end()
+    assert earlier.load(Values(), DEVICE) is model
+    for selected in (state, same, earlier):
+        selected.release()
 
 
 def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is_refused(world):

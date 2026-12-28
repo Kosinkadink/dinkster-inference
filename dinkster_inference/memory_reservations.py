@@ -12,9 +12,9 @@ asked for and the models it loaded. Until the job ends, every other caller sees 
 device with the reserved memory taken: its loads are sized without it, `free_memory`
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
-`AdmissionRefused` instead of taking it. So is `unload_model_and_clones` of a model the
-job holds: its caller is about to change the model. Nothing here waits for another
-job. Within a job a device's working memory only grows and its models add up, so a load
+`AdmissionRefused` instead of taking it. So are `unload_model_and_clones` of a model
+the job holds, whose caller is about to change the model, and a model state that would
+replace the values of one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
 made in the middle of a forward takes nothing from the forward.
 
 The job is the calling context's: code after an await, and a thread or task that runs
@@ -467,18 +467,17 @@ def join_held(models_to_load):
     return load, joined
 
 
-def ensure_unheld(loaded_models):
-    """Refuses to unload `loaded_models` where another job holds one of them, and then
-    nothing is unloaded. Whoever unloads a model for good goes on to change it or to
-    copy it, and the job runs it as it is."""
+def ensure_unheld(patchers):
+    """Refuses to unload or change the models of `patchers` where another job holds one
+    of them. The caller asks before it touches any of them: whoever unloads a model for
+    good goes on to change it or to copy it, and the job runs it as it is."""
     with LOCK:
-        for loaded in loaded_models:
-            patcher = loaded.model
-            if patcher is not None and held(patcher.model):
+        for patcher in patchers:
+            if held(patcher.model):
                 raise AdmissionRefused(
-                    f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded under it; "
-                    "it may be unloaded when that job ends",
-                    MODEL_IN_USE, loaded.device, patcher.loaded_size(), 0, True)
+                    f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded or changed "
+                    "under it; it may be when that job ends",
+                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
 
 
 def ensure_room(device, minimum):

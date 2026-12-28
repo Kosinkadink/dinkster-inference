@@ -4,6 +4,8 @@
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 dinkster_inference/model_management.py
+# A model state does not read out or replace the values of a model that another job runs.
+dinkster_inference/model_state.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.

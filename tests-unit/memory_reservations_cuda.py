@@ -32,7 +32,7 @@ if DYNAMIC:
 
     assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops, samplers
+from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_state, ops, samplers
 
 memory_management.aimdo_enabled = DYNAMIC
 
@@ -400,6 +400,37 @@ def batching(report):
     settle(a, b)
 
 
+def state(report):
+    """A model state is not selected into a model that another job runs with other values."""
+    class Values(torch.nn.Module):
+        comfy_writable = DYNAMIC
+
+        def __init__(self):
+            super().__init__()
+            if DYNAMIC:
+                self.k = ops.WritableWeight((1024, 1024), torch.float32)
+            else:
+                self.register_buffer("k", torch.empty(1024, 1024))
+
+    a, b = Thread(), Thread()
+    selected = model_state.ModelState()
+    model = a.do(selected.load, Values(), device)
+    earlier = selected.copy()
+    a.do(selected.load, Values(), device)
+    try:
+        b.do(earlier.load, Values(), device)
+        raise AssertionError("a state replaced the values of a model under the job that runs it")
+    except memory_reservations.AdmissionRefused as refusal:
+        assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
+        report["state_refusal"] = described(refusal)
+    assert selected.tensors is None, "the running job's values were read out of the model"
+    a.end()
+    assert b.do(earlier.load, Values(), device) is model
+    selected.release()
+    earlier.release()
+    settle(a, b)
+
+
 def main():
     free = mm.get_free_memory(device)
     assert free > 8 * GIB, "this needs a device with 8 GiB free"
@@ -409,6 +440,7 @@ def main():
         beside_a_running_model(report)
         keeping(report)
         batching(report)
+        state(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return
 
@@ -485,8 +517,11 @@ def main():
     # 6. Sampling sizes its batches without what another job reserved.
     batching(report)
 
-    # 6. The end of a job waits for the job's own device work.
+    # 7. The end of a job waits for the job's own device work.
     release(report)
+
+    # 8. A model state leaves the values of a model another job runs.
+    state(report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 
