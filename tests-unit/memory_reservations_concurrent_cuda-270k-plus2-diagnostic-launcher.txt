@@ -1,0 +1,43 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag 5d8115333f98774aef334a0a4fdfdd76636520dc changed=[]
+script 435dc7551874825b0da717a93dac575430d8cb664c20e763119639e3e78484a8
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+as-it-is: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-diag/as-it-is.txt 2508 bytes sha256 62872d6f7ea7db97084c4c24ebc9429250e33734a1cd28fbb124698307f5b9ed, device has 60 MiB in use (60 before)
+as-it-is: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+as-it-is: ran what was checked: True; traced: False; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+as-it-is: forwards that differ [[], []]; errors the jobs ended by []
+as-it-is: streamed [96, 96], asked for scratch [96, 96], found it held [14, 8], scratch grown 64.0 MiB, rounds begun inside the other job's [10, 10]
+traced-1: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-diag/traced-1.txt 3779 bytes sha256 f00a8729d1f34aa34eeae3408c4eb8b4b60db8df4a4ed128bbe07634082ca783, device has 60 MiB in use (60 before)
+traced-1: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+traced-1: ran what was checked: True; traced: True; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-1: forwards that differ [[], []]; errors the jobs ended by []
+traced-1: streamed [96, 96], asked for scratch [96, 96], found it held [11, 9], scratch grown 64.0 MiB, rounds begun inside the other job's [9, 11]
+traced-1: trace records 1475, errors [], memory written again {"in_order": 3694, "not_in_order": 0, "not_timed": 0} between jobs
+traced-2: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-diag/traced-2.txt 3782 bytes sha256 053c0452dd3ea3620996886dd76e382f8eb53b12c2028fb2bb3fa5fb1f73352f, device has 60 MiB in use (60 before)
+traced-2: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+traced-2: ran what was checked: True; traced: True; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-2: forwards that differ [[], []]; errors the jobs ended by []
+traced-2: streamed [96, 96], asked for scratch [96, 96], found it held [21, 10], scratch grown 64.0 MiB, rounds begun inside the other job's [10, 9]
+traced-2: trace records 1475, errors [], memory written again {"in_order": 2427, "not_in_order": 0, "not_timed": 0} between jobs
+traced-3: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-diag/traced-3.txt 3781 bytes sha256 1317135af27547a792b49c0bfa66c61df340dc390613e43c031a222bbf54fecb, device has 60 MiB in use (60 before)
+traced-3: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+traced-3: ran what was checked: True; traced: True; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-3: forwards that differ [[], []]; errors the jobs ended by []
+traced-3: streamed [96, 96], asked for scratch [96, 96], found it held [8, 25], scratch grown 64.0 MiB, rounds begun inside the other job's [9, 11]
+traced-3: trace records 1475, errors [], memory written again {"in_order": 3132, "not_in_order": 0, "not_timed": 0} between jobs
+traced-4: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-diag/traced-4.txt 3784 bytes sha256 1c6e56ba7ddbafa2e9a48a46f0e86d88bbb000c1c8e408605204c28896beb82c, device has 60 MiB in use (60 before)
+traced-4: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+traced-4: ran what was checked: True; traced: True; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-4: forwards that differ [[], []]; errors the jobs ended by []
+traced-4: streamed [96, 96], asked for scratch [96, 96], found it held [12, 11], scratch grown 64.0 MiB, rounds begun inside the other job's [10, 9]
+traced-4: trace records 1475, errors [], memory written again {"in_order": 3586, "not_in_order": 0, "not_timed": 0} between jobs
+traced-5: exit 0, 7 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-diag/traced-5.txt 3783 bytes sha256 318396316107a769816e3c010a9ab2b33160901ba82ebd4068a34e2e83b3af7a, device has 60 MiB in use (60 before)
+traced-5: DISTINCT_MODELS_ONE_DEVICE_STREAMING_INCONCLUSIVE the model nobody holds had no pinned memory to give
+traced-5: ran what was checked: True; traced: True; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+traced-5: forwards that differ [[], []]; errors the jobs ended by []
+traced-5: streamed [96, 96], asked for scratch [96, 96], found it held [16, 22], scratch grown 64.0 MiB, rounds begun inside the other job's [9, 11]
+traced-5: trace records 1475, errors [], memory written again {"in_order": 2871, "not_in_order": 0, "not_timed": 0} between jobs
+NO-TRACED-RUN-DIFFERED 5 traced processes, 43 s
+claim exit 2
