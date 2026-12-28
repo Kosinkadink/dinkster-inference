@@ -72,3 +72,34 @@ class ExpertTiles(torch.nn.Module):
         tile_index, local_expert_id = divmod(expert_id, self.tile_size)
         with self.tile_resident(input, tile_index) as linear:
             return linear(input, local_expert_id)
+
+
+class ExpertTileSource:
+    """Lease paired projections from caller-owned, already-loaded tile banks.
+
+    ``layers`` maps absolute layer IDs to (gate_up, down) ExpertTiles. The
+    loader owns and registers those roots as independent dynamic units. This
+    binding neither loads weights nor changes their placement or ownership.
+    """
+
+    def __init__(self, layers):
+        self.layers = dict(layers)
+        for gate_up, down in self.layers.values():
+            if gate_up.num_experts != down.num_experts or gate_up.tile_size != down.tile_size:
+                raise ValueError("paired expert banks must have matching tile boundaries")
+
+    @contextlib.contextmanager
+    def acquire(self, layer, start, stop, *, device, dtype):
+        gate_up, down = self.layers[layer]
+        if (isinstance(start, bool) or not isinstance(start, int)
+                or isinstance(stop, bool) or not isinstance(stop, int)
+                or start < 0 or start >= gate_up.num_experts
+                or start % gate_up.tile_size
+                or stop != min(start + gate_up.tile_size, gate_up.num_experts)):
+            raise IndexError("expert lease must cover exactly one aligned tile")
+        # Only dtype and device are needed by the ordinary scoped caster.
+        anchor = torch.empty(0, device=device, dtype=dtype)
+        index = start // gate_up.tile_size
+        with gate_up.tile_resident(anchor, index) as project:
+            with down.tile_resident(anchor, index) as reduce:
+                yield project, reduce
