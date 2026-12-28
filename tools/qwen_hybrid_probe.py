@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--validate-extra", action="store_true")
     parser.add_argument("--cache-capacity", type=int)
     parser.add_argument("--gpu-prefill-prefix", action="store_true")
+    parser.add_argument("--fidelity", action="store_true")
+    parser.add_argument("--room-gib", type=float)
     args = parser.parse_args()
     if not 0 <= args.cpu_layers < 36 or args.runs < 2:
         parser.error("require 0-35 CPU layers and at least two runs")
@@ -42,6 +44,13 @@ def main():
         parser.error("--validate-extra requires --suffix-graphs")
     if args.gpu_prefill_prefix and (not args.split_suffix or args.cpu_fp32):
         parser.error("--gpu-prefill-prefix requires a BF16 --split-suffix")
+    if args.fidelity and (
+        not args.gpu_prefill_prefix or args.cpu_matvec or args.prefill_fp32_linear
+        or args.cpu_layers != 8 or not args.cache_capacity
+        or args.cache_capacity < 512 + args.tokens
+        or not 23 <= args.tokens <= 128
+    ):
+        parser.error("--fidelity requires the phase-aware eight-layer split and a fixed sufficient cache capacity")
 
     import psutil
     import safetensors.torch as st
@@ -50,6 +59,24 @@ def main():
     from dinkster_inference import ops, utils
     from dinkster_inference.text_encoders import llama
     from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+
+    reservation_bytes, free_after_reservation = 0, None
+    if args.room_gib is not None:
+        if args.room_gib <= 0 or args.fidelity:
+            parser.error("positive --room-gib is only for timed hybrid runs")
+        runtime = ctypes.CDLL("/usr/local/cuda/lib64/libcudart.so")
+        runtime.cudaMalloc.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t]
+        assert runtime.cudaSetDevice(0) == 0
+        assert runtime.cudaFree(None) == 0
+        free, total = ctypes.c_size_t(), ctypes.c_size_t()
+        assert runtime.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total)) == 0
+        reservation_bytes = free.value - int(args.room_gib * 1024**3)
+        assert reservation_bytes > 0
+        reservation = ctypes.c_void_p()
+        assert runtime.cudaMalloc(ctypes.byref(reservation), reservation_bytes) == 0
+        assert runtime.cudaMemGetInfo(ctypes.byref(free), ctypes.byref(total)) == 0
+        free_after_reservation = free.value
+        assert free_after_reservation <= int(args.room_gib * 1024**3)
 
     torch.set_num_threads(32)
     torch.set_num_interop_threads(1)
@@ -107,7 +134,7 @@ def main():
             label = f"{i}.{name}"
 
             def linear(x, module=module, original=original_linear, label=label):
-                if args.gpu_prefill_prefix and x.device.type == "cuda":
+                if args.gpu_prefill_prefix and x.device.type == "cuda" and not state.get("fidelity_resident"):
                     state["h2d_prefix_weight_bytes"] += module.weight.numel() * module.weight.element_size()
                     rows = prefill_weight_buffer.numel() // module.weight.shape[1]
                     outputs = []
@@ -187,9 +214,20 @@ def main():
         cpu_x, _, cpu_kv = llama.Llama2_.forward(prefix, *a, **prefix_kw)
         if gpu_prefill:
             restored = []
-            for (host_k, host_v, _), (gpu_k, gpu_v, index) in zip(past[:args.cpu_layers], cpu_kv):
+            for layer_index, ((host_k, host_v, _), (gpu_k, gpu_v, index)) in enumerate(zip(past[:args.cpu_layers], cpu_kv)):
+                if args.fidelity:
+                    before = [tensor[:, :, :index].cpu().clone() for tensor in (gpu_k, gpu_v)]
                 host_k[:, :, :index].copy_(gpu_k[:, :, :index])
                 host_v[:, :, :index].copy_(gpu_v[:, :, :index])
+                if args.fidelity:
+                    state["fidelity_transfers"].append({
+                        "layer": layer_index, "position": index,
+                        "key_exact": torch.equal(before[0], host_k[:, :, :index]),
+                        "value_exact": torch.equal(before[1], host_v[:, :, :index]),
+                        "key_max_abs": (before[0].float() - host_k[:, :, :index].float()).abs().max().item(),
+                        "value_max_abs": (before[1].float() - host_v[:, :, :index].float()).abs().max().item(),
+                        "dtype": str(host_k.dtype),
+                    })
                 state["d2h_prefix_kv_bytes"] += 2 * host_k.shape[0] * host_k.shape[1] * index * host_k.shape[3] * host_k.element_size()
                 restored.append((host_k, host_v, index))
             cpu_kv = restored
@@ -271,6 +309,116 @@ def main():
         layer.register_forward_pre_hook(layer_inputs, with_kwargs=True)
 
     data = {"arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}, "torch": torch.__version__, "threads": torch.get_num_threads(), "load_ms": load_ms, "placement": placement, "parameter_bytes": parameter_bytes, "kv_dtype": str(kv_dtype), "prompt": ids, "rss_after_load": psutil.Process().memory_info().rss}
+    data["reservation_bytes"] = reservation_bytes
+    data["physical_free_room_bytes"] = int(args.room_gib * 1024**3) if args.room_gib else None
+    data["free_after_reservation_bytes"] = free_after_reservation
+
+    if args.fidelity:
+        # This diagnostic copies tensors to CPU and never reports performance.
+        data["performance_measured"] = False
+        data["fidelity"] = []
+        checkpoints = {0, 19, 20, 21, 22, args.tokens - 1}
+        changed = ids[:-1] + [151644]
+        original_scores = None
+        for case, prompt in (("original", ids), ("changed", changed), ("short", ids[:256]), ("restored", ids)):
+            case_data = {"case": case, "prompt": prompt, "paths": {}, "comparisons": {}}
+            scores_by_path, caches_by_path = {}, {}
+            # The original control history is forced on every path, including
+            # changed prompts. A sampled candidate never becomes the next input.
+            history = reference["128"]["tokens"][-1][:args.tokens]
+            case_data["forced_history"] = history
+            divergence_logits = {}
+            for path in ("resident", "resident-prefill-cpu-decode", "cpu-prefill-graph-control", "staged-eager", "staged-capture", "staged-replay"):
+                all_gpu_prefill = path.startswith("resident")
+                args.suffix_graphs = path in ("cpu-prefill-graph-control", "staged-capture", "staged-replay")
+                args.gpu_prefill_prefix = path != "cpu-prefill-graph-control"
+                args.prefill_fp32_linear = path == "cpu-prefill-graph-control"
+                if path in ("cpu-prefill-graph-control", "staged-capture"):
+                    graph_session.clear()
+                if all_gpu_prefill:
+                    for layer in model.model.layers[:args.cpu_layers]:
+                        layer.to("cuda")
+                    model.model.embed_tokens.to("cuda")
+                    cache = [(torch.empty((1, 8, args.cache_capacity, 128), device="cuda", dtype=kv_dtype), torch.empty((1, 8, args.cache_capacity, 128), device="cuda", dtype=kv_dtype), 0) for _ in range(36)]
+                else:
+                    cache = init_cache(1, args.cache_capacity, "cpu", cpu_dtype)
+                state.update(cpu_ms=0.0, boundary_ms=0.0, h2d_activation_bytes=0, h2d_aux_bytes=0, captures=0, replays=0, capture_ms=0.0, h2d_prefix_weight_bytes=0, d2h_prefix_kv_bytes=0, gpu_prefix_prefill_ms=0.0, fidelity_transfers=[])
+                scores = []
+                for step in range(args.tokens):
+                    state["fidelity_resident"] = path == "resident" or path == "resident-prefill-cpu-decode" and step == 0
+                    token_ids = prompt if step == 0 else [history[step - 1]]
+                    owner = model.model.embed_tokens.weight.device
+                    embeds = model.model.embed_tokens(torch.tensor([token_ids], device=owner))
+                    if path == "resident" or path == "resident-prefill-cpu-decode" and step == 0:
+                        hidden, _, cache = llama.Llama2_.forward(model.model, None, embeds=embeds, past_key_values=cache)
+                    else:
+                        hidden, _, cache = model.model.forward(None, embeds=embeds, past_key_values=cache)
+                    score = model.logits(hidden).float().cpu().flatten()
+                    assert torch.isfinite(score).all()
+                    scores.append(score)
+                    assert [position for _, _, position in cache] == [len(prompt) + step] * 36
+                    if path == "resident-prefill-cpu-decode" and step == 0:
+                        restored = []
+                        for layer_index, (k, v, position) in enumerate(cache[:args.cpu_layers]):
+                            before_k, before_v = k[:, :, :position].cpu().clone(), v[:, :, :position].cpu().clone()
+                            host_k, host_v = k.cpu(), v.cpu()
+                            state["fidelity_transfers"].append({"layer": layer_index, "position": position, "key_exact": torch.equal(before_k, host_k[:, :, :position]), "value_exact": torch.equal(before_v, host_v[:, :, :position]), "key_max_abs": (before_k.float() - host_k[:, :, :position].float()).abs().max().item(), "value_max_abs": (before_v.float() - host_v[:, :, :position].float()).abs().max().item(), "dtype": str(host_k.dtype)})
+                            restored.append((host_k, host_v, position))
+                        cache = restored + cache[args.cpu_layers:]
+                        for layer in model.model.layers[:args.cpu_layers]:
+                            layer.to("cpu")
+                        model.model.embed_tokens.to("cpu")
+                if path == "resident":
+                    for layer in model.model.layers[:args.cpu_layers]:
+                        layer.to("cpu")
+                    model.model.embed_tokens.to("cpu")
+                case_data["paths"][path] = {"gpu_prefill_prefix": args.gpu_prefill_prefix, "prefill_fp32_linear": args.prefill_fp32_linear, "suffix_graphs": args.suffix_graphs, "argmax_tokens": [int(score.argmax()) for score in scores], "transfers": list(state["fidelity_transfers"]), "captures": state["captures"], "replays": state["replays"]}
+                case_data["paths"][path]["all_transfers_exact"] = all(row["key_exact"] and row["value_exact"] for row in state["fidelity_transfers"])
+                if path in ("cpu-prefill-graph-control", "staged-capture"):
+                    assert state["captures"] == args.tokens - 1
+                elif path == "staged-replay":
+                    assert state["captures"] == 0 and state["replays"] == args.tokens - 1
+                scores_by_path[path] = scores
+                # Tuple KV appends at its index; prior positions remain immutable.
+                # One final CPU copy can therefore compare any history prefix.
+                caches_by_path[path] = [(k[:, :, :position].cpu().clone(), v[:, :, :position].cpu().clone(), position) for k, v, position in cache]
+            for left, right in (("resident", "resident-prefill-cpu-decode"), ("resident-prefill-cpu-decode", "staged-eager"), ("resident", "staged-eager"), ("cpu-prefill-graph-control", "staged-eager"), ("staged-eager", "staged-capture"), ("staged-eager", "staged-replay")):
+                rows = []
+                for step, (a, b) in enumerate(zip(scores_by_path[left], scores_by_path[right])):
+                    av, ai = a.topk(2)
+                    bv, bi = b.topk(2)
+                    rounded = av[0].to(torch.bfloat16)
+                    ulp = torch.nextafter(rounded, torch.tensor(float("inf"), dtype=torch.bfloat16)).float() - rounded.float()
+                    rows.append({"step": step, "logits_exact": torch.equal(a, b), "max_abs": (a - b).abs().max().item(), "argmax_equal": a.argmax().item() == b.argmax().item(), "left_argmax": a.argmax().item(), "right_argmax": b.argmax().item(), "left_top2": ai.tolist(), "left_scores": av.tolist(), "left_margin": (av[0] - av[1]).item(), "left_top1_bf16_ulp": ulp.item(), "right_top2": bi.tolist(), "right_scores": bv.tolist(), "right_margin": (bv[0] - bv[1]).item()})
+                first_argmax = next((row["step"] for row in rows if not row["argmax_equal"]), None)
+                first_logits = next((row["step"] for row in rows if not row["logits_exact"]), None)
+                selected_steps = set(checkpoints)
+                for divergence in (first_logits, first_argmax):
+                    if divergence is not None:
+                        selected_steps.update(range(max(0, divergence - 1), min(args.tokens, divergence + 2)))
+                        divergence_logits[f"{left} vs {right}/{divergence}"] = {"left": scores_by_path[left][divergence], "right": scores_by_path[right][divergence]}
+                kv_rows = []
+                for step in sorted(selected_steps):
+                    position = len(prompt) + step
+                    for layer_index, (a, b) in enumerate(zip(caches_by_path[left], caches_by_path[right])):
+                        assert a[2] == b[2]
+                        ak, av = a[0][:, :, :position], a[1][:, :, :position]
+                        bk, bv = b[0][:, :, :position], b[1][:, :, :position]
+                        kv_rows.append({"step": step, "layer": layer_index, "position": position, "key_exact": torch.equal(ak, bk), "value_exact": torch.equal(av, bv), "key_max_abs": (ak.float() - bk.float()).abs().max().item(), "value_max_abs": (av.float() - bv.float()).abs().max().item()})
+                case_data["comparisons"][left + " vs " + right] = {"first_different_logits": first_logits, "first_different_argmax": first_argmax, "logits": rows, "kv": kv_rows}
+            logits_path = args.output.with_name(args.output.stem + f"-{case}-divergence-logits.pt")
+            torch.save(divergence_logits, logits_path)
+            case_data["full_divergence_logits"] = str(logits_path)
+            case_data["resident_matches_saved_history"] = case_data["paths"]["resident"]["argmax_tokens"] == history
+            if case == "original":
+                original_scores = scores_by_path
+            elif case == "restored":
+                case_data["restored_original_logit_max_abs"] = {path: max((a - b).abs().max().item() for a, b in zip(original_scores[path], values)) for path, values in scores_by_path.items()}
+            else:
+                case_data["changed_first_logit_max_abs"] = {path: (original_scores[path][0] - values[0]).abs().max().item() for path, values in scores_by_path.items()}
+            data["fidelity"].append(case_data)
+            args.output.write_text(json.dumps(data, indent=2) + "\n")
+        return
 
     def generate(n):
         state.update(cpu_ms=0.0, boundary_ms=0.0, h2d_activation_bytes=0, h2d_aux_bytes=0, captures=0, replays=0, capture_ms=0.0, h2d_prefix_weight_bytes=0, d2h_prefix_kv_bytes=0, gpu_prefix_prefill_ms=0.0)
