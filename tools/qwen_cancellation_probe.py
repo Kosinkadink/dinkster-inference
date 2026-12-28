@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import weakref
 from unittest.mock import patch
 
@@ -90,6 +91,36 @@ def tensors(value, path="value"):
     elif isinstance(value, (tuple, list)):
         for index, child in enumerate(value):
             yield from tensors(child, f"{path}[{index}]")
+
+
+def traceback_inventory(error):
+    """Return metadata only; never retain exceptions, frames or their tensors."""
+    rows = []
+    traceback = None if error is None else error.__traceback__
+    while traceback is not None:
+        frame = traceback.tb_frame
+        values = dict(frame.f_locals)
+        restore = values.get("restore")
+        if inspect.isfunction(restore):
+            values["restore.cells"] = {
+                name: cell.cell_contents
+                for name, cell in zip(
+                    restore.__code__.co_freevars, restore.__closure__ or ()
+                )
+            }
+        rows.append(
+            dict(
+                file=frame.f_code.co_filename,
+                function=frame.f_code.co_name,
+                line=traceback.tb_lineno,
+                tensors={
+                    name: tensor_row(tensor)
+                    for name, tensor in tensors(values, "locals")
+                },
+            )
+        )
+        traceback = traceback.tb_next
+    return rows
 
 
 def cache_snapshot(caches, prefix=None):
@@ -236,6 +267,7 @@ def run_case(*, checkpoint, device, case, output):
                 current=torch.cuda.current_device(),
                 owner=device.index,
                 surviving_capture_outputs=surviving(),
+                traceback_tensors=traceback_inventory(sys.exception()),
             )
             with torch.cuda.device(device):
                 native_reset(graph)
@@ -279,6 +311,7 @@ def run_case(*, checkpoint, device, case, output):
                 "before-product-close",
                 graph_live=owner.graph is not None,
                 surviving_capture_outputs=surviving(),
+                traceback_tensors=traceback_inventory(sys.exception()),
             )
             product_close(owner)
             emit(
@@ -288,6 +321,7 @@ def run_case(*, checkpoint, device, case, output):
                     for name in ("graph", "input", "output", "caches", "signature")
                 ),
                 surviving_capture_outputs=surviving(),
+                traceback_tensors=traceback_inventory(sys.exception()),
             )
 
         emit(
