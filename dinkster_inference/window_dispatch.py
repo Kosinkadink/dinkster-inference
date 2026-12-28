@@ -71,8 +71,10 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
     device. The caller owns the pool, payload preparation, and result assembly,
     and must use contextlib.closing when it may stop consuming early. Closing
     or failing drains submitted work before returning; it does not cancel it.
-    When supplied, ``prepare(device, job)`` runs on the caller before enqueue,
-    so workers need not allocate on a payload's source device.
+    Each bounded round prepares every job on the caller before enqueue, then
+    collects every result before yielding or preparing another round. Thus
+    preparation and result assembly do not overlap workers on source devices.
+    When supplied, ``prepare(device, job)`` returns worker-local payloads.
     CUDA events order preparation, evaluation and consumption across their
     actual streams; allocator records keep tensors alive on consuming streams.
     """
@@ -104,33 +106,38 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
         result = evaluate(device, job)
         return result, memory_reservations.marked(memory_reservations.thread_streams([device]))
 
-    def submit(device):
-        job = next(jobs, exhausted)
-        if job is exhausted:
-            return
-        if prepare is not None:
-            job = prepare(device, job)
-        ready = memory_reservations.marked(memory_reservations.thread_streams([device]))
-        pool.submit(device, evaluate_ready, device, job, ready)
-        pending.append(device)
-
     try:
-        for device in devices:
-            submit(device)
-        while pending:
-            device = pending.popleft()
-            completed, error = pool.get_result(device)
-            if error is not None:
-                raise error
-            result, ready = completed
-            for stream in memory_reservations.thread_streams([device]).values():
-                for event in ready:
-                    stream.wait_event(event)
-                record_tensors(result, stream)
-            del completed
-            yield result
-            del result
-            submit(device)
+        while True:
+            batch = deque()
+            for device in devices:
+                job = next(jobs, exhausted)
+                if job is exhausted:
+                    break
+                batch.append((device, prepare(device, job) if prepare is not None else job))
+            del job
+            if not batch:
+                return
+            while batch:
+                device, job = batch.popleft()
+                ready = memory_reservations.marked(memory_reservations.thread_streams([device]))
+                pool.submit(device, evaluate_ready, device, job, ready)
+                pending.append(device)
+                del job
+            results = deque()
+            while pending:
+                device = pending.popleft()
+                completed, error = pool.get_result(device)
+                if error is not None:
+                    raise error
+                result, ready = completed
+                for stream in memory_reservations.thread_streams([device]).values():
+                    for event in ready:
+                        stream.wait_event(event)
+                    record_tensors(result, stream)
+                results.append(result)
+                del completed, result
+            while results:
+                yield results.popleft()
     finally:
         while pending:
             pool.get_result(pending.popleft())
