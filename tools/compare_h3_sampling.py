@@ -88,6 +88,8 @@ def require_preflight(options, source):
     if (approved.get("product") != (STOCK if options.child == "stock" else options.product)
             or approved.get("stock") != STOCK):
         raise RuntimeError("Retained preflight product or stock revision changed")
+    if approved.get("measurement", "legacy") != options.measurement:
+        raise RuntimeError("Retained preflight measurement mode changed")
     for path, expected in approved["identity"]["files"].items():
         if digest(path) != expected:
             raise RuntimeError("Retained preflight binary identity changed")
@@ -326,9 +328,103 @@ def prepare_flux_conditioning(modules, assets, encoders):
 
 
 @contextmanager
+def warm_attribution(modules, model, state):
+    """Annotate one forward's call boundaries, without inspecting tensor sources.
+
+    Native ranges name the ctypes entry and retain profiler caller stacks, not
+    sampled call chains inside AIMDO. CUDA runtime events retain correlation IDs.
+    """
+    import torch
+
+    package = modules["model_management"].__package__
+    prefetch = importlib.import_module(package + ".model_prefetch")
+    ops = importlib.import_module(package + ".ops")
+    mm = modules["model_management"]
+    units = list(model.blocks) if state["family"] == "h3" else list(model.double_blocks) + list(model.single_blocks)
+    indices = {id(unit): index for index, unit in enumerate(units)}
+    state["attribution_calls"] = Counter()
+    with ExitStack() as stack:
+        def annotate(owner, name, label):
+            original = getattr(owner, name, None)
+            if original is None:
+                return
+
+            def call(*args, **kwargs):
+                state["attribution_calls"][label] += 1
+                if sum(state["attribution_calls"].values()) > 50000:
+                    raise RuntimeError("Warm attribution exceeded its call bound")
+                if label == "streaming.boundary.prefetch_queue_pop" and hasattr(mm, "graph_state"):
+                    owner = mm.graph_state()
+                    state["owners"][id(owner)] = owner
+                with torch.profiler.record_function(label):
+                    return original(*args, **kwargs)
+
+            stack.enter_context(patch.object(owner, name, call))
+
+        for owner, names, category in (
+            (prefetch, ("prefetch_queue_pop",), "boundary"),
+            (prefetch, ("_staging_key", "_graph_weights"), "key"),
+            (prefetch, ("pin_modules", "resolve_pinned_modules"), "transfer"),
+            (prefetch, ("cleanup_prefetched_modules",), "retirement"),
+            (mm, ("cleanup_cast_module", "release_scratch", "retire_private_casts"), "retirement"),
+            (mm, ("get_cast_buffer", "get_aimdo_cast_buffer", "allocate_private_cast"), "allocator"),
+            (mm, ("cast_to_gathered", "cast_to"), "transfer"),
+            (ops, ("cast_modules_with_vbar",), "transfer"),
+            (torch.cuda.Stream, ("synchronize", "wait_stream", "wait_event"), "wait"),
+            (torch.cuda.Event, ("synchronize",), "wait"),
+        ):
+            for name in names:
+                annotate(owner, name, f"streaming.{category}.{name}")
+        native = state["control"].lib
+        for name in ("vbar_fault", "vbar_unpin", "vbar_allocate", "vbar_free_memory",
+                     "vrambuf_create", "vrambuf_grow_status", "vrambuf_destroy"):
+            annotate(native, name, "streaming.native." + name)
+        original_stage = getattr(prefetch, "_stage_next", None)
+        if original_stage is not None:
+            def stage(queue, device):
+                roots = queue[1] if len(queue) > 1 else None
+                root = roots[0] if isinstance(roots, (tuple, list)) else roots
+                target = indices.get(id(root), -1)
+                with torch.profiler.record_function("streaming.admission"):
+                    with torch.profiler.record_function(f"next_block_transfer_{target}"):
+                        reason = original_stage(queue, device)
+                state["admission"][reason] += 1
+                return reason
+
+            stack.enter_context(patch.object(prefetch, "_stage_next", stage))
+        for index, unit in enumerate(units):
+            ranges = []
+
+            def begin(module, values, index=index, ranges=ranges):
+                scope = torch.profiler.record_function(f"diffusion_block_{index}")
+                scope.__enter__()
+                ranges.append(scope)
+
+            def end(module, values, result, ranges=ranges):
+                if ranges:
+                    ranges.pop().__exit__(None, None, None)
+
+            stack.callback(unit.register_forward_pre_hook(begin).remove)
+            stack.callback(unit.register_forward_hook(end, always_call=True).remove)
+        yield
+
+
+@contextmanager
 def observe(modules, model, side, state):
     """Observe existing calls; never create queues, pins, slots or enable flags."""
     import torch
+
+    if state["measurement"] != "legacy":
+        # Timing controls have no profiler, block hooks, attention counters,
+        # native wrappers or SourceDiagnostics. Only normal's control policy
+        # differs from packed; safety checks remain at sampler boundaries.
+        with ExitStack() as stack:
+            if side == "normal":
+                prefetch = importlib.import_module(modules["model_management"].__package__ + ".model_prefetch")
+                if hasattr(prefetch, "_stage_next"):
+                    stack.enter_context(patch.object(prefetch, "_stage_next", lambda *args, **kwargs: "disabled_control"))
+            yield
+        return
 
     units = list(model.blocks) if state["family"] == "h3" else list(model.double_blocks) + list(model.single_blocks)
     if len(units) != (50 if state["family"] == "h3" else 57):
@@ -465,6 +561,11 @@ def child(options):
     checkpoint_stat = options.checkpoint.stat()
     record = {"side": options.child, "identity": identity, "inputs": manifest, "harness": source,
               "product": STOCK if stock else options.product, "stock": STOCK,
+              "measurement": options.measurement,
+              "instrumentation": {"source_inspection": options.measurement == "legacy",
+                                  "per_block_hooks": options.measurement == "legacy",
+                                  "warm_forward_hooks_only": options.measurement == "warm-attribution",
+                                  "timing_safety_checks": "forward bound, sampler-boundary synchronization and memory checks"},
               "checkpoint": {"path": str(options.checkpoint), "bytes": checkpoint_stat.st_size,
                              "mtime_ns": checkpoint_stat.st_mtime_ns},
               "cpu_preflight": cpu, "budget_bytes": BUDGET,
@@ -521,6 +622,8 @@ def child(options):
     record["nvml_pressure"] = False  # Same default init policy as the retained small run.
     record["power_limits"] = limits
     model = modules["sd"].load_diffusion_model(str(options.checkpoint), model_options={"dtype": torch.bfloat16})
+    if not stock:
+        model.model_options.setdefault("transformer_options", {})["block_streaming"] = options.child == "packed"
     if not model.is_dynamic() or model.model.get_dtype_inference() != torch.bfloat16:
         raise RuntimeError("Expected dynamic BF16 model")
     actual_sigmas = modules["samplers"].calculate_sigmas(model.get_model_object("model_sampling"), "simple", 20).cpu()
@@ -531,7 +634,8 @@ def child(options):
     guider.set_cfg(1.0)
     sampler = modules["samplers"].sampler_object(record["config"]["sampler"])
     state = {"profiling": False, "owners": {}, "admission": Counter(), "planned_packed": 0,
-             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20, "family": options.family}
+             "control": control, "peak": 0, "attention": Counter(), "forward_limit": 20, "family": options.family,
+             "measurement": options.measurement}
     trace = options.output_dir / (options.child + "-trace.json")
     record["passes"] = []
     with observe(modules, model.model.diffusion_model, options.child, state), torch.inference_mode():
@@ -542,14 +646,19 @@ def child(options):
             if forward_count[0] >= state["forward_limit"]:
                 raise RuntimeError("Refusing a denoiser call beyond the frozen invocation bound")
             forward_count[0] += 1
-            profiling = forward_count[0] == 2
+            profiling = forward_count[0] == (22 if options.measurement == "warm-attribution" else 2) and options.measurement != "timing"
             if not profiling:
                 return original_forward(*args, **kwargs)
             state["profiling"] = True
             diagnostics = state.get("diagnostics")
             with ExitStack() as stack:
                 measured = stack.enter_context(torch.profiler.profile(activities=[
-                    torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]))
+                    torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
+                    with_stack=options.measurement == "warm-attribution",
+                    experimental_config=torch._C._profiler._ExperimentalConfig(
+                        verbose=True, enable_cuda_sync_events=True) if options.measurement == "warm-attribution" else None))
+                if options.measurement == "warm-attribution":
+                    stack.enter_context(warm_attribution(modules, model.model.diffusion_model, state))
                 if diagnostics is not None:
                     stack.enter_context(diagnostics.install())
                 result = original_forward(*args, **kwargs)
@@ -588,9 +697,9 @@ def child(options):
                     raise RuntimeError("Unexpected graph capture in ordinary sampling")
                 if len(marks) != 20 or forward_count[0] - start_count != 20:
                     raise RuntimeError("Sampler exceeded the frozen 20-forward invocation bound")
-                if options.child == "packed" and not state["planned_packed"]:
+                if options.measurement == "legacy" and options.child == "packed" and not state["planned_packed"]:
                     raise RuntimeError("Ordinary sampling admitted no planned packed stages")
-                if not state["attention"]:
+                if options.measurement == "legacy" and not state["attention"]:
                     raise RuntimeError("Sampling did not execute CK INT8 attention")
                 if any(len(getattr(owner, field)) for owner in state["owners"].values()
                        for field in ("queues", "prefetches", "casts")):
@@ -601,7 +710,10 @@ def child(options):
                         raise RuntimeError("Unexpected or nonfinite sampled latent")
                     import numpy as np
                     np.save(options.output_dir / f"{options.child}-{iteration}-{name}.npy", tensor.float().cpu().numpy())
-                record["passes"].append({"profiled_forward": 2 if iteration == 0 else None,
+                profiled_pass = (options.measurement == "legacy" and iteration == 0
+                                 or options.measurement == "warm-attribution" and iteration == 1)
+                record["passes"].append({"profiled_forward": 2 if profiled_pass else None,
+                                         "timing_control": options.measurement == "timing",
                                          "seconds": elapsed, "step_seconds": [b - a for a, b in zip([started, *marks], marks)],
                                          "forwards": forward_count[0] - start_count,
                                          "admission": dict(state["admission"]), "planned_packed": state["planned_packed"],
@@ -615,7 +727,11 @@ def child(options):
     record["mapped_native_end"] = mapped_native_identity(identity)
     if record["mapped_native_end"] != record["mapped_native_start"]:
         raise RuntimeError("Mapped AIMDO/Kitchen identity changed during sampling")
-    record["trace_scope"] = "warm sampling forward 2 only; not full-sampling transfer totals"
+    record["trace_scope"] = {"legacy": "first sampling forward 2", "timing": "none; separate timing control",
+                             "warm-attribution": "second sampling forward 2; not timing control"}[options.measurement]
+    if options.measurement == "warm-attribution":
+        record["warm_attribution"] = {"calls": dict(state["attribution_calls"]), "source_inspection": False,
+                                     "stack_coverage": "Torch/Python caller stacks and named native entry spans; no sampled native internal stacks"}
     record["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     write_json(output, record)
 
@@ -676,6 +792,8 @@ def main(stops):
     parser.add_argument("--product", required=True, help="Exact 40-hex intended product commit; checked against the source tree")
     parser.add_argument("--approved-preflight-sha256", help="Reviewed aggregate preflight.json digest, required for --run")
     parser.add_argument("--family", choices=("h3", "flux"), default="h3")
+    parser.add_argument("--measurement", choices=("legacy", "timing", "warm-attribution"), default="legacy",
+                        help="Use separate output directories and fresh preflights for timing and warm attribution")
     parser.add_argument("--prepare-flux-conditioning", action="store_true", help="CPU-only saved-prompt preparation, no diffusion model")
     parser.add_argument("--encoders", type=Path, help="Existing local CLIP-L and T5 FP16 directory for preparation")
     parser.add_argument("--run", action="store_true", help="GPU execution requires separate coordinator clearance")
@@ -711,6 +829,7 @@ def parent(options, source, stops, output_lock_fd):
         for side in ("normal", "packed", "stock"):
             require_preflight(argparse.Namespace(output_dir=options.output_dir, child=side,
                                                 product=options.product,
+                                                measurement=options.measurement,
                                                 approved_preflight_sha256=options.approved_preflight_sha256), source)
         # Exclusive creation also prevents retry after a child fails before its receipt.
         with (options.output_dir / "run-started.json").open("x") as marker:
@@ -738,6 +857,7 @@ def parent(options, source, stops, output_lock_fd):
             environment.pop("PYTHONPATH", None)
         command = [sys.executable, str(Path(__file__).resolve()), "--child", side,
                    "--family", options.family, "--product", options.product,
+                   "--measurement", options.measurement,
                    "--approved-head", options.approved_head, "--parent-pid", str(os.getpid()),
                    "--output-lock-fd", str(output_lock_fd),
                    "--assets", str(options.assets.resolve()), "--stock", str(options.stock.resolve()),
@@ -770,7 +890,7 @@ def parent(options, source, stops, output_lock_fd):
                     differences[f"{iteration}-{name}"] = {"exact": exact, "max_error": float(np.max(np.abs(error))),
                                                            "rms_error": float(np.sqrt(np.mean(error ** 2)))}
             records[side]["normal_output_comparison"] = differences
-        if options.run:
+        if options.run and options.measurement != "timing":
             from compare_block_streaming import trace_summary
             records[side]["trace"] = trace_summary(options.output_dir / f"{side}-trace.json")
             if not records[side]["trace"]["trace_has_cuda_evidence"]:
@@ -778,7 +898,7 @@ def parent(options, source, stops, output_lock_fd):
             if side == "packed" and (not records[side]["trace"]["staged_h2d_events"]
                                      or not records[side]["trace"]["staged_h2d_overlapping_current_block_us"]):
                 raise RuntimeError("No correlated next-block transfer overlap")
-            if side == "packed":
+            if side == "packed" and options.measurement == "legacy":
                 scopes = records[side]["source_attribution"]["scopes"]
                 packed_gathers = {(row["id"], gather["id"]) for row in scopes
                                   if row["phase"] == "stage" and row.get("admitted")
