@@ -1,0 +1,4919 @@
+{
+ "mode": "candidate",
+ "arguments": {
+  "mode": "candidate",
+  "out": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\gpu-run-hooks-exact\\run39-frames",
+  "sampler": "euler",
+  "steps": 1,
+  "up_std": 0.004,
+  "no_chains": false,
+  "size": "full",
+  "plan": "frames",
+  "cfg": 1.0
+ },
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-regional\\dinkster_inference\\samplers.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "seed": 2374,
+ "prune_ratio": 0.7,
+ "rank": 16,
+ "schedules": {
+  "on-off": [
+   1.0,
+   1.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "three-strengths": [
+   1.0,
+   1.0,
+   0.5,
+   0.5,
+   0.0,
+   0.0
+  ],
+  "off-on": [
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "first-step-only": [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "on-off-on": [
+   1.0,
+   1.0,
+   0.0,
+   0.0,
+   1.0,
+   1.0
+  ]
+ },
+ "runs": {
+  "base-whole": {
+   "label": "base-whole",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "6dd2fec3f53721204cde9a0706fe0dc1415af1381b877526b0465afe377bf847",
+   "model_calls": 1,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 9.139139899984002,
+   "step_seconds": [
+    9.13813699997263
+   ],
+   "loaded_mib_after_each_step": [
+    20001.1474609375
+   ],
+   "peak_device_used_mib": 23065.6953125,
+   "device_polls": 146,
+   "peak_torch_allocated_mib": 1194.6552734375,
+   "torch_allocated_at_start_mib": 0.0,
+   "peak_adapter_device_mib": 0.0,
+   "process_rss_gib": 2.6640472412109375,
+   "commit_fraction": 0.2733559541236053,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "patch_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "fb7d78ad0b5b0c4a60e1b7a8fce36723eb1612c3ed3ef3c6075a189733b54612"
+    }
+   ]
+  },
+  "lora-whole": {
+   "label": "lora-whole",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "530d10e40ff1755ceb462e00229aef34d4aade68b2b4d0ab07e419a86fdd32ec",
+   "model_calls": 1,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 9.811228800041135,
+   "step_seconds": [
+    9.807554800005164
+   ],
+   "loaded_mib_after_each_step": [
+    19937.1474609375
+   ],
+   "peak_device_used_mib": 24221.6953125,
+   "device_polls": 156,
+   "peak_torch_allocated_mib": 2510.3662109375,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.7237701416015625,
+   "commit_fraction": 0.26452049920165643,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "b488006310adb8ba9b2efb72b1d77054877c958e73ff7be8781421ec791200ed"
+    }
+   ]
+  },
+  "latent-strengths-whole": {
+   "label": "latent-strengths-whole",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "3dfac818e999b9fcc8376208d0ebca4676b53a55efe91ba31a9c6290f781bcdd",
+   "model_calls": 2,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 17.57450729998527,
+   "step_seconds": [
+    17.57298220001394
+   ],
+   "loaded_mib_after_each_step": [
+    19937.1474609375
+   ],
+   "peak_device_used_mib": 24221.6953125,
+   "device_polls": 269,
+   "peak_torch_allocated_mib": 2549.1845703125,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.829303741455078,
+   "commit_fraction": 0.2684933276816009,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 1,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 1,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "b488006310adb8ba9b2efb72b1d77054877c958e73ff7be8781421ec791200ed"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "fb7d78ad0b5b0c4a60e1b7a8fce36723eb1612c3ed3ef3c6075a189733b54612"
+    }
+   ]
+  },
+  "source-strengths-whole": {
+   "label": "source-strengths-whole",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "f806d0b4e667bd6938f8ba36800eb659f507d52a5f8a92e3a55a6506c6265260",
+   "model_calls": 2,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 17.71524990000762,
+   "step_seconds": [
+    17.714126600010786
+   ],
+   "loaded_mib_after_each_step": [
+    19937.1474609375
+   ],
+   "peak_device_used_mib": 24221.6953125,
+   "device_polls": 269,
+   "peak_torch_allocated_mib": 2549.28564453125,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.8397789001464844,
+   "commit_fraction": 0.26776874096707,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 1,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 1,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "b488006310adb8ba9b2efb72b1d77054877c958e73ff7be8781421ec791200ed"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "fb7d78ad0b5b0c4a60e1b7a8fce36723eb1612c3ed3ef3c6075a189733b54612"
+    }
+   ]
+  },
+  "source-strengths-left-whole": {
+   "label": "source-strengths-left-whole",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "e47bb8b000d1929724d2d1df42e37a07862dd6ef4ba33419cd597ba2963b9bcf",
+   "model_calls": 2,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 17.61302119999891,
+   "step_seconds": [
+    17.61151019996032
+   ],
+   "loaded_mib_after_each_step": [
+    19937.1474609375
+   ],
+   "peak_device_used_mib": 24221.6953125,
+   "device_polls": 268,
+   "peak_torch_allocated_mib": 2549.28564453125,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.94781494140625,
+   "commit_fraction": 0.27005887919939175,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 1,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 1,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "b488006310adb8ba9b2efb72b1d77054877c958e73ff7be8781421ec791200ed"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "fb7d78ad0b5b0c4a60e1b7a8fce36723eb1612c3ed3ef3c6075a189733b54612"
+    }
+   ]
+  },
+  "source-mask-left-whole": {
+   "label": "source-mask-left-whole",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "e47bb8b000d1929724d2d1df42e37a07862dd6ef4ba33419cd597ba2963b9bcf",
+   "model_calls": 2,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 17.60843590000877,
+   "step_seconds": [
+    17.60700519999955
+   ],
+   "loaded_mib_after_each_step": [
+    19937.1474609375
+   ],
+   "peak_device_used_mib": 24221.6953125,
+   "device_polls": 269,
+   "peak_torch_allocated_mib": 2549.28564453125,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.8684921264648438,
+   "commit_fraction": 0.268336382067389,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 1,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 1,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "b488006310adb8ba9b2efb72b1d77054877c958e73ff7be8781421ec791200ed"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "fb7d78ad0b5b0c4a60e1b7a8fce36723eb1612c3ed3ef3c6075a189733b54612"
+    }
+   ]
+  },
+  "base-overlapping": {
+   "label": "base-overlapping",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "5b0c2dfb30cbdb538e323bdb82b7371e9007f8747494d7828d2847f694b034df",
+   "model_calls": 3,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 12.386680800002068,
+   "step_seconds": [
+    12.386051400040742
+   ],
+   "loaded_mib_after_each_step": [
+    20001.1474609375
+   ],
+   "peak_device_used_mib": 24203.6953125,
+   "device_polls": 192,
+   "peak_torch_allocated_mib": 823.15966796875,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 0.0,
+   "process_rss_gib": 2.893970489501953,
+   "commit_fraction": 0.26863277855044826,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "patch_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    }
+   ]
+  },
+  "lora-overlapping": {
+   "label": "lora-overlapping",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "8a98b37a3f1ff70fc363e4adcdce47cbd623f2be30d763dc01fffa4ce44e1823",
+   "model_calls": 3,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 15.177106200018898,
+   "step_seconds": [
+    15.175130799994804
+   ],
+   "loaded_mib_after_each_step": [
+    19617.1474609375
+   ],
+   "peak_device_used_mib": 24245.6953125,
+   "device_polls": 242,
+   "peak_torch_allocated_mib": 1806.31787109375,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 3.0481109619140625,
+   "commit_fraction": 0.27189101006901195,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    }
+   ]
+  },
+  "latent-strengths-overlapping": {
+   "label": "latent-strengths-overlapping",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "1b976a10346a0acc7d6501e86e58e647980002c22d4f8f0e2d7ca29f1d528868",
+   "model_calls": 6,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 27.476306300028227,
+   "step_seconds": [
+    27.4749253000482
+   ],
+   "loaded_mib_after_each_step": [
+    19553.1474609375
+   ],
+   "peak_device_used_mib": 24245.6953125,
+   "device_polls": 408,
+   "peak_torch_allocated_mib": 1846.0302734375,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 3.0445938110351562,
+   "commit_fraction": 0.2719606847940288,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 5,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 5,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    }
+   ]
+  },
+  "source-strengths-overlapping": {
+   "label": "source-strengths-overlapping",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "8f0d2add29cf7def33f058e03f5523a8e205a4596d52212f62886846e25bb11c",
+   "model_calls": 6,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 27.450665300013497,
+   "step_seconds": [
+    27.449323999986518
+   ],
+   "loaded_mib_after_each_step": [
+    19553.1474609375
+   ],
+   "peak_device_used_mib": 24213.6953125,
+   "device_polls": 407,
+   "peak_torch_allocated_mib": 1846.13134765625,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.400726318359375,
+   "commit_fraction": 0.2693613205987138,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 5,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 5,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    }
+   ]
+  },
+  "source-strengths-left-overlapping": {
+   "label": "source-strengths-left-overlapping",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "57404ee247bc7157f15affcdf739ac16ad81e2f7713c89e2031205ece1857179",
+   "model_calls": 6,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 27.59575199999381,
+   "step_seconds": [
+    27.594278800010215
+   ],
+   "loaded_mib_after_each_step": [
+    19425.1474609375
+   ],
+   "peak_device_used_mib": 24205.6953125,
+   "device_polls": 408,
+   "peak_torch_allocated_mib": 1846.65625,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.2880516052246094,
+   "commit_fraction": 0.2715601311892923,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 5,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 5,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    }
+   ]
+  },
+  "source-mask-left-overlapping": {
+   "label": "source-mask-left-overlapping",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "57404ee247bc7157f15affcdf739ac16ad81e2f7713c89e2031205ece1857179",
+   "model_calls": 6,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 27.49388170003658,
+   "step_seconds": [
+    27.492212900018785
+   ],
+   "loaded_mib_after_each_step": [
+    19425.1474609375
+   ],
+   "peak_device_used_mib": 24205.6953125,
+   "device_polls": 409,
+   "peak_torch_allocated_mib": 1846.65625,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.1400146484375,
+   "commit_fraction": 0.2706726658599476,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 5,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 5,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    }
+   ]
+  },
+  "base-strided": {
+   "label": "base-strided",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "cebe5869bed5a20fdc6597cfb5e802f3e2daef0e50340d93e2b81aa53618ece5",
+   "model_calls": 4,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 17.217867799976375,
+   "step_seconds": [
+    17.216982099984307
+   ],
+   "loaded_mib_after_each_step": [
+    20001.1474609375
+   ],
+   "peak_device_used_mib": 24173.6953125,
+   "device_polls": 274,
+   "peak_torch_allocated_mib": 823.15966796875,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 0.0,
+   "process_rss_gib": 2.1386337280273438,
+   "commit_fraction": 0.2706948765801495,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "patch_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "cb4212eda210e3aade915b126a5acd843ab0169d9e133638a31813253f85457e"
+    }
+   ]
+  },
+  "lora-strided": {
+   "label": "lora-strided",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "7006a07aaed7dd71a40cdd2fce3dfb17c1ffcc30c911cfef4bfce4ee05d03389",
+   "model_calls": 4,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 19.4171918000211,
+   "step_seconds": [
+    19.414694800041616
+   ],
+   "loaded_mib_after_each_step": [
+    19553.1474609375
+   ],
+   "peak_device_used_mib": 24213.6953125,
+   "device_polls": 309,
+   "peak_torch_allocated_mib": 1806.31787109375,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 2.066997528076172,
+   "commit_fraction": 0.26957009122673004,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "4c95c296dbf03ca2dc15d0be2f5578d325b25f25d139074383ae31e6476ed312"
+    }
+   ]
+  },
+  "latent-strengths-strided": {
+   "label": "latent-strengths-strided",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "d52c55d9a0eea81a42a889aba87bd563c30d8cfb4fa7ac7d761954d0a4d41ea3",
+   "model_calls": 8,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 35.488776099984534,
+   "step_seconds": [
+    35.48679529997753
+   ],
+   "loaded_mib_after_each_step": [
+    19553.1474609375
+   ],
+   "peak_device_used_mib": 24213.6953125,
+   "device_polls": 527,
+   "peak_torch_allocated_mib": 1846.0302734375,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 1.8081932067871094,
+   "commit_fraction": 0.26818014638487314,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 7,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 7,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      6
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "4c95c296dbf03ca2dc15d0be2f5578d325b25f25d139074383ae31e6476ed312"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      7
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "cb4212eda210e3aade915b126a5acd843ab0169d9e133638a31813253f85457e"
+    }
+   ]
+  },
+  "source-strengths-strided": {
+   "label": "source-strengths-strided",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "c856a18831739a26e9fda04c302a71bd0f45b9c6dfd32d76963ef4f9141c0a8f",
+   "model_calls": 8,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 35.499886800011154,
+   "step_seconds": [
+    35.49857160000829
+   ],
+   "loaded_mib_after_each_step": [
+    19553.1474609375
+   ],
+   "peak_device_used_mib": 24213.6953125,
+   "device_polls": 527,
+   "peak_torch_allocated_mib": 1846.13134765625,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 1.4457511901855469,
+   "commit_fraction": 0.2681061106508669,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 7,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 7,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      6
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "4c95c296dbf03ca2dc15d0be2f5578d325b25f25d139074383ae31e6476ed312"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      7
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "cb4212eda210e3aade915b126a5acd843ab0169d9e133638a31813253f85457e"
+    }
+   ]
+  },
+  "source-strengths-left-strided": {
+   "label": "source-strengths-left-strided",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "65b55b706805e4a8ce295b3ead99c9c90af0f338b27d43964df18525cd4e686f",
+   "model_calls": 8,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 35.51486070000101,
+   "step_seconds": [
+    35.5133926999988
+   ],
+   "loaded_mib_after_each_step": [
+    19425.1474609375
+   ],
+   "peak_device_used_mib": 24205.6953125,
+   "device_polls": 527,
+   "peak_torch_allocated_mib": 1846.65625,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 1.5240516662597656,
+   "commit_fraction": 0.2688675631041804,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 7,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 7,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      6
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "4c95c296dbf03ca2dc15d0be2f5578d325b25f25d139074383ae31e6476ed312"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      7
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "cb4212eda210e3aade915b126a5acd843ab0169d9e133638a31813253f85457e"
+    }
+   ]
+  },
+  "source-mask-left-strided": {
+   "label": "source-mask-left-strided",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "65b55b706805e4a8ce295b3ead99c9c90af0f338b27d43964df18525cd4e686f",
+   "model_calls": 8,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 35.53216040000552,
+   "step_seconds": [
+    35.53051569999661
+   ],
+   "loaded_mib_after_each_step": [
+    19425.1474609375
+   ],
+   "peak_device_used_mib": 24205.6953125,
+   "device_polls": 527,
+   "peak_torch_allocated_mib": 1846.65625,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 289.85595703125,
+   "process_rss_gib": 1.3588752746582031,
+   "commit_fraction": 0.2626218375902444,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 2,
+     "between_calls": 7,
+     "after_last_call": 2
+    },
+    "patch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 7,
+     "after_last_call": 1
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "980e645b1ef56fc0aba09893060e0fea3876c6d21df5b460078efb85627c75e0"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      1
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "3040bf2d1ca2617c67a9abd21be3625b9f0d60d57d6b551ef396bf66b9a95dd0",
+     "output_sha256": "6fca44ad22a1868fc4e0cab81b8d5cf384cd81e63faa6b9c32dc8d029e3fa722"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      2
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "b7b82709d96ae4274ac3dd79c3914fd87ebc6ee0a16bc73fc7fbf95b4e356be1"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      3
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "e39e0e82f30f7b309e3b4dd253686ca43ce4ce288b5b96668398a3f483c3a2ae",
+     "output_sha256": "9fe65a71c4e93c644014bdc95127ae79fa476bc2c2026899d81e358d19b49f28"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      4
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "a2a4e18ed3577320164f23325e9a805dbe02846f743a88cd1243d90e5f3b3ce4"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      5
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0f05d1f0e06443d74a4f0ea7c704d81693bc2d625b8591542935964eeeaa5f24",
+     "output_sha256": "9369efa2b75e914c45a7190053bfbf022f4c35a18a967d57bff4677c971d0f9a"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 250,
+     "multipliers": [
+      1.0
+     ],
+     "model_is_base": true,
+     "loras_on_model": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      6
+     ],
+     "adapters_ran": 250,
+     "adapters_ran_are_the_lora_layers": true,
+     "blocks_with_adapters_run": 50,
+     "adapter_runs_per_layer": [
+      1,
+      2
+     ],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "4c95c296dbf03ca2dc15d0be2f5578d325b25f25d139074383ae31e6476ed312"
+    },
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      7
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 289.85595703125,
+     "input_sha256": "0a57f5f28c75a0b6fd9315ea303b269b179fa2a88a632b10cd2c936a810bc8fc",
+     "output_sha256": "cb4212eda210e3aade915b126a5acd843ab0169d9e133638a31813253f85457e"
+    }
+   ]
+  },
+  "base-again": {
+   "label": "base-again",
+   "cfg": 1.0,
+   "sampling_calls": 1,
+   "call_steps": [
+    [
+     0,
+     1
+    ]
+   ],
+   "sha256": "6dd2fec3f53721204cde9a0706fe0dc1415af1381b877526b0465afe377bf847",
+   "model_calls": 1,
+   "stays_dynamic": true,
+   "sampled_on_loaded_model": true,
+   "seconds": 8.828596499981359,
+   "step_seconds": [
+    8.827852400019765
+   ],
+   "loaded_mib_after_each_step": [
+    20001.1474609375
+   ],
+   "peak_device_used_mib": 23149.6953125,
+   "device_polls": 141,
+   "peak_torch_allocated_mib": 1194.6552734375,
+   "torch_allocated_at_start_mib": 1.173828125,
+   "peak_adapter_device_mib": 0.0,
+   "process_rss_gib": 1.3800201416015625,
+   "commit_fraction": 0.2631434345491404,
+   "events": {
+    "load_models_gpu": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "detach": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "free_memory": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "partially_load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "patch_model": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "load": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 0
+    },
+    "unpatch_hooks": {
+     "before_first_call": 1,
+     "between_calls": 0,
+     "after_last_call": 2
+    },
+    "clean_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    },
+    "patch_hooks": {
+     "before_first_call": 0,
+     "between_calls": 0,
+     "after_last_call": 1
+    }
+   },
+   "calls": [
+    {
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "batch": 1,
+     "adapters_on_model": 0,
+     "multipliers": [],
+     "model_is_base": true,
+     "loras_on_model": [],
+     "labels": [
+      0
+     ],
+     "label_steps": [
+      0
+     ],
+     "adapters_ran": 0,
+     "adapters_ran_are_the_lora_layers": null,
+     "blocks_with_adapters_run": 0,
+     "adapter_runs_per_layer": [],
+     "adapter_device_mib": 0.0,
+     "input_sha256": "7389c4eb5d1473c6078bca63d2790edfd31925ba67eb2303500efc82edae1600",
+     "output_sha256": "fb7d78ad0b5b0c4a60e1b7a8fce36723eb1612c3ed3ef3c6075a189733b54612"
+    }
+   ]
+  }
+ },
+ "comparisons": {
+  "base-again": {
+   "reference": "base-whole",
+   "identical": true,
+   "latent": [
+    {
+     "rel": 0.0,
+     "max_abs": 0.0,
+     "identical": true
+    },
+    {
+     "rel": 0.0,
+     "max_abs": 0.0,
+     "identical": true
+    }
+   ],
+   "model_calls": [
+    1,
+    1
+   ],
+   "calls_paired_by": "index",
+   "same_call_order": true,
+   "first_difference": null
+  }
+ },
+ "checks": {
+  "latent-strengths-whole_frames_get_their_own_weight": true,
+  "source-strengths-whole_frames_get_their_own_weight": true,
+  "source-strengths-left-whole_frames_get_their_own_weight": true,
+  "source-mask-left-whole_frames_get_their_own_weight": true,
+  "latent-strengths-overlapping_frames_get_their_own_weight": true,
+  "source-strengths-overlapping_frames_get_their_own_weight": true,
+  "source-strengths-left-overlapping_frames_get_their_own_weight": true,
+  "source-mask-left-overlapping_frames_get_their_own_weight": true,
+  "latent-strengths-strided_frames_get_their_own_weight": true,
+  "source-strengths-strided_frames_get_their_own_weight": true,
+  "source-strengths-left-strided_frames_get_their_own_weight": true,
+  "source-mask-left-strided_frames_get_their_own_weight": true,
+  "one-strength-short_is_refused": true,
+  "one-picture-short_is_refused": true,
+  "base_repeats_at_the_end": true,
+  "hooked_runs_stay_dynamic_on_the_loaded_model": true,
+  "no_adapter_device_copies_left": true,
+  "no_hook_patches_left": true
+ },
+ "patcher": "ModelPatcherDynamic",
+ "lora_modules": 250,
+ "lora_blocks": 50,
+ "lora_mib": 579.7128677368164,
+ "shape": [
+  480,
+  832,
+  56
+ ],
+ "sigmas": [
+  1.0,
+  0.0
+ ],
+ "frames": {
+  "latent_frames": 17,
+  "source_frames": 56,
+  "spans": [
+   [
+    0,
+    1
+   ],
+   [
+    1,
+    5
+   ],
+   [
+    5,
+    9
+   ],
+   [
+    9,
+    13
+   ],
+   [
+    13,
+    17
+   ],
+   [
+    17,
+    18
+   ],
+   [
+    18,
+    22
+   ],
+   [
+    22,
+    26
+   ],
+   [
+    26,
+    30
+   ],
+   [
+    30,
+    34
+   ],
+   [
+    34,
+    35
+   ],
+   [
+    35,
+    39
+   ],
+   [
+    39,
+    43
+   ],
+   [
+    43,
+    47
+   ],
+   [
+    47,
+    51
+   ],
+   [
+    51,
+    52
+   ],
+   [
+    52,
+    56
+   ]
+  ],
+  "runs": {
+   "whole": {
+    "windows": [],
+    "windows_holding_each_frame": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "lora_effect_per_frame": [
+     0.057936594703183936,
+     0.055249544230512454,
+     0.055591341345026205,
+     0.05549743149130754,
+     0.055653851258270194,
+     0.060542699082216295,
+     0.057593664451490625,
+     0.05372311703541577,
+     0.052184677535622365,
+     0.0506545582053323,
+     0.054775038134176564,
+     0.0520185188318714,
+     0.05127543512740047,
+     0.05202759518147505,
+     0.054588306785430335,
+     0.05875189814420476,
+     0.05835584761221654
+    ],
+    "cases": {
+     "latent-strengths": {
+      "intended": [
+       0.0,
+       0.0625,
+       0.125,
+       0.1875,
+       0.25,
+       0.3125,
+       0.375,
+       0.4375,
+       0.5,
+       0.5625,
+       0.625,
+       0.6875,
+       0.75,
+       0.8125,
+       0.875,
+       0.9375,
+       1.0
+      ],
+      "recovered": [
+       0.0,
+       0.06250000007055737,
+       0.12500000003054856,
+       0.18749999916006982,
+       0.25000000039311976,
+       0.31250000105830034,
+       0.37499999930060235,
+       0.4374999995795249,
+       0.5000000006821548,
+       0.5625000004483013,
+       0.6249999979394499,
+       0.6875000011885304,
+       0.7499999994759374,
+       0.8124999990683989,
+       0.8750000003854058,
+       0.9374999998989475,
+       1.0
+      ],
+      "largest_weight_error": 2.060550063909261e-09,
+      "largest_residual": 3.284793917348167e-07,
+      "audio_identical_to_base": true,
+      "model_calls": 2,
+      "same_windows": true
+     },
+     "source-strengths": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545450524043414,
+       0.1181817376709179,
+       0.1909090909037591,
+       0.26363634593827034,
+       0.3090909094179071,
+       0.35454534130878484,
+       0.4272727613797889,
+       0.5000000006821548,
+       0.5727272904208861,
+       0.6181818203856221,
+       0.663636171116459,
+       0.7363636466763803,
+       0.809090908213959,
+       0.8818181715263295,
+       0.9272727559640694,
+       0.9727272698078143
+      ],
+      "largest_weight_error": 1.9251990457380685e-07,
+      "largest_residual": 1.0730533701092514e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 2,
+      "same_windows": true
+     },
+     "source-strengths-left": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545450595875057,
+       0.11818176570138968,
+       0.1909090897877693,
+       0.2636363522576473,
+       0.3090909134133062,
+       0.35454536294305367,
+       0.42727275855148206,
+       0.500000001034335,
+       0.5727272913314654,
+       0.618181828212867,
+       0.6636361955682665,
+       0.7363636487114089,
+       0.8090909036755822,
+       0.8818181730300219,
+       0.9272727535625152,
+       0.9727272717570618
+      ],
+      "largest_weight_error": 1.6806809710612214e-07,
+      "largest_residual": 1.0040649446198758e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 2,
+      "same_windows": true,
+      "right_half_identical_to_base": true
+     },
+     "source-mask-left": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545450595875057,
+       0.11818176570138968,
+       0.1909090897877693,
+       0.2636363522576473,
+       0.3090909134133062,
+       0.35454536294305367,
+       0.42727275855148206,
+       0.500000001034335,
+       0.5727272913314654,
+       0.618181828212867,
+       0.6636361955682665,
+       0.7363636487114089,
+       0.8090909036755822,
+       0.8818181730300219,
+       0.9272727535625152,
+       0.9727272717570618
+      ],
+      "largest_weight_error": 1.6806809710612214e-07,
+      "largest_residual": 1.0040649446198758e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 2,
+      "same_windows": true,
+      "right_half_identical_to_base": true
+     }
+    }
+   },
+   "overlapping": {
+    "windows": [
+     {
+      "video": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8
+      ],
+      "frame_before": null,
+      "audio": [
+       0,
+       50
+      ]
+     },
+     {
+      "video": [
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13
+      ],
+      "frame_before": 4,
+      "audio": [
+       28,
+       78
+      ]
+     },
+     {
+      "video": [
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16
+      ],
+      "frame_before": 7,
+      "audio": [
+       43,
+       93
+      ]
+     }
+    ],
+    "windows_holding_each_frame": [
+     1,
+     1,
+     1,
+     1,
+     1,
+     2,
+     2,
+     2,
+     3,
+     2,
+     2,
+     2,
+     2,
+     2,
+     1,
+     1,
+     1
+    ],
+    "lora_effect_per_frame": [
+     0.18332358014616118,
+     0.19269168549235685,
+     0.19205161280626257,
+     0.19490642825475585,
+     0.19289228589811502,
+     0.1628732651153963,
+     0.1505123974063031,
+     0.13856526959974738,
+     0.10263727867054305,
+     0.07785111700657371,
+     0.06016524053154481,
+     0.05437842506108403,
+     0.05965962113138755,
+     0.06663025993634335,
+     0.09429550319443164,
+     0.09551545406382297,
+     0.09666904810084861
+    ],
+    "cases": {
+     "latent-strengths": {
+      "intended": [
+       0.0,
+       0.0625,
+       0.125,
+       0.1875,
+       0.25,
+       0.3125,
+       0.375,
+       0.4375,
+       0.5,
+       0.5625,
+       0.625,
+       0.6875,
+       0.75,
+       0.8125,
+       0.875,
+       0.9375,
+       1.0
+      ],
+      "recovered": [
+       0.0,
+       0.0625000000471073,
+       0.12500000012555423,
+       0.18750000004370426,
+       0.2500000017492718,
+       0.31250000233289393,
+       0.3750000015486551,
+       0.43750000247144377,
+       0.5000000031686264,
+       0.5624999999363999,
+       0.6250000062358552,
+       0.6875000032287479,
+       0.7499999979247084,
+       0.8124999950451873,
+       0.8749999995536613,
+       0.9374999998632734,
+       1.0
+      ],
+      "largest_weight_error": 6.23585516557057e-09,
+      "largest_residual": 9.577887569978281e-07,
+      "audio_identical_to_base": true,
+      "model_calls": 6,
+      "same_windows": true
+     },
+     "source-strengths": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545450126333575,
+       0.11818177029228395,
+       0.1909090912331783,
+       0.26363635681922126,
+       0.30909091389953003,
+       0.3545453146277274,
+       0.427272743274075,
+       0.5000000031686264,
+       0.5727273136468077,
+       0.6181818256038146,
+       0.6636363933537168,
+       0.7363636561962437,
+       0.809090915812651,
+       0.8818181727326546,
+       0.927272737479201,
+       0.9727272829343481
+      ],
+      "largest_weight_error": 1.399177271266261e-07,
+      "largest_residual": 1.2801075132316862e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 6,
+      "same_windows": true
+     },
+     "source-strengths-left": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545449614505855,
+       0.11818176707138028,
+       0.19090908877355062,
+       0.2636363547963289,
+       0.3090909201120813,
+       0.35454529434526144,
+       0.42727274729775594,
+       0.5000000036211714,
+       0.5727273014063938,
+       0.6181818273368981,
+       0.6636363865700998,
+       0.7363636495076284,
+       0.8090909176196514,
+       0.8818181794026366,
+       0.9272727344536914,
+       0.9727272825152786
+      ],
+      "largest_weight_error": 1.6020019311113742e-07,
+      "largest_residual": 1.319455921900743e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 6,
+      "same_windows": true,
+      "right_half_identical_to_base": true
+     },
+     "source-mask-left": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545449614505855,
+       0.11818176707138028,
+       0.19090908877355062,
+       0.2636363547963289,
+       0.3090909201120813,
+       0.35454529434526144,
+       0.42727274729775594,
+       0.5000000036211714,
+       0.5727273014063938,
+       0.6181818273368981,
+       0.6636363865700998,
+       0.7363636495076284,
+       0.8090909176196514,
+       0.8818181794026366,
+       0.9272727344536914,
+       0.9727272825152786
+      ],
+      "largest_weight_error": 1.6020019311113742e-07,
+      "largest_residual": 1.319455921900743e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 6,
+      "same_windows": true,
+      "right_half_identical_to_base": true
+     }
+    }
+   },
+   "strided": {
+    "windows": [
+     {
+      "video": [
+       0,
+       1,
+       2,
+       3,
+       4,
+       5,
+       6,
+       7,
+       8
+      ],
+      "frame_before": null,
+      "audio": [
+       0,
+       50
+      ]
+     },
+     {
+      "video": [
+       5,
+       6,
+       7,
+       8,
+       9,
+       10,
+       11,
+       12,
+       13
+      ],
+      "frame_before": 4,
+      "audio": [
+       28,
+       78
+      ]
+     },
+     {
+      "video": [
+       8,
+       9,
+       10,
+       11,
+       12,
+       13,
+       14,
+       15,
+       16
+      ],
+      "frame_before": 7,
+      "audio": [
+       43,
+       93
+      ]
+     },
+     {
+      "video": [
+       0,
+       2,
+       4,
+       6,
+       8,
+       10,
+       12,
+       14,
+       16
+      ],
+      "frame_before": null,
+      "audio": [
+       0,
+       93
+      ]
+     }
+    ],
+    "windows_holding_each_frame": [
+     2,
+     1,
+     2,
+     1,
+     2,
+     2,
+     3,
+     2,
+     4,
+     2,
+     3,
+     2,
+     3,
+     2,
+     2,
+     1,
+     2
+    ],
+    "lora_effect_per_frame": [
+     0.13315543552626194,
+     0.19269168549235685,
+     0.15214460669299454,
+     0.19490642825475585,
+     0.1529115839897749,
+     0.1628732651153963,
+     0.12216359888720765,
+     0.13856526959974738,
+     0.09128846179496762,
+     0.07785111700657371,
+     0.06172066802713362,
+     0.05437842506108403,
+     0.05361418055300621,
+     0.06663025993634335,
+     0.07189241454373642,
+     0.09551545406382297,
+     0.07011379150414836
+    ],
+    "cases": {
+     "latent-strengths": {
+      "intended": [
+       0.0,
+       0.0625,
+       0.125,
+       0.1875,
+       0.25,
+       0.3125,
+       0.375,
+       0.4375,
+       0.5,
+       0.5625,
+       0.625,
+       0.6875,
+       0.75,
+       0.8125,
+       0.875,
+       0.9375,
+       1.0
+      ],
+      "recovered": [
+       0.0,
+       0.0625000000471073,
+       0.12500000405394798,
+       0.18750000004370426,
+       0.2499999995755386,
+       0.31250000233289393,
+       0.37500000449267656,
+       0.43750000247144377,
+       0.5000000044875149,
+       0.5624999999363999,
+       0.6250000000264504,
+       0.6875000032287479,
+       0.7499999999938327,
+       0.8124999950451873,
+       0.8750000020330085,
+       0.9374999998632734,
+       1.0
+      ],
+      "largest_weight_error": 4.954812671265074e-09,
+      "largest_residual": 1.0359845510996277e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 8,
+      "same_windows": true
+     },
+     "source-strengths": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545450126333575,
+       0.11818178019813463,
+       0.1909090912331783,
+       0.26363635129318663,
+       0.30909091389953003,
+       0.35454536893479727,
+       0.427272743274075,
+       0.5000000044875149,
+       0.5727273136468077,
+       0.6181818121375046,
+       0.6636363933537168,
+       0.7363636584953955,
+       0.809090915812651,
+       0.8818181677584384,
+       0.927272737479201,
+       0.9727272903901769
+      ],
+      "largest_weight_error": 8.561065728551753e-08,
+      "largest_residual": 1.5066146325837902e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 8,
+      "same_windows": true
+     },
+     "source-strengths-left": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545449614505855,
+       0.11818178266896416,
+       0.19090908877355062,
+       0.26363635279517555,
+       0.3090909201120813,
+       0.3545453544002028,
+       0.42727274729775594,
+       0.5000000096753378,
+       0.5727273014063938,
+       0.6181818100611544,
+       0.6636363865700998,
+       0.7363636520176415,
+       0.8090909176196514,
+       0.8818181713599305,
+       0.9272727344536914,
+       0.9727272848887989
+      ],
+      "largest_weight_error": 1.0014525175794375e-07,
+      "largest_residual": 1.5482222331012945e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 8,
+      "same_windows": true,
+      "right_half_identical_to_base": true
+     },
+     "source-mask-left": {
+      "intended": [
+       0.0,
+       0.045454545454545456,
+       0.11818181818181818,
+       0.19090909090909092,
+       0.2636363636363636,
+       0.3090909090909091,
+       0.35454545454545455,
+       0.42727272727272725,
+       0.5,
+       0.5727272727272728,
+       0.6181818181818182,
+       0.6636363636363636,
+       0.7363636363636363,
+       0.8090909090909091,
+       0.8818181818181818,
+       0.9272727272727272,
+       0.9727272727272727
+      ],
+      "recovered": [
+       0.0,
+       0.04545449614505855,
+       0.11818178266896416,
+       0.19090908877355062,
+       0.26363635279517555,
+       0.3090909201120813,
+       0.3545453544002028,
+       0.42727274729775594,
+       0.5000000096753378,
+       0.5727273014063938,
+       0.6181818100611544,
+       0.6636363865700998,
+       0.7363636520176415,
+       0.8090909176196514,
+       0.8818181713599305,
+       0.9272727344536914,
+       0.9727272848887989
+      ],
+      "largest_weight_error": 1.0014525175794375e-07,
+      "largest_residual": 1.5482222331012945e-06,
+      "audio_identical_to_base": true,
+      "model_calls": 8,
+      "same_windows": true,
+      "right_half_identical_to_base": true
+     }
+    }
+   }
+  },
+  "one-strength-short_error": "A conditioning mask with 55 frames cannot weight a latent of 17 frames made from 56 source frames. Give one weight per source frame, one per latent frame, or a single picture.",
+  "one-picture-short_error": "A conditioning mask with 55 frames cannot weight a latent of 17 frames made from 56 source frames. Give one weight per source frame, one per latent frame, or a single picture."
+ }
+}

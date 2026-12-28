@@ -1,0 +1,68 @@
+shape [320, 512, 22] latent frames 7 source frames 22 spans [[0, 1], [1, 5], [5, 9], [9, 13], [13, 17], [17, 18], [18, 22]]
+whole windows []
+  windows holding each frame [0, 0, 0, 0, 0, 0, 0]
+  lora effect per frame (rel) ['0.096', '0.097', '0.088', '0.084', '0.081', '0.094', '0.094']
+   latent-strengths calls 2 max weight err 1.15e-07 max residual 6.99e-07 audio==base True right==base None same windows True
+     intended  ['0.0000', '0.1667', '0.3333', '0.5000', '0.6667', '0.8333', '1.0000']
+     recovered ['0.0000', '0.1667', '0.3333', '0.5000', '0.6667', '0.8333', '1.0000']
+   source-strengths calls 2 max weight err 3.47e-08 max residual 5.89e-07 audio==base True right==base None same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+   source-strengths-left calls 2 max weight err 3.34e-08 max residual 5.80e-07 audio==base True right==base True same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+   source-mask-left calls 2 max weight err 3.34e-08 max residual 5.80e-07 audio==base True right==base True same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+overlapping windows [([0, 1, 2, 3], None, [0, 22]), ([2, 3, 4, 5], 1, [8, 30]), ([3, 4, 5, 6], 2, [15, 37])]
+  windows holding each frame [1, 1, 2, 3, 2, 2, 1]
+  lora effect per frame (rel) ['0.098', '0.099', '0.070', '0.050', '0.062', '0.073', '0.104']
+   latent-strengths calls 6 max weight err 2.63e-08 max residual 1.15e-06 audio==base True right==base None same windows True
+     intended  ['0.0000', '0.1667', '0.3333', '0.5000', '0.6667', '0.8333', '1.0000']
+     recovered ['0.0000', '0.1667', '0.3333', '0.5000', '0.6667', '0.8333', '1.0000']
+   source-strengths calls 6 max weight err 4.95e-08 max residual 1.04e-06 audio==base True right==base None same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+   source-strengths-left calls 6 max weight err 4.78e-08 max residual 1.05e-06 audio==base True right==base True same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+   source-mask-left calls 6 max weight err 4.78e-08 max residual 1.05e-06 audio==base True right==base True same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+strided windows [([0, 1, 2, 3], None, [0, 22]), ([2, 3, 4, 5], 1, [8, 30]), ([3, 4, 5, 6], 2, [15, 37]), ([0, 2, 4, 6], None, [0, 37])]
+  windows holding each frame [2, 1, 3, 3, 3, 2, 2]
+  lora effect per frame (rel) ['0.064', '0.099', '0.054', '0.050', '0.047', '0.073', '0.060']
+   latent-strengths calls 8 max weight err 5.81e-08 max residual 1.58e-06 audio==base True right==base None same windows True
+     intended  ['0.0000', '0.1667', '0.3333', '0.5000', '0.6667', '0.8333', '1.0000']
+     recovered ['0.0000', '0.1667', '0.3333', '0.5000', '0.6667', '0.8333', '1.0000']
+   source-strengths calls 8 max weight err 4.95e-08 max residual 1.54e-06 audio==base True right==base None same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+   source-strengths-left calls 8 max weight err 4.78e-08 max residual 1.47e-06 audio==base True right==base True same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+   source-mask-left calls 8 max weight err 4.78e-08 max residual 1.47e-06 audio==base True right==base True same windows True
+     intended  ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+     recovered ['0.0000', '0.1190', '0.3095', '0.5000', '0.6905', '0.8095', '0.9286']
+one-strength-short_error | A conditioning mask with 21 frames cannot weight a latent of 7 frames made from 22 source frames. Give one weight per source frame, one per latent frame, or a single picture.
+one-picture-short_error | A conditioning mask with 21 frames cannot weight a latent of 7 frames made from 22 source frames. Give one weight per source frame, one per latent frame, or a single picture.
+base-whole calls 1 sec 5.3 peak MiB 22522 c9de86e6217d
+lora-whole calls 1 sec 5.7 peak MiB 23320 a774cb827128
+latent-strengths-whole calls 2 sec 9.6 peak MiB 23324 06fcb1bc8069
+source-strengths-whole calls 2 sec 9.7 peak MiB 23326 db2ccb2d2c71
+source-strengths-left-whole calls 2 sec 9.6 peak MiB 23334 3df9d39b5ba3
+source-mask-left-whole calls 2 sec 9.6 peak MiB 23334 3df9d39b5ba3
+base-overlapping calls 3 sec 10.8 peak MiB 23334 cdd67f8548e7
+lora-overlapping calls 3 sec 13.6 peak MiB 24220 8c94e30bf272
+latent-strengths-overlapping calls 6 sec 24.3 peak MiB 24222 3dfbfe0fac5b
+source-strengths-overlapping calls 6 sec 24.4 peak MiB 24222 bdf3cfdc98d4
+source-strengths-left-overlapping calls 6 sec 24.5 peak MiB 24204 85b48e490e55
+source-mask-left-overlapping calls 6 sec 24.4 peak MiB 24204 85b48e490e55
+base-strided calls 4 sec 15.4 peak MiB 24174 a67d25713335
+lora-strided calls 4 sec 17.6 peak MiB 24220 feb7d2295726
+latent-strengths-strided calls 8 sec 31.9 peak MiB 24222 1b5ebd82ece7
+source-strengths-strided calls 8 sec 31.8 peak MiB 24222 ecbc3b1d42cc
+source-strengths-left-strided calls 8 sec 31.9 peak MiB 24204 bb1caf210b04
+source-mask-left-strided calls 8 sec 31.9 peak MiB 24204 bb1caf210b04
+base-again calls 1 sec 5.0 peak MiB 22531 c9de86e6217d
+checks 18 not true []

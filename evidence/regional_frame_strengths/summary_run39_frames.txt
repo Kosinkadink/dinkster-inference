@@ -1,0 +1,68 @@
+sampler euler sigmas [1.0, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate); 'note' marks an observation about the library, not a pass or fail
+  ok   latent-strengths-whole_frames_get_their_own_weight: True
+  ok   source-strengths-whole_frames_get_their_own_weight: True
+  ok   source-strengths-left-whole_frames_get_their_own_weight: True
+  ok   source-mask-left-whole_frames_get_their_own_weight: True
+  ok   latent-strengths-overlapping_frames_get_their_own_weight: True
+  ok   source-strengths-overlapping_frames_get_their_own_weight: True
+  ok   source-strengths-left-overlapping_frames_get_their_own_weight: True
+  ok   source-mask-left-overlapping_frames_get_their_own_weight: True
+  ok   latent-strengths-strided_frames_get_their_own_weight: True
+  ok   source-strengths-strided_frames_get_their_own_weight: True
+  ok   source-strengths-left-strided_frames_get_their_own_weight: True
+  ok   source-mask-left-strided_frames_get_their_own_weight: True
+  ok   one-strength-short_is_refused: True
+  ok   one-picture-short_is_refused: True
+  ok   base_repeats_at_the_end: True
+  ok   hooked_runs_stay_dynamic_on_the_loaded_model: True
+  ok   no_adapter_device_copies_left: True
+  ok   no_hook_patches_left: True
+
+== comparisons (candidate), latent rel per stream
+  base-again against base-whole: identical True, rel ['0', '0'], first difference None
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  base-whole | 1 | [0] | [0] | [9.14] | 23066 | 0 | 1195 | 0 | [20001]
+  lora-whole | 1 | [1.0] | [250] | [9.81] | 24222 | 1 | 2510 | 290 | [19937]
+  latent-strengths-whole | 1 | [1.0, 0] | [250, 0] | [17.57] | 24222 | 1 | 2549 | 290 | [19937]
+  source-strengths-whole | 1 | [1.0, 0] | [250, 0] | [17.71] | 24222 | 1 | 2549 | 290 | [19937]
+  source-strengths-left-whole | 1 | [1.0, 0] | [250, 0] | [17.61] | 24222 | 1 | 2549 | 290 | [19937]
+  source-mask-left-whole | 1 | [1.0, 0] | [250, 0] | [17.61] | 24222 | 1 | 2549 | 290 | [19937]
+  base-overlapping | 1 | [0, 0, 0] | [0, 0, 0] | [12.39] | 24204 | 1 | 823 | 0 | [20001]
+  lora-overlapping | 1 | [1.0, 1.0, 1.0] | [250, 250, 250] | [15.18] | 24246 | 1 | 1806 | 290 | [19617]
+  latent-strengths-overlapping | 1 | [1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0] | [27.47] | 24246 | 1 | 1846 | 290 | [19553]
+  source-strengths-overlapping | 1 | [1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0] | [27.45] | 24214 | 1 | 1846 | 290 | [19553]
+  source-strengths-left-overlapping | 1 | [1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0] | [27.59] | 24206 | 1 | 1847 | 290 | [19425]
+  source-mask-left-overlapping | 1 | [1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0] | [27.49] | 24206 | 1 | 1847 | 290 | [19425]
+  base-strided | 1 | [0, 0, 0, 0] | [0, 0, 0, 0] | [17.22] | 24174 | 1 | 823 | 0 | [20001]
+  lora-strided | 1 | [1.0, 1.0, 1.0, 1.0] | [250, 250, 250, 250] | [19.41] | 24214 | 1 | 1806 | 290 | [19553]
+  latent-strengths-strided | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0] | [35.49] | 24214 | 1 | 1846 | 290 | [19553]
+  source-strengths-strided | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0] | [35.5] | 24214 | 1 | 1846 | 290 | [19553]
+  source-strengths-left-strided | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0] | [35.51] | 24206 | 1 | 1847 | 290 | [19425]
+  source-mask-left-strided | 1 | [1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [250, 0, 250, 0, 250, 0, 250, 0] | [35.53] | 24206 | 1 | 1847 | 290 | [19425]
+  base-again | 1 | [0] | [0] | [8.83] | 23150 | 1 | 1195 | 0 | [20001]
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  base-whole: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  lora-whole: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/0/1, patch_model 1/0/0, unpatch_hooks 2/0/2, unpatch_model 1/0/0
+  latent-strengths-whole: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/1/1, patch_model 1/0/0, unpatch_hooks 2/1/2, unpatch_model 1/0/0
+  source-strengths-whole: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/1/1, patch_model 1/0/0, unpatch_hooks 2/1/2, unpatch_model 1/0/0
+  source-strengths-left-whole: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/1/1, patch_model 1/0/0, unpatch_hooks 2/1/2, unpatch_model 1/0/0
+  source-mask-left-whole: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/1/1, patch_model 1/0/0, unpatch_hooks 2/1/2, unpatch_model 1/0/0
+  base-overlapping: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  lora-overlapping: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/0/1, patch_model 1/0/0, unpatch_hooks 2/0/2, unpatch_model 1/0/0
+  latent-strengths-overlapping: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/5/1, patch_model 1/0/0, unpatch_hooks 2/5/2, unpatch_model 1/0/0
+  source-strengths-overlapping: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/5/1, patch_model 1/0/0, unpatch_hooks 2/5/2, unpatch_model 1/0/0
+  source-strengths-left-overlapping: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/5/1, patch_model 1/0/0, unpatch_hooks 2/5/2, unpatch_model 1/0/0
+  source-mask-left-overlapping: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/5/1, patch_model 1/0/0, unpatch_hooks 2/5/2, unpatch_model 1/0/0
+  base-strided: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  lora-strided: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/0/1, patch_model 1/0/0, unpatch_hooks 2/0/2, unpatch_model 1/0/0
+  latent-strengths-strided: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  source-strengths-strided: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  source-strengths-left-strided: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  source-mask-left-strided: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  base-again: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0

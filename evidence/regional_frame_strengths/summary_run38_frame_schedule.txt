@@ -1,0 +1,52 @@
+sampler euler sigmas [1.0, 0.98368, 0.96006, 0.92308, 0.85751, 0.70638, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate); 'note' marks an observation about the library, not a pass or fail
+  ok   ramp-A-off-on_hook_equals_reference: True
+  ok   ramp-A-off-on_hook_equals_the_run_with_every_evaluation: True
+       ramp-A-off-on_model_calls: {'hook': 9, 'reference': 12, 'every_call': 12}
+       ramp-A-off-on_conditionings_evaluated: ['base', 'ramp']
+  ok   ramp-A-off-on_skips_the_three_steps_at_zero: True
+  ok   ramp-A-off-on_differs_from_no_lora: True
+  ok   windows-ramp-A-off-on_hook_equals_reference: True
+  ok   windows-ramp-A-off-on_hook_equals_the_run_with_every_evaluation: True
+       windows-ramp-A-off-on_model_calls: {'hook': 27, 'reference': 36, 'every_call': 36}
+       windows-ramp-A-off-on_conditionings_evaluated: ['base', 'ramp']
+  ok   windows-ramp-A-off-on_skips_the_three_steps_at_zero: True
+  ok   windows-ramp-A-off-on_differs_from_no_lora: True
+  ok   base_repeats_at_the_end: True
+  ok   no_forward_hook_left_on_a_layer: True
+  ok   hooked_runs_stay_dynamic_on_the_loaded_model: True
+  ok   no_load_or_unload_between_model_calls: True
+  ok   no_adapter_device_copies_left: True
+  ok   no_hook_patches_left: True
+
+== comparisons (candidate), latent rel per stream
+  hook-ramp-A-off-on against hook-ramp-A-off-on-every-call: identical True, rel ['0', '0'], first difference None
+  hook-ramp-A-off-on against its reference against reference-ramp-A-off-on: identical True, rel ['0', '0'], first difference None
+  hook-windows-ramp-A-off-on against hook-windows-ramp-A-off-on-every-call: identical True, rel ['0', '0'], first difference None
+  hook-windows-ramp-A-off-on against its reference against reference-windows-ramp-A-off-on: identical True, rel ['0', '0'], first difference None
+  base-again against base: identical True, rel ['0', '0'], first difference None
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  base | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [9.01, 7.54, 7.53, 7.54, 7.55, 7.56] | 23072 | 0 | 1199 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-ramp-A-off-on | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [15.39, 15.17, 15.23, 16.08, 16.02, 16.01] | 24196 | 1 | 2556 | 0 | [20001, 20001, 20001, 19713, 19713, 19713]
+  hook-ramp-A-off-on-every-call | 1 | [0, 0, 0, 0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 0, 0, 0, 250, 0, 250, 0, 250, 0] | [16.64, 15.29, 15.31, 16.14, 16.05, 16.05] | 24222 | 1 | 2555 | 290 | [20001, 20001, 20001, 19745, 19745, 19745]
+  hook-ramp-A-off-on | 1 | [0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 250, 0, 250, 0, 250, 0] | [9.16, 7.65, 7.66, 16.14, 16.06, 16.05] | 24227 | 1 | 2555 | 290 | [20001, 20001, 20001, 19745, 19745, 19745]
+  base-windows | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [12.39, 12.2, 12.2, 12.2, 12.2, 12.2] | 24196 | 1 | 827 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-windows-ramp-A-off-on | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [24.64, 24.4, 24.39, 26.01, 25.91, 25.9] | 24210 | 1 | 1848 | 0 | [20001, 20001, 20001, 19873, 19873, 19873]
+  hook-windows-ramp-A-off-on-every-call | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [25.78, 24.39, 24.4, 25.99, 25.93, 25.93] | 24212 | 1 | 1851 | 290 | [20001, 20001, 20001, 19873, 19873, 19873]
+  hook-windows-ramp-A-off-on | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0, 250, 0] | [13.61, 12.22, 12.21, 26.01, 25.93, 25.92] | 24212 | 1 | 1852 | 290 | [20001, 20001, 20001, 19873, 19873, 19873]
+  base-again | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [8.88, 7.67, 7.67, 7.66, 7.66, 7.66] | 24180 | 1 | 1199 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  base: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-ramp-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-ramp-A-off-on-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  hook-ramp-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
+  base-windows: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-windows-ramp-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-windows-ramp-A-off-on-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/35/1, patch_model 1/0/0, unpatch_hooks 2/35/2, unpatch_model 1/0/0
+  hook-windows-ramp-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/19/1, patch_model 1/0/0, unpatch_hooks 2/19/2, unpatch_model 1/0/0
+  base-again: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0

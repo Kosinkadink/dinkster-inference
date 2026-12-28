@@ -1,0 +1,25 @@
+sampler euler sigmas [1.0, 0.98368, 0.96006, 0.92308, 0.85751, 0.70638, 0.0]
+LoRA layers 250 in 50 blocks, 579.7 MiB
+
+== checks (candidate); 'note' marks an observation about the library, not a pass or fail
+  FAIL ramp-A-off-on_hook_equals_reference: False
+  ok   ramp-A-off-on_hook_equals_the_run_with_every_evaluation: True
+       ramp-A-off-on_model_calls: {'hook': 9, 'reference': 12, 'every_call': 12}
+       ramp-A-off-on_conditionings_evaluated: ['base', 'ramp']
+
+== comparisons (candidate), latent rel per stream
+  hook-ramp-A-off-on against hook-ramp-A-off-on-every-call: identical True, rel ['0', '0'], first difference None
+  hook-ramp-A-off-on against its reference against reference-ramp-A-off-on: identical False, rel ['3.91e-09', '0'], first difference call 1 input at sigma 0.98368
+
+== runs (candidate)
+  label | sampling calls | strength per model call | LoRA layers run per call | step seconds | peak device MiB | torch MiB at start | torch peak MiB | adapter copies MiB | loaded MiB after each step
+  base | 1 | [0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0] | [9.1, 7.62, 7.63, 7.63, 7.64, 7.65] | 23081 | 0 | 1199 | 0 | [20001, 20001, 20001, 20001, 20001, 20001]
+  reference-ramp-A-off-on | 1 | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] | [15.56, 15.32, 15.32, 16.13, 16.06, 16.06] | 24196 | 1 | 2556 | 0 | [20001, 20001, 20001, 19713, 19713, 19713]
+  hook-ramp-A-off-on-every-call | 1 | [0, 0, 0, 0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 0, 0, 0, 250, 0, 250, 0, 250, 0] | [16.66, 15.32, 15.32, 16.14, 16.04, 16.06] | 24222 | 1 | 2555 | 290 | [20001, 20001, 20001, 19745, 19745, 19745]
+  hook-ramp-A-off-on | 1 | [0, 0, 0, 1.0, 0, 1.0, 0, 1.0, 0] | [0, 0, 0, 250, 0, 250, 0, 250, 0] | [9.18, 7.65, 7.66, 16.15, 16.05, 16.04] | 24234 | 1 | 2555 | 290 | [20001, 20001, 20001, 19745, 19745, 19745]
+
+== loads, unloads and hook switches: before the first model call / between model calls / after the last
+  base: clean_hooks 0/0/1, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  reference-ramp-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 0/0/1, patch_model 1/0/0, unpatch_hooks 1/0/2, unpatch_model 1/0/0
+  hook-ramp-A-off-on-every-call: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/11/1, patch_model 1/0/0, unpatch_hooks 2/11/2, unpatch_model 1/0/0
+  hook-ramp-A-off-on: clean_hooks 0/0/1, detach 1/0/0, free_memory 1/0/0, load 1/0/0, load_models_gpu 1/0/0, partially_load 1/0/0, patch_hooks 1/7/1, patch_model 1/0/0, unpatch_hooks 2/7/2, unpatch_model 1/0/0
