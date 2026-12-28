@@ -55,15 +55,13 @@ def test_overlapping_hook_calls_keep_selection_and_cleanup_local(monkeypatch, ro
     if same_patcher:
         patchers = [patchers[0]] * 3
     x = torch.arange(24, dtype=torch.float32).reshape(1, 12, 1, 2) / 13
-    up = (torch.arange(36, dtype=torch.float32).reshape(12, 3) % 5 - 2) / 8
-    down = (torch.arange(36, dtype=torch.float32).reshape(3, 12) % 7 - 3) / 4
-    patches = {"projection.weight": LoRAAdapter(set(), (up, down, 1.5, None, None, None))}
-    groups = [hook_group(p, patches, strength, 1.0)[0]
-              for p, strength in zip(patchers[:2], (0.7, -0.4))] + [None]
+    up = (torch.arange(36, dtype=torch.float64).reshape(12, 3) % 5 - 2) / 8
+    down = (torch.arange(36, dtype=torch.float64).reshape(3, 12) % 7 - 3) / 4
+    groups = [hook_group(p, {"projection.weight": LoRAAdapter(set(), (up, down, alpha, None, None, None))}, strength, 1.0)[0]
+              for p, alpha, strength in zip(patchers[:2], (1.5, 4.5), (0.7, -0.4))] + [None]
     expected = []
-    for strength in (0.7, -0.4, 0.0):
-        up, down, alpha = patches["projection.weight"].weights[:3]
-        merged = weight + (up @ down) * (alpha / down.shape[0]) * strength
+    for alpha, strength in ((1.5, 0.7), (4.5, -0.4), (1.5, 0.0)):
+        merged = weight + (up.float() @ down.float()) * (alpha / down.shape[0]) * strength
         expected.append(torch.nn.functional.linear(x.movedim(1, -1), merged, bias).movedim(-1, 1))
     entered = threading.Barrier(3)
     called = threading.Barrier(3)
@@ -138,6 +136,8 @@ def test_overlapping_hook_calls_keep_selection_and_cleanup_local(monkeypatch, ro
                             # Cleanup deselects, but resources live until the job ends.
                             assert weights
                     assert failed.wait(10)
+                    if index == 1:
+                        assert model.dynamic_hook_adapters.device_bytes() == (up.numel() + down.numel()) * 4
                     torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
                     assert retried.wait(10)
                     torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
@@ -260,11 +260,16 @@ def test_hooks_match_patched_weights_and_leave_the_model_as_it_was(monkeypatch):
 @pytest.mark.parametrize("inference_tensors", [False, True])
 def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monkeypatch, inference_tensors):
     model = torch.nn.Sequential(network()[0])
-    x = torch.randn(4, 12)
+    # Small dyadic values keep strict equality independent of CPU reduction order.
+    model.load_state_dict({
+        "0.weight": (torch.arange(240, dtype=torch.float32).reshape(20, 12) % 9 - 4) / 8,
+        "0.bias": torch.arange(20, dtype=torch.float32) / 4,
+    })
+    x = (torch.arange(48, dtype=torch.float32).reshape(4, 12) % 11 - 5) / 8
     plain = model(x)
     with torch.inference_mode(inference_tensors):
-        up = torch.randn(20, 3, dtype=torch.float64)
-        down = torch.randn(3, 12, dtype=torch.float64)
+        up = (torch.arange(60, dtype=torch.float64).reshape(20, 3) % 5 - 2) / 8
+        down = (torch.arange(36, dtype=torch.float64).reshape(3, 12) % 7 - 3) / 4
     first = LoRAAdapter(set(), (up, down, 1.5, None, None, None))
     second = LoRAAdapter(set(), (up, down, 4.5, None, None, None))
     manager = dinkster_inference.hook_bypass.HookAdapters()
@@ -299,6 +304,36 @@ def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monke
             up.add_(0.125)
         torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
         assert manager.device_bytes() == (0 if inference_tensors else pair_bytes)
+
+        # The parent and a copied worker context can execute one selected adapter
+        # together. Finishing one call must not clear the other's temporary weights.
+        parent = threading.get_ident()
+        worker_entered = threading.Event()
+        parent_finished = threading.Event()
+
+        def overlap(adapter, *args):
+            if threading.get_ident() != parent:
+                worker_entered.set()
+                assert parent_finished.wait(10)
+            return original_h(adapter, *args)
+
+        monkeypatch.setattr(LoRAAdapter, "h", overlap)
+        pool = multigpu.MultiGPUThreadPool([CPU])
+        try:
+            with memory_reservations.job():
+                manager.apply(model, {"0.weight": [(0.5, first, 1.0, None, None)]})
+                pool.submit(CPU, model, x)
+                assert worker_entered.wait(10)
+                try:
+                    torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+                finally:
+                    parent_finished.set()
+                output, error = pool.get_result(CPU)
+                assert error is None
+                torch.testing.assert_close(output, expected(1.5, 0.5), rtol=0, atol=0)
+        finally:
+            parent_finished.set()
+            pool.shutdown()
     finally:
         manager.release()
     assert manager.device_bytes() == 0

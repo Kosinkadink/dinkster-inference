@@ -75,7 +75,10 @@ class _ModuleAdapters:
 
     def __call__(self, x, out):
         dtype = self.dtype or x.dtype
-        for source, adapter in self.adapters:
+        for source, selected in self.adapters:
+            # Copied contexts can run the same selection at once. Only this call
+            # may fill and clear the adapter's temporary converted weights.
+            adapter = copy.copy(selected)
             matrices = []
             for matrix in source.weights[:2]:
                 key = (id(matrix), x.device, dtype)
