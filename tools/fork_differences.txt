@@ -100,6 +100,7 @@ dinkster_inference/hooks.py
 # Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 # A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
+# Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
 dinkster_inference/sd.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
 # Failed bypass activation unwinds only wrappers installed by that patcher.
