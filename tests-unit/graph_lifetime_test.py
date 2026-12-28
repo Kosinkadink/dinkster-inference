@@ -240,22 +240,29 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
         with pytest.raises(RuntimeError):
             prefetch.cleanup_prefetch_queues(streams_done=True)
         with pytest.raises(RuntimeError):
-            prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
+            prefetch.make_prefetch_queue([], devices[1], {"prefetch_dynamic_vbars": True})
+        assert reservations.quarantined(devices[0]) is None
+        graph_memory.ensure_device_available(devices[0])
         graph_memory.ensure_device_available(torch.device("cuda:2"))
         assert not {"current", "candidate", "pending-pin", "orphan", "reset"}.intersection(order)
-        for device in devices:
-            assert reservations.quarantined(device) is error
-            with reservations.job() as job:
-                with pytest.raises(reservations.AdmissionRefused) as refused:
-                    job.place(working={device: 1})
-                assert refused.value.reason == reservations.DEVICE_UNPROVEN
-                assert not refused.value.temporary
+        assert reservations.quarantined(devices[1]) is error
+        with reservations.job() as job:
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                job.place(working={devices[1]: 1})
+            assert refused.value.reason == reservations.DEVICE_UNPROVEN
+            assert not refused.value.temporary
+        monkeypatch.setattr(reservations, "_room", lambda *args, **kwargs: 1024)
+        monkeypatch.setattr(management, "get_total_memory", lambda device: 1024)
+        with reservations.job() as independent:
+            independent.place(working={devices[0]: 1})
+            with prefetch.graph_execution():
+                prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
         # The failed device remains process-owned in production. Isolate the
         # intentionally poisoned CPU double from the tests that follow it.
         graph_memory._QUARANTINED.clear()
         # A device quarantined only by job-end must also reject jobless graph use.
         with pytest.raises(RuntimeError, match="unproven completion"):
-            prefetch.make_prefetch_queue([], devices[0], {"prefetch_dynamic_vbars": True})
+            prefetch.make_prefetch_queue([], devices[1], {"prefetch_dynamic_vbars": True})
     else:
         released = ["pending-pin"] if failed_wait == "pending" else ["current", "candidate"]
         for allocation in released:
@@ -275,6 +282,66 @@ def test_failed_completion_keeps_pins_until_all_devices_are_proven(monkeypatch, 
             assert order.count("current") == order.count("candidate") == 1
         for allocation in ("orphan", "reset"):
             assert order.index(allocation) > max(order.index(device) for device in devices)
+
+
+def test_failed_device_is_closed_before_waiting_for_a_healthy_peer(monkeypatch):
+    from dinkster_inference import graph_memory
+
+    failed, healthy = torch.device("cuda:0"), torch.device("cuda:1")
+    original = RuntimeError("consumer wait failed")
+    waiting, finish = threading.Event(), threading.Event()
+    owners, results, errors, attempts = [], [], [], []
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "_room", lambda *args, **kwargs: 1024)
+    monkeypatch.setattr(management, "get_total_memory", lambda device: 1024)
+
+    def synchronize(device):
+        assert not reservations.LOCK._is_owned()
+        attempts.append(device)
+        if device == failed:
+            raise RuntimeError("device completion unproven")
+        waiting.set()
+        assert finish.wait(5)
+
+    monkeypatch.setattr(torch.cuda, "synchronize", synchronize)
+
+    def run():
+        try:
+            state = graph_memory._THREAD.graphs = graph_memory.GraphState()
+            root = torch.nn.Module()
+            state.prefetches[root] = {"signature": "pinned", "allocation": object()}
+            state.patches[root] = torch.empty(7)
+            owners.append((state, root))
+            results.append(management.completion_fallback([failed, healthy], error=original))
+            results.append(management.completion_fallback([failed, healthy], error=original))
+        except BaseException as error:
+            errors.append(error)
+            waiting.set()
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        assert waiting.wait(5) and not errors
+        state, root = owners[0]
+        assert state.resources.completion_error is original
+        assert state.prefetches[root]["completion_error"] is original and root in state.patches
+        assert any(owner is state for owner, *_ in graph_memory._QUARANTINED)
+        assert not results and reservations.quarantined(failed) is original
+        with reservations.job() as independent:
+            with pytest.raises(reservations.AdmissionRefused) as caught:
+                independent.place(working={failed: 1})
+            assert caught.value.__cause__ is original
+            independent.place(working={healthy: 1})
+        graph_memory.ensure_device_available(healthy)
+    finally:
+        finish.set()
+        worker.join(10)
+    assert not worker.is_alive() and not errors and results == [False, False]
+    assert attempts == [failed, healthy]
+    assert root in state.prefetches and root in state.patches
 
 
 @pytest.mark.parametrize("jobbed", [False, True])
