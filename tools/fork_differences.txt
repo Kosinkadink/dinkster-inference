@@ -3,6 +3,10 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 dinkster_inference/model_management.py
+# Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
+dinkster_inference/context_windows.py
+# Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
+dinkster_inference/samplers.py
 # Safetensors files are recognized by their header when the file name has another extension.
 # Shared tiling can dispatch bounded work to caller-owned decoder replicas without changing blending.
 dinkster_inference/utils.py
