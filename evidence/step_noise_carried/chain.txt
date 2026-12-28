@@ -1,0 +1,18 @@
+2026-12-28T11:06:47.1761798-08:00 cpu outputs main exit 0
+2026-12-28T11:06:51.6432691-08:00 cpu steps main exit 0
+2026-12-28T11:06:58.8322015-08:00 cpu outputs fixed_uncarried exit 0
+2026-12-28T11:07:03.6159270-08:00 cpu steps fixed_uncarried exit 0
+2026-12-28T11:07:10.8256718-08:00 cpu outputs fixed_carried exit 0
+2026-12-28T11:07:15.6082894-08:00 cpu steps fixed_carried exit 0
+2026-12-28T11:07:22.8212209-08:00 cpu outputs fixed_carried_shared_lcm exit 0
+2026-12-28T11:07:27.5937708-08:00 cpu steps fixed_carried_shared_lcm exit 0
+2026-12-28T11:07:31.1371787-08:00 cpu no churn 65e50087 exit 0
+2026-12-28T11:07:35.5510489-08:00 cpu no churn 5de3ffc5 exit 0
+2026-12-28T11:07:39.4246190-08:00 cpu no churn b1095058 exit 0
+2026-12-28T11:08:11.2133095-08:00 cuda outputs main exit 0
+2026-12-28T11:08:19.6319937-08:00 cuda outputs fixed_uncarried exit 0
+2026-12-28T11:08:27.9691617-08:00 cuda outputs fixed_carried exit 0
+2026-12-28T11:08:36.3487512-08:00 cuda outputs fixed_carried_shared_lcm exit 0
+2026-12-28T11:08:40.0955771-08:00 cuda no churn 65e50087 exit 0
+2026-12-28T11:08:44.1139195-08:00 cuda no churn 5de3ffc5 exit 0
+2026-12-28T11:08:48.1487504-08:00 cuda no churn b1095058 exit 0

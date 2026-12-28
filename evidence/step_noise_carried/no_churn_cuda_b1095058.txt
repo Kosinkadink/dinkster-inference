@@ -1,0 +1,8 @@
+euler s_churn=0 no seed: e36a17e833dda8d3612e134d146fbe258ecb11b5f4d606e1f39356990fd8756b global stream untouched True
+euler s_churn=0 seed 739: e36a17e833dda8d3612e134d146fbe258ecb11b5f4d606e1f39356990fd8756b global stream untouched True
+heun s_churn=0 no seed: 19dfcd023fc2cc80506fc2590fd2513981b6b2dadb84d34295f689ea184ca516 global stream untouched True
+heun s_churn=0 seed 739: 19dfcd023fc2cc80506fc2590fd2513981b6b2dadb84d34295f689ea184ca516 global stream untouched True
+dpm_2 s_churn=0 no seed: 550ded3c544cfd0d681ad81f8720c152bcead29e73d8f2b8fde9e4500fd01ba8 global stream untouched True
+dpm_2 s_churn=0 seed 739: 550ded3c544cfd0d681ad81f8720c152bcead29e73d8f2b8fde9e4500fd01ba8 global stream untouched True
+heunpp2 s_churn=0 no seed: ddec9c2a3bba78a6db927d7e86bb3846ea75f6a434a98442900cb369bba21a57 global stream untouched True
+heunpp2 s_churn=0 seed 739: ddec9c2a3bba78a6db927d7e86bb3846ea75f6a434a98442900cb369bba21a57 global stream untouched True

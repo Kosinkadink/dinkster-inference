@@ -1,5 +1,9 @@
 # Seeded step noise for the churn samplers and Sampler LCM Upscale
 
+The library no longer recognizes the initial noise by drawing it again: the caller's
+generator is carried to the steps. `../step_noise_carried` has that behavior and its
+measurements. This file describes 798570b9 with pack 0222d3ba and earlier.
+
 `euler`, `heun`, `dpm_2` and `heunpp2` with `s_churn` above 0, and the sampling pack's
 Sampler LCM Upscale, add noise during the steps with a bare `torch.randn_like`. On main
 that draw followed the seed only because `prepare_noise` seeded torch's global streams.

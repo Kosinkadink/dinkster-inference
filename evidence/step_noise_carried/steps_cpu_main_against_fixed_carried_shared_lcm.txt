@@ -1,0 +1,50 @@
+main 65e50087 pack 3be6c067 against fixed_carried_shared_lcm b1095058 pack 0222d3ba, device cpu, CUDA devices visible 0 and 0
+case | initial noise equal | steps with equal latent | first step that differs | steps that draw noise | final equal
+euler s_churn=3 | ordinary | True | 8 of 8 | None | every step | True
+euler s_churn=3 | indexed [0, 1] | True | 8 of 8 | None | every step | True
+euler s_churn=3 | indexed [3, 5] | True | 8 of 8 | None | every step | True
+euler s_churn=3 | indexed [5] | True | 8 of 8 | None | every step | True
+euler s_churn=3 | two tensors | True | 8 of 8 | None | every step | True
+euler s_churn=3 | ordinary, bfloat16 latent | True | 8 of 8 | None | every step | True
+euler s_churn=3 | ordinary, float16 latent | True | 8 of 8 | None | every step | True
+euler s_churn=3 | indexed [0, 1], bfloat16 latent | True | 8 of 8 | None | every step | True
+heun s_churn=3 | ordinary | True | 8 of 8 | None | every step | True
+heun s_churn=3 | indexed [0, 1] | True | 8 of 8 | None | every step | True
+heun s_churn=3 | indexed [3, 5] | True | 8 of 8 | None | every step | True
+heun s_churn=3 | indexed [5] | True | 8 of 8 | None | every step | True
+heun s_churn=3 | two tensors | True | 8 of 8 | None | every step | True
+heun s_churn=3 | ordinary, bfloat16 latent | True | 8 of 8 | None | every step | True
+heun s_churn=3 | ordinary, float16 latent | True | 8 of 8 | None | every step | True
+heun s_churn=3 | indexed [0, 1], bfloat16 latent | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | ordinary | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | indexed [0, 1] | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | indexed [3, 5] | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | indexed [5] | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | two tensors | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | ordinary, bfloat16 latent | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | ordinary, float16 latent | True | 8 of 8 | None | every step | True
+dpm_2 s_churn=3 | indexed [0, 1], bfloat16 latent | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | ordinary | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | indexed [0, 1] | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | indexed [3, 5] | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | indexed [5] | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | two tensors | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | ordinary, bfloat16 latent | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | ordinary, float16 latent | True | 8 of 8 | None | every step | True
+heunpp2 s_churn=3 | indexed [0, 1], bfloat16 latent | True | 8 of 8 | None | every step | True
+euler s_churn=3, churn only at sigma 1.5 and below | ordinary | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | two tensors | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | ordinary, bfloat16 latent | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | ordinary, float16 latent | True | 8 of 8 | None | sigma 1.5 and below | True
+euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1], bfloat16 latent | True | 8 of 8 | None | sigma 1.5 and below | True
+LCM Upscale scale 1.0 | ordinary | True | 8 of 8 | None | every step but the last | True
+LCM Upscale scale 1.0 | indexed [0, 1] | True | 8 of 8 | None | every step but the last | True
+LCM Upscale scale 1.0 | indexed [3, 5] | True | 8 of 8 | None | every step but the last | True
+LCM Upscale scale 1.0 | indexed [5] | True | 8 of 8 | None | every step but the last | True
+LCM Upscale scale 1.0 | two tensors | error: ValueError: Input and output must have the same number of spatial dimensions, but got input with spatial dimensions of [280] and output size of (1, 280). Please provide input tensor in (N, C, d1, d2, ...,dK) form
+LCM Upscale scale 1.0 | ordinary, bfloat16 latent | True | 8 of 8 | None | every step but the last | True
+LCM Upscale scale 1.0 | ordinary, float16 latent | True | 8 of 8 | None | every step but the last | True
+LCM Upscale scale 1.0 | indexed [0, 1], bfloat16 latent | True | 8 of 8 | None | every step but the last | True
