@@ -42,7 +42,9 @@ def encoding(call):
                 reason = ("tensor parallel needs rank-local Q/K/V and MLP weights, head partitioning, "
                           "row-output reductions and rank-local loading; ordinary CLIP encoding has no such adapter")
             elif strategy == "pp":
-                reason = "resident CLIP pipeline ranges require the separately composed placement adapter"
+                reason = "concurrent pipeline scheduling is not implemented"
+            elif strategy == "layer_ranges":
+                reason = "sequential CLIP ranges require the separately composed placement adapter"
             elif strategy == "auto":
                 reason = "ordinary CLIP encoding cannot enforce an exact GPU count without an explicit placement adapter"
             else:

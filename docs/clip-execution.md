@@ -29,11 +29,11 @@ stale `cond_stage_model` reference.
 ## Parallel execution is a separate composition
 
 This main-based contract does not claim pipeline or tensor-parallel execution.
-`pp` requires the separately composed placement adapter. The SD1 CLIP pipeline
-prototype uses the existing span planner, ModelPatcher and execution ownership
-on its placement dependency branch. Its CPU correctness checks do not qualify
-GPU execution or performance. It is not an automatic Qwen encoding adapter:
-Qwen generation has a different intermediate-output and KV contract.
+`pp` refuses absent concurrent pipeline scheduling. Sequential whole-block
+placement uses the separate `layer_ranges` method, which requires a composed
+placement adapter. Its CPU correctness checks do not qualify GPU execution or
+performance. Qwen encoding needs its own checked intermediate-output contract;
+generation support alone does not qualify ordinary encoding.
 
 Explicit range callers may carry `devices` and `counts` in the immutable
 request, but those arguments do not make an absent adapter supported. No
