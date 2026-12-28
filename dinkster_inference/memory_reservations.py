@@ -352,10 +352,15 @@ def evicted_on_demand(patcher):
     model. It takes a writable model's when the library saves their values itself, and
     leaves them where only the model's page-out callback can: the callback is Python,
     which cannot run inside an allocation. Pages it leaves are room once they have been
-    unloaded, and not before."""
+    unloaded, and not before.
+
+    The model's VBAR says which. Where the library cannot say, a writable model's pages
+    are taken as left: nothing confirms that an allocation would get them, and room that
+    is not there is worse than a load that unloads what an allocation would have taken.
+    A model that is not writable has no page-out callback, and its pages always give way."""
     vbar = getattr(patcher.model, "dynamic_vbars", {}).get(patcher.load_device)
     asked = getattr(vbar, "evicted_by_allocations", None)
-    return asked is None or asked()
+    return asked() if asked is not None else not getattr(patcher.model, "comfy_writable", False)
 
 
 def _placed(patcher):
