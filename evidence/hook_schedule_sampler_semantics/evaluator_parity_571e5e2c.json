@@ -1,0 +1,107 @@
+{
+ "cases": 80,
+ "model_calls": 584,
+ "selection_mismatches": [],
+ "changed_mismatches": [
+  [
+   "euler",
+   "equal_strengths",
+   2,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "euler_churn",
+   "equal_strengths",
+   2,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "heun",
+   "equal_strengths",
+   3,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "dpm_2",
+   "equal_strengths",
+   3,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "dpmpp_2m",
+   "equal_strengths",
+   2,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "dpmpp_2s_ancestral",
+   "equal_strengths",
+   3,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "euler_resumed_at_step_2",
+   "equal_strengths",
+   0,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "rising",
+   "equal_strengths",
+   0,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ],
+  [
+   "back_and_forth",
+   "equal_strengths",
+   0,
+   {
+    "keyframe_group": true,
+    "evaluator": false,
+    "strength_before": 1.0,
+    "strength_now": 1.0
+   }
+  ]
+ ],
+ "changed_mismatches_with_a_strength_change": 0
+}

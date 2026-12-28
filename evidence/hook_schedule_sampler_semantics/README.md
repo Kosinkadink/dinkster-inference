@@ -105,3 +105,14 @@ the difference noted above belongs to the evaluator at a21dd15a89b271ae62b287bb2
 
 Not covered: sample sigmas and call sigmas of different dtypes, and anything through a
 patcher, guider or GPU.
+
+## The branch head 571e5e2c differs only in `changed` for equal strengths
+
+569619a1 is an ancestor of a21dd15a89b271ae62b287bb288148e7948523d3, which changes the
+evaluator's `changed` rule, and of the branch head
+571e5e2c8adbd194e428d2408618d695d4ec6e6a, which adds documentation only. The regional
+candidate 1d9a5a9b2d87aa99357bdd4e55242c933d54290a carries the same evaluator file as that
+head. The same comparison on 571e5e2c (`evaluator_parity_571e5e2c.json`): 0 of 584 calls
+differ in the selected keyframe or strength, and 9 differ in `changed`, all in the
+equal-strengths schedule and all at a transition where the strength stays the same. There
+ComfyUI reports a change and the evaluator does not.
