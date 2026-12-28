@@ -53,7 +53,7 @@ cpu = torch.device("cpu")
 encoder_device = torch.device("cuda", asked.encoder_device)
 job_device = torch.device("cuda", asked.encoder_device if asked.job_device is None else asked.job_device)
 devices = sorted({encoder_device, job_device}, key=lambda device: device.index)
-assert aimdo.init("cuda") and all(aimdo.init_device(device.index) for device in devices)
+assert aimdo.init("cuda") and aimdo.init_devices([device.index for device in devices])  # all of them in one call
 import dinkster_aimdo.model_vbar  # after the library is initialized: its modules bind it when they are imported
 from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_state, ops, sd
 
