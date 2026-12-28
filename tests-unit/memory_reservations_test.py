@@ -10,6 +10,7 @@ import ctypes
 import contextvars
 import gc
 import itertools
+import json
 import math
 import threading
 import time
@@ -3963,3 +3964,87 @@ def test_a_clone_that_goes_beside_another_patcher_leaves_the_pins_of_their_model
     # whole: every pinned layer has its pin on the stack.
     assert meanwhile in ((4, 4, 0), (3, 3, 0)) and pinned.pins() in ((4, 4, 0), (3, 3, 0))
     assert finalizers_that_failed(caplog) == [] and memory_reservations._TAKING_PINS == {}
+
+
+import pin_claims_beside_finalizer_cuda as pin_probe  # noqa: E402
+
+
+def reported(case, **changed):
+    """What a case of the device probe reports when the two were made to meet and neither
+    was at the pins of the model while the other was, with `changed` in its place. A value
+    of `...` takes the fact out."""
+    whole, less = ({"weights": {"pinned": pinned, "stacked": pinned, "pinned_off_the_stack": 0}} for pinned in (6, 5))
+    seen = {"case": case, "finished": True, "pins_after_the_forward": whole, "top_pin_bytes": 8, "pins_before": whole, "pins_meanwhile": whole,
+            "threads_unfinished": [], "failures_logged": [], "pin_claims_left": 0, "finalizer_work_left": 0, "evicted_bytes": 0,
+            "buffer_bytes_at_the_end": 0, "registered_bytes_at_the_end": 0, "pins_at_the_end": {}, "loaded_models_name": [pin_probe.GONE]}
+    if case == "last-finalizer-first":
+        seen.update(finalizer_reached_a_pin=True)
+    elif case == "last-taker-first":
+        seen.update(work_waited_for_the_run=True, taker_reached_a_pin=True, evicted_bytes=8)
+    else:
+        seen.update(clone_detached=True, loaded_models_name_at_the_end=[pin_probe.STAYS], evicted_bytes=8, pins_at_the_end=less,
+                    buffer_bytes_at_the_end=40, finalizer_reached_the_detach=True, taker_reached_a_pin=True)
+    seen.update(changed)
+    return {name: value for name, value in seen.items() if value is not ...}
+
+
+def test_the_verdict_of_the_device_probe_of_pin_claims_rejects_what_is_no_proof():
+    less, fewer, orphan = ({"weights": {"pinned": pinned, "stacked": stacked, "pinned_off_the_stack": pinned - stacked}}
+                           for pinned, stacked in ((5, 5), (4, 4), (3, 2)))
+    for case in pin_probe.JUDGED:
+        assert pin_probe.judge(reported(case)) == ("PASS", [])
+    # A taker that was refused the pins of a model whose patcher's work waits was at none.
+    assert pin_probe.judge(reported("last-taker-first", taker_reached_a_pin=False, evicted_bytes=0)) == ("PASS", [])
+    assert pin_probe.judge(reported("last-reset", finished=False, failures_logged=["x"])) == ("OBSERVED", [])
+    everywhere = [({"finished": False}, "did not reach its end"), ({"probe_failed": "RuntimeError()"}, "the probe failed"),
+                  ({"pins_after_the_forward": {}}, "precondition: the forward"), ({"threads_unfinished": ["the taker"]}, "threads did not finish"),
+                  ({"threads_unfinished": ...}, "threads did not finish"), ({"failures_logged": [{"error": "KeyError('pin')"}]}, "a finalizer failed"),
+                  ({"eviction_failed": "IndexError()"}, "eviction failed"), ({"pin_claims_left": 1}, "claims on pins are left"),
+                  ({"pin_claims_left": ...}, "claims on pins are left"), ({"finalizer_work_left": 1}, "never done"),
+                  ({"pins_at_the_end": orphan}, "off the stack"), ({"pins_meanwhile": orphan}, "off the stack"), ({"pins_at_the_end": ...}, "not reported")]
+    only = {"last-finalizer-first": [({"finalizer_reached_a_pin": False}, "missing interleaving: the finalizer was not held"),
+                                     ({"loaded_models_name": ["nothing"]}, "missing interleaving: the taking thread finds"),
+                                     ({"evicted_bytes": ...}, "missing interleaving: the eviction did not return"),
+                                     ({"evicted_bytes": 8}, "at once"), ({"pins_meanwhile": less}, "at once"),
+                                     ({"pins_at_the_end": less}, "left after its last patcher"), ({"registered_bytes_at_the_end": 8}, "left after its last patcher")],
+            "last-taker-first": [({"work_waited_for_the_run": False}, "precondition: the work"), ({"pins_meanwhile": {}}, "at once"),
+                                 ({"loaded_models_name": [pin_probe.STAYS]}, "missing interleaving: the taking thread finds"),
+                                 ({"taker_reached_a_pin": False}, "was at no pin and was not refused"),
+                                 ({"pins_at_the_end": less}, "left after its last patcher"), ({"buffer_bytes_at_the_end": 8}, "left after its last patcher")],
+            "clone-finalizer-first": [({"finalizer_reached_the_detach": False}, "missing interleaving: the finalizer of the clone"),
+                                      ({"evicted_bytes": ...}, "missing interleaving: the eviction did not return"),
+                                      ({"clone_detached": False}, "never did its work"), ({"pins_at_the_end": fewer}, "not whole"),
+                                      ({"loaded_models_name_at_the_end": [pin_probe.GONE]}, "no longer names")],
+            "clone-taker-first": [({"taker_reached_a_pin": False}, "missing interleaving: the taker was not held"),
+                                  ({"pins_at_the_end": {}}, "not whole"), ({"pins_meanwhile": orphan}, "not whole")]}
+    for case in pin_probe.JUDGED:
+        for changed, reason in everywhere + only[case]:
+            verdict, against = pin_probe.judge(reported(case, **changed))
+            assert verdict == "FAIL" and any(reason in found for found in against), (case, changed, against)
+    assert pin_probe.judge({"case": "another"})[0] == pin_probe.judge({})[0] == "FAIL"
+    # What the process of a case wrote and how it ended, which is all that is known of it.
+    line = pin_probe.RESULT + json.dumps(reported("last-finalizer-first"))
+    assert pin_probe.judge(pin_probe.read("last-finalizer-first", "noise\n" + line + "\n", 0)) == ("PASS", [])
+    for output, status in (("", 0), (None, 0), (line, 3), (pin_probe.RESULT + "{", 0), ("noise", 1)):
+        verdict, against = pin_probe.judge(pin_probe.read("last-finalizer-first", output, status))
+        assert verdict == "FAIL" and any("the probe failed" in found for found in against), (output, status, against)
+
+
+@pytest.mark.parametrize("case", pin_probe.JUDGED + pin_probe.OBSERVED)
+def test_the_device_probe_of_pin_claims_makes_its_cases_meet(world, monkeypatch, case):
+    """The cases of pin_claims_beside_finalizer_cuda.py as they run on a device, over
+    stand-in buffers: each brings the finalizer and the taker together, reports what its
+    verdict reads, and leaves no thread behind. Whether a patcher's last going and a taker
+    are kept apart is what the probe is for, and is not asked here."""
+    pinned = Pinned(monkeypatch, "patches" if case == "last-reset" else "weights")
+    seen = pin_probe.run(case, types.SimpleNamespace(model=pinned.model, device=DEVICE, only=pinned.patchers, wait=10))
+    verdict, against = pin_probe.judge(json.loads(json.dumps(seen)))
+    print(case, verdict, against)
+    assert seen["finished"] and "probe_failed" not in seen and seen["threads_unfinished"] == []
+    assert not any(reason.startswith(("missing interleaving", "precondition")) for reason in against), against
+    if case.startswith("clone"):
+        assert (verdict, against) == ("PASS", [])
+    elif case == "last-reset":
+        assert verdict == "OBSERVED" and seen["finalizer_reached_a_pin"]
+    else:
+        assert verdict in ("PASS", "FAIL")
