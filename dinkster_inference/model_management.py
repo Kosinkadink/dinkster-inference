@@ -640,7 +640,7 @@ current_loaded_models: list[LoadedModel] = []
 
 EPHEMERAL_MODELS = []
 
-DIRTY_MMAPS = set()
+DIRTY_MMAPS = LocalResources("dirty_mmaps")
 
 PIN_PRESSURE_HYSTERESIS = 256 * 1024 * 1024
 
@@ -1437,7 +1437,7 @@ STREAM_AIMDO_CAST_BUFFERS = {}
 LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
 PENDING_VBAR_CASTS = LocalResources("casts")
 PREFETCHED_CASTS = LocalResources("prefetches")
-CROSS_STEP_STATE = weakref.WeakSet()
+CROSS_STEP_STATE = LocalResources("cross_step")
 
 DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3
 
@@ -1775,45 +1775,74 @@ def reset_cast_buffers():
     global LARGEST_CASTED_WEIGHT
     global LARGEST_AIMDO_CASTED_WEIGHT
 
-    for stream in set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS):
-        ensure_device_available(getattr(stream, "device", None))
-    LARGEST_CASTED_WEIGHT = (None, 0)
-    LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
-    for offload_stream in set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS):
-        if offload_stream is not None:
-            offload_stream.synchronize()
+    state = graph_state()
+    if state.resources.completion_error is not None:
+        raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
+    with SCRATCH_LOCK:
+        streams = set(STREAM_CAST_BUFFERS) | set(STREAM_AIMDO_CAST_BUFFERS)
+        if not SCRATCH_HOLDS:
+            LARGEST_CASTED_WEIGHT = (None, 0)
+            LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
+    for stream in streams:
+        reader = object()
+        with SCRATCH_LOCK:
+            if id(stream) in SCRATCH_HOLDS:
+                continue
+            # Claim before waiting: a new caster must not take this buffer between
+            # the idle check and its removal. The same hold protects a None stream.
+            hold = ScratchHold(stream, getattr(stream, "device", None), state)
+            hold.readers[id(reader)] = reader
+            SCRATCH_HOLDS[id(stream)] = hold
+            buffers = [cache[stream] for cache in (STREAM_CAST_BUFFERS, STREAM_AIMDO_CAST_BUFFERS) if stream in cache]
+        try:
+            ensure_device_available(hold.device)
+            try:
+                if stream is not None:
+                    stream.synchronize()
+                else:
+                    synchronize()
+            except BaseException as error:
+                if not completion_fallback([hold.device], error=error, modules=[hold, *buffers]):
+                    keep_scratch(hold, error)
+                raise
+            with SCRATCH_LOCK:
+                STREAM_CAST_BUFFERS.pop(stream, None)
+                STREAM_AIMDO_CAST_BUFFERS.pop(stream, None)
+        finally:
+            release_scratch(hold, reader, ordered=True)
     synchronize()
 
-    for mmap_obj in DIRTY_MMAPS:
-        mmap_obj.bounce()
-    DIRTY_MMAPS.clear()
+    with SCRATCH_LOCK:
+        reading = any(hold.owner is state for hold in SCRATCH_HOLDS.values())
+    if not reading:
+        for mmap_obj in DIRTY_MMAPS:
+            mmap_obj.bounce()
+        DIRTY_MMAPS.clear()
 
-    for module in CROSS_STEP_STATE:
-        del module._comfy_cross_step_state
-    CROSS_STEP_STATE.clear()
+        for module in CROSS_STEP_STATE:
+            del module._comfy_cross_step_state
+        CROSS_STEP_STATE.clear()
 
     for loaded_model in current_loaded_models:
         model = loaded_model.model
         if model is not None and model.is_dynamic():
-            pin_state = model.model.dynamic_pins[model.load_device]
+            with dinkster_inference.memory_reservations.taking_pins(model) as taken:
+                if not taken:
+                    continue
+                pin_state = model.model.dynamic_pins[model.load_device]
 
-            if pin_state["active"]:
-                for subset in ("weights", "weights-loaded", "weights-fast"):
-                    *_, buckets = pin_state[subset]
-                    for size, bucket in list(buckets.items()):
-                        bucket[:] = [ entry for entry in bucket if entry[-1] is not None ]
-                        if not bucket:
-                            del buckets[size]
+                if pin_state["active"]:
+                    for subset in ("weights", "weights-loaded", "weights-fast"):
+                        *_, buckets = pin_state[subset]
+                        for size, bucket in list(buckets.items()):
+                            bucket[:] = [ entry for entry in bucket if entry[-1] is not None ]
+                            if not bucket:
+                                del buckets[size]
 
-            model.partially_unload_ram(1e30, subsets=[ "patches", "patches-loaded", "patches-fast" ])
-            for subset in ("patches", "patches-loaded", "patches-fast"):
-                pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
+                model.partially_unload_ram(1e30, subsets=[ "patches", "patches-loaded", "patches-fast" ])
+                for subset in ("patches", "patches-loaded", "patches-fast"):
+                    pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
 
-    # Scratch with a hold has bytes in use: its buffer stays until a reset finds it free.
-    with SCRATCH_LOCK:
-        for buffers in (STREAM_CAST_BUFFERS, STREAM_AIMDO_CAST_BUFFERS):
-            for offload_stream in [stream for stream in buffers if id(stream) not in SCRATCH_HOLDS]:
-                del buffers[offload_stream]
     soft_empty_cache()
 
 def new_stream(device):
