@@ -521,6 +521,35 @@ def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monk
         selected.release()
 
 
+def test_a_module_no_patcher_wraps_is_one_jobs_alone_for_a_block(world):
+    module = torch.nn.Linear(2, 2)
+    a, b = Job(), Job()
+
+    def alone(then=lambda: None):
+        with memory_reservations.exclusive((), [module]):
+            then()
+
+    def fails():
+        # Another job, and a caller with no job, is told while the first moves, runs or copies it.
+        for use in (b.run, contextvars.Context().run):
+            with pytest.raises(memory_reservations.AdmissionRefused, match="^Linear is another job's alone") as refused:
+                use(alone)
+            assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, None, True)
+        # The job's own blocks are not refused, and a model loads beside it.
+        alone()
+        b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)
+        raise RuntimeError("the forward failed")
+
+    with pytest.raises(RuntimeError, match="the forward failed"):
+        a.run(alone, fails)
+    # The block was left by an error: the module is the next job's, and a caller's with no job.
+    b.run(alone)
+    alone()
+    assert memory_reservations._JOBS == [a.run(memory_reservations.current), b.run(memory_reservations.current)]
+    a.end()
+    b.end()
+
+
 class StateOwner:
     """The patcher of the model whose states are selected: what a state is given as its owner."""
 
