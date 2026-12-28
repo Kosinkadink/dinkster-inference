@@ -2,7 +2,12 @@
 # the same lines, so keep the list short. CI rejects a changed upstream file that is not here.
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
+# Loads and frees leave alone the working memory and models that jobs running side by side reserved.
+# A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
+# A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
 dinkster_inference/model_management.py
+# One job at a time selects a model state for an owner, and none selects one into a model that another job runs.
+dinkster_inference/model_state.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
@@ -11,8 +16,14 @@ dinkster_inference/utils.py
 # Qwen-image selects the fork-owned media and generation compatibility adapter.
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
+# The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
+# Batches on several devices are sized without the memory other jobs reserved there.
+# A sampling is refused, before it changes anything, while another job samples the same model.
+dinkster_inference/samplers.py
+# No other job loads or changes a control model between its unload and its copy for another device.
+dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.

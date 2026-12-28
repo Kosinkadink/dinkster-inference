@@ -13,6 +13,8 @@ from functools import partial
 import collections
 import math
 import logging
+import functools
+import dinkster_inference.memory_reservations
 import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
 import dinkster_inference.model_state
@@ -447,7 +449,7 @@ def _calc_cond_batch_multigpu(model: BaseModel, conds: list[list[dict]], x_in: t
             to_batch_temp.reverse()
             to_batch = to_batch_temp[:1]
 
-            free_memory = dinkster_inference.model_management.get_free_memory(current_device)
+            free_memory = dinkster_inference.memory_reservations.spendable(current_device, dinkster_inference.model_management.get_free_memory(current_device))
             for i in range(1, len(to_batch_temp) + 1):
                 batch_amount = to_batch_temp[:len(to_batch_temp)//i]
                 input_shape = [len(batch_amount) * first_shape[0]] + list(first_shape)[1:]
@@ -1196,6 +1198,19 @@ def cast_transformer_options(transformer_options: dict[str], device=None, dtype=
                             for cast in casts:
                                 wc_list[i] = wc_list[i].to(cast)
 
+def _runs_its_model(sample):
+    """`CFGGuider.sample` registers hooks on its model's patcher, loads the model, and runs it
+    with state kept on the model: the patcher of the run and the markers of staged layers.
+    For all of that the model is its job's to run, or the sampling is refused before it
+    has changed anything: a second job that sampled the model meanwhile, through this
+    patcher or a clone, would end both runs or change what they return."""
+    @functools.wraps(sample)
+    def sampled(self, *args, **kwargs):
+        with dinkster_inference.memory_reservations.executing([self.model_patcher]):
+            return sample(self, *args, **kwargs)
+    return sampled
+
+
 class CFGGuider:
     def __init__(self, model_patcher: ModelPatcher):
         self.model_patcher = model_patcher
@@ -1291,6 +1306,7 @@ class CFGGuider:
         del self.loaded_models
         return output
 
+    @_runs_its_model
     def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
         if sigmas.shape[-1] == 0:
             return latent_image
