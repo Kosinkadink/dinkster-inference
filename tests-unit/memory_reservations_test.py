@@ -580,8 +580,13 @@ def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(
     assert world.free() == 4 * GIB and a.run(memory_reservations.unreserved, DEVICE) == 10 * GIB
     assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 10 * GIB
 
-    # These are a writable model's, which only its page-out callback can save: an allocation
-    # leaves them. They are room for a plan, since a load unloads them, and for nothing else.
+    # So are a writable model's whose library saves them itself when an allocation takes them.
+    writable.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: True)}
+    assert a.run(memory_reservations.unreserved, DEVICE) == 10 * GIB
+    assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 10 * GIB
+
+    # Those that only the model's page-out callback can save an allocation leaves. They are
+    # room for a plan, since a load unloads them, and for nothing else.
     writable.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: False)}
     assert a.run(memory_reservations.unreserved, DEVICE) == 4 * GIB
     assert a.run(memory_reservations.unreserved, DEVICE, unloadable=True) == 10 * GIB
