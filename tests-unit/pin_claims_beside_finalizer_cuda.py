@@ -1,16 +1,30 @@
 """Does the finalizer of a dynamic patcher give up the pins of its model while another
 thread takes pins of the same model, on a real device with the real host buffers?
 
-    python tests-unit/pin_claims_beside_finalizer_cuda.py
+    python tests-unit/pin_claims_beside_finalizer_cuda.py --head COMMIT --gpu-uuid GPU-... \\
+        --gpu-count N --power-cap-watts W --aimdo-version V --aimdo-native-sha256 DIGEST
 
-Run alone on a device nothing else is using. Each case runs in a process of its own, which
-this one starts, reads and judges; the exit status is 0 only when every case that is judged
-passes. A case alone, for its facts as JSON and no verdict:
+Run alone on a device nothing else is using, with CUDA_VISIBLE_DEVICES set to that one
+card. Each case runs in a process of its own, which this one starts, reads and judges; the
+exit status is 0 only when every case that is judged passes. `--case CASE` beside the same
+arguments runs one case alone, for its facts as JSON and no verdict.
 
-    python tests-unit/pin_claims_beside_finalizer_cuda.py --case CASE
+Before a process of a case imports anything that could start a device it makes itself
+unable to leave a core file or to outlive this process, and passes a gate or ends: every
+card of the machine has a power limit in force that is a number of watts up to the cap,
+the one visible card is the card named, the checkout is clean and at the commit named,
+dinkster-aimdo is the version named with a native file of the digest named, and nothing
+asks for another allocator. Once its device is started it checks the allocator in use,
+the native file that is loaded and the card that device 0 is, before it builds a model.
+
+This process runs each of them in a process group of its own, for 420 s at most and 1 MiB
+of output at most, kept in memory. It ends the whole group and reaps it before it goes on
+or ends, also when it is itself told to end. Nothing here writes a file.
 
 The model is six linear layers of 128 MiB whose weights AIMDO places; one forward pins
-them. Every wait of a case ends after a minute and its process after five.
+them. Every wait of a case ends after a minute and its process after five. A wait that
+runs out is put down and the case rejected, and where the party that is to be held is not
+held in time, or has a dirty pin in hand, the other party does nothing.
 
 A thread that takes pinned memory claims the pins of a model with
 `memory_reservations.taking_pins`. The finalizer of the last dynamic patcher of a model
@@ -40,20 +54,31 @@ taking thread for this model, and the verdict reads that: the two are kept apart
 taker that was refused, or by one that held the pins at a pin while the finalizer's work
 waited, and by nothing else.
 """
+import argparse
 import contextlib
+import ctypes
 import gc
+import hashlib
+import importlib
+import importlib.metadata
 import json
 import logging
 import os
 from pathlib import Path
+import resource
+import signal
 import subprocess
 import sys
 import threading
+import time
 
 JUDGED = ["last-finalizer-first", "last-taker-first", "clone-finalizer-first", "clone-taker-first"]
 OBSERVED = ["last-reset"]
 SUBSETS = ["weights-fast", "patches-fast", "weights-loaded", "patches-loaded", "weights", "patches"]  # as the finalizer walks them
 RESULT = "PIN-CLAIMS-RESULT "
+ROOT = str(Path(__file__).resolve().parents[1])
+ALLOCATOR = "backend:cudaMallocAsync"
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 GONE, STAYS = "a patcher that has gone", "a patcher that stays"
 
 
@@ -142,21 +167,40 @@ def run(case, env):
 
         return thread("the finalizer", drop)
 
+    def in_time(event, what):
+        """Waits for `event` as long as a wait of a case lasts. One that runs out is put
+        down: from then on the case is not the one that was meant."""
+        if not event.wait(wait):
+            ran_out.append(what)
+        return event.is_set()
+
     def held_at_a_pin(who):
-        """Holds the thread `who()` up in `flush_pin`, the first time it calls it."""
+        """Holds the thread `who()` up in `flush_pin`, the first time it calls it, and puts
+        down whether the pin it has in hand is dirty. A dirty pin is read from its host
+        buffer when the thread goes on, so nothing may be done beside it."""
         reached, resume = threading.Event(), threading.Event()
+        release.append(resume)
 
         def held_up(module, module_pin):
             if threading.current_thread() is who() and not reached.is_set():
+                seen["held_pin_dirty"] = module_pin.get("dirty", False)
                 reached.set()
-                resume.wait(wait)
+                in_time(resume, "the release of the thread held at a pin")
             return flush(module, module_pin)
 
         pinned_memory.flush_pin = held_up
         return reached, resume
 
+    def met(reached, what, at_a_pin=True):
+        """Ends the case where the held party is not where the case holds it, or the pin it
+        has in hand is dirty: the other party then does nothing."""
+        if not reached:
+            raise RuntimeError(f"{what} in time: nothing is done beside a thread that is not held")
+        if at_a_pin and seen.get("held_pin_dirty") is not False:
+            raise RuntimeError(f"the pin the held thread has in hand is dirty ({seen.get('held_pin_dirty')!r}): nothing is done beside it")
+
     keep, flush, run_by_a_job = Keep(level=logging.WARNING), pinned_memory.flush_pin, memory_reservations._run_by_a_job
-    taking_pins = memory_reservations.taking_pins
+    taking_pins, release, ran_out = memory_reservations.taking_pins, [], []
     logging.getLogger().addHandler(keep)
     try:
         memory_reservations.taking_pins = told
@@ -165,15 +209,14 @@ def run(case, env):
             dropping = dropped(only)
             reached, resume = held_at_a_pin(lambda: dropping)
             dropping.start()
-            seen["finalizer_reached_a_pin"] = reached.wait(wait)
+            seen["finalizer_reached_a_pin"] = in_time(reached, "the finalizer reaching a pin")
             seen["loaded_models_name"], seen["pins_before"] = named(), pins()
+            met(seen["finalizer_reached_a_pin"], "the finalizer did not reach a pin")
             if case == "last-reset":
                 reset()
             else:
                 evict()
             seen["pins_meanwhile"] = pins()
-            resume.set()
-            dropping.join(wait)
         elif case == "last-taker-first":
             running = [True]
             memory_reservations._run_by_a_job = lambda module: running[0] or run_by_a_job(module)
@@ -186,53 +229,57 @@ def run(case, env):
             taker = thread("the taker", evict)
             reached, resume = held_at_a_pin(lambda: taker)
             taker.start()
+            deadline = time.monotonic() + wait
             while taker.is_alive() and not reached.wait(0.01):
-                pass
+                if time.monotonic() > deadline:
+                    ran_out.append("the taker reaching a pin or ending")
+                    met(False, "the taker neither reached a pin nor ended")
             # A taker that was given no pins of the model is at none, and has finished.
             seen["taker_reached_a_pin"], seen["pins_before"] = reached.is_set(), pins()
+            if seen["taker_reached_a_pin"]:
+                met(True, "the taker did not reach a pin")
             memory_reservations.settle()
             seen["pins_meanwhile"] = pins()
-            resume.set()
-            taker.join(wait)
         elif case in ("clone-finalizer-first", "clone-taker-first"):
             going, at_work, go_on = [only[0].clone()], threading.Event(), threading.Event()
+            release.append(go_on)
             seen["clone_detached"] = False
 
             def at_the_detach(*arguments):
                 seen["clone_detached"] = True
                 if threading.current_thread() is dropping and not at_work.is_set():
                     at_work.set()
-                    go_on.wait(wait)
+                    in_time(go_on, "the release of the finalizer held at its detach")
 
             going[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "probe", at_the_detach)
-            dropping, release = dropped(going), [go_on]
+            dropping = dropped(going)
             seen["pins_before"] = pins()
             if case == "clone-finalizer-first":
                 dropping.start()
-                seen["finalizer_reached_the_detach"] = at_work.wait(wait)
+                seen["finalizer_reached_the_detach"] = in_time(at_work, "the finalizer of the clone reaching its detach")
+                met(seen["finalizer_reached_the_detach"], "the finalizer of the clone did not reach its detach", at_a_pin=False)
                 evict()
             else:
                 taker = thread("the taker", evict)
                 reached, resume = held_at_a_pin(lambda: taker)
-                release.append(resume)
                 taker.start()
-                seen["taker_reached_a_pin"] = reached.wait(wait)
+                seen["taker_reached_a_pin"] = in_time(reached, "the taker reaching a pin")
+                met(seen["taker_reached_a_pin"], "the taker did not reach a pin")
                 go_on.set()
                 dropping.start()
                 dropping.join(wait)
             seen["pins_meanwhile"] = pins()
-            for event in release:
-                event.set()
-            for started in threads.values():
-                started.join(wait)
         else:
             raise ValueError(f"unknown case {case}")
+        for event in release:
+            event.set()
+        for started in threads.values():
+            started.join(wait)
         # Whoever looks next does the work that waited.
         memory_reservations.settle()
         seen["loaded_models_name_at_the_end"], seen["pins_at_the_end"] = named(), pins()
         seen["buffer_bytes_at_the_end"] = sum(model.dynamic_pins[device][subset][0].size for subset in SUBSETS)
         seen["registered_bytes_at_the_end"] = sum(model.dynamic_pins[device][subset][3][0] for subset in SUBSETS)
-        seen["threads_unfinished"] = sorted(name for name, started in threads.items() if started.is_alive())
         seen["failures_logged"] = failures
         seen["pin_claims_left"] = len(memory_reservations._TAKING_PINS)
         seen["finalizer_work_left"] = len(memory_reservations._LEFT)
@@ -240,14 +287,25 @@ def run(case, env):
     except Exception as error:
         seen["probe_failed"] = repr(error)
     finally:
+        # A thread that is held goes on alone, whatever ended the case.
+        for event in release:
+            event.set()
+        for started in threads.values():
+            if started.ident is not None:
+                started.join(wait)
+        seen["threads_unfinished"] = sorted(name for name, started in threads.items() if started.is_alive())
+        seen["waits_that_ran_out"] = ran_out
         pinned_memory.flush_pin, memory_reservations._run_by_a_job, memory_reservations.taking_pins = flush, run_by_a_job, taking_pins
         logging.getLogger().removeHandler(keep)
-    return seen
+    # As it is now: a thread that did not finish may still put down what it does.
+    return dict(seen)
 
 
-def judge(seen):
+def judge(seen, expect=None):
     """Returns "PASS" or "FAIL" and what the case is rejected for, or "OBSERVED" for a case
-    that is reported and not judged. A fact the case did not report counts against it."""
+    that is reported and not judged. A fact the case did not report counts against it.
+    With `expect`, what the process of the case was to be started on, the case is also
+    rejected where its gate did not pass it for exactly that."""
     case, against, missing = seen.get("case"), [], object()
     if case in OBSERVED:
         return "OBSERVED", []
@@ -271,7 +329,14 @@ def judge(seen):
     need(seen.get("finished") is True, "the probe did not reach its end")
     start = seen.get("pins_after_the_forward")
     need(whole(start) and count(start) >= 2, "precondition: the forward left no two whole pins to probe")
+    if expect is not None:
+        gate = seen.get("gate") if isinstance(seen.get("gate"), dict) else {}
+        need(gate.get("ok") is True and gate.get("problems") == [] and gate.get("expect") == expect,
+             f"the gate did not pass this process for what was asked: {gate.get('problems', 'no gate reported')}")
     need(seen.get("threads_unfinished") == [], f"threads did not finish: {seen.get('threads_unfinished', 'not reported')}")
+    need(seen.get("waits_that_ran_out") == [], f"a wait ran out, so the case is not the one that was meant: {seen.get('waits_that_ran_out', 'not reported')}")
+    if seen.get("finalizer_reached_a_pin") is True or seen.get("taker_reached_a_pin") is True:
+        need(seen.get("held_pin_dirty") is False, f"the pin the held thread had in hand is not known to be clean: {seen.get('held_pin_dirty', 'not reported')!r}")
     need(seen.get("failures_logged") == [], f"a finalizer failed: {seen.get('failures_logged', 'not reported')}")
     for failed in ("eviction_failed", "reset_failed"):
         need(failed not in seen, f"{failed.replace('_', ' ')}: {seen.get(failed)}")
@@ -341,21 +406,195 @@ def read(case, output, status):
     return seen
 
 
+def gate(expect, environ, command, library, confined):
+    """What a process of a case finds before it starts a device, with `ok` and `problems`:
+    whether it is on the checkout, the card, the library and the allocator it was asked to
+    be on, under power limits that are in force, and cannot leave a core file.
+
+    `environ` is the environment the process was started with, `command` runs a command
+    and returns its status and what it wrote, `library` returns the version, the folder and
+    the digests of the native files of dinkster-aimdo, and `confined` is what `confine` did."""
+    problems, facts = [], {"expect": dict(expect), "confined": confined}
+
+    def need(holds, problem):
+        if not holds:
+            problems.append(problem)
+
+    need(confined.get("core_limit") == [0, 0] and confined.get("not_dumpable") is True, f"the process can leave a core file: {confined}")
+    need(confined.get("dies_with_parent") is True, "the process would outlive the one that started it")
+    status, listed = command(["nvidia-smi", "--query-gpu=index,uuid,enforced.power.limit", "--format=csv,noheader,nounits"])
+    cards = [fields for fields in ([field.strip() for field in line.split(",")] for line in listed.splitlines()) if len(fields) == 3] if status == 0 else []
+    facts["cards"] = cards
+    need(status == 0, "the cards and their power limits could not be read")
+    need(len(cards) == expect["gpu_count"], f"{len(cards)} cards are listed with a power limit, not {expect['gpu_count']}")
+    for index, _, limit in cards:
+        try:
+            watts = float(limit)
+        except ValueError:
+            watts = None
+        need(watts is not None and 0 < watts <= expect["power_cap_watts"],
+             f"the power limit in force on card {index} is {limit!r}, not a number of watts up to {expect['power_cap_watts']}")
+    need(any(uuid == expect["gpu_uuid"] for _, uuid, _ in cards), f"the card {expect['gpu_uuid']} is not listed")
+    facts["visible"] = environ.get("CUDA_VISIBLE_DEVICES")
+    need(facts["visible"] == expect["gpu_uuid"], f"CUDA_VISIBLE_DEVICES is {facts['visible']!r}, not the one card {expect['gpu_uuid']}")
+    status, head = command(["git", "-C", ROOT, "rev-parse", "HEAD"])
+    facts["head"] = head.strip()
+    need(len(expect["head"]) == 40 and status == 0 and facts["head"] == expect["head"], f"the checkout is at {facts['head']!r}, not at {expect['head']}")
+    status, changes = command(["git", "-C", ROOT, "status", "--porcelain"])
+    facts["changes"] = changes.splitlines()[:20]
+    need(status == 0 and not changes.strip(), f"the checkout is not clean: {facts['changes']}")
+    try:
+        found = library()
+    except Exception as error:
+        found = {"error": repr(error)}
+    facts["library"] = found
+    need(found.get("version") == expect["aimdo_version"], f"dinkster-aimdo is {found.get('version')!r}, not {expect['aimdo_version']}")
+    need(expect["aimdo_native_sha256"] in found.get("natives", {}).values(), f"no native file of dinkster-aimdo has the digest {expect['aimdo_native_sha256']}: {found.get('natives', found)}")
+    facts["allocator_asked"] = {name: environ.get(name) for name in ("PYTORCH_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF")}
+    need(all(asked in (None, ALLOCATOR) for asked in facts["allocator_asked"].values()), f"the environment asks for another allocator: {facts['allocator_asked']}")
+    facts["ok"], facts["problems"] = not problems, problems
+    return facts
+
+
+def digest(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def library():
+    """The version, the folder and the digests of the native files of dinkster-aimdo as this
+    process imports it. Starts no device."""
+    import dinkster_aimdo
+
+    folder = Path(dinkster_aimdo.__file__).resolve().parent
+    version = getattr(dinkster_aimdo, "__version__", None)
+    if version is None:
+        try:
+            version = importlib.import_module("dinkster_aimdo._version").__version__
+        except Exception:
+            version = importlib.metadata.version("dinkster-aimdo")
+    return {"module": str(folder), "version": version, "natives": {str(path): digest(path) for path in sorted(folder.glob("*.so"))}}
+
+
+def command(arguments):
+    try:
+        done = subprocess.run(arguments, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return 1, repr(error)
+    return done.returncode, done.stdout
+
+
+def confine():
+    """Leaves this process no core file, whatever ends it and wherever cores go, and no life
+    after the process that started it."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    return {"core_limit": list(resource.getrlimit(resource.RLIMIT_CORE)),
+            "not_dumpable": libc.prctl(4, 0, 0, 0, 0) == 0,  # PR_SET_DUMPABLE
+            "dies_with_parent": libc.prctl(1, int(signal.SIGKILL), 0, 0, 0) == 0}  # PR_SET_PDEATHSIG
+
+
+class Stopped(BaseException):
+    """This process was told to end while it had the process of a case."""
+
+
+def stop_on_signals():
+    def stop(number, frame):
+        raise Stopped(number)
+
+    for number in STOPS:
+        signal.signal(number, stop)
+
+
+def supervise(arguments, limit, log_cap=2 ** 20, grace=10):
+    """Runs a command in a process group of its own and returns what it wrote, its status
+    and what was wrong with how it ran: no end within `limit` seconds, or more than
+    `log_cap` bytes written. What it wrote is kept in memory up to `log_cap` bytes and
+    nowhere else. Whatever ends this, also a signal to this process, the whole group is
+    ended and the process reaped before this returns or raises: it is asked to end and,
+    `grace` seconds later, made to."""
+    child = subprocess.Popen(arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    kept, flooded, problems = {}, threading.Event(), []
+
+    def drain(name, pipe):
+        data = bytearray()
+        for chunk in iter(lambda: pipe.read1(65536), b""):
+            room = log_cap - len(data)
+            data += chunk[:room]
+            if len(chunk) > room:
+                flooded.set()
+        kept[name] = bytes(data)
+
+    readers = [threading.Thread(target=drain, args=pair, daemon=True) for pair in (("out", child.stdout), ("err", child.stderr))]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + limit
+    try:
+        while child.poll() is None and not problems:
+            if time.monotonic() > deadline:
+                problems.append(f"the process did not end in {limit} s")
+            elif flooded.is_set():
+                problems.append(f"the process wrote more than {log_cap} bytes")
+            else:
+                time.sleep(0.05)
+    finally:
+        # Not interrupted: the group is ended and reaped before anything else happens here.
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
+        try:
+            for sent, given in ((signal.SIGTERM, grace), (signal.SIGKILL, None)):
+                try:
+                    os.killpg(child.pid, sent)
+                except ProcessLookupError:
+                    break
+                try:
+                    child.wait(given)
+                except subprocess.TimeoutExpired:
+                    pass
+            child.wait()
+            for reader in readers:
+                reader.join(10)
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
+    if flooded.is_set() and not problems:
+        problems.append(f"the process wrote more than {log_cap} bytes")
+    return kept.get("out", b"").decode(errors="replace"), kept.get("err", b"").decode(errors="replace"), child.returncode, problems
+
+
+class Refused(Exception):
+    """The device was started and is not what the process was asked to be on."""
+
+
 class Device:
-    """The model on CUDA device 0, with the allocator and the library a dynamic model needs."""
+    """The model on CUDA device 0, once the gate has passed this process. What the started
+    device says of itself is added to the gate's facts, and a device that is not the one
+    asked for ends the case before a model is built."""
 
     wait = 60
 
-    def __init__(self):
-        os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    def __init__(self, expect, facts):
         import torch
+
+        facts["allocator"] = torch.cuda.get_allocator_backend()
+        if facts["allocator"] != "cudaMallocAsync":
+            raise Refused([f"the allocator is {facts['allocator']!r}, not cudaMallocAsync"])
         import dinkster_aimdo.control as aimdo
 
         assert aimdo.init("cuda") and aimdo.init_device(0)
+        problems, folder = [], facts["library"]["module"] + os.sep
+        with open("/proc/self/maps") as maps:
+            loaded = sorted({line.split()[-1] for line in maps if line.rstrip().endswith(".so") and line.split()[-1].startswith(folder)})
+        facts["natives_loaded"] = {path: digest(path) for path in loaded}
+        if expect["aimdo_native_sha256"] not in facts["natives_loaded"].values():
+            problems.append(f"no loaded native file of dinkster-aimdo has the digest {expect['aimdo_native_sha256']}: {facts['natives_loaded']}")
+        uuid = getattr(torch.cuda.get_device_properties(0), "uuid", None)
+        facts["device_uuid"] = None if uuid is None else "GPU-" + str(uuid)
+        if facts["device_uuid"] not in (None, expect["gpu_uuid"]):
+            problems.append(f"device 0 is {facts['device_uuid']}, not {expect['gpu_uuid']}")
+        if problems:
+            raise Refused(problems)
         from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, ops
 
-        self.library, self.device = aimdo.__file__, torch.device("cuda", 0)
+        self.device = torch.device("cuda", 0)
         cpu = torch.device("cpu")
         memory_management.aimdo_enabled = False
         layers = [ops.manual_cast.Linear(8192, 8192, bias=False, dtype=torch.float16, device=cpu) for _ in range(6)]
@@ -371,35 +610,78 @@ class Device:
             torch.cuda.synchronize(self.device)
 
 
-def main(arguments):
-    if arguments[:1] == ["--case"]:
-        # A case that hangs ends here; one that fails before it reports ends at once.
-        timer = threading.Timer(300, lambda: os._exit(3))
-        timer.daemon = True
-        timer.start()
-        env = Device()
-        seen = run(arguments[1], env)
-        seen["library"] = env.library
-        sys.stdout.write(RESULT + json.dumps(seen) + "\n")
-        sys.stdout.flush()
-        # Not through interpreter shutdown: a case may leave the model's pins as it broke them.
-        os._exit(0)
-    report, failed = {}, 0
-    for case in JUDGED + OBSERVED:
+def case_process(case, expect):
+    """The process of one case. It is confined and passes the gate before it imports
+    anything that could start a device, and writes one result whatever it finds."""
+    confined = confine()
+    # A case that hangs ends here; one that fails before it reports ends at once.
+    timer = threading.Timer(300, lambda: os._exit(3))
+    timer.daemon = True
+    timer.start()
+    inherited = dict(os.environ)
+    # Set, not left to what was inherited, and before anything imports torch.
+    os.environ["PYTORCH_ALLOC_CONF"] = ALLOCATOR
+    os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
+    sys.path.insert(0, ROOT)
+    facts = gate(expect, inherited, command, library, confined)
+    seen = {"case": case, "finished": False, "gate": facts}
+    if facts["ok"]:
         try:
-            done = subprocess.run([sys.executable, __file__, "--case", case], capture_output=True, text=True, timeout=420)
-            seen = read(case, done.stdout, done.returncode)
-            seen["stderr_tail"] = done.stderr[-2000:]
-        except subprocess.TimeoutExpired:
-            seen = {"case": case, "finished": False, "probe_failed": "the process did not end in 420 s"}
-        verdict, against = judge(seen)
-        failed += verdict == "FAIL"
-        report[case] = {"verdict": verdict, "rejected_for": against, "seen": seen}
-        sys.stdout.write(f"{verdict} {case}" + "".join(f"\n  - {reason}" for reason in against) + "\n")
+            seen = run(case, Device(expect, facts))
+            seen["gate"] = facts
+        except Refused as refused:
+            facts["ok"], facts["problems"] = False, list(refused.args[0])
+            seen["probe_failed"] = "the gate refused this process once its device was started"
+    else:
+        seen["probe_failed"] = "the gate refused this process before it started a device"
+    sys.stdout.write(RESULT + json.dumps(seen) + "\n")
+    sys.stdout.flush()
+    # Not through interpreter shutdown: a case may leave the model's pins as it broke them.
+    os._exit(0)
+
+
+def parse(arguments):
+    """The case, for the process of one, and what every process is to be started on."""
+    parser = argparse.ArgumentParser(description="Pins taken beside the finalizer of a dynamic patcher, on a device.")
+    parser.add_argument("--case", choices=JUDGED + OBSERVED, help="run this case alone and write its facts; no verdict")
+    parser.add_argument("--head", required=True, help="the commit the checkout is at, all 40 digits; it must be clean")
+    parser.add_argument("--gpu-uuid", required=True, help="the one card of CUDA_VISIBLE_DEVICES, as nvidia-smi names it")
+    parser.add_argument("--gpu-count", required=True, type=int, help="the cards of the machine, each of which must have a power limit in force")
+    parser.add_argument("--power-cap-watts", required=True, type=float, help="the most any card's power limit in force may be")
+    parser.add_argument("--aimdo-version", required=True, help="the version of dinkster-aimdo that is imported")
+    parser.add_argument("--aimdo-native-sha256", required=True, help="the SHA-256 of its native file")
+    options = vars(parser.parse_args(arguments))
+    return options.pop("case"), options
+
+
+def main(arguments):
+    case, expect = parse(arguments)
+    if case is not None:
+        case_process(case, expect)
+    passed_on = [value for name in expect for value in ("--" + name.replace("_", "-"), str(expect[name]))]
+    report, failed = {}, 0
+    try:
+        for case in JUDGED + OBSERVED:
+            output, errors, status, problems = supervise([sys.executable, __file__, "--case", case, *passed_on], limit=420)
+            seen = read(case, output, status)
+            if problems:
+                seen["probe_failed"], seen["finished"] = "; ".join(problems), False
+            seen["stderr_tail"] = errors[-2000:]
+            verdict, against = judge(seen, expect)
+            failed += verdict == "FAIL"
+            report[case] = {"verdict": verdict, "rejected_for": against, "seen": seen}
+            sys.stdout.write(f"{verdict} {case}" + "".join(f"\n  - {reason}" for reason in against) + "\n")
+            sys.stdout.flush()
+    except Stopped as stopped:
+        sys.stdout.write(json.dumps(report, indent=1) + "\n")
+        sys.stdout.write(f"VERDICT: FAIL (stopped by signal {stopped.args[0]} with {len(report)} of {len(JUDGED + OBSERVED)} cases run; the process of the case under way was ended and reaped)\n")
+        return 2
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
     sys.stdout.write(f"VERDICT: {'FAIL' if failed else 'PASS'} ({len(JUDGED) - failed} of {len(JUDGED)} judged cases pass; {', '.join(OBSERVED)} is reported and not judged)\n")
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    stop_on_signals()
     sys.exit(main(sys.argv[1:]))
