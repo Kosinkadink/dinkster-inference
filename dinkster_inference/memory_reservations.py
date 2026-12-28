@@ -12,9 +12,10 @@ asked for and the models it loaded. Until the job ends, every other caller sees 
 device with the reserved memory taken: its loads are sized without it, `free_memory`
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
-`AdmissionRefused` instead of taking it. Nothing here waits for another job. Within a
-job a device's working memory only grows and its models add up, so a load made in the
-middle of a forward takes nothing from the forward.
+`AdmissionRefused` instead of taking it. So are `unload_model_and_clones` of a model
+the job holds, whose caller is about to change the model, and a model state that would
+replace the values of one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
+made in the middle of a forward takes nothing from the forward.
 
 The job is the calling context's: code after an await, and a thread or task that runs
 in a copy of the context, are in it. A job ends when the block that opened it and every
@@ -29,11 +30,13 @@ the job, and a context that still carries it opens a job of its own.
 
 Memory is counted once. A job that loads a model another job holds, as the same patcher
 or as a clone that would leave the model exactly as it is, joins the loaded model: it is
-not loaded, detached or patched again. Scratch is taken out of what a job still has
-reserved only where the job says the scratch is its own, with `MemoryJob.owns`, and only
-while it lives. Torch does not say who allocated what, so memory nobody owns takes
-nothing from any reservation: it is allocated and the reservation stands, and other
-jobs are let in for less than is there, never for more.
+not loaded, detached or patched again.
+
+What a job reserved stays reserved while the job lasts, whether it has allocated it or
+not. Torch does not say who allocated what, so memory a job has allocated is not taken
+out of what it reserved: it is no longer free and the reservation stands. Other jobs
+are let in for less than is there, never for more, and a job that asks for more than it
+was admitted for is checked as if it had allocated nothing yet.
 
 A job that spreads a model over devices states its share of each with `MemoryJob.place`,
 for all of them or none: the working memory it allocates on each device and, for a
@@ -106,15 +109,14 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
-        self.scratch = weakref.WeakValueDictionary()
         self.users = 0
         # Set when the last block has left: the job keeps what it reserved while the
         # work it queued runs, and nothing joins it any more.
         self.ending = False
-        # Streams the job said it queues work on, and the end of the work that each block
-        # that left had queued, both by device and stream.
+        # Streams the job said it queues work on, by device and stream, and the events that
+        # end the work each block that left had queued and that have not happened yet.
         self.streams = {}
-        self.queued = {}
+        self.queued = []
 
     def active(self):
         return not self.ending and any(self is active for active in _JOBS)
@@ -128,25 +130,6 @@ class MemoryJob:
             for stream in streams:
                 self.streams[stream.device, stream.cuda_stream] = stream
 
-    def unspent(self, device):
-        """Bytes of working memory the job reserved on `device` and has not said it
-        allocated. Scratch beyond what it reserved uses up no other job's reservation."""
-        storages = {}
-        for tensor in list(self.scratch.values()):
-            if tensor.device == device:
-                storage = tensor.untyped_storage()
-                storages[storage.data_ptr()] = storage.nbytes()
-        return max(0, self.working.get(device, 0) - sum(storages.values()))
-
-    def owns(self, *tensors):
-        """Says that `tensors` are working memory the job allocated. While one lives, its
-        bytes are taken out of what the job still has reserved on its device."""
-        with LOCK:
-            if not self.active():
-                raise RuntimeError("this memory job has ended")
-            for tensor in tensors:
-                self.scratch[id(tensor)] = tensor
-
     def place(self, working=None, weights=None):
         """Reserves on several devices at once, or on none of them.
 
@@ -159,6 +142,11 @@ class MemoryJob:
         Raises `AdmissionRefused`, with nothing reserved, when a device has no room for
         its share beside what other jobs hold, after everything a load may unload is
         counted as room. Nothing is unloaded here; the load does that.
+
+        A share the job was admitted for before is its own and is not checked again,
+        however much of it the job has allocated since. A share that adds to it, in
+        working memory or in weights that are not there, is checked whole: the room must
+        hold all the job's working memory on the device, as if it had allocated none.
         """
         working = dict(working or {})
         placed = {}
@@ -169,13 +157,19 @@ class MemoryJob:
             if not self.active():
                 raise RuntimeError("this memory job has ended")
             for device in devices:
-                mine = _kept(device, [self])
+                admitted, before = self.working.get(device, 0), _kept(device, [self])
+                mine = dict(before)
                 for module, amount in placed.get(device, {}).items():
                     mine[id(module)] = max(mine.get(id(module), 0), amount)
                 patchers = _patchers(device)
-                need = working.get(device, 0) + sum(
-                    max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
-                    for module, amount in mine.items())
+
+                def to_come(kept):
+                    return sum(max(0, amount - (patchers[module].loaded_size() if module in patchers else 0))
+                               for module, amount in kept.items())
+
+                if working.get(device, 0) <= admitted and to_come(mine) <= to_come(before):
+                    continue
+                need = max(working.get(device, 0), admitted) + to_come(mine)
                 room = _room(device, self, mine, unloadable=True)
                 if room < need:
                     raise _refusal(PLACEMENT, device, need, room, self, "this placement needs {} MiB there")
@@ -214,7 +208,7 @@ def _joined(joined, or_new=False):
     try:
         yield joined
     finally:
-        marks = {}
+        marks = []
         try:
             _CURRENT.reset(token)
             with LOCK:
@@ -231,25 +225,27 @@ def _left(left, marks):
     The work the job queued on its devices still uses its models and memory. From the
     moment the last block leaves, nothing joins the job, so one caller waits for all of
     that work, outside the lock, and the job keeps what it reserved until the wait is
-    over, whatever comes of it."""
+    over, whatever comes of it.
+
+    Blocks that leave on threads that share a stream get here in any order, so the
+    mark of one does not stand for the mark of another: each is kept until it has
+    happened."""
     with LOCK:
-        left.queued.update(marks)
+        left.queued = [event for event in left.queued if not event.query()] + marks
         left.users -= 1
         if left.users > 0:
             return
         left.ending = True
-        devices, streams, queued = list(left.working), dict(left.streams), dict(left.queued)
+        devices, streams, queued = list(left.working), dict(left.streams), left.queued
     try:
         streams.update(shared_streams(devices))
-        queued.update(marked(streams))
-        work_done(queued)
+        work_done(queued + marked(streams))
     finally:
         with LOCK:
             _JOBS[:] = [active for active in _JOBS if active is not left]
             left.working.clear()
             left.models.clear()
             left.weights.clear()
-            left.scratch.clear()
             left.streams.clear()
             left.queued.clear()
 
@@ -286,17 +282,17 @@ def shared_streams(devices):
 
 
 def marked(streams):
-    """An event at the end of what is queued now on each of `streams`, under its key."""
-    marks = {}
-    for key, stream in streams.items():
-        marks[key] = torch.cuda.Event()
-        marks[key].record(stream)
+    """An event at the end of what is queued now on each of `streams`."""
+    marks = []
+    for stream in streams.values():
+        marks.append(torch.cuda.Event())
+        marks[-1].record(stream)
     return marks
 
 
 def work_done(marks):
     """Returns when the work that `marks` end has run."""
-    for event in marks.values():
+    for event in marks:
         event.synchronize()
 
 
@@ -335,12 +331,11 @@ def _kept(device, jobs):
 
 
 def _reserved(device, me, mine):
-    """Bytes on `device` that jobs other than `me` reserved and that are not theirs yet:
-    working memory they have not said they allocated, and weights they keep there that
-    are not there. `mine` is what `me` keeps of each model there: weights it brings
-    itself are not reserved against it."""
+    """Bytes on `device` that jobs other than `me` reserved: their working memory, and
+    weights they keep there that are not there. `mine` is what `me` keeps of each model
+    there: weights it brings itself are not reserved against it."""
     others = [active for active in _JOBS if active is not me]
-    working = sum(active.unspent(device) for active in others)
+    working = sum(active.working.get(device, 0) for active in others)
     kept = _kept(device, others)
     if not kept:
         return working
@@ -348,6 +343,21 @@ def _reserved(device, me, mine):
     return working + sum(
         max(0, amount - max(patchers[module].loaded_size() if module in patchers else 0, mine.get(module, 0)))
         for module, amount in kept.items())
+
+
+def evicted_on_demand(patcher):
+    """Whether an allocation that needs room takes the pages AIMDO placed for `patcher`'s
+    model. It leaves the pages of a writable model where only the model's page-out
+    callback can save their values: the callback is Python, which cannot run inside an
+    allocation. Those pages are room once they have been unloaded, and not before."""
+    vbar = getattr(patcher.model, "dynamic_vbars", {}).get(patcher.load_device)
+    asked = getattr(vbar, "evicted_by_allocations", None)
+    return asked is None or asked()
+
+
+def _placed(patcher):
+    """Bytes AIMDO placed on its device for `patcher`'s model."""
+    return max(0, patcher.loaded_size() - patcher.model.model_loaded_weight_memory)
 
 
 def _room(device, me, mine, unloadable=False):
@@ -360,8 +370,8 @@ def _room(device, me, mine, unloadable=False):
     for module, patcher in _patchers(device).items():
         if any(patcher.model in active.models for active in others):
             continue
-        if patcher.is_dynamic():
-            gives_way += max(0, patcher.loaded_size() - patcher.model.model_loaded_weight_memory - mine.get(module, 0))
+        if patcher.is_dynamic() and evicted_on_demand(patcher):
+            gives_way += max(0, _placed(patcher) - mine.get(module, 0))
         elif unloadable and module not in mine:
             gives_way += patcher.loaded_size()
     return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
@@ -384,9 +394,8 @@ def _refusal(reason, device, requested, available, me, needs):
 
 
 def reserved(device):
-    """Bytes on `device` that jobs other than the calling context's reserved and that
-    are not theirs yet: working memory they have not said they allocated, and weights
-    they keep there that have not come."""
+    """Bytes on `device` that jobs other than the calling context's reserved: their
+    working memory, and weights they keep there that have not come."""
     me = _CURRENT.get()
     with LOCK:
         return _reserved(device, me, _kept(device, [me] if me is not None else []))
@@ -397,10 +406,28 @@ def unreserved(device, unloadable=False):
     weights that are evicted when an allocation needs their place, less what other jobs
     reserved. Models other jobs hold stay, and so does the part of a model the job keeps
     there. With `unloadable`, what a plan made before a load can count on: also the
-    models the load would unload, those no other job holds."""
+    models the load would unload, those no other job holds. Never less than nothing,
+    though jobs that allocated what they reserved are counted for both."""
     me = _CURRENT.get()
     with LOCK:
-        return _room(device, me, _kept(device, [me] if me is not None else []), unloadable)
+        return max(0, _room(device, me, _kept(device, [me] if me is not None else []), unloadable))
+
+
+def spendable(device, free, gives_way=0):
+    """What the calling context's job can spend on `device` when it decides how much to
+    run at once: of `free` bytes, and of `gives_way` bytes that AIMDO placed there for
+    weights. What other jobs reserved is not its to spend, nor are the weights of models
+    they hold, nor pages an allocation leaves where they are. Where no other job has a
+    claim on the device and an allocation takes every page, that is all of both."""
+    me = _CURRENT.get()
+    with LOCK:
+        others = [active for active in _JOBS if active is not me]
+        stay = sum(_placed(patcher) for patcher in _patchers(device).values() if patcher.is_dynamic() and (
+            not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
+        gives_way = max(0, gives_way - stay)
+        if not any(device in active.working for active in others):
+            return free + gives_way
+        return max(0, free + gives_way - _reserved(device, me, _kept(device, [me] if me is not None else [])))
 
 
 def weights_to_load(loaded_model):
@@ -454,13 +481,30 @@ def join_held(models_to_load):
     return load, joined
 
 
+def ensure_unheld(patchers):
+    """Refuses to unload or change the models of `patchers` where another job holds one
+    of them. The caller asks before it touches any of them: whoever unloads a model for
+    good goes on to change it or to copy it, and the job runs it as it is."""
+    with LOCK:
+        for patcher in patchers:
+            if held(patcher.model):
+                raise AdmissionRefused(
+                    f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded or changed "
+                    "under it; it may be when that job ends",
+                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
+
+
 def ensure_room(device, minimum):
     """Refuses a load whose `minimum` bytes of working memory do not fit on `device`
     beside what other jobs reserved. A device no other job has a claim on refuses
-    nothing: the load is sized as without this module."""
+    nothing: the load is sized as without this module. Nor is a job refused working
+    memory it was admitted for there before: it may have allocated it since, and the
+    load is sized from what is left."""
     me = _CURRENT.get()
     with LOCK:
         if not any(device in active.working for active in _JOBS if active is not me):
+            return
+        if me is not None and minimum - dinkster_inference.model_management.extra_reserved_memory() <= me.working.get(device, 0):
             return
         room = _room(device, me, _kept(device, [me] if me is not None else []))
         if room < minimum:

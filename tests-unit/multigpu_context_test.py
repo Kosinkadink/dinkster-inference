@@ -1,5 +1,4 @@
 from contextvars import ContextVar
-import threading
 
 import torch
 
@@ -7,8 +6,33 @@ from dinkster_inference.cli_args import args
 
 args.cpu = True
 
+from dinkster_inference.k_diffusion.sampling import default_noise_sampler
 from dinkster_inference.multigpu import MultiGPUThreadPool
-from dinkster_inference import memory_reservations
+from dinkster_inference.sample import prepare_noise
+
+
+def test_indexed_noise_preserves_other_jobs_random_streams():
+    latent = torch.empty(3, 4, 6, 7)
+    before = torch.get_rng_state()
+    noise = prepare_noise(latent, 123, [2, 0, 2])
+    assert torch.equal(torch.get_rng_state(), before)
+    generator = torch.Generator().manual_seed(123)
+    draws = [torch.randn(4, 6, 7, generator=generator) for _ in range(3)]
+    assert torch.equal(noise, torch.stack([draws[2], draws[0], draws[2]]))
+
+
+def test_stochastic_noise_wraps_and_isolates_interleaved_draws():
+    latent = torch.empty(2, 4, 5, 7)
+    before = torch.get_rng_state()
+    first = default_noise_sampler(latent, 2**64 - 1)
+    second = default_noise_sampler(latent, 123)
+    expected_first = torch.Generator().manual_seed(0)
+    expected_second = torch.Generator().manual_seed(124)
+    for _ in range(2):
+        assert torch.equal(first(1, 0), torch.randn(latent.shape, generator=expected_first))
+        default_noise_sampler(latent)(1, 0)
+        assert torch.equal(second(1, 0), torch.randn(latent.shape, generator=expected_second))
+    assert torch.equal(torch.get_rng_state(), before)
 
 
 def test_device_worker_uses_each_submissions_context_after_failure():
@@ -33,22 +57,4 @@ def test_device_worker_uses_each_submissions_context_after_failure():
         assert pool.get_result(device) == ("next", None)
         assert pool.get_result(device) == (None, None)
     finally:
-        pool.shutdown()
-
-
-def test_queued_worker_keeps_callers_job_until_completion():
-    device = torch.device("cpu")
-    pool = MultiGPUThreadPool([device])
-    proceed = threading.Event()
-    try:
-        pool.submit(device, proceed.wait, 10)
-        with memory_reservations.job() as job:
-            pool.submit(device, memory_reservations.current)
-        assert job.active()
-        proceed.set()
-        assert pool.get_result(device) == (True, None)
-        assert pool.get_result(device) == (job, None)
-        assert not job.active()
-    finally:
-        proceed.set()
         pool.shutdown()

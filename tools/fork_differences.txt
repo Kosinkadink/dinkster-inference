@@ -3,13 +3,25 @@
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 # Loads and frees leave alone the working memory and models that jobs running side by side reserved.
+# A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
 dinkster_inference/model_management.py
 # Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
-dinkster_inference/context_windows.py
 # Controls receive clipped regional coordinates in conditioning chunk order on both execution paths.
-dinkster_inference/samplers.py
+# A model state does not read out or replace the values of a model that another job runs.
+dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
+# Work queued for a device worker belongs to the submitting memory job until it is done.
 dinkster_inference/multigpu.py
+# Preparing a job's noise must not reseed other jobs' random streams.
+dinkster_inference/sample.py
+# Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
+# Batches on several devices are sized without the memory other jobs reserved there.
+# A step on several devices waits for every device before it raises the error of one.
+dinkster_inference/samplers.py
+dinkster_inference/k_diffusion/sampling.py
+dinkster_inference/context_windows.py
+dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
+dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
 # Shared tiling can dispatch bounded work to caller-owned decoder replicas without changing blending.
 dinkster_inference/utils.py
@@ -20,6 +32,7 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 # VAE tile callers admit prepared replicas together before shared ordered dispatch.
+# The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # MiniMax spatial row batches share caller-owned device workers without changing temporal assembly.
