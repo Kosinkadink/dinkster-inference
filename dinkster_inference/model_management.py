@@ -938,7 +938,7 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         i = x[-1]
         memory_to_free = 1e32
         if not DISABLE_SMART_MEMORY or device is None:
-            memory_to_free = 0 if device is None else memory_required - get_free_memory(device)
+            memory_to_free = 0 if device is None else memory_required - get_free_memory_for_load(device)
             if current_loaded_models[i].model.is_dynamic() and for_dynamic and dinkster_inference.memory_reservations.evicted_on_demand(current_loaded_models[i].model):
                 #don't actually unload dynamic models for the sake of other dynamic models
                 #as that works on-demand.
@@ -958,50 +958,28 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
     trim_pool = getattr(comfy_aimdo.control, "trim_pool", None)
     if (memory_required > 0 and dinkster_inference.memory_management.aimdo_enabled
             and is_device_cuda(device) and device.index is not None and not torch.version.hip
-            and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"
-            and dinkster_inference.memory_reservations.idle_for_pool_trim(device)):
-        # serialized holds admission through the native wait/trim. The native
-        # call takes no VBAR or allocator lock and never trims another device.
-        with cuda_device_context(device):
-            if not torch.cuda.is_current_stream_capturing():
-                free_total, cached = get_free_memory(device, torch_free_too=True)
-                driver_free = free_total - cached
-                shortfall = min(cached, max(0, math.ceil(memory_required - driver_free)))
-                if shortfall > 0:
-                    trim_pool(device.index, int(shortfall))
-                    # A partial release is not proof that the requested room exists.
-                    driver_free, _ = torch.cuda.mem_get_info(device)
-                    logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
+            and trim_pool is not None and torch.cuda.get_allocator_backend() == "cudaMallocAsync"):
+        with dinkster_inference.memory_reservations.pool_trim(device) as admitted:
+            if admitted:
+                # All loaded-model mutations above are complete. Admission and
+                # pin changes on this target remain excluded across the wait.
+                def reclaim():
+                    with cuda_device_context(device):
+                        if not torch.cuda.is_current_stream_capturing():
+                            free_total, cached = get_free_memory(device, torch_free_too=True)
+                            shortfall = min(cached, max(0, math.ceil(memory_required - (free_total - cached))))
+                            if shortfall > 0:
+                                trim_pool(device.index, int(shortfall))
+                                driver_free, _ = torch.cuda.mem_get_info(device)
+                                logging.debug("Async pool pressure reclaim on %s: %s bytes free for %s requested", device, driver_free, memory_required)
+                yield reclaim
     return unloaded_models
 
-@dinkster_inference.memory_reservations.serialized
-def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
-    cleanup_models_gc()
-    global vram_state
 
-    inference_memory = minimum_inference_memory()
-    extra_mem = max(inference_memory, memory_required + extra_reserved_memory())
-    if minimum_memory_required is None:
-        minimum_memory_required = extra_mem
-    else:
-        minimum_memory_required = max(inference_memory, minimum_memory_required + extra_reserved_memory())
-
-    # Order-preserving dedup. A plain set() would randomize iteration order across runs
-    models_temp = {}
-    for m in models:
-        models_temp[m] = None
-        for mm in m.model_patches_models():
-            models_temp[mm] = None
-
-    models = list(models_temp)
-    models.reverse()
-
+def _prepare_model_loads(models):
+    """Rebuild wrappers and clone choices under the admission lock after a wait."""
     models_to_load = []
-
-    free_for_dynamic=True
     for x in models:
-        if not x.is_dynamic():
-            free_for_dynamic = False
         loaded_model = LoadedModel(x)
         try:
             loaded_model_index = current_loaded_models.index(loaded_model)
@@ -1029,6 +1007,30 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
             model_to_unload = current_loaded_models.pop(i)
             model_to_unload.model.detach(unpatch_all=False)
             model_to_unload.model_finalizer.detach()
+    return models_to_load, joined_models
+
+
+@dinkster_inference.memory_reservations.serialized
+def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimum_memory_required=None, force_full_load=False):
+    cleanup_models_gc()
+    global vram_state
+
+    inference_memory = minimum_inference_memory()
+    extra_mem = max(inference_memory, memory_required + extra_reserved_memory())
+    if minimum_memory_required is None:
+        minimum_memory_required = extra_mem
+    else:
+        minimum_memory_required = max(inference_memory, minimum_memory_required + extra_reserved_memory())
+
+    # Order-preserving dedup. A plain set() would randomize iteration order across runs
+    models_temp = {}
+    for m in models:
+        models_temp[m] = None
+        for mm in m.model_patches_models():
+            models_temp[mm] = None
+    models = list(reversed(models_temp))
+    free_for_dynamic = all(x.is_dynamic() for x in models)
+    models_to_load, joined_models = _prepare_model_loads(models)
 
     total_memory_required = {}
     total_pins_required = {}
@@ -1040,21 +1042,29 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
     for loaded_model in joined_models:
         total_memory_required.setdefault(loaded_model.device, 0)
 
+    for device in total_memory_required:
+        idle = dinkster_inference.memory_reservations.idle_devices(models_to_load + joined_models)
+        if device != torch.device("cpu") and device not in idle:
+            demand = sum(dinkster_inference.memory_reservations.weights_to_load(loaded)
+                         for loaded in models_to_load if loaded.device == device)
+            yield from free_memory.__wrapped__(
+                demand * 1.1 + extra_mem + dinkster_inference.memory_reservations.reserved(device),
+                device, for_dynamic=free_for_dynamic, pins_required=total_pins_required.get(device, 0))
+            models_to_load, joined_models = _prepare_model_loads(models)
+
+    for device in total_memory_required:
+        idle = dinkster_inference.memory_reservations.idle_devices(models_to_load + joined_models)
+        if device != torch.device("cpu") and device not in idle:
+            reserved_mem = dinkster_inference.memory_reservations.reserved(device)
+            free_mem = get_free_memory_for_load(device) - reserved_mem
+            if free_mem < minimum_memory_required:
+                models_l = yield from free_memory.__wrapped__(minimum_memory_required + reserved_mem, device, for_dynamic=free_for_dynamic)
+                logging.info("{} models unloaded.".format(len(models_l)))
+                models_to_load, joined_models = _prepare_model_loads(models)
+
     idle = dinkster_inference.memory_reservations.idle_devices(models_to_load + joined_models)
     for device in total_memory_required:
         if device != torch.device("cpu") and device not in idle:
-            free_memory(total_memory_required[device] * 1.1 + extra_mem + dinkster_inference.memory_reservations.reserved(device),
-                        device,
-                        for_dynamic=free_for_dynamic,
-                        pins_required=total_pins_required.get(device, 0))
-
-    for device in total_memory_required:
-        if device != torch.device("cpu") and device not in idle:
-            reserved_mem = dinkster_inference.memory_reservations.reserved(device)
-            free_mem = get_free_memory(device) - reserved_mem
-            if free_mem < minimum_memory_required:
-                models_l = free_memory(minimum_memory_required + reserved_mem, device, for_dynamic=free_for_dynamic)
-                logging.info("{} models unloaded.".format(len(models_l)))
             dinkster_inference.memory_reservations.ensure_room(device, minimum_memory_required)
 
     for loaded_model in models_to_load:
@@ -1067,7 +1077,7 @@ def load_models_gpu(models, memory_required=0, force_patch_weights=False, minimu
         lowvram_model_memory = 0
         if (vram_set_state == VRAMState.LOW_VRAM or vram_set_state == VRAMState.NORMAL_VRAM) and not force_full_load:
             loaded_memory = loaded_model.model_loaded_memory()
-            current_free_mem = get_free_memory(torch_dev) + loaded_memory - dinkster_inference.memory_reservations.reserved(torch_dev)
+            current_free_mem = get_free_memory_for_load(torch_dev) + loaded_memory - dinkster_inference.memory_reservations.reserved(torch_dev)
 
             lowvram_model_memory = max(0, (current_free_mem - minimum_memory_required), min(current_free_mem * MIN_WEIGHT_MEMORY_RATIO, current_free_mem - minimum_inference_memory()))
             lowvram_model_memory = lowvram_model_memory - loaded_memory
@@ -2463,6 +2473,14 @@ def get_free_memory(dev=None, torch_free_too=False):
     else:
         return mem_free_total
 
+def get_free_memory_for_load(device):
+    """Memory a load can spend without assuming cached pool bytes were released."""
+    if dinkster_inference.memory_management.aimdo_enabled and is_device_cuda(device):
+        total, cached = get_free_memory(device, torch_free_too=True)
+        return total - cached
+    return get_free_memory(device)
+
+
 def cpu_mode():
     global cpu_state
     return cpu_state == CPUState.CPU
@@ -2763,32 +2781,25 @@ def unload_all_models():
 @dinkster_inference.memory_reservations.serialized
 def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, all_devices=False):
     'Unload only model and its clones - primarily for multigpu cloning purposes.'
-    initial_keep_loaded: list[LoadedModel] = current_loaded_models.copy()
     additional_models = []
     if unload_additional_models:
         additional_models = model.get_nested_additional_models()
-    keep_loaded = []
-    for loaded_model in initial_keep_loaded:
-        if loaded_model.model is not None:
-            if model.clone_base_uuid == loaded_model.model.clone_base_uuid:
-                continue
-            # check additional models if they are a match
-            skip = False
-            for add_model in additional_models:
-                if add_model.clone_base_uuid == loaded_model.model.clone_base_uuid:
-                    skip = True
-                    break
-            if skip:
-                continue
-        keep_loaded.append(loaded_model)
-    dinkster_inference.memory_reservations.ensure_unheld(
-        [model, *additional_models, *(x.model for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded))])
-    dinkster_inference.memory_reservations.use_devices([x.device for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
-    if not all_devices:
-        free_memory(1e30, get_torch_device(), keep_loaded)
-    else:
-        for device in get_all_torch_devices():
-            free_memory(1e30, device, keep_loaded)
+    devices = get_all_torch_devices() if all_devices else [get_torch_device()]
+    for device in devices:
+        # Another device may have admitted models during the previous trim.
+        initial_keep_loaded: list[LoadedModel] = current_loaded_models.copy()
+        keep_loaded = []
+        for loaded_model in initial_keep_loaded:
+            if loaded_model.model is not None:
+                if model.clone_base_uuid == loaded_model.model.clone_base_uuid:
+                    continue
+                if any(add.clone_base_uuid == loaded_model.model.clone_base_uuid for add in additional_models):
+                    continue
+            keep_loaded.append(loaded_model)
+        dinkster_inference.memory_reservations.ensure_unheld(
+            [model, *additional_models, *(x.model for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded))])
+        dinkster_inference.memory_reservations.use_devices([x.device for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
+        yield from free_memory.__wrapped__(1e30, device, keep_loaded)
 
 def debug_memory_summary():
     if is_amd() or is_nvidia():
