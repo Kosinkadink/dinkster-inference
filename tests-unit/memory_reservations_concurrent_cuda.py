@@ -2,10 +2,11 @@
 
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
-    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming [--one-job]]
+    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming [--one-job [--scratch-held]]]
                                                              [--trace [--lag private|all [--lag-by products|sleep] [--lag-ms N]] [--markers FILE]]
-                                                             [--watchdog SECONDS]
+                                                             [--watchdog SECONDS] [--library TREE]
     python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--one-thread] [--allocator native] [--device N] [--rounds N]
+                                                             [--own-memory] [--drop] [--wait] [--read-back]
                                                              [--lag-by products|sleep] [--lag-ms N] [--markers FILE] [--watchdog SECONDS]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
@@ -108,6 +109,19 @@ report also says what the process ran (`identity`).
   --one-job  With --streaming: one job runs its model alone, the same rounds, and
              nothing else is checked. With --lag it says whether a device held back
              behind one job's threads gets through what a second job is not there for.
+  --scratch-held
+             With --one-job: before the job runs, the scratch of every offload stream of
+             the device is taken (`model_management.claim_scratch`) and nothing is
+             written there, so every layer of the one job finds its stream's scratch held
+             and takes memory of its own, layer after layer on the streams in turn, as it
+             does beside another job or a staged group. Each such block is dropped when
+             its layer gives it back, and the allocator may hand the next layer the same
+             memory while the device has yet to read it. The trace counts the memory
+             written again and whether the later copy began before the earlier layer was
+             done (`memory_written_again`), and how many copies began while the layer
+             ahead of them was still to compute (`copies_ahead`).
+  --library  The library is the one of the tree at TREE, not of the tree this script is
+             in: one script for trees that differ in what is being looked at.
   --torch-only
              Nothing of this library and no AIMDO is brought into the process, and none
              of the checks above are run. Two threads hand the device what the two jobs
@@ -125,6 +139,14 @@ report also says what the process ran (`identity`).
              (`examined`). With --one-thread one thread runs its model and no other
              does. With --allocator native PyTorch's own allocator gives the device's
              memory, where every other way of this script uses cudaMallocAsync.
+             With --own-memory every layer takes memory of its own, as where the scratch
+             of every stream is held. With --drop that memory is dropped when the layer
+             gives it back, as the library drops it, where otherwise it is kept until the
+             device has got to the layer's marks. With --wait the offload stream is made
+             to wait for the stream that computes once the memory is allocated and before
+             it is written. With --read-back the first row of a weight in memory of its
+             own is copied, in the stream that computes, just before and just after its
+             layer computes, and compared with the weight afterwards.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -174,9 +196,12 @@ ONE_THREAD = "--one-thread" in sys.argv
 ALLOCATOR = sys.argv[sys.argv.index("--allocator") + 1] if "--allocator" in sys.argv else "cudaMallocAsync"
 MARKERS = sys.argv[sys.argv.index("--markers") + 1] if "--markers" in sys.argv else None
 ONE_JOB = "--one-job" in sys.argv
+SCRATCH_HELD = "--scratch-held" in sys.argv
+OWN_MEMORY, DROP, WAIT, READ_BACK = ("--" + name in sys.argv for name in ("own-memory", "drop", "wait", "read-back"))
+LIBRARY = sys.argv[sys.argv.index("--library") + 1] if "--library" in sys.argv else None
 WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(LIBRARY).resolve() if LIBRARY else Path(__file__).resolve().parents[1]
 BEGAN = time.perf_counter()
 if ON_DEVICE:
     faulthandler.dump_traceback_later(WATCHDOG, exit=True)
@@ -370,6 +395,53 @@ class Lag:
                 torch.mm(self.one, self.other, out=self.into)
             else:
                 torch.cuda._sleep(self.cycles)
+
+
+def again_and_ahead(copies):
+    """What the copies of a run say of memory given again and of copies that ran ahead.
+    `copies` are in the order they were asked for, each with `own` (whether it went to
+    memory of the layer's own), `stream`, `at`, `key` (whose, the round, the layer) and
+    the device's time for `begun`, `copied`, `reads` (the layer was to read from there)
+    and `computed`; a copy with a time missing is left out.
+
+    `given_again`: of the copies to memory of a layer's own, those to memory an earlier
+    copy went to, each beside the last such copy: how many were in another stream than
+    it, how many began before its layer had computed, or before that layer was to read,
+    and the least time from that layer's compute to the copy's beginning. A copy that
+    began before the earlier layer had computed is one the device was free to write
+    under that layer's read.
+    `ahead`: of the layers that have a layer before them in their round, how many copies
+    began, and how many were done, before that layer had computed: the overlap of a copy
+    with the compute ahead of it.
+    `rounds_ms`: for each round, from its first copy's beginning to its last layer's
+    compute."""
+    copies = [each for each in copies if None not in (each["begun"], each["copied"], each["reads"], each["computed"])]
+    pairs = [(next((before for before in reversed(copies[:index]) if meet(before["at"], each["at"])), None), each)
+             for index, each in enumerate(copies) if each["own"]]
+    pairs = [(before, each) for before, each in pairs if before is not None]
+    between = [each["begun"] - before["computed"] for before, each in pairs]
+    first = {}
+    for each in copies:
+        first.setdefault(each["key"], each)
+    after = [(first[(who, number, layer - 1)], each) for (who, number, layer), each in first.items() if (who, number, layer - 1) in first]
+    rounds = {}
+    for (who, number, _), each in first.items():
+        began, ended = rounds.get((who, number), (each["begun"], each["computed"]))
+        rounds[(who, number)] = (min(began, each["begun"]), max(ended, each["computed"]))
+    return {
+        "given_again": {
+            "copies_to_memory_of_a_layers_own": sum(each["own"] for each in copies), "to_memory_an_earlier_copy_went_to": len(pairs),
+            "in_another_stream_than_that_copy": sum(before["stream"] != each["stream"] for before, each in pairs),
+            "begun_before_that_layer_had_computed": sum(each["begun"] < before["computed"] for before, each in pairs),
+            "begun_before_that_layer_was_to_read": sum(each["begun"] < before["reads"] for before, each in pairs),
+            "least_ms_from_that_layers_compute_to_the_copy": round(min(between), 4) if between else None,
+            "the_first_begun_before": [{"by": list(each["key"]), "at": hex(each["at"][1]), "stream": each["stream"], "copy_begun_ms": round(each["begun"], 4),
+                                        "after": list(before["key"]), "its_stream": before["stream"], "its_layer_computed_ms": round(before["computed"], 4)}
+                                       for before, each in pairs if each["begun"] < before["computed"]][:4]},
+        "ahead": {"layers_with_a_layer_before_them": len(after),
+                  "copies_begun_before_that_layer_had_computed": sum(each["begun"] < before["computed"] for before, each in after),
+                  "copies_done_before_that_layer_had_computed": sum(each["copied"] < before["computed"] for before, each in after)},
+        "rounds_ms": {f"{who} {number}": round(ended - began, 4) for (who, number), (began, ended) in sorted(rounds.items())}}
 
 
 class Trace:
@@ -756,6 +828,10 @@ class Trace:
             "asked_before_the_earlier_layer_read": sum(found["asked_before_the_earlier_layer_read"] for _, _, found in private),
             "not_in_order": sum(found["not_in_order"] for _, _, found in private)}
         told["memory_written_again"] = reuse
+        told.update(again_and_ahead([
+            {"own": write["to"] == "private memory", "stream": write["stream"], "at": write["at"], "key": (write["job"], write["round"], write["layer"]),
+             "begun": write["begun"], "copied": write["done"], "reads": write["first"], "computed": write["read"]}
+            for write in writes if write["round"] is not None]))
 
         # How long the layers of the overlap were held back, and how many copies began
         # while another layer was: the lag is to leave the copies free to run.
@@ -941,6 +1017,15 @@ class Device:
             if hook is not None:
                 hook.remove()
 
+    def hold_scratch(self):
+        """Takes the scratch of every offload stream of the device, for a reader of this
+        bench's that writes nothing there: whoever asks for it then finds it held. Returns
+        each hold with its reader, to give back with `release_scratch`."""
+        mm.get_offload_stream(self.device)
+        holds = [(mm.claim_scratch(stream, self.device, reader), reader) for stream, reader in ((stream, object()) for stream in mm.STREAMS[self.device])]
+        assert holds and all(hold is not None for hold, _ in holds), "a stream's scratch was held before the bench took it"
+        return holds
+
     def evict(self, patcher):
         """Takes the model's weights off the device, as an allocation that needs their place
         does, and with them the model's leave to have them there until it is loaded again."""
@@ -1001,12 +1086,22 @@ class TorchOnly:
                the next such memory is taken.
 
     At the forward's end the thread waits for the device. What it does not do is anything
-    the library does on the host between these: place weights, pin, reserve, evict."""
+    the library does on the host between these: place weights, pin, reserve, evict.
 
-    def __init__(self, device, trace, streams, compute, settle, width=WIDTH, layers=LAYERS, dtype=torch.float16):
+    With `own`, the scratch of every stream is held by nobody's layer from the start, so
+    every layer takes memory of its own. With `drop`, that memory is not kept: the layer's
+    tensor is the only thing that has it, and it goes back to the allocator when the layer
+    gives it back, as the library's does, read or not. With `wait`, the offload stream is
+    made to wait for the stream that computes once the memory is allocated, before it is
+    written. With `read_back`, the first row of such memory is copied in the stream that
+    computes just before and just after the layer computes, and kept for `examined`."""
+
+    def __init__(self, device, trace, streams, compute, settle, width=WIDTH, layers=LAYERS, dtype=torch.float16,
+                 own=False, drop=False, wait=False, read_back=False):
         self.device, self.trace, self.streams, self.compute, self.settle = device, trace, streams, compute, settle
         self.width, self.layers, self.dtype = width, layers, dtype
-        self.lock, self.turn, self.held, self.kept = threading.Lock(), 0, {}, []
+        self.own, self.drop, self.wait, self.read_back = own, drop, wait, read_back
+        self.lock, self.turn, self.held, self.kept = threading.Lock(), 0, {id(stream): object() for stream in streams} if own else {}, []
         self.scratch = {id(stream): torch.empty(width, width, dtype=dtype, device=device) for stream in streams}
         self.input = torch.randn(1, width, generator=torch.Generator().manual_seed(7)).to(dtype)
 
@@ -1041,6 +1136,8 @@ class TorchOnly:
                     with self.lock:
                         self.kept = [(memory, marks) for memory, marks in self.kept if not all(getattr(mark, "query", lambda: True)() for mark in marks)]
                     into = torch.empty(self.width, self.width, dtype=self.dtype, device=self.device)
+                    if self.wait:
+                        stream.wait_stream(current)
                     trace.local.private = True
                     trace.note("private", lambda: {"stream": key(stream), "at": place(into)})
                 else:
@@ -1054,12 +1151,17 @@ class TorchOnly:
                 self.recorded(stream)
                 current.wait_stream(stream)
                 trace.note("sync", lambda: {"stream": key(stream), **trace.reads()})
+                before = into[0].clone() if self.read_back and hold is None else None
                 entered = torch.nn.functional.linear(entered, into)
+                if before is not None:
+                    after = into[0].clone()
+                    trace.note("rows", lambda: {"before": before, "after": after, "weight": weight[0]})
                 trace.computed()
                 stream.wait_stream(current)
                 with self.lock:
                     if hold is None:
-                        self.kept.append((into, [self.recorded(stream), self.recorded(current)]))
+                        if not self.drop:
+                            self.kept.append((into, [self.recorded(stream), self.recorded(current)]))
                     else:
                         del self.held[id(stream)]
                 trace.note("release", lambda: {"hold": named(hold), "ordered": True, "kept": False})
@@ -1114,7 +1216,9 @@ def examined(bench, models, threads, since, ended):
     first of each. Neither can be where every wait between the streams was kept.
     `layers`: for each thread and round, the layers whose output differs from the same
     layer of the model alone, and for the first of them how it differs and whose weight
-    its values were computed with."""
+    its values were computed with. `given_again`, `ahead` and `rounds_ms` are
+    `again_and_ahead` of the copies. `rows_read_back`: how many layers had the first row
+    of their weight read back, and each reading that differs from the weight."""
     trace, clock = bench.trace, bench.trace.clock
     names, streams = ("first", "second"), {clock.key(stream): f"offload_{index}" for index, stream in enumerate(bench.streams)}
     whose = {thread.ident: index for index, thread in enumerate(threads)}
@@ -1126,7 +1230,7 @@ def examined(bench, models, threads, since, ended):
             if record["kind"] == "private":
                 layer["to"] = "private_memory"
             elif record["kind"] == "copy":
-                layer.update(stream=streams.get(record["stream"], "unknown"), at=record["at"], begun=clock.at(record["begun"]), copied=clock.at(record["done"]))
+                layer.update(stream=streams.get(record["stream"], "unknown"), at=record["at"], begun=clock.at(record["begun"]), copied=clock.at(record["done"]), seq=record["seq"])
             elif record["kind"] == "sync" and record.get("lag") is not None:
                 layer.update(lagged=clock.at(record["lag"]), read=clock.at(record["first"]))
     forwards = [[forward for forward in trace.forwards if forward["thread"] == thread.ident and since <= forward["when"] <= ended] for thread in threads]
@@ -1140,7 +1244,7 @@ def examined(bench, models, threads, since, ended):
         if not all(part in each for part in ("at", "begun", "copied", "lagged", "read", "done")):
             told["not_whole"] += 1
             continue
-        whole.append({"by": f"the {names[thread]} thread, round {number}, layer {layer}", **each})
+        whole.append({"by": f"the {names[thread]} thread, round {number}, layer {layer}", "key": (names[thread], number, layer), **each})
         told["copies"].append(f"{names[thread]} {number} {layer} {each['to']} {each['stream']} {hex(each['at'][1])} {each['at'][2]} "
                               f"{each['begun']:.4f} {each['copied']:.4f} {each['read'] - each['lagged']:.4f} {each['read']:.4f} {each['done']:.4f}")
     early = [each for each in whole if each["lagged"] < each["copied"]]
@@ -1149,6 +1253,22 @@ def examined(bench, models, threads, since, ended):
         "layers_that_read_before_their_copy_was_done": len(early), "copies_begun_before_the_layer_before_them_there_was_done": len(over),
         "the_first_of_them": [{"by": each["by"], "copy_done_ms": each["copied"], "read_from_ms": each["lagged"]} for each in early[:4]]
                              + [{"by": each["by"], "copy_begun_ms": each["begun"], "before": before["by"], "its_layer_done_ms": before["done"]} for before, each in over[:4]]}
+    told.update(again_and_ahead([
+        {"own": each["to"] == "private_memory", "stream": each["stream"], "at": each["at"], "key": each["key"],
+         "begun": each["begun"], "copied": each["copied"], "reads": each["read"], "computed": each["done"]}
+        for each in sorted(whole, key=lambda each: each["seq"])]))
+
+    def off(row, weight):
+        """How a row read back differs from the weight's, or None: how many values, the
+        first and last of them, and how many of them were read as zero."""
+        row, weight = row.cpu(), weight.cpu()
+        wrong = (row != weight).nonzero().flatten()
+        return {"values": wrong.numel(), "of": row.numel(), "first": int(wrong[0]), "last": int(wrong[-1]), "read_as_zero": int((row[wrong] == 0).sum())} if wrong.numel() else None
+
+    rows = [record for record in trace.records if record["kind"] == "rows" and inside(record["thread"], record["when"])]
+    told["rows_read_back"] = {"layers": len(rows), "differ_from_the_weight": [
+        {"by": [names[whose[record["thread"]]], record["forward"]["number"], record["layer"]], "when": when, **found}
+        for record in rows for when in ("before", "after") for found in [off(record[when], record["weight"])] if found is not None][:16]}
     told["layers"] = []
     alone = trace.forwards[:len(threads)]
     for index, mine in enumerate(forwards):
@@ -1365,16 +1485,19 @@ def checks(bench, rounds, jobs, proceed, leave, report):
         # that is behind its threads does with no second job there.
         a = Job()
         a.do(load, first)
+        holds = bench.hold_scratch() if SCRATCH_HELD else []
         held_since, spans, outputs, errors = time.perf_counter(), [], [], []
         if getattr(bench, "trace", None) is not None:
             bench.trace.wrote("jobs", a.thread.ident)
-        come_to("the one job's run begins")
+        come_to(f"the one job's run begins, with the scratch of {len(holds)} stream(s) held")
         a.start(run, bench, first, rounds, spans)
         try:
             outputs = a.result()
         except Exception as error:
             errors.append(error)
         ended = time.perf_counter()
+        for hold, reader in holds:
+            mm.release_scratch(hold, reader)
         come_to(f"the one job's run is over, it gave {len(outputs)} forwards")
         wrong, counts = differing(outputs, first), bench.counted(a.thread.ident, held_since, ended)
         report["overlap"] = {
@@ -1393,6 +1516,8 @@ def checks(bench, rounds, jobs, proceed, leave, report):
         bench.settle()
         if not counts[1]:
             doubts.append("no weight of the one job was streamed")
+        if SCRATCH_HELD and counts[3] != counts[2]:
+            doubts.append(f"{counts[2] - counts[3]} layer(s) of the one job found a stream's scratch free, with every stream's scratch held")
         if counts[0]:
             doubts.append(f"{counts[0]} weight(s) of the one job were given their place in its VBAR, so not every layer was streamed")
         report["doubts"] = doubts
@@ -1578,7 +1703,7 @@ def identity():
                     if name.split(".")[0] == "dinkster_inference" and getattr(module, "__file__", None) and ROOT not in Path(module.__file__).resolve().parents)
     maps = Path("/proc/self/maps")
     mapped = sorted({line.split()[-1] for line in maps.read_text().splitlines() if "aimdo" in line and line.endswith((".so", ".dll"))}) if maps.exists() else []
-    return {"script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "library_modules_outside_this_tree": strays,
+    return {"script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "library_tree": str(ROOT), "library_modules_outside_this_tree": strays,
             "native_libraries": {path: hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in mapped}}
 
 
@@ -1601,11 +1726,13 @@ def torch_only():
     clock = Clock(device)
     trace = Trace(clock, Lag(clock, "all", LAG_BY, LAG_MS), open(MARKERS, "w", buffering=1) if MARKERS else None)
     bench = TorchOnly(device, trace, [torch.cuda.Stream(device=device, priority=0) for _ in range(2)],
-                      lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device))
+                      lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device),
+                      own=OWN_MEMORY, drop=DROP, wait=WAIT, read_back=READ_BACK)
     come_to(f"the bench is made, and one {'product' if LAG_BY == 'products' else 'sleep'} of the lag takes {trace.lag.unit:.3f} ms")
     asks_before_the_watchdog(trace)
     report = {"way": "torch_only", "threads": 1 if ONE_THREAD else 2, "device": torch.cuda.get_device_name(device), "torch": torch.__version__,
-              "allocator": torch.cuda.get_allocator_backend(), "identity": identity()}
+              "allocator": torch.cuda.get_allocator_backend(), "own_memory": OWN_MEMORY, "drop": DROP, "wait": WAIT, "read_back": READ_BACK,
+              "identity": identity()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     try:
         try:
@@ -1632,8 +1759,10 @@ def main():
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
     assert LAG is not None or not {"--lag-by", "--lag-ms"} & set(sys.argv), "--lag-by and --lag-ms say what --lag does, and need --lag"
-    assert not {"--one-thread", "--allocator"} & set(sys.argv), "--one-thread and --allocator are of --torch-only"
+    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back"} & set(sys.argv), \
+        "--one-thread, --allocator, --own-memory, --drop, --wait and --read-back are of --torch-only"
     assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
+    assert not SCRATCH_HELD or ONE_JOB, "--scratch-held is of the one job, and needs --one-job"
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
@@ -1649,6 +1778,7 @@ def main():
               "dinkster_aimdo": version, "allocator": torch.cuda.get_allocator_backend()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     report["traced"], report["lag"], report["one_job"], report["identity"] = getattr(bench, "trace", None) is not None, LAG, ONE_JOB, identity()
+    report["scratch_held"] = SCRATCH_HELD
     try:
         qualify(bench, rounds, report)
     except BaseException as error:

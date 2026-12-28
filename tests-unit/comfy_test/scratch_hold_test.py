@@ -1585,3 +1585,205 @@ def test_the_device_scripts_torch_only_way_runs_one_thread_alone(monkeypatch):
     assert report["overlap"]["layers_left"] == [12] and report["overlap"]["layers_that_took_memory_of_their_own"] == [0]
     assert report["trace"]["errors"] == [] and report["trace"]["lag"]["layers"] == [12] and len(report["trace"]["copies"]) == 12
     assert report["trace"]["layers"] == [] and not any(report["trace"]["order"].values())
+
+
+@pytest.mark.parametrize("streams", [2], indirect=True)
+def test_the_two_job_device_scripts_one_job_finds_every_scratch_held_where_the_bench_holds_it(streams, monkeypatch):
+    script = device_script()
+    clock = Ticks()
+    trace = script.Trace(clock)
+    trace.install(monkeypatch.setattr)
+    layers = [Missed(1), Missed(2)]
+    for layer in layers:
+        layer.bias = None
+    model, given = SimpleNamespace(model=layers), torch.tensor([[1.0, 2.0, 3.0, 4.0]])
+
+    def forward():
+        trace.forward(model)
+        entered = given
+        for index, layer in enumerate(layers):
+            trace.begins(index)
+            weight, bias, state = cast(layer)
+            entered = torch.nn.functional.linear(entered, weight, bias)
+            ops.uncast_bias_weight(layer, weight, bias, state)
+            trace.ended(index, entered)
+            del weight
+        return entered
+
+    alone = forward()
+    holds = script.Device.hold_scratch(SimpleNamespace(device=DEVICE))
+    assert len(holds) == 2 and len(mm.SCRATCH_HOLDS) == 2
+    since, gave = time.perf_counter(), []
+    in_another_thread(lambda: gave.extend(forward() for _ in range(3)))
+    until = time.perf_counter()
+    for hold, reader in holds:
+        mm.release_scratch(hold, reader)
+    assert mm.SCRATCH_HOLDS == {} and all(torch.equal(each, alone) for each in gave)
+    job = next(forward["thread"] for forward in trace.forwards if forward["thread"] != threading.get_ident())
+    told = trace.told([(job, model)], [("the first job's model", model)], given, since, until, [], [[]])
+
+    # Every layer of the job took memory of its own, on the streams in turn, refused by this thread's holds.
+    assert told["errors"] == [] and json.loads(json.dumps(told)) == told
+    assert told["jobs"][0]["weights_copied_to"] == {"private memory": 6} and told["jobs"][0]["copies_in_each_stream"] == {"offload 0": 3, "offload 1": 3}
+    assert told["jobs"][0]["scratch_claims"] == {"given": 0, "refused_held_by_another_thread": 6, "refused_held_by_this_thread": 0, "refused_held_by_nobody_seen": 0}
+    assert told["given_again"]["copies_to_memory_of_a_layers_own"] == 6 and told["given_again"]["begun_before_that_layer_had_computed"] == 0
+    assert told["ahead"] == {"layers_with_a_layer_before_them": 3, "copies_begun_before_that_layer_had_computed": 0, "copies_done_before_that_layer_had_computed": 0}
+    assert sorted(told["rounds_ms"]) == ["first 0", "first 1", "first 2"]
+
+
+@pytest.mark.parametrize("wait", [False, True], ids=["as the base", "as the candidate"])
+def test_the_device_scripts_torch_only_way_makes_the_writer_wait_for_the_stream_that_allocated(monkeypatch, wait):
+    script = device_script()
+    waits = []
+
+    class Told(Stream):
+        def __init__(self, name):
+            super().__init__(DEVICE)
+            self.name = name
+
+        def wait_stream(self, other):
+            waits.append((self.name, other.name))
+
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    compute, empty = Told("compute"), torch.empty
+
+    def allocated(*size, **how):
+        waits.append("allocated")
+        return empty(*size, **how)
+
+    trace = script.Trace(Ticks(), script.Lag(Ticks(), "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Told("offload 0"), Told("offload 1")], lambda: compute, lambda: None, width=4, layers=2, dtype=torch.float32,
+                             own=True, wait=wait)
+    model = bench.model(1)
+    monkeypatch.setattr(torch, "empty", allocated)
+    bench.forward(model)
+    monkeypatch.setattr(torch, "empty", empty)
+
+    # Each layer: the stream before its own waits for the compute, the memory is allocated,
+    # the compute waits for the copy, and the layer's stream waits for the compute. With
+    # the wait, the layer's stream waits for the compute between the allocation and the copy.
+    def layer(mine, other):
+        return [(other, "compute"), "allocated", *([(mine, "compute")] if wait else []), ("compute", mine), (mine, "compute")]
+
+    assert waits == layer("offload 1", "offload 0") + layer("offload 0", "offload 1")
+    assert [record["kind"] for record in trace.records].count("private") == 2
+
+
+class Pool:
+    """An allocator that gives the memory it gave before as soon as nobody has it: the
+    first of its blocks whose tensor is gone, and a new block where every one is had."""
+
+    def __init__(self):
+        self.empty, self.blocks, self.had = torch.empty, [], []
+
+    def __call__(self, *size, dtype=None, device=None):
+        index = next((index for index, had in enumerate(self.had) if had() is None), len(self.blocks))
+        if index == len(self.blocks):
+            self.blocks.append(self.empty(*size, dtype=dtype))
+            self.had.append(None)
+        given = self.blocks[index].view(*size)
+        self.had[index] = weakref.ref(given)
+        return given
+
+
+@pytest.mark.parametrize("early", [False, True], ids=["a device in order", "copies ahead of the compute"])
+@pytest.mark.parametrize("drop", [False, True], ids=["kept until the marks answer", "dropped at give-back"])
+def test_the_device_scripts_torch_only_way_counts_memory_of_a_layers_own_given_again(monkeypatch, drop, early):
+    script = device_script()
+
+    class Skewed(Ticks):
+        """A device that got to the marks of its offload streams a thousand marks sooner than they were made."""
+
+        def __init__(self):
+            super().__init__()
+            self.sooner = set()
+
+        def mark(self, stream):
+            made = super().mark(stream)
+            if stream is not None and early:
+                self.sooner.add(int(made))
+            return made
+
+        def at(self, mark):
+            return float(mark) - (1000 if int(mark) in self.sooner else 0)
+
+    class Unanswered(Stream):
+        """A stream whose marks the device never gets to while the threads run."""
+
+        def record_event(self):
+            return SimpleNamespace(query=lambda: False)
+
+    monkeypatch.setattr(script.Lag, "work", lambda self, repeats: None)
+    clock, compute = Skewed(), Unanswered(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Unanswered(DEVICE), Unanswered(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32,
+                             own=True, drop=drop)
+    monkeypatch.setattr(torch, "empty", Pool())
+    report = script.apart(bench, 3, {}, 1)
+    monkeypatch.undo()
+
+    # One thread, three rounds of four layers, each on memory of its own and on the streams in turn.
+    assert report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[]] and report["overlap"]["layers_that_took_memory_of_their_own"] == [12]
+    again, ahead = report["trace"]["given_again"], report["trace"]["ahead"]
+    first = again.pop("the_first_begun_before")
+    least = again.pop("least_ms_from_that_layers_compute_to_the_copy")
+    # Dropped, every block is the one the layer before had, written in the other stream;
+    # kept, no layer gets memory an earlier one had while the marks have not answered.
+    given = 11 if drop else 0
+    assert again == {"copies_to_memory_of_a_layers_own": 12, "to_memory_an_earlier_copy_went_to": given, "in_another_stream_than_that_copy": given,
+                     "begun_before_that_layer_had_computed": given if early else 0, "begun_before_that_layer_was_to_read": given if early else 0}
+    assert (least is None) == (not drop) and (not drop or (least < 0) == early) and len(first) == (min(given, 4) if early else 0)
+    assert not first or first[0].keys() == {"by", "at", "stream", "copy_begun_ms", "after", "its_stream", "its_layer_computed_ms"}
+    assert ahead == {"layers_with_a_layer_before_them": 9, "copies_begun_before_that_layer_had_computed": 9 if early else 0,
+                     "copies_done_before_that_layer_had_computed": 9 if early else 0}
+    assert sorted(report["trace"]["rounds_ms"]) == ["first 0", "first 1", "first 2"] and report["trace"]["rows_read_back"] == {"layers": 0, "differ_from_the_weight": []}
+    assert json.loads(json.dumps(report)) == report
+
+
+@pytest.mark.parametrize("wrong_from", ["before", "after"], ids=["before the layer reads", "once the layer has computed"])
+def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of_a_layers_own(monkeypatch, wrong_from):
+    script = device_script()
+    pool, works, linear = Pool(), [], torch.nn.functional.linear
+
+    # After the two times the lag is measured and the eight layers of the two models alone,
+    # the second layer of the first round: the first two values of its weight's memory
+    # are zero from when it is held back, or only once it has computed.
+    def mine():
+        return len(works) == 2 + 8 + 2
+
+    def work(self, repeats):
+        works.append(None)
+        if mine() and wrong_from == "before":
+            pool.blocks[0][0, :2] = 0
+
+    def computed(entered, weight):
+        output = linear(entered, weight)
+        if mine() and wrong_from == "after" and weight.shape == (8, 8):
+            weight[0, :2] = 0
+        return output
+
+    monkeypatch.setattr(script.Lag, "work", work)
+    clock, compute = Ticks(), Stream(DEVICE)
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: None, width=8, layers=4, dtype=torch.float32,
+                             own=True, drop=True, read_back=True)
+    monkeypatch.setattr(torch, "empty", pool)
+    monkeypatch.setattr(torch.nn.functional, "linear", computed)
+    report = {}
+    if wrong_from == "before":
+        with pytest.raises(AssertionError, match=r"forwards \[0\] of the first thread's model differ from the model alone"):
+            script.apart(bench, 3, report, 1)
+    else:
+        script.apart(bench, 3, report, 1)
+    monkeypatch.undo()
+
+    assert len(pool.blocks) == 1 and json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
+    wrong = {"by": ["first", 0, 1], "values": 2, "of": 8, "first": 0, "last": 1, "read_as_zero": 2}
+    assert report["trace"]["rows_read_back"] == {"layers": 12, "differ_from_the_weight": [{**wrong, "when": when} for when in ("before", "after")[wrong_from == "after":]]}
+    if wrong_from == "after":
+        # The layer computed with the weight as it was: nothing differs.
+        assert report["trace"]["layers"] == []
+        return
+    (told,) = report["trace"]["layers"]
+    assert told["layers_that_differ"] == [1, 2, 3] and (told["the_first_of_them"]["values"], told["the_first_of_them"]["first"]) == (1, 0)
+    assert told["the_first_of_them"]["values_as_by_the_weight"] == {"none": 1, "its own": 7}

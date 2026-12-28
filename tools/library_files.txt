@@ -491,6 +491,7 @@ tests tests-unit/comfy_test/scoped_reset_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/memory_reservations_concurrent_cuda.py
 tests tests-unit/memory_reservations_concurrent_cuda.sh
+tests tests-unit/memory_reservations_private_order_cuda.sh
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-diagnostic-launcher.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-diagnostic-as-it-is.txt
 tests tests-unit/memory_reservations_concurrent_cuda-270k-plus2-diagnostic-traced-1.txt
