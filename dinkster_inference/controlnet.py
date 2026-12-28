@@ -434,6 +434,7 @@ class ControlLora(ControlNet):
     def __init__(self, control_weights, global_average_pooling=False, model_options={}): #TODO? model_options
         ControlBase.__init__(self)
         self.control_weights = control_weights
+        self.control_model = None
         self.global_average_pooling = global_average_pooling
         self.extra_conds += ["y"]
 
@@ -477,7 +478,6 @@ class ControlLora(ControlNet):
         return c
 
     def cleanup(self):
-        del self.control_model
         self.control_model = None
         super().cleanup()
 
@@ -937,10 +937,12 @@ class T2IAdapter(ControlBase):
         if x_noisy.shape[0] != self.cond_hint.shape[0]:
             self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
         if self.control_input is None:
-            self.t2i_model.to(x_noisy.dtype)
-            self.t2i_model.to(self.device)
-            self.control_input = self.t2i_model(self.cond_hint.to(x_noisy.dtype))
-            self.t2i_model.cpu()
+            try:
+                self.t2i_model.to(x_noisy.dtype)
+                self.t2i_model.to(self.device)
+                self.control_input = self.t2i_model(self.cond_hint.to(x_noisy.dtype))
+            finally:
+                self.t2i_model.cpu()
 
         control_input = {}
         for k in self.control_input:
@@ -952,6 +954,10 @@ class T2IAdapter(ControlBase):
         c = T2IAdapter(self.t2i_model, self.channels_in, self.compression_ratio, self.upscale_algorithm)
         self.copy_to(c)
         return c
+
+    def cleanup(self):
+        self.control_input = None
+        super().cleanup()
 
     def deepclone_multigpu(self, load_device, autoregister=False):
         c = self.copy()

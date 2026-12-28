@@ -14,6 +14,7 @@ import collections
 import math
 import logging
 import functools
+import dinkster_inference.controlnet
 import dinkster_inference.memory_reservations
 import dinkster_inference.sampler_helpers
 import dinkster_inference.model_patcher
@@ -1208,12 +1209,26 @@ def _runs_its_model(sample):
     @functools.wraps(sample)
     def sampled(self, *args, **kwargs):
         models = [self.model_patcher]
+        controls = []
         for conds in self.original_conds.values():
             for control in dinkster_inference.sampler_helpers.get_models_from_cond(conds, "control"):
+                controls.append(control)
                 for patcher in control.get_models():
                     models.extend([patcher, *patcher.get_nested_additional_models()])
-        with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models))):
-            return sample(self, *args, **kwargs)
+        identities = set()
+        while controls:
+            control = controls.pop()
+            if control in identities:
+                continue
+            identities.add(control)
+            if isinstance(control, dinkster_inference.controlnet.T2IAdapter):
+                identities.add(control.t2i_model)
+            if control.previous_controlnet is not None:
+                controls.append(control.previous_controlnet)
+            controls.extend(control.multigpu_clones.values())
+        with dinkster_inference.memory_reservations.exclusive((), places=identities):
+            with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models))):
+                return sample(self, *args, **kwargs)
     return sampled
 
 

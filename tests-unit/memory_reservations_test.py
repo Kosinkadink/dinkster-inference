@@ -1304,3 +1304,119 @@ def test_different_denoisers_share_a_control_only_after_sampling_and_error_clean
     assert shared.cond_hint is None and shared.model_sampling_current is None and shared.timestep_range is None
     with memory_reservations.job():
         assert torch.equal(sample(second, control=shared.copy()), expected)
+
+
+@pytest.fixture(params=["adapter copy", "shared lora", "chain"])
+def bare_controls(world, request):
+    from dinkster_inference.cldm.cldm import ControlNet
+    from dinkster_inference.controlnet import ControlLora, T2IAdapter
+
+    class Adapter(torch.nn.Module):
+        unshuffle_amount = 1
+
+        def __init__(self):
+            super().__init__()
+            self.conv = torch.nn.Conv2d(3, 64, 16, stride=16)
+            self.conv.weight.data.fill_(0.001)
+            self.conv.bias.data.fill_(0.01)
+
+        def forward(self, hint):
+            return {"middle": [self.conv(hint)]}
+
+    first, second = sampled_model(), sampled_model()
+    for patcher in (first, second):
+        patcher.model.model_config.unet_config.update(use_spatial_transformer=True, context_dim=8)
+    model = ControlNet(image_size=8, in_channels=4, model_channels=32, hint_channels=3,
+                       num_res_blocks=1, channel_mult=[1, 2], num_heads=1, num_head_channels=-1,
+                       use_spatial_transformer=True, context_dim=8, transformer_depth=[0, 0],
+                       transformer_depth_middle=0, dtype=torch.float32)
+    values = torch.Generator().manual_seed(4)
+    for parameter in model.parameters():
+        parameter.data.normal_(0, 0.05, generator=values)
+    lora = ControlLora(model.state_dict()).set_cond_hint(torch.ones(1, 3, 64, 64))
+    adapter = T2IAdapter(Adapter(), 3, 8, "nearest-exact", device=torch.device("cpu"))
+    adapter.set_cond_hint(torch.ones(1, 3, 64, 64))
+    shared = lora if request.param == "shared lora" else adapter
+    if request.param == "chain":
+        shared.set_previous_controlnet(lora)
+    competing = shared.copy() if request.param == "adapter copy" else shared
+    if request.param == "chain":
+        competing = T2IAdapter(Adapter(), 3, 8, "nearest-exact", device=torch.device("cpu"))
+        competing.set_cond_hint(torch.ones(1, 3, 64, 64)).set_previous_controlnet(lora)
+    independent = lora.copy() if request.param == "shared lora" else T2IAdapter(
+        Adapter(), 3, 8, "nearest-exact", device=torch.device("cpu"))
+    independent.set_cond_hint(torch.ones(1, 3, 64, 64))
+    if request.param == "chain":
+        independent.set_previous_controlnet(lora.copy())
+    return first, second, shared, competing, independent
+
+
+def test_bare_controls_refuse_overlap_before_shared_state_changes(bare_controls):
+    first, second, shared, competing, independent = bare_controls
+    expected = sample(first, control=shared)
+    assert not torch.equal(expected, sample(first))
+    a, b = Job(), Job()
+    reached, resume = threading.Event(), threading.Event()
+    results, errors = [], []
+
+    def pause(*arguments):
+        reached.set()
+        assert resume.wait(10)
+
+    hook = shared.t2i_model.register_forward_pre_hook(pause) if hasattr(shared, "t2i_model") else None
+
+    def run():
+        try:
+            results.append(a.run(sample, first, None if hook is not None else pause, shared))
+        except Exception as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        assert reached.wait(10)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="another"):
+            b.run(sample, second, control=competing)
+        with pytest.raises(memory_reservations.AdmissionRefused, match="another"):
+            sample(second, control=competing)
+        assert torch.equal(b.run(sample, second, control=independent), expected)
+    finally:
+        resume.set()
+        thread.join(10)
+        if hook is not None:
+            hook.remove()
+        a.end()
+        b.end()
+    assert not errors and len(results) == 1 and torch.equal(results[0], expected)
+    assert torch.equal(sample(second, control=competing), expected)
+
+
+@pytest.mark.parametrize("failed_at", ["preparation", "control"])
+def test_bare_control_failure_cleans_partial_state_and_allows_retry(bare_controls, monkeypatch, failed_at):
+    first, second, shared, competing, independent = bare_controls
+    expected = sample(first, control=independent)
+
+    def fail(*arguments):
+        raise RuntimeError("control preparation interrupted")
+
+    with monkeypatch.context() as patch:
+        if failed_at == "preparation":
+            patch.setattr(sampler_helpers, "prepare_model_patcher", fail)
+        elif hasattr(shared, "t2i_model"):
+            patch.setattr(shared.t2i_model, "forward", fail)
+        else:
+            # Fail after constructing the per-run ControlLora model, during weight assignment.
+            patch.setitem(shared.control_weights, "missing_layer.weight", torch.ones(1))
+        error = AttributeError if failed_at == "control" and not hasattr(shared, "t2i_model") else RuntimeError
+        message = "missing_layer" if error is AttributeError else "control preparation interrupted"
+        with memory_reservations.job(), pytest.raises(error, match=message):
+            sample(first, control=shared)
+    current = shared
+    while current is not None:
+        assert current.cond_hint is None and current.timestep_range is None
+        if hasattr(current, "control_model"):
+            assert current.control_model is None and current.model_sampling_current is None
+        if hasattr(current, "control_input"):
+            assert current.control_input is None
+        current = current.previous_controlnet
+    assert torch.equal(sample(second, control=competing), expected)
