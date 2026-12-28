@@ -178,6 +178,10 @@ def worker(options):
     staged = [0]
     stage_admission = Counter()
     stage_offsets = []
+    stage_diagnostics = {"first_refusal": None, "first_failed_span": None,
+                         "retained_bytes": 0, "limit_bytes": 2 << 20, "truncated": False,
+                         "offset_sampling": "first_success_per_target", "max_targets": 64, "max_spans": 512}
+    observed_targets = set()
     unit_indices = {id(unit): index for index, unit in enumerate(units)}
     peaks = []
     handles = []
@@ -202,26 +206,119 @@ def worker(options):
         roots = queue[1] if len(queue) > 1 else None
         root = roots[0] if isinstance(roots, (list, tuple)) else roots
         target = unit_indices.get(id(root), -1)
-        with torch.profiler.record_function(f"next_block_transfer_{target}"):
-            reason = stage_next(queue, device)
+        modules = list(dict.fromkeys(s for r in (roots if isinstance(roots, (list, tuple)) else (roots,))
+                                    if r is not None for s in r.modules() if hasattr(s, "_v")))
+        spans = []
+        for index, module in enumerate(modules[:512]):
+            vbar, address, size = module._v
+            watermark = vbar.get_watermark() * (32 << 20)
+            outside = address - vbar.base_addr + size > watermark
+            weights = [module.weight, module.bias]
+            geometry = prefetch.dinkster_inference.memory_management.tensors_to_geometries(weights)
+            needs_cast = any(data is not None and data.dtype != shape.dtype for data, shape in zip(weights, geometry))
+            pin = prefetch.dinkster_inference.pinned_memory.get_pin(module, subset="weights-fast" if module._pin_state["fast_disk"] else "weights", register=False)
+            if pin is None and not module._pin_state["fast_disk"]:
+                pin = prefetch.dinkster_inference.pinned_memory.get_pin(module, subset="weights-loaded", register=False)
+            spans.append({"module_index": index, "vbar_offset": address - vbar.base_addr, "vbar_bytes": size,
+                          "watermark_bytes": watermark, "planned_scratch": outside,
+                          "planned_transfer_bytes": prefetch.dinkster_inference.memory_management.vram_aligned_size([pin] if pin is not None else weights) if outside or needs_cast else 0,
+                          "planned_cast_bytes": prefetch.dinkster_inference.memory_management.vram_aligned_size(geometry) if outside and needs_cast else 0})
+        failed_span = []
+        native_fault = prefetch.comfy_aimdo.model_vbar.vbar_fault
+
+        def observe_fault(allocation):
+            try:
+                signature = native_fault(allocation)
+            except BaseException:
+                failed_span.append(allocation)
+                raise
+            if signature is None:
+                failed_span.append(allocation)
+            return signature
+
+        prefetch.comfy_aimdo.model_vbar.vbar_fault = observe_fault
+        try:
+            with torch.profiler.record_function(f"next_block_transfer_{target}"):
+                reason = stage_next(queue, device)
+        finally:
+            prefetch.comfy_aimdo.model_vbar.vbar_fault = native_fault
         stage_admission[reason or "disabled_control"] += 1
         if before is None and getattr(queue, "staged", None) is not None:
             staged[0] += 1
+            if target in observed_targets or len(observed_targets) >= 64:
+                if target not in observed_targets:
+                    stage_diagnostics["truncated"] = True
+                return
+            observed_targets.add(target)
             stream, (_, modules), _ = queue.staged
             buffer = mm.STREAM_AIMDO_CAST_BUFFERS[stream]
             offsets = []
-            for module in modules:
+            planned_offset = 0
+            for module, span in zip(modules, spans):
                 record = mm.PREFETCHED_CASTS[module]
                 vbar, address, size = record["allocation"] if "allocation" in record else module._v
                 transfer = record.get("xfer_dest")
+                cast = record.get("cast_dest")
                 pointer = transfer.data_ptr() if transfer is not None else None
-                offsets.append({"vbar_offset": address - vbar.base_addr, "vbar_bytes": size,
+                cast_pointer = cast.data_ptr() if cast is not None else None
+                planned_transfer = span["planned_transfer_bytes"] if not record["resident"] else 0
+                planned_cast = span["planned_cast_bytes"] if not record["resident"] else 0
+                offsets.append({**span, "vbar_offset": address - vbar.base_addr, "vbar_bytes": size,
+                                "actual_planned_scratch": record.get("planned_scratch", False),
+                                "planned_transfer_offset": planned_offset if planned_transfer else None,
+                                "planned_cast_offset": planned_offset + planned_transfer if planned_cast else None,
                                 "resident": record["resident"],
                                 "transfer_bytes": transfer.numel() * transfer.element_size() if transfer is not None else 0,
+                                "cast_bytes": cast.numel() * cast.element_size() if cast is not None else 0,
+                                "cast_offset": cast_pointer - buffer.base_addr if cast_pointer is not None
+                                and buffer.base_addr <= cast_pointer < buffer.base_addr + buffer.size() else None,
                                 "fallback_offset": pointer - buffer.base_addr if pointer is not None
                                 and buffer.base_addr <= pointer < buffer.base_addr + buffer.size() else None})
-            stage_offsets.append({"target": target, "stream": stream.cuda_stream,
-                                  "slot_base": buffer.base_addr, "slot_capacity": buffer.size(), "modules": offsets})
+                planned_offset += planned_transfer + planned_cast
+            observation = {"target": target, "stream": stream.cuda_stream, "slot_base": buffer.base_addr,
+                           "slot_capacity": buffer.size(), "planned_bytes": planned_offset, "modules": offsets,
+                           "spans_truncated": len(modules) > len(spans)}
+            encoded_size = len(json.dumps(observation, indent=2))
+            if stage_diagnostics["retained_bytes"] + encoded_size <= stage_diagnostics["limit_bytes"]:
+                stage_offsets.append(observation)
+                stage_diagnostics["retained_bytes"] += encoded_size
+            else:
+                stage_diagnostics["truncated"] = True
+        elif target >= 0 and reason and (stage_diagnostics["first_refusal"] is None or stage_diagnostics["first_failed_span"] is None):
+            failed = None
+            if failed_span:
+                allocation = failed_span[0]
+                vbar, address, size = allocation
+                failed = {"vbar_offset": address - vbar.base_addr, "vbar_bytes": size,
+                          "watermark_bytes": vbar.get_watermark() * (32 << 20), "source": "actual_native_fault"}
+            elif reason.startswith("cast_buffer_capacity:"):
+                capacity = int(reason.split(":", 1)[1].split("<", 1)[0])
+                offset = 0
+                for span in spans:
+                    required = span["planned_transfer_bytes"] + span["planned_cast_bytes"]
+                    if offset + required > capacity:
+                        failed = {**span, "planned_offset": offset, "capacity": capacity,
+                                  "source": "admission_capacity_and_planned_sizes"}
+                        break
+                    offset += required
+            elif reason == "nonresident_vbar_page":
+                for module, span in zip(modules, spans):
+                    vbar, address, size = module._v
+                    if span["planned_scratch"]:
+                        continue
+                    residency = vbar.get_residency()
+                    first = (address - vbar.base_addr) // (32 << 20)
+                    last = (address - vbar.base_addr + size + (32 << 20) - 1) // (32 << 20)
+                    if last > len(residency) or not all(flag & 1 for flag in residency[first:last]):
+                        failed = {**span, "source": "post_refusal_residency_snapshot"}
+                        break
+            # Unit-level refusals have no uniquely offending module. Keep the
+            # bounded spans rather than guessing an address from the reason.
+            if stage_diagnostics["first_refusal"] is None:
+                stage_diagnostics["first_refusal"] = {"target": target, "reason": reason, "failed_span": failed,
+                                                      "spans": spans, "spans_truncated": len(modules) > len(spans)}
+            if failed is not None and stage_diagnostics["first_failed_span"] is None:
+                stage_diagnostics["first_failed_span"] = {"target": target, "reason": reason, "span": failed}
 
     prefetch._stage_next = observe_stage
 
@@ -295,6 +392,7 @@ def worker(options):
         "timings": timings, "trace": trace_summary(trace),
         "stage_admission": dict(stage_admission),
         "stage_offsets": stage_offsets,
+        "stage_diagnostics": stage_diagnostics,
         "cleanup": {**cleanup, "cast_buffers": len(mm.STREAM_AIMDO_CAST_BUFFERS)},
     }
     (options.output_dir / f"{options.family}-{options.mode}.json").write_text(json.dumps(summary, indent=2) + "\n")
