@@ -596,6 +596,101 @@ def test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders(graph_bac
                          "Comfy model compiler graph breaks: 2, rogues: 7"]
 
 
+@pytest.mark.parametrize("order", ["capture-first", "trim-first", "capture-error", "capture-cancel"])
+def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(graph_backend, monkeypatch, order):
+    import dinkster_aimdo.control as control
+    from dinkster_inference import memory_management
+
+    device = torch.device("cuda", 1)
+    graph_backend.stream.device = device
+    module = torch.nn.Linear(1, 1)
+    module._v_block = "weights"
+    entered, release, done = (threading.Event() for _ in range(3))
+    active = [False]
+    trims, errors = [], []
+
+    class Library:
+        def get_devctx(self, index):
+            assert index == 1
+            return 0x1001
+
+        def aimdo_pool_trim(self, context, shortfall, released, cached):
+            assert not reservations.LOCK._is_owned()
+            trims.append(shortfall)
+            if order == "trim-first" and len(trims) == 1:
+                entered.set()
+                assert done.wait(5)
+            assert not active[0], "native device wait raced a non-AIMDO capture"
+            return 6  # unsupported: the native wrapper reports zero recovery
+
+    @contextlib.contextmanager
+    def capture(*args, **kwargs):
+        active[0] = True
+        try:
+            if order != "trim-first":
+                entered.set()
+                assert release.wait(5)
+            yield
+        finally:
+            active[0] = False
+
+    monkeypatch.setattr(control, "lib", Library())
+    monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(management, "current_loaded_models", [])
+    monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+    monkeypatch.setattr(torch.cuda, "graph", capture)
+    failure = asyncio.CancelledError("capture cancelled") if order == "capture-cancel" else RuntimeError("capture failed")
+
+    def core():
+        if active[0] and order in ("capture-error", "capture-cancel"):
+            raise failure
+
+    def run():
+        with prefetch.malloc_graph_scope(device):
+            queue = [None, module, None]
+            prefetch.PREFETCH_QUEUES.append(queue)
+            prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+            prefetch.prefetch_queue_pop(queue, device, None)
+
+    def worker():
+        try:
+            with prefetch.graph_execution():
+                run()
+                if order == "trim-first":
+                    assert entered.wait(5)
+                run()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        if order != "trim-first":
+            assert entered.wait(5)
+        assert management.free_memory(95, device) == []
+        assert trims == ([75] if order == "trim-first" else [])
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    if order == "trim-first":
+        assert len(errors) == 1 and isinstance(errors[0], reservations.AdmissionRefused)
+        assert errors[0].reason == reservations.DEVICE_IN_USE
+    elif order == "capture-first":
+        assert not errors
+    else:
+        assert errors == [failure]
+    # Successful completion, exceptions and cancellation all release the fence.
+    management.free_memory(95, device)
+    assert trims == ([75, 75] if order == "trim-first" else [75])
+
+
 def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_backend):
     captured, recorders = graph_backend.captured, graph_backend.recorders
     device, residency = graph_backend.device, graph_backend.residency

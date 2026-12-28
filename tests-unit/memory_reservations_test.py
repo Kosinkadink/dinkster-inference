@@ -11,6 +11,7 @@ import contextvars
 import gc
 import itertools
 import math
+import sys
 import threading
 import time
 import types
@@ -237,6 +238,7 @@ def world(monkeypatch):
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
     monkeypatch.setattr(torch.cuda, "current_device", nowhere)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "native")
     yield world
     left = list(memory_reservations._JOBS)
     memory_reservations._JOBS.clear()
@@ -3842,3 +3844,344 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+@pytest.fixture
+def async_pool(world, monkeypatch):
+    local = threading.local()
+    state = types.SimpleNamespace(driver={DEVICE: 900, OTHER: 20}, cached={DEVICE: 50, OTHER: 200},
+                                  calls=[], queried=[], limit=200, capturing=False, before_trim=None, error=None, status="trimmed")
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: state.capturing)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
+
+    @contextlib.contextmanager
+    def context(device):
+        previous = getattr(local, "device", DEVICE)
+        local.device = device
+        try:
+            yield
+        finally:
+            local.device = previous
+
+    def free(device, torch_free_too=False):
+        total = state.driver[device] + state.cached[device]
+        return (total, state.cached[device]) if torch_free_too else total
+
+    def driver_free(device):
+        assert device == local.device
+        state.queried.append(device)
+        return state.driver[device], 2048
+
+    def trim(index, shortfall):
+        device = torch.device("cuda", index)
+        assert device == local.device == OTHER
+        assert not memory_reservations.LOCK._is_owned()
+        state.calls.append((device, shortfall))
+        if state.before_trim is not None:
+            state.before_trim()
+        if state.error is not None:
+            raise state.error
+        released = min(shortfall, state.cached[device], state.limit)
+        state.cached[device] -= released
+        state.driver[device] += released
+        # The gate must read actual free memory, not spend the reported release.
+        return types.SimpleNamespace(released=10 ** 9, cached=0, status=state.status)
+
+    def global_trim(*args, **kwargs):
+        pytest.fail("pressure cleanup reached a process-wide trim or synchronization")
+
+    monkeypatch.setattr(mm, "cuda_device_context", context)
+    monkeypatch.setattr(mm, "get_free_memory", free)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", driver_free)
+    state.allocator = types.SimpleNamespace(control=types.SimpleNamespace(trim_pool=trim))
+    monkeypatch.setattr(dinkster_inference.memory_management, "dinkster_aimdo", state.allocator, raising=False)
+    monkeypatch.setattr(mm.dinkster_aimdo.control, "trim_pool", global_trim, raising=False)
+    monkeypatch.setattr(mm, "soft_empty_cache", global_trim)
+    for name in ("empty_cache", "ipc_collect", "synchronize"):
+        monkeypatch.setattr(torch.cuda, name, global_trim)
+    return state
+
+
+@pytest.mark.parametrize("case", ["pressure", "partial", "declined", "failure", "unloaded", "dead", "zero", "enough-driver", "no-cache", "no-device",
+                                 "unindexed", "cpu", "native", "rocm", "disabled", "missing-api", "legacy-only", "missing-control", "foreign-import", "capture", "foreign",
+                                 "busy", "jobless-busy", "quarantine", "containment-off", "fractional", "bounded"])
+def test_free_memory_only_trims_an_idle_explicit_async_device_under_pressure(world, monkeypatch, async_pool, case):
+    state, device, required = async_pool, OTHER, 95
+    job, peer = Job(), Job()
+    done = None
+    expected = 75
+    if case == "partial":
+        state.limit = 30
+    elif case == "declined":
+        state.limit, state.status = 0, "unsupported"
+    elif case == "failure":
+        state.error = RuntimeError("native trim failed")
+    elif case == "unloaded":
+        model = Patcher(world, 16, device=OTHER)
+        loaded = mm.LoadedModel(model)
+        loaded.model_load()
+        mm.current_loaded_models.append(loaded)
+        required = 240
+        expected = 200
+    elif case == "dead":
+        mm.current_loaded_models.append(types.SimpleNamespace(device=OTHER, is_dead=lambda: True, real_model=lambda: object()))
+    elif case == "zero":
+        required = 0
+    elif case == "enough-driver":
+        required = 20
+    elif case == "no-cache":
+        state.cached[OTHER] = 0
+    elif case == "no-device":
+        device = None
+    elif case == "unindexed":
+        device = torch.device("cuda")
+    elif case == "cpu":
+        device = torch.device("cpu")
+    elif case == "native":
+        monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "native")
+    elif case == "rocm":
+        monkeypatch.setattr(torch.version, "hip", "test")
+    elif case == "disabled":
+        monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", False)
+    elif case == "missing-api":
+        monkeypatch.delattr(state.allocator.control, "trim_pool")
+    elif case in ("legacy-only", "foreign-import"):
+        monkeypatch.delattr(dinkster_inference.memory_management, "dinkster_aimdo")
+        if case == "foreign-import":
+            monkeypatch.setitem(sys.modules, "dinkster_aimdo", state.allocator)
+    elif case == "missing-control":
+        monkeypatch.delattr(state.allocator, "control")
+    elif case == "capture":
+        state.capturing = True
+    elif case == "foreign":
+        peer.run(memory_reservations.use_devices, [OTHER])
+    elif case == "busy":
+        done = job.run(memory_reservations.hand_over, OTHER, object())
+    elif case == "jobless-busy":
+        done = memory_reservations.hand_over(OTHER, object())
+    elif case == "quarantine":
+        monkeypatch.setattr(memory_reservations, "_QUARANTINED", {OTHER: RuntimeError("unproven")})
+    elif case == "containment-off":
+        monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    elif case == "fractional":
+        required, expected = 20.5, 1
+    elif case == "bounded":
+        required, expected = 1e30, 200
+    try:
+        if case == "failure":
+            with pytest.raises(RuntimeError) as caught:
+                job.run(mm.free_memory, required, device)
+            assert caught.value is state.error and state.driver[OTHER] == 20
+            return
+        result = job.run(mm.free_memory, required, device)
+        if case in ("pressure", "partial", "declined", "unloaded", "dead", "fractional", "bounded"):
+            assert state.calls == [(OTHER, expected)]
+            assert state.queried == [OTHER]
+            assert state.driver[DEVICE] == 900 and state.cached[DEVICE] == 50
+            assert state.driver[OTHER] == 20 + min(expected, state.limit)
+        else:
+            assert state.calls == state.queried == []
+        if case == "unloaded":
+            assert result == [loaded] and model.loaded_size() == 0
+        else:
+            assert result == []
+        if case == "partial":
+            job.run(mm.free_memory, required, device)
+            assert state.calls == [(OTHER, 75), (OTHER, 45)]
+            assert state.driver[OTHER] == 80 < required
+    finally:
+        if done is not None:
+            done()
+        peer.end()
+        job.end()
+
+
+@pytest.mark.parametrize("entry", ["free", "load", "multi-load", "unload", "unload-all", "failure", "cancel", "outer-lock"])
+def test_pressure_trim_excludes_only_its_target_outside_all_admission_locks(world, monkeypatch, async_pool, entry):
+    state = async_pool
+    job = Job()
+    model, neighbor = Patcher(world, 16, device=OTHER), Patcher(world, 8)
+    done, errors, outcomes = threading.Event(), [], []
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 40)
+    monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
+    monkeypatch.setattr(mm, "get_torch_device", lambda: OTHER)
+    monkeypatch.setattr(mm, "get_all_torch_devices", lambda: [OTHER, DEVICE])
+    if entry == "failure":
+        state.error = RuntimeError("native wait failed")
+    elif entry == "cancel":
+        state.error = asyncio.CancelledError()
+    elif entry == "unload-all":
+        state.cached[DEVICE] = 0
+
+    # A sibling of the same job, without trying to enter one Context twice.
+    sibling = job.run(contextvars.copy_context)
+
+    def incoming():
+        try:
+            for context in (contextvars.Context(), sibling):
+                for operation in (lambda: memory_reservations.use_devices([OTHER]),
+                                  lambda: memory_reservations.hand_over(OTHER, object()),
+                                  lambda: mm.load_models_gpu([model]),
+                                  lambda: memory_reservations.executing([model]).__enter__()):
+                    with pytest.raises(memory_reservations.AdmissionRefused) as caught:
+                        context.run(operation)
+                    assert caught.value.reason == memory_reservations.DEVICE_IN_USE
+                with contextlib.ExitStack() as stack:
+                    assert not context.run(stack.enter_context, memory_reservations.taking_pins(model))
+            # Another device can load and hand work over before the trim returns.
+            sibling.run(mm.load_models_gpu, [neighbor])
+            finish = sibling.run(memory_reservations.hand_over, DEVICE, object())
+            finish()
+            with contextlib.ExitStack() as stack:
+                assert sibling.run(stack.enter_context, memory_reservations.taking_pins(neighbor))
+            outcomes.append(neighbor.loaded_size())
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=incoming)
+
+    def during_trim():
+        thread.start()
+        assert done.wait(5), "unrelated admission blocked behind a native device wait"
+        assert not errors and outcomes == [8]
+
+    state.before_trim = during_trim
+    try:
+        if entry == "outer-lock":
+            with memory_reservations.LOCK:
+                assert job.run(mm.free_memory, 95, OTHER) == []
+            assert not state.calls
+        elif entry in ("failure", "cancel"):
+            with pytest.raises(type(state.error)) as caught:
+                job.run(mm.free_memory, 95, OTHER)
+            assert caught.value is state.error
+        elif entry in ("load", "multi-load"):
+            models = [neighbor, model] if entry == "multi-load" else [model]
+            assert job.run(mm.load_models_gpu, models, memory_required=95) is None
+            assert model.loaded_size() == 16
+            assert sum(loaded.model is model for loaded in mm.current_loaded_models) == 1
+            assert sum(loaded.model is neighbor for loaded in mm.current_loaded_models) == 1
+        elif entry in ("unload", "unload-all"):
+            loaded = mm.LoadedModel(model)
+            loaded.model_load()
+            mm.current_loaded_models.append(loaded)
+            assert job.run(mm.unload_model_and_clones, model, all_devices=entry == "unload-all") is None
+            assert model.loaded_size() == 0 and all(x.model is not model for x in mm.current_loaded_models)
+            assert neighbor.loaded_size() == 8
+        else:
+            assert job.run(mm.free_memory, 95, OTHER) == []
+        # Every exit removes the exclusion; the same target is usable again.
+        job.run(memory_reservations.use_devices, [OTHER])
+        finish = job.run(memory_reservations.hand_over, OTHER, object())
+        finish()
+    finally:
+        if thread.ident is not None:
+            thread.join(5)
+        job.end()
+
+
+@pytest.mark.parametrize("released,victim", [(0, False), (0, True), (15, True), (38, True)])
+@pytest.mark.parametrize("destination", ["driver", "pool"])
+@pytest.mark.parametrize("entry", ["load", "free"])
+def test_load_reclaims_cache_once_before_fresh_residual_eviction(world, monkeypatch, async_pool, released, victim, destination, entry):
+    state = async_pool
+    state.limit = released
+    state.cached[DEVICE] = 0
+    if destination == "pool":
+        state.cached[OTHER] = 20
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 40)
+    monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
+    neighbor, resident = Patcher(world, 8), Patcher(world, 64, device=OTHER)
+    for patcher in ([neighbor, resident] if victim else [neighbor]):
+        loaded = mm.LoadedModel(patcher)
+        loaded.model_load()
+        mm.current_loaded_models.append(loaded)
+    evictions, errors = [], []
+    unload = resident.partially_unload
+
+    def evict(*args, **kwargs):
+        freed = unload(*args, **kwargs)
+        (state.cached if destination == "pool" else state.driver)[OTHER] += freed
+        evictions.append(freed)
+        return freed
+
+    monkeypatch.setattr(resident, "partially_unload", evict)
+
+    def remove_neighbor():
+        try:
+            mm.free_memory(1000, DEVICE)
+        except BaseException as error:
+            errors.append(error)
+
+    def during_trim():
+        if len(state.calls) > 1:
+            assert evictions, "only new eviction cache justifies another reclaim"
+            return
+        assert not evictions, "weights were evicted before cached bytes were tried"
+        thread = threading.Thread(target=remove_neighbor)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive() and not errors
+        assert neighbor.loaded_size() == 0
+
+    state.before_trim = during_trim
+    incoming = Patcher(world, 16, device=OTHER)
+    job = Job()
+    try:
+        if entry == "load":
+            job.run(mm.load_models_gpu, [incoming])
+        else:
+            assert job.run(mm.free_memory, 58, OTHER) == []
+        # Demand is 16 * 1.1 + 40, with 20 physical bytes already free.
+        first = min(released, 20) if destination == "pool" else released
+        evicted = 38 - first if victim else 0
+        expected = [(OTHER, 20 if destination == "pool" else 38)]
+        if destination == "pool" and evicted:
+            expected.append((OTHER, evicted))
+        assert state.calls == expected
+        assert sum(evictions) == evicted
+        assert resident.loaded_size() == (64 - evicted if victim else 0)
+        physical = 20 + first + (min(evicted, released) if destination == "pool" else evicted)
+        assert state.driver[OTHER] == physical
+        assert incoming.loaded_size() == (min(16, max(0, physical - 40)) if entry == "load" else 0)
+        assert all(loaded.model is not neighbor for loaded in mm.current_loaded_models)
+    finally:
+        job.end()
+
+
+@pytest.mark.parametrize("backend", ["partial", "declined", "native", "missing-api", "capture", "admission"])
+def test_aimdo_loads_spend_only_physical_room_after_pressure_reclaim(world, monkeypatch, async_pool, backend):
+    state = async_pool
+    state.limit = 3 if backend == "partial" else 0
+    monkeypatch.setattr(mm, "minimum_inference_memory", lambda: 10)
+    monkeypatch.setattr(mm, "extra_reserved_memory", lambda: 0)
+    if backend == "native":
+        monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "native")
+    elif backend == "missing-api":
+        monkeypatch.delattr(state.allocator.control, "trim_pool")
+    elif backend == "capture":
+        state.capturing = True
+    model = Patcher(world, 16, device=OTHER)
+    if backend == "admission":
+        # With containment off, a reservation still cannot spend cached bytes
+        # that no trim has actually returned to the driver.
+        monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+        peer, job = Job(), Job()
+        try:
+            peer.run(memory_reservations.current).working[OTHER] = 5
+            with pytest.raises(memory_reservations.AdmissionRefused) as caught:
+                job.run(mm.load_models_gpu, [model], memory_required=40)
+            assert caught.value.reason == memory_reservations.WORKING_MEMORY
+            assert model.loads == model.loaded_size() == 0
+        finally:
+            peer.end()
+            job.end()
+    else:
+        mm.load_models_gpu([model])
+        assert model.loaded_size() == (13 if backend == "partial" else 10)
+        assert state.cached[OTHER] == (197 if backend == "partial" else 200)
