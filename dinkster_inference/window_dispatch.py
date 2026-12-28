@@ -1,8 +1,8 @@
 """Per-call window geometry and bounded use of the existing device worker pool."""
 
 from collections import deque
+from contextlib import closing
 from dataclasses import dataclass
-from functools import partial
 
 import torch
 
@@ -63,14 +63,47 @@ def copy_window_value(value, device):
     return local(value)
 
 
+def ordered_device_jobs(pool, devices, jobs, evaluate):
+    """Evaluate lazy jobs as ``evaluate(device, job)`` on existing pool workers.
+
+    Yield in submission order, with at most one outstanding job or result per
+    device. The caller owns the pool, payload preparation, and result assembly,
+    and must use contextlib.closing when it may stop consuming early. Closing
+    or failing drains submitted work before returning; it does not cancel it.
+    """
+    devices = tuple(devices)
+    if not devices or len(set(devices)) != len(devices) or not set(devices).issubset(pool.devices):
+        raise ValueError("Ordered jobs require distinct eligible pool devices")
+    jobs = iter(jobs)
+    pending = deque()
+    exhausted = object()
+
+    def submit(device):
+        job = next(jobs, exhausted)
+        if job is exhausted:
+            return
+        pool.submit(device, evaluate, device, job)
+        pending.append(device)
+
+    try:
+        for device in devices:
+            submit(device)
+        while pending:
+            device = pending.popleft()
+            result, error = pool.get_result(device)
+            if error is not None:
+                raise error
+            yield result
+            del result
+            submit(device)
+    finally:
+        while pending:
+            pool.get_result(pending.popleft())
+
+
 def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep,
                          enumerated_windows, model_options, **kwargs):
-    """Yield results with at most one submitted job per existing pool device.
-
-    Device-local evaluations must not re-enter the CFG pool they are running
-    on. Drain submitted work even if evaluation or assembly raises, so the
-    next call cannot consume stale results. The caller owns the pool lifetime.
-    """
+    """Prepare complete windows without re-entering the CFG worker pool."""
     pool = model_options.get("multigpu_thread_pool")
     clones = model_options.get("multigpu_clones")
     if pool is None or not clones:
@@ -84,30 +117,13 @@ def evaluate_window_jobs(evaluate, calc_cond_batch, model, conds, x_in, timestep
         raise ValueError("Window dispatch needs a pool worker for every model clone")
     options = {key: value for key, value in model_options.items()
                if key not in ("multigpu_clones", "multigpu_thread_pool")}
-    windows = iter(enumerated_windows)
-    pending = deque()
 
-    def submit(device):
-        window = next(windows, None)
-        if window is None:
-            return
+    def evaluate_job(device, window):
         job_options = {**options, "transformer_options": dict(options.get("transformer_options", {}))}
-        pool.submit(device, partial(evaluate, device=device, **kwargs),
-                    calc_cond_batch, clones[device].model,
-                    x_in, conds, timestep, [window], job_options)
-        pending.append(device)
+        return evaluate(calc_cond_batch, clones[device].model, x_in, conds,
+                        timestep, [window], job_options, device=device, **kwargs)
 
-    try:
-        for device in devices:
-            submit(device)
-        while pending:
-            device = pending.popleft()
-            results, error = pool.get_result(device)
-            if error is not None:
-                raise error
-            yield from results
-            del results
-            submit(device)
-    finally:
-        while pending:
-            pool.get_result(pending.popleft())
+    with closing(ordered_device_jobs(pool, devices, enumerated_windows, evaluate_job)) as results:
+        for result in results:
+            yield from result
+            del result
