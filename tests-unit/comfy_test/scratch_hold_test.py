@@ -1027,7 +1027,7 @@ class Ticks:
     """The device's time for the two-job device script's trace: the order of the marks,
     each at the time of this process it was made at, as the work is done at once."""
 
-    compute = -1
+    compute, device = -1, DEVICE
 
     def __init__(self):
         self.began, self.made = time.perf_counter(), [None]
@@ -1145,9 +1145,18 @@ def test_the_two_job_device_scripts_trace_tells_whose_weight_a_layer_computed_wi
 
 
 @pytest.mark.parametrize("streams", [2], indirect=True)
-def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wrote_it_before(streams, monkeypatch):
+@pytest.mark.parametrize("lag", [None, "private", "all"])
+def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wrote_it_before(streams, monkeypatch, lag):
     script = device_script()
-    trace = script.Trace(Ticks())
+    clock, held_back, meanwhile = Ticks(), [], []
+
+    def work(self, repeats):
+        held_back.append(repeats)
+        if meanwhile:
+            meanwhile.pop()()
+
+    monkeypatch.setattr(script.Lag, "work", work)
+    trace = script.Trace(clock, None if lag is None else script.Lag(clock, lag, milliseconds=2, size=4))
     trace.install(monkeypatch.setattr)
     # Another thread holds the scratch of both streams, so a layer takes memory of its own,
     # and the allocator gives each the place this says in a block.
@@ -1200,7 +1209,14 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
     a.submit(forward, first, [A, B]).result()
     # Its next round: the second job's first round is run before the second layer has
     # computed, is given that layer's memory, and then half of each of two older places.
-    a.submit(forward, first, [A, C], None, lambda: b.submit(forward, second, [C, 512]).result()).result()
+    # Where the layer is held back, that round is run while it is, before its read begins.
+    def the_other_job():
+        b.submit(forward, second, [C, 512]).result()
+
+    if lag is None:
+        a.submit(forward, first, [A, C], None, the_other_job).result()
+    else:
+        a.submit(forward, first, [A, C], lambda: meanwhile.append(the_other_job)).result()
     used(Missed(7))
     # Its last, with the second stream's scratch free again: the second job's second round
     # is run between its two layers, and each job casts one layer into that scratch.
@@ -1223,6 +1239,10 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
     private = "private memory then private memory"
 
     def lines(table):
+        # Only the copy that was made while the earlier layer was held back was asked for, and began, before that layer's read could.
+        early = {name for name, found in table.items() if found["not_in_order"]} if lag is not None else set()
+        assert all((found["asked_before_the_earlier_layer_read"], found["begun_before_the_earlier_layer_read"]) == ((1, 1) if name in early else (0, 0))
+                   for name, found in table.items())
         return {name: (found["in_order"], found["not_in_order"], found["not_timed"], found["asked_before_the_earlier_layer_was_done"]) for name, found in table.items()}
 
     before = {
@@ -1241,7 +1261,8 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
     assert again["outside_those_rounds"] == {"the_copy_before": {"in_order": 3, "not_in_order": 0, "not_timed": 0},
                                              "every_earlier_copy": {"in_order": 4, "not_in_order": 0, "not_timed": 0}}
     assert again["private_memory_of_one_job_written_next_by_the_other"] == {
-        "rounds_in_flight_together": 3, "one_round_after_the_other": 0, "asked_before_the_earlier_layer_was_done": 1}
+        "rounds_in_flight_together": 3, "one_round_after_the_other": 0, "asked_before_the_earlier_layer_was_done": 1,
+        "of_them_in_the_same_stream": 0, "of_them_in_another_stream": 1, "asked_before_the_earlier_layer_read": 0 if lag is None else 1, "not_in_order": 1}
     assert [(each["first"]["by"], each["then"]["by"]) for each in again["not_in_order_first"]] == [("the first job, round 1, layer 1", "the second job, round 0, layer 0")]
 
     evidence = told["evidence"]
@@ -1257,7 +1278,18 @@ def test_the_two_job_device_scripts_trace_counts_memory_written_again_by_who_wro
         ("first", "2", "0", scratch, "offload_1", "1"),
         ("second", "1", "0", C, "offload_0", "1"), ("second", "1", "1", scratch, "offload_1", "1"),
         ("first", "2", "1", C, "offload_0", "1")]
-    assert all(copy["to"] in (scratch, "private_memory") and copy["bytes"] == "1024" and "-" not in (copy["copy_begun_ms"], copy["copy_done_ms"], copy["layer_done_ms"]) for copy in copies)
+    assert all(copy["to"] in (scratch, "private_memory") and copy["bytes"] == "1024" and float(copy["called_s"]) <= float(copy["asked_s"])
+               and float(copy["copy_begun_ms"]) < float(copy["copy_done_ms"]) < float(copy["read_begun_ms"]) < float(copy["layer_done_ms"]) for copy in copies)
+    # Held back: the layers that took memory of their own, or all of them, each by the
+    # work that was asked for, put between two marks ahead of the layer's read.
+    slowed = [copy["lag_ms"] != "-" for copy in copies]
+    assert slowed == [lag == "all" or (lag == "private" and copy["to"] == "private_memory") for copy in copies]
+    if lag is None:
+        assert told["lag"] is None and held_back == []
+    else:
+        assert held_back == [2, 4] + [8] * sum(slowed)
+        assert told["lag"] == {"way": lag, "asked_ms": 2, "one_ms": 0.25, "repeats": 8, "layers": [6, 4] if lag == "all" else [5, 3],
+                               "ms": {"least": 1.0, "median": 1.0, "most": 11.0}, "copies_begun_while_another_layer_was_held_back": 2}
     assert [round.split()[:2] + round.split()[-1:] for round in evidence["rounds"]] == [
         ["first", "0", "0"], ["first", "1", "1"], ["first", "2", "1"], ["second", "0", "1"], ["second", "1", "1"]]
     claims = [dict(zip(evidence["claims_are"].split(), claim.split())) for claim in evidence["claims"]]

@@ -2,7 +2,7 @@
 
 Run alone on a device nothing else is using, with the dinkster-aimdo this branch pins:
 
-    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming] [--trace]
+    python tests-unit/memory_reservations_concurrent_cuda.py [--device N] [--rounds N] [--streaming] [--trace [--lag private|all]]
 
 This qualifies jobs that share a device by the memory they reserved, for models that are
 not the same. In its own process it turns off the rule that one job at a time uses a
@@ -79,6 +79,14 @@ report also says what the process ran (`identity`).
              round and claim is given in a line as well (`evidence`). Off unless asked
              for, and then none of it runs. memory_reservations_concurrent_cuda.sh looks
              for a wrong output of the streaming way with it.
+  --lag      With --trace: holds the device back behind the threads. Ahead of a layer's
+             compute, work that takes about ten milliseconds is put in the stream that
+             computes (`Lag`): for every layer (`all`), or for the layers that took memory
+             of their own (`private`). The thread waits for none of it, so it leaves the
+             layer and gives its weight's memory back while the device has yet to read
+             the weight, and a copy that is not made to wait for that read then begins
+             before it. Nothing is made to wait that would not wait without it, and no
+             memory is kept longer. The trace says how long each layer was held back.
 
 Where containment stays on, whatever this prints:
   - The rule itself, in every process but this one, until this has passed both ways on
@@ -120,6 +128,7 @@ import traceback
 ON_DEVICE = __name__ == "__main__"
 STREAMING = "--streaming" in sys.argv
 TRACE = "--trace" in sys.argv
+LAG = sys.argv[sys.argv.index("--lag") + 1] if "--lag" in sys.argv else None
 INDEX = int(sys.argv[sys.argv.index("--device") + 1]) if "--device" in sys.argv else 0
 ROOT = Path(__file__).resolve().parents[1]
 if ON_DEVICE:
@@ -259,15 +268,41 @@ class Clock:
         return self.began + milliseconds / 1000
 
 
+class Lag:
+    """Work for the stream that computes, to hold the device back behind the threads: a
+    product of two matrices into a third, all three made once and kept, so the work takes
+    no memory when it is done and frees none. How long one product takes is measured when
+    this is made, with the device waited for, and `repeats` of them take about
+    `milliseconds`. `work` waits for nothing."""
+
+    def __init__(self, clock, way, milliseconds=10.0, size=4096, most=16):
+        assert way in ("private", "all"), "--lag is private or all"
+        self.way, self.milliseconds = way, milliseconds
+        self.one, self.other, self.into = (torch.ones(size, size, device=clock.device) for _ in range(3))
+        self.work(2)
+        clock.settle()
+        begun = clock.mark(None)
+        self.work(4)
+        done = clock.mark(None)
+        clock.settle()
+        self.unit = (clock.at(done) - clock.at(begun)) / 4
+        self.repeats = max(1, min(most, round(milliseconds / self.unit))) if self.unit > 0 else most
+
+    def work(self, repeats):
+        for _ in range(repeats):
+            torch.mm(self.one, self.other, out=self.into)
+
+
 class Trace:
     """What each layer of every forward did, written down as it happens and read when the
     overlap is over (`told`). Writing waits for the device nowhere: a record is the
     thread, the time, the forward and the layer the thread is in, addresses, and marks of
     the device's own time. A record that cannot be written is counted, and after a few
-    nothing more is written; the run goes on as it would."""
+    nothing more is written; the run goes on as it would. With a `lag`, the device is held
+    back ahead of a layer's compute while this writes."""
 
-    def __init__(self, clock):
-        self.clock, self.on, self.errors = clock, True, []
+    def __init__(self, clock, lag=None):
+        self.clock, self.lag, self.on, self.errors = clock, lag, True, []
         self.records, self.forwards, self.local, self.order = [], [], threading.local(), itertools.count()
 
     def failed(self, error):
@@ -300,7 +335,20 @@ class Trace:
             self.forwards.append(self.local.forward)
 
     def begins(self, layer):
-        self.local.layer = layer
+        self.local.layer, self.local.private = layer, False
+
+    def reads(self):
+        """The calling thread's layer has its weight on the way and computes next: a mark
+        in the stream that computes, which gets there when the copy is done, so the layer
+        reads its weight no sooner. A layer that is to be held back has the lag put ahead
+        of that mark, and a mark ahead of the lag."""
+        if getattr(self.local, "layer", None) is None:
+            return {}
+        marks = {}
+        if self.lag is not None and (self.lag.way == "all" or self.local.private):
+            marks["lag"] = self.mark(None)
+            self.lag.work(self.lag.repeats)
+        return {**marks, "first": self.mark(None)}
 
     def computed(self):
         """The calling thread's layer has computed with its weight and gives it back: the
@@ -353,23 +401,24 @@ class Trace:
 
         def allocated(size, device, prefetch, stream=None):
             tensor = private(size, device, prefetch, stream)
+            self.local.private = True
             self.note("private", lambda: {"stream": key(stream), "at": place(tensor)})
             return tensor
 
         def copied(tensors, r, non_blocking=False, stream=None, r2=None):
-            begun = self.mark(stream)
+            called, begun = time.perf_counter(), self.mark(stream)
             try:
                 return copy(tensors, r, non_blocking=non_blocking, stream=stream, r2=r2)
             finally:
                 # Of two destinations the first is pinned host memory and the second the device's.
                 to = r if r2 is None else r2
-                self.note("copy", lambda: {"stream": key(stream), "begun": begun, "done": self.mark(stream),
+                self.note("copy", lambda: {"stream": key(stream), "called": called, "begun": begun, "done": self.mark(stream),
                                            "from": [place(tensor) for tensor in tensors if torch.is_tensor(tensor)],
                                            "host": None if r2 is None or r is None else place(r), "at": None if to is None else place(to)})
 
         def synced(device, stream):
             sync(device, stream)
-            self.note("sync", lambda: {"stream": key(stream)})
+            self.note("sync", lambda: {"stream": key(stream), **self.reads()})
 
         def given_back(offload_state):
             self.computed()
@@ -433,12 +482,15 @@ class Trace:
             placed = any(record["kind"] == "fault" and record["placed"] for record in mine)
             private = [record["at"][1] for record in mine if record["kind"] == "private"]
             claimed = any(record["kind"] == "claim" and record["hold"] is not None for record in mine)
+            ahead = next((record for record in mine if record["kind"] == "sync" and "first" in record), {})
+            first, lag = at(ahead.get("first")), at(ahead.get("lag"))
             for record in mine:
                 if record["kind"] == "copy" and record["at"] is not None:
                     to = "private memory" if record["at"][1] in private else "its place in the VBAR" if placed else "a stream's scratch" if claimed else "unknown"
                     writes.append({"forward": forward, "layer": layer, "seq": record["seq"], "when": record["when"], "at": record["at"], "host": record["host"],
                                    "from": record["from"], "to": to, "stream": streams.get(record["stream"], str(record["stream"])),
-                                   "begun": at(record["begun"]), "done": at(record["done"]), "read": at(use["read"]) if use else None,
+                                   "called": record["called"], "begun": at(record["begun"]), "done": at(record["done"]), "read": at(use["read"]) if use else None,
+                                   "first": first, "lag": None if lag is None or first is None else round(first - lag, 4), "lagged": lag,
                                    "ended": use["seq"] if use else None, "left": use["when"] if use else None})
         writes.sort(key=lambda write: write["seq"])
 
@@ -513,8 +565,10 @@ class Trace:
         # the jobs of the two copies, whether their rounds were in flight together, where
         # each copy went and in which stream: how many pairs, in what order, the least
         # time in milliseconds between the earlier layer's compute and the later copy's
-        # beginning, and in how many the later copy was asked for while, by the time of
-        # this process, the device had not done the earlier layer.
+        # beginning, in how many the later copy was asked for while, by the time of this
+        # process, the device had not done the earlier layer, in how many of those it had
+        # not begun that layer's read either, and how many later copies began, by the
+        # device's time, before that read could.
         def counted():
             return {"in_order": 0, "not_in_order": 0, "not_timed": 0}
 
@@ -544,23 +598,45 @@ class Trace:
                     if not (earlier["beside"] and later["beside"]):
                         outside[name][order] += 1
                         continue
-                    found = tables[name].setdefault(line(earlier, later), {**counted(), "least_ms_between": None, "asked_before_the_earlier_layer_was_done": 0})
+                    found = tables[name].setdefault(line(earlier, later), {**counted(), "least_ms_between": None, "asked_before_the_earlier_layer_was_done": 0,
+                                                                           "asked_before_the_earlier_layer_read": 0, "begun_before_the_earlier_layer_read": 0})
                     found[order] += 1
                     if order != "not_timed":
                         between = round(later["begun"] - earlier["read"], 4)
                         found["least_ms_between"] = between if found["least_ms_between"] is None else min(found["least_ms_between"], between)
-                        found["asked_before_the_earlier_layer_was_done"] += later["when"] < clock.when(earlier["read"])
+                        found["asked_before_the_earlier_layer_was_done"] += later["called"] < clock.when(earlier["read"])
+                        if earlier["first"] is not None:
+                            found["asked_before_the_earlier_layer_read"] += later["called"] < clock.when(earlier["first"])
+                            found["begun_before_the_earlier_layer_read"] += later["begun"] < earlier["first"]
         reuse["rounds_in_flight_beside_the_other_job"] = [sum(id(forward) in beside for forward in rounds[thread]) for thread, _ in jobs]
         reuse.update({name: dict(sorted(table.items())) for name, table in tables.items()})
         reuse["outside_those_rounds"] = outside
         # What is looked for: memory a layer of one job took for itself, written next by the other job.
-        private = [(name.split(" | ")[1], found) for name, found in tables["the_copy_before"].items()
+        # The two streams of a line are one where the later copy was in the stream of the earlier.
+        private = [(name.split(" | ")[1], len(set(name.split(" | ")[3].split(" then "))) == 1, found) for name, found in tables["the_copy_before"].items()
                    if name.split(" | ")[0] in ("first then second", "second then first") and name.split(" | ")[2].startswith("private memory then ")]
         reuse["private_memory_of_one_job_written_next_by_the_other"] = {
-            "rounds_in_flight_together": sum(sum(found[order] for order in counted()) for flown, found in private if flown == "rounds in flight together"),
-            "one_round_after_the_other": sum(sum(found[order] for order in counted()) for flown, found in private if flown != "rounds in flight together"),
-            "asked_before_the_earlier_layer_was_done": sum(found["asked_before_the_earlier_layer_was_done"] for _, found in private)}
+            "rounds_in_flight_together": sum(sum(found[order] for order in counted()) for flown, _, found in private if flown == "rounds in flight together"),
+            "one_round_after_the_other": sum(sum(found[order] for order in counted()) for flown, _, found in private if flown != "rounds in flight together"),
+            "asked_before_the_earlier_layer_was_done": sum(found["asked_before_the_earlier_layer_was_done"] for _, _, found in private),
+            "of_them_in_the_same_stream": sum(found["asked_before_the_earlier_layer_was_done"] for _, same, found in private if same),
+            "of_them_in_another_stream": sum(found["asked_before_the_earlier_layer_was_done"] for _, same, found in private if not same),
+            "asked_before_the_earlier_layer_read": sum(found["asked_before_the_earlier_layer_read"] for _, _, found in private),
+            "not_in_order": sum(found["not_in_order"] for _, _, found in private)}
         told["memory_written_again"] = reuse
+
+        # How long the layers of the overlap were held back, and how many copies began
+        # while another layer was: the lag is to leave the copies free to run.
+        told["lag"] = None
+        if self.lag is not None:
+            held = [write for write in writes if write["lag"] is not None and write["round"] is not None]
+            each = sorted(write["lag"] for write in held)
+            told["lag"] = {"way": self.lag.way, "asked_ms": self.lag.milliseconds, "one_ms": round(self.lag.unit, 4), "repeats": self.lag.repeats,
+                           "layers": [sum(write["job"] == job for write in held) for job in ("first", "second")],
+                           "ms": {"least": each[0], "median": each[len(each) // 2], "most": each[-1]} if each else None,
+                           "copies_begun_while_another_layer_was_held_back": sum(
+                               any(other["lagged"] <= write["begun"] < other["first"] for other in held)
+                               for write in writes if write["round"] is not None and write["begun"] is not None)}
 
         # Every copy, round and claim in a line each, to count again another way.
         def row(*cells):
@@ -570,9 +646,10 @@ class Trace:
             return None if when is None else round(when - clock.began, 6)
 
         told["evidence"] = {
-            "copies_are": "seq job round layer to stream address bytes copy_begun_ms copy_done_ms layer_done_ms asked_s left_s beside_the_other_job from host",
+            "copies_are": "seq job round layer to stream address bytes called_s copy_begun_ms copy_done_ms lag_ms read_begun_ms layer_done_ms asked_s left_s beside_the_other_job from host",
             "copies": [row(write["seq"], write["job"], write["round"], write["layer"], write["to"], write["stream"], hex(write["at"][1]), write["at"][2],
-                           write["begun"], write["done"], write["read"], seconds(write["when"]), seconds(write["left"]), int(write["beside"]),
+                           seconds(write["called"]), write["begun"], write["done"], write["lag"], write["first"], write["read"],
+                           seconds(write["when"]), seconds(write["left"]), int(write["beside"]),
                            ",".join(hex(source[1]) for source in write["from"]) or None, None if write["host"] is None else hex(write["host"][1]))
                        for write in writes],
             "rounds_are": "job round began_s device_done_s beside_the_other_job",
@@ -674,8 +751,10 @@ class Device:
 
     def __init__(self, index, streaming=False, trace=False):
         self.device, self.cpu, self.streaming = torch.device("cuda", index), torch.device("cpu"), streaming
-        self.trace = Trace(Clock(self.device)) if trace else None
-        if self.trace is not None:
+        self.trace = None
+        if trace:
+            clock = Clock(self.device)
+            self.trace = Trace(clock, Lag(clock, LAG) if LAG is not None else None)
             self.trace.install()
         self.input = torch.randn(1, WIDTH, generator=torch.Generator().manual_seed(7)).to(torch.float16)
         import dinkster_aimdo.model_vbar
@@ -1065,6 +1144,7 @@ def main():
     pinned = re.search(r'"dinkster-aimdo==([^"]+)"', (ROOT / "pyproject.toml").read_text()).group(1)
     version = importlib.metadata.version("dinkster-aimdo")
     assert version == pinned, f"this runs two jobs on one device, which needs dinkster-aimdo {pinned}; this is {version}"
+    assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     memory_management.aimdo_enabled = True
     # In this process only: the cases are two jobs on one device at once.
     memory_reservations.ONE_JOB_PER_AIMDO_DEVICE = False
@@ -1075,7 +1155,7 @@ def main():
     report = {"way": way.lower(), "device": torch.cuda.get_device_name(bench.device), "free_gib": free / 2 ** 30, "torch": torch.__version__,
               "dinkster_aimdo": version, "allocator": torch.cuda.get_allocator_backend()}
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
-    report["traced"], report["identity"] = getattr(bench, "trace", None) is not None, identity()
+    report["traced"], report["lag"], report["identity"] = getattr(bench, "trace", None) is not None, LAG, identity()
     try:
         qualify(bench, rounds, report)
     except BaseException as error:
