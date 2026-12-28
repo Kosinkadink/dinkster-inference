@@ -5,6 +5,7 @@ import contextlib
 import contextvars
 import copy
 import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -323,6 +324,161 @@ def test_dynamic_split_reuses_backing_without_borrowing_clone_slots(model, monke
             assert all(m._v is slot for m, slot, _, _ in before)
         finally:
             model_management.unload_model_and_clones(clone, all_devices=True)
+
+
+@pytest.mark.parametrize("sample", [False, True])
+def test_default_clip_dense_qwen_continuation_is_portable_and_call_local(
+    model, tmp_path, sample
+):
+    from dinkster_inference import (
+        memory_reservations as reservations,
+        model_management,
+        sd,
+        sd1_clip,
+    )
+    from dinkster_inference.model_state import ModelState, SAVED_STATES
+    from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+
+    target = SimpleNamespace(
+        clip=sd1_clip.SD1ClipModel,
+        tokenizer=lambda **kwargs: SimpleNamespace(state_dict=lambda: {}),
+        params={
+            "clip_model": sd1_clip.SDClipModel,
+            "model_class": lambda *args: model,
+            "textmodel_json_config": {},
+            "special_tokens": {"pad": -1},
+            "freeze": False,
+        },
+    )
+    clip = sd.CLIP(target, model_options={"dtype": torch.float32}, disable_dynamic=True)
+    prompt = [3, 11, 5, 23]
+    options = dict(
+        do_sample=sample,
+        seed=2374,
+        top_p=0.9,
+        repetition_penalty=1.2,
+        presence_penalty=0.15,
+    )
+
+    def tokens(ids):
+        return {"l": [[(token, 1.0) for token in ids]]}
+
+    try:
+        with torch.inference_mode():
+            expected = model.generate(
+                embeds=model.get_input_embeddings()(torch.tensor([prompt])),
+                max_length=9,
+                stop_tokens=[],
+                execution_dtype=model.dtype,
+                **options,
+            )
+            state, outputs = ModelState(), []
+            for count in (3, 2, 4):
+                supplied = tokens(prompt if not outputs else [])
+                original = copy.deepcopy(supplied)
+                previous = state.copy()
+                outputs += clip.generate(
+                    supplied, state=state, max_length=count, **options
+                )
+                assert supplied == original
+                assert (
+                    state.metadata["length"]
+                    == state.metadata["position"]
+                    == len(prompt) + len(outputs) - 1
+                )
+                assert state.metadata["pending"] == outputs[-1:]
+                assert state.patcher is None and state.owner is clip.patcher
+                for name, tensor in previous.tensors.items():
+                    torch.testing.assert_close(
+                        tensor, state.tensors[name][:, :, : previous.metadata["length"]]
+                    )
+                # Compare actual saved KV to an independent, unbroken prefill.
+                consumed = torch.tensor([prompt + outputs[:-1]])
+                cache = model.init_kv_cache(1, 24, torch.device("cpu"), model.dtype)
+                _, _, cache = model(consumed, past_key_values=cache)
+                for index, (key, value, length) in enumerate(cache):
+                    for name, tensor in (("key", key), ("value", value)):
+                        torch.testing.assert_close(
+                            state.tensors[f"layers.{index}.{name}"],
+                            tensor[:, :, :length],
+                        )
+                path = tmp_path / "ordinary.safetensors"
+                asyncio.run(state.save_async(path))
+                SAVED_STATES.pop(str(path))
+                state = ModelState.open(path, create="never")
+            assert outputs == expected
+
+            # A failed ordinary call must not advance the supplied state, and
+            # fresh calls must not inherit the last state from clip options.
+            preserved = state.copy()
+
+            def fail(_tokens):
+                raise RuntimeError("ordinary generation interrupted")
+
+            with (
+                stream_generated_tokens(fail),
+                pytest.raises(RuntimeError, match="ordinary generation interrupted"),
+            ):
+                clip.generate(tokens([]), state=state, max_length=2, **options)
+            assert state.metadata == preserved.metadata
+            for name, tensor in preserved.tensors.items():
+                torch.testing.assert_close(state.tensors[name], tensor, rtol=0, atol=0)
+            assert clip.generate(tokens(prompt), max_length=9, **options) == expected
+            fresh = ModelState()
+            assert (
+                clip.generate(tokens(prompt), state=fresh, max_length=9, **options)
+                == expected
+            )
+            assert fresh.metadata == state.metadata
+
+            transient = ModelState()
+            reference_to_state = weakref.ref(transient)
+            clip.generate(tokens(prompt), state=transient, max_length=2, **options)
+            del transient
+            assert reference_to_state() is None
+
+            # Both directions consume the same snapshot, without a second KV
+            # store or applying the pending token twice in the caller seam.
+            new_text = [41, 7]
+            greedy = {**options, "do_sample": False}
+            reference = model.generate(
+                embeds=model.get_input_embeddings()(
+                    torch.tensor([prompt + outputs + new_text])
+                ),
+                max_length=4,
+                stop_tokens=[],
+                execution_dtype=model.dtype,
+                **greedy,
+                initial_tokens=outputs,
+            )
+            with place_qwen_ranges(
+                model, [A, B], 24, counts=[1, 2], source_patcher=clip.patcher
+            ) as (placed, placement):
+                encoder = getattr(clip.cond_stage_model, clip.cond_stage_model.clip)
+                first = encoder.generate(
+                    tokens(new_text),
+                    max_length=2,
+                    temperature=1.0,
+                    top_k=50,
+                    min_p=0.0,
+                    generation_model=placed,
+                    execution_device=placement.embedding_device,
+                    model_state=state,
+                    **greedy,
+                )
+            second = clip.generate(tokens([]), state=state, max_length=2, **greedy)
+            assert first + second == reference
+            assert (
+                state.metadata["position"]
+                == state.metadata["length"]
+                == len(prompt) + len(outputs) + len(new_text) + 3
+            )
+            assert not torch.cuda.is_initialized()
+    finally:
+        model_management.unload_model_and_clones(clip.patcher)
+        model_management.cleanup_ephemeral_models()
+    assert reservations.current() is None
+    assert contextvars.Context().run(reservations.reserved, torch.device("cpu")) == 0
 
 
 @pytest.mark.parametrize("tied", [False, True])
