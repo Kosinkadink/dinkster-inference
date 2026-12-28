@@ -12,9 +12,9 @@ asked for and the models it loaded. Until the job ends, every other caller sees 
 device with the reserved memory taken: its loads are sized without it, `free_memory`
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
-`AdmissionRefused` instead of taking it. So is `unload_model_and_clones` of a model the
-job holds: its caller is about to change the model. Nothing here waits for another
-job. Within a job a device's working memory only grows and its models add up, so a load
+`AdmissionRefused` instead of taking it. So are `unload_model_and_clones` of a model
+the job holds, whose caller is about to change the model, and a model state that would
+replace the values of one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
 made in the middle of a forward takes nothing from the forward.
 
 The job is the calling context's: code after an await, and a thread or task that runs
@@ -345,6 +345,21 @@ def _reserved(device, me, mine):
         for module, amount in kept.items())
 
 
+def evicted_on_demand(patcher):
+    """Whether an allocation that needs room takes the pages AIMDO placed for `patcher`'s
+    model. It leaves the pages of a writable model where only the model's page-out
+    callback can save their values: the callback is Python, which cannot run inside an
+    allocation. Those pages are room once they have been unloaded, and not before."""
+    vbar = getattr(patcher.model, "dynamic_vbars", {}).get(patcher.load_device)
+    asked = getattr(vbar, "evicted_by_allocations", None)
+    return asked is None or asked()
+
+
+def _placed(patcher):
+    """Bytes AIMDO placed on its device for `patcher`'s model."""
+    return max(0, patcher.loaded_size() - patcher.model.model_loaded_weight_memory)
+
+
 def _room(device, me, mine, unloadable=False):
     """Bytes on `device` that `me` can count on: free memory, and weights that are
     evicted when an allocation needs their place, less what other jobs reserved. A model
@@ -355,8 +370,8 @@ def _room(device, me, mine, unloadable=False):
     for module, patcher in _patchers(device).items():
         if any(patcher.model in active.models for active in others):
             continue
-        if patcher.is_dynamic():
-            gives_way += max(0, patcher.loaded_size() - patcher.model.model_loaded_weight_memory - mine.get(module, 0))
+        if patcher.is_dynamic() and evicted_on_demand(patcher):
+            gives_way += max(0, _placed(patcher) - mine.get(module, 0))
         elif unloadable and module not in mine:
             gives_way += patcher.loaded_size()
     return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
@@ -400,20 +415,19 @@ def unreserved(device, unloadable=False):
 
 def spendable(device, free, gives_way=0):
     """What the calling context's job can spend on `device` when it decides how much to
-    run at once: of `free` bytes, and of `gives_way` bytes of weights there that are
-    evicted when an allocation needs their place. What other jobs reserved is not its to
-    spend, nor are the weights of models they hold. Where no other job has a claim on
-    the device, that is all of both."""
+    run at once: of `free` bytes, and of `gives_way` bytes that AIMDO placed there for
+    weights. What other jobs reserved is not its to spend, nor are the weights of models
+    they hold, nor pages an allocation leaves where they are. Where no other job has a
+    claim on the device and an allocation takes every page, that is all of both."""
     me = _CURRENT.get()
     with LOCK:
         others = [active for active in _JOBS if active is not me]
+        stay = sum(_placed(patcher) for patcher in _patchers(device).values() if patcher.is_dynamic() and (
+            not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
+        gives_way = max(0, gives_way - stay)
         if not any(device in active.working for active in others):
             return free + gives_way
-        theirs = sum(patcher.loaded_size() - patcher.model.model_loaded_weight_memory
-                     for patcher in _patchers(device).values()
-                     if patcher.is_dynamic() and any(patcher.model in active.models for active in others))
-        reserved = _reserved(device, me, _kept(device, [me] if me is not None else []))
-        return max(0, free + max(0, gives_way - theirs) - reserved)
+        return max(0, free + gives_way - _reserved(device, me, _kept(device, [me] if me is not None else [])))
 
 
 def weights_to_load(loaded_model):
@@ -467,18 +481,17 @@ def join_held(models_to_load):
     return load, joined
 
 
-def ensure_unheld(loaded_models):
-    """Refuses to unload `loaded_models` where another job holds one of them, and then
-    nothing is unloaded. Whoever unloads a model for good goes on to change it or to
-    copy it, and the job runs it as it is."""
+def ensure_unheld(patchers):
+    """Refuses to unload or change the models of `patchers` where another job holds one
+    of them. The caller asks before it touches any of them: whoever unloads a model for
+    good goes on to change it or to copy it, and the job runs it as it is."""
     with LOCK:
-        for loaded in loaded_models:
-            patcher = loaded.model
-            if patcher is not None and held(patcher.model):
+        for patcher in patchers:
+            if held(patcher.model):
                 raise AdmissionRefused(
-                    f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded under it; "
-                    "it may be unloaded when that job ends",
-                    MODEL_IN_USE, loaded.device, patcher.loaded_size(), 0, True)
+                    f"{patcher.model.__class__.__name__} is in use by another job and is not unloaded or changed "
+                    "under it; it may be when that job ends",
+                    MODEL_IN_USE, patcher.load_device, patcher.loaded_size(), 0, True)
 
 
 def ensure_room(device, minimum):

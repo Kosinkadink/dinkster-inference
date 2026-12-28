@@ -906,7 +906,8 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
                 model = shift_model.model
                 if dinkster_inference.memory_reservations.held(model.model):
                     continue
-                if for_dynamic and model.is_dynamic() and model.model.dynamic_pins[model.load_device]["active"]:
+                if (for_dynamic and model.is_dynamic() and model.model.dynamic_pins[model.load_device]["active"]
+                        and dinkster_inference.memory_reservations.evicted_on_demand(model)):
                     memory_required -= model.loaded_size()
                     continue
                 can_unload.append((-shift_model.model_offloaded_memory(), sys.getrefcount(shift_model.model), shift_model.model_memory(), i))
@@ -918,7 +919,7 @@ def free_memory(memory_required, device, keep_loaded=[], for_dynamic=False, pins
         memory_to_free = 1e32
         if not DISABLE_SMART_MEMORY or device is None:
             memory_to_free = 0 if device is None else memory_required - get_free_memory(device)
-            if current_loaded_models[i].model.is_dynamic() and for_dynamic:
+            if current_loaded_models[i].model.is_dynamic() and for_dynamic and dinkster_inference.memory_reservations.evicted_on_demand(current_loaded_models[i].model):
                 #don't actually unload dynamic models for the sake of other dynamic models
                 #as that works on-demand.
                 memory_required -= current_loaded_models[i].model.loaded_size()
@@ -2300,7 +2301,7 @@ def unload_model_and_clones(model: ModelPatcher, unload_additional_models=True, 
             if skip:
                 continue
         keep_loaded.append(loaded_model)
-    dinkster_inference.memory_reservations.ensure_unheld([x for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
+    dinkster_inference.memory_reservations.ensure_unheld([x.model for x in initial_keep_loaded if all(x is not kept for kept in keep_loaded)])
     if not all_devices:
         free_memory(1e30, get_torch_device(), keep_loaded)
     else:

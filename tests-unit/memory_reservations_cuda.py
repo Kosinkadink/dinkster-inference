@@ -32,7 +32,7 @@ if DYNAMIC:
 
     assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, multigpu, ops, samplers
+from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_state, multigpu, ops, samplers
 
 memory_management.aimdo_enabled = DYNAMIC
 
@@ -327,6 +327,40 @@ def beside_a_running_model(report):
     settle(a, b)
 
 
+def left_in_place(report):
+    """Pages an allocation leaves where they are are room only once a load has unloaded
+    them. Which pages those are is AIMDO's to say; here it is said for a model nobody
+    runs, beside a control whose pages every allocation takes. The load needs more than
+    is free, and only that model's pages can make it up."""
+    for leaves in (False, True):
+        free = mm.get_free_memory(device)
+        bystander, loading = patcher_of(3 * GIB), patcher_of(1 * GIB)
+        a, b = Thread(), Thread()
+        a.do(mm.load_models_gpu, [bystander], memory_required=1 * GIB)
+        a.do(forward, bystander)
+        a.end()
+        assert bystander.loaded_size() == bystander.model_size()
+        if leaves:
+            bystander.model.dynamic_vbars[device].evicted_by_allocations = lambda: False
+        working = int(free - 2.5 * GIB)
+        seen = {"working_gib": working / GIB, "free_before_gib": mm.get_free_memory(device) / GIB,
+                "room_gib": memory_reservations.unreserved(device) / GIB,
+                "room_for_a_plan_gib": memory_reservations.unreserved(device, unloadable=True) / GIB}
+        assert seen["free_before_gib"] < seen["working_gib"] < seen["room_for_a_plan_gib"], seen
+        assert (seen["room_gib"] < seen["working_gib"]) == leaves, seen
+        b.do(mm.load_models_gpu, [loading], memory_required=working)
+        seen["unloaded_by_the_load_gib"] = (bystander.model_size() - bystander.loaded_size()) / GIB
+        seen["free_after_the_load_gib"] = mm.get_free_memory(device) / GIB
+        assert (seen["free_after_the_load_gib"] >= seen["working_gib"]) == leaves, seen
+        assert (seen["unloaded_by_the_load_gib"] > 0) == leaves, seen
+        b.do(forward, loading)
+        held = [b.do(scratch, working)]
+        assert loading.loaded_size() == loading.model_size()
+        held.clear()
+        report.setdefault("left_in_place", {})["left" if leaves else "taken"] = seen
+        settle(a, b)
+
+
 def keeping(report):
     """Two jobs that each say what they keep on the device: the second is placed only
     where nothing of the first has to give way, and then nothing does."""
@@ -411,6 +445,37 @@ def batching(report):
     settle(a, b)
 
 
+def state(report):
+    """A model state is not selected into a model that another job runs with other values."""
+    class Values(torch.nn.Module):
+        comfy_writable = DYNAMIC
+
+        def __init__(self):
+            super().__init__()
+            if DYNAMIC:
+                self.k = ops.WritableWeight((1024, 1024), torch.float32)
+            else:
+                self.register_buffer("k", torch.empty(1024, 1024))
+
+    a, b = Thread(), Thread()
+    selected = model_state.ModelState()
+    model = a.do(selected.load, Values(), device)
+    earlier = selected.copy()
+    a.do(selected.load, Values(), device)
+    try:
+        b.do(earlier.load, Values(), device)
+        raise AssertionError("a state replaced the values of a model under the job that runs it")
+    except memory_reservations.AdmissionRefused as refusal:
+        assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
+        report["state_refusal"] = described(refusal)
+    assert selected.tensors is None, "the running job's values were read out of the model"
+    a.end()
+    assert b.do(earlier.load, Values(), device) is model
+    selected.release()
+    earlier.release()
+    settle(a, b)
+
+
 def main():
     free = mm.get_free_memory(device)
     assert free > 8 * GIB, "this needs a device with 8 GiB free"
@@ -418,8 +483,10 @@ def main():
     if DYNAMIC:
         dynamic(free, report)
         beside_a_running_model(report)
+        left_in_place(report)
         keeping(report)
         batching(report)
+        state(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return
 
@@ -496,8 +563,11 @@ def main():
     # 6. Sampling sizes its batches without what another job reserved.
     batching(report)
 
-    # 6. The end of a job waits for the job's own device work.
+    # 7. The end of a job waits for the job's own device work.
     release(report)
+
+    # 8. A model state leaves the values of a model another job runs.
+    state(report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 
