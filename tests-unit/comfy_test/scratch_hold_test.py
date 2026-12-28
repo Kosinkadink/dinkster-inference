@@ -1724,6 +1724,8 @@ def test_the_device_scripts_torch_only_way_counts_memory_of_a_layers_own_given_a
 
     # One thread, three rounds of four layers, each on memory of its own and on the streams in turn.
     assert report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[]] and report["overlap"]["layers_that_took_memory_of_their_own"] == [12]
+    # The forwards they are compared with went through scratch: no layer but those twelve took memory of its own.
+    assert sum(record["kind"] == "private" for record in trace.records) == 12 and len(bench.held) == 2
     again, ahead = report["trace"]["given_again"], report["trace"]["ahead"]
     first = again.pop("the_first_begun_before")
     least = again.pop("least_ms_from_that_layers_compute_to_the_copy")

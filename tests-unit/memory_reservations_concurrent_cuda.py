@@ -1110,6 +1110,17 @@ class TorchOnly:
         weights = [(torch.randn(self.width, self.width, generator=values) / self.width ** 0.5).to(self.dtype) for _ in range(self.layers)]
         return [(weight, torch.empty_like(weight).pin_memory() if self.device.type == "cuda" else torch.empty_like(weight)) for weight in weights]
 
+    def alone(self, model):
+        """A forward to compare the others with: every layer through the scratch of its
+        stream, which nothing writes again before the layer has computed, whatever the
+        bench was asked to do with memory of a layer's own."""
+        held, drop = self.held, self.drop
+        self.held, self.drop = {}, False
+        try:
+            return self.forward(model)
+        finally:
+            self.held, self.drop = held, drop
+
     def recorded(self, stream):
         """A mark of the library's kind in `stream`: the device says when it got there."""
         record = getattr(stream, "record_event", None)
@@ -1291,10 +1302,10 @@ def examined(bench, models, threads, since, ended):
 
 
 def apart(bench, rounds, report, count=2):
-    """Runs each of two models of `bench` alone, then both at once on a thread each, or
-    the first on its thread where `count` is one, `rounds` forwards each, and puts what it
-    measured in `report` before anything about it is asserted. Raises the error a thread
-    ended by, or that forwards differ from the model alone."""
+    """Runs each of two models of `bench` alone (`TorchOnly.alone`), then both at once on a
+    thread each, or the first on its thread where `count` is one, `rounds` forwards each,
+    and puts what it measured in `report` before anything about it is asserted. Raises the
+    error a thread ended by, or that forwards differ from the model alone."""
     trace, clock = bench.trace, bench.trace.clock
     models, alone = [bench.model(1), bench.model(2)], []
     come_to("the models are made")
@@ -1308,7 +1319,7 @@ def apart(bench, rounds, report, count=2):
         return gave[0]
 
     for model in models:
-        alone.append(threaded(bench.forward, model))
+        alone.append(threaded(bench.alone, model))
         come_to("its forward alone is done")
     assert not torch.equal(alone[0], alone[1]), "two models give one output, so outputs would tell nothing"
     go, start, gave = threading.Event(), threading.Barrier(count), [([], None)] * count
