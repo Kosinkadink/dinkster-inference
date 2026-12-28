@@ -1619,9 +1619,24 @@ def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world
         pool.shutdown()
 
 
-def test_a_thread_for_one_device_copies_nothing_to_another(world):
+def test_a_thread_for_one_device_allocates_nothing_on_another(world, monkeypatch):
     here, there = torch.device("cpu"), SAMPLED
-    copies = []
+    caller, made, copies = threading.current_thread(), [], []
+
+    class Input(torch.Tensor):
+        """The latent as it comes in. Concatenating it allocates where it is, and so can copying it from there."""
+
+        @classmethod
+        def __torch_function__(cls, function, types, arguments=(), named=None):
+            result = super().__torch_function__(function, types, arguments, named)
+            if function is torch.cat:
+                made.append(("concatenated", threading.current_thread()))
+                return result
+            return result.as_subclass(torch.Tensor) if isinstance(result, torch.Tensor) else result
+
+        def to(self, device, *arguments, **named):
+            made.append(("copied", threading.current_thread()))
+            return torch.zeros(self.shape, device=device)
 
     class Output(torch.Tensor):
         def to(self, device, *arguments, **named):
@@ -1632,8 +1647,14 @@ def test_a_thread_for_one_device_copies_nothing_to_another(world):
 
     class Model(Sampled):
         def apply_model(self, x, timestep, **conds):
+            made.append(("ran", threading.current_thread()))
             return torch.zeros(x.shape, device=x.device).as_subclass(Output)
 
+    def cond_cat(conds, device=None):
+        made.append(("conds", threading.current_thread()))
+        return {}
+
+    monkeypatch.setattr(samplers, "cond_cat", cond_cat)
     model = Model(0)
     pool = MultiGPUThreadPool([here, there])
     ones = torch.ones(1, device=here)
@@ -1641,14 +1662,20 @@ def test_a_thread_for_one_device_copies_nothing_to_another(world):
                "transformer_options": {"sample_sigmas": ones}}
     conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
     try:
-        out = samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=here), ones, options)
+        out = samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8, device=here).as_subclass(Input), ones, options)
     finally:
         pool.shutdown()
+    # The inputs of both devices are concatenated and copied by the thread that called, before
+    # either pool thread runs its model: made by the other device's thread, they would allocate on
+    # the first device while that device's thread runs the model.
+    ran = [step for step, _ in made].index("ran")
+    assert sorted(step for step, _ in made[:ran]) == ["concatenated", "concatenated", "conds", "conds", "copied", "copied"]
+    assert all(thread is caller for _, thread in made[:ran])
+    assert [step for step, _ in made[ran:]] == ["ran", "ran"] and caller not in [thread for _, thread in made[ran:]]
     # The output of the other device comes to the first on the thread that called, after both
-    # threads returned: a copy made by the other device's thread would allocate on the first
-    # device while that device's thread runs the model.
+    # threads returned, for the same reason.
     assert [output.device for output in out] == [here, here]
-    assert copies == [(there, here, threading.current_thread())]
+    assert copies == [(there, here, caller)]
 
 
 def sampled_model():
