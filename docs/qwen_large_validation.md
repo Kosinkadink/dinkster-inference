@@ -190,6 +190,40 @@ The 32B BF16 weight floor is 61.024 GiB plus 160 MiB KV at capacity 640; two
 asymmetric pair requires careful explicit room and measured workspace peaks.
 Neither 24+24 GiB nor a single 48-GiB device holds those resident weights.
 
+## Request-scoped single-step replay prototype
+
+`place_qwen_ranges(..., fixed_kv=True)` opts into the existing fixed-KV
+implementation as an eager reference. Adding `replay=True` requests one reusable
+decode graph per public `generate` call. Defaults remain unchanged. The wrapper
+still runs the existing generation and sampling loop; the adapter adds no model
+math, allocator, planner or separate greedy loop.
+
+Replay requires one resident CUDA owner, batch one, BF16 or FP16, disabled
+autograd, enabled CUDA graphs and plain fixed KV after prefill. Explicit masks,
+explicit positions, split owners and unsupported inputs run eagerly. Capture
+failure restores counters and falls back eagerly for the remaining request;
+execution errors after replay starts propagate. `placement.replay_enabled` can
+disable and re-enable replay within a request without resetting KV position.
+The graph reads device-side positions and advances host indices once per replay.
+Graph buffers are dropped when generation ends, including on errors, and before
+placement detaches. `describe()["replay"]` separates semantic eager/replay calls
+from setup forwards and reports captures, failures, fallbacks and live graphs.
+
+Unlike `PositionGraphSession` in the decode probe, which builds 127 positional
+graphs and uses its own greedy loop, this prototype captures one step and keeps
+the public generation contract. It does not replace or claim equivalence to that
+probe's hardware measurements.
+
+CPU validation compares tuple KV, fixed-KV eager and replay fallback for greedy
+and sampled generation with short, changed and restored prompts and callbacks.
+A disposable CPU ATen trace replay also matched BF16 fixed-KV eager output:
+eight requests, 40 replayed steps, transitions through eager, and eight injected
+capture failures. CUDA stayed uninitialized. This exercises actual CPU tensor
+operations and controller bookkeeping, not CUDA capture or performance.
+CUDA graph capture, comfy-kitchen capture compatibility, device-stream ordering,
+graph memory peaks and large-checkpoint equivalence remain hardware gates.
+No replay GPU run or performance result is claimed.
+
 ## Commands remain local and CPU-only
 
 From this checkout with its dependencies installed:

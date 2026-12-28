@@ -6,13 +6,146 @@ CPU indices are logical ranks for CPU contract checks, not separate devices.
 """
 
 import contextlib
+import contextvars
 import copy
+import functools
 
 import torch
 
 from dinkster_inference import model_management, model_patcher
 from dinkster_inference.block_placement import PlacementRefused, plan_spans
 from dinkster_inference.text_encoders import llama
+
+
+class _StepReplay:
+    """One public generate call's graph and static buffers, never model-owned KV."""
+
+    def __init__(self, placement):
+        self.placement = placement
+        self.graph = self.input = self.output = self.caches = self.signature = None
+        self.failed = False
+
+    def close(self):
+        try:
+            if self.graph is not None:
+                torch.cuda.current_stream(self.placement.devices[0]).synchronize()
+                self.graph.reset()
+        finally:
+            self.graph = self.input = self.output = self.caches = self.signature = None
+            self.placement.replay_stats["live_graphs"] = 0
+
+    def run(self, embeds, caches, attention_mask, position_ids):
+        placement = self.placement
+        reason = None
+        if not placement.replay_enabled or self.failed:
+            reason = "disabled"
+        elif len(placement.devices) != 1 or placement.devices[0].type != "cuda":
+            reason = "requires one resident CUDA owner"
+        elif model_management.args.disable_cuda_graphs or torch.is_grad_enabled():
+            reason = "graphs disabled or autograd enabled"
+        elif attention_mask is not None or position_ids is not None:
+            reason = "explicit mask or positions"
+        elif embeds.shape[:2] != (1, 1) or embeds.dtype not in (
+            torch.bfloat16,
+            torch.float16,
+        ):
+            reason = "requires batch-one half-precision decode"
+        elif not caches or any(
+            type(cache) is not llama.FixedKV
+            or cache.index < 1
+            or cache.storage is not None
+            for cache in caches
+        ):
+            reason = "requires resident plain fixed KV after prefill"
+        elif any(
+            cache.position is not caches[0].position
+            or cache.seqlen is not caches[0].seqlen
+            for cache in caches
+        ):
+            reason = "fixed KV counters are not shared within the range"
+        if reason is not None:
+            reasons = placement.replay_stats["fallbacks"]
+            reasons[reason] = reasons.get(reason, 0) + 1
+            return None
+
+        signature = (
+            tuple(embeds.shape),
+            embeds.dtype,
+            embeds.device,
+            tuple(
+                (
+                    id(cache),
+                    cache.key.data_ptr(),
+                    cache.value.data_ptr(),
+                    cache.position.data_ptr(),
+                    cache.seqlen.data_ptr(),
+                    tuple(cache.key.shape),
+                )
+                for cache in caches
+            ),
+        )
+        with torch.cuda.device(placement.devices[0]):
+            if self.graph is not None and signature != self.signature:
+                self.close()
+            if self.graph is None:
+                # Setup may write the next, unconsumed KV slot, but never a prefix
+                # slot. Restore both host indices and device counters before the
+                # real step, including on a failed capture followed by eager.
+                indices = [cache.index for cache in caches]
+                position, seqlen = caches[0].position.clone(), caches[0].seqlen.clone()
+                stream = None
+
+                def restore():
+                    for cache, index in zip(caches, indices):
+                        cache.index = index
+                    caches[0].position.copy_(position)
+                    caches[0].seqlen.copy_(seqlen)
+
+                try:
+                    self.input = torch.empty_like(embeds)
+                    self.input.copy_(embeds)
+                    self.caches, self.signature = tuple(caches), signature
+                    stream = torch.cuda.Stream(device=placement.devices[0])
+                    stream.wait_stream(torch.cuda.current_stream())
+                    with torch.cuda.stream(stream):
+                        for _ in range(2):
+                            placement._forward_ranges(
+                                self.input, caches, None, caches[0].seqlen.view(1, 1)
+                            )
+                            placement.replay_stats["setup_forwards"] += 1
+                            restore()
+                    stream.synchronize()
+                    self.graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(self.graph, stream=stream):
+                        # RoPE reads the device-side length BEFORE the existing
+                        # forward prepares its shared position/seqlen counters.
+                        self.output = placement._forward_ranges(
+                            self.input, caches, None, caches[0].seqlen.view(1, 1)
+                        )[0]
+                    torch.cuda.current_stream().wait_stream(stream)
+                    placement.replay_stats["captures"] += 1
+                    placement.replay_stats["live_graphs"] = 1
+                except RuntimeError as error:
+                    # No replay has run. Roll back setup, release the graph, and
+                    # let the unchanged eager forward consume this token once.
+                    if stream is not None:
+                        stream.synchronize()
+                    self.failed = True
+                    placement.replay_stats["capture_failures"] += 1
+                    placement.replay_stats["capture_error"] = str(error)
+                    self.close()
+                finally:
+                    restore()
+                if self.failed:
+                    return None
+            self.input.copy_(embeds)
+            self.graph.replay()
+            # The captured kernels prepared device counters. Python advance()
+            # did not replay, so account for this token exactly once here.
+            for cache in caches:
+                cache.advance(1)
+            placement.replay_stats["replays"] += 1
+            return self.output, None, list(caches)
 
 
 class QwenRanges(torch.nn.Module):
@@ -29,6 +162,8 @@ class QwenRanges(torch.nn.Module):
         room=None,
         embedding_device=None,
         head_device=None,
+        fixed_kv=False,
+        replay=False,
     ):
         super().__init__()
         if type(model) not in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
@@ -86,6 +221,20 @@ class QwenRanges(torch.nn.Module):
                 "positive batch and capacity within the model context are required"
             )
         self.capacity, self.batch, self.dtype = capacity, batch, model.dtype
+        self.fixed_kv = core.fixed_kv or fixed_kv
+        self.replay_enabled = replay
+        self._request = contextvars.ContextVar("qwen_replay_request", default=None)
+        self.replay_stats = {
+            "requested": replay,
+            "fixed_kv": self.fixed_kv,
+            "captures": 0,
+            "replays": 0,
+            "eager": 0,
+            "setup_forwards": 0,
+            "capture_failures": 0,
+            "live_graphs": 0,
+            "fallbacks": {},
+        }
         self.config = copy.copy(core.config)
         self.graph_dynamic_vbar_blocks = False
         self.layer_bytes = [
@@ -107,7 +256,7 @@ class QwenRanges(torch.nn.Module):
             core.norm
         ) + model_management.module_size(core.lm_head)
         # Reserve the small shared fixed-KV counters even when the CPU fallback uses tuples.
-        if core.fixed_kv:
+        if self.fixed_kv:
             outside = [value + batch * 12 for value in outside]
         if room is None:
             reserve = model_management.minimum_inference_memory()
@@ -145,6 +294,7 @@ class QwenRanges(torch.nn.Module):
             view._modules = dict(core._modules)
             view.config = copy.copy(core.config)
             view.config.num_hidden_layers = span.last - span.first
+            view.fixed_kv = self.fixed_kv
             view.layers = torch.nn.ModuleList(core.layers[span.first : span.last])
             view.norm = None
             del view._modules["embed_tokens"]
@@ -194,6 +344,7 @@ class QwenRanges(torch.nn.Module):
             "head_device": str(self.head_device),
             "room": self.room,
             "outside_bytes": self.outside_bytes,
+            "replay": copy.deepcopy(self.replay_stats),
             "transfers": [
                 {"source": source, "target": target, "kind": kind, "bytes": value}
                 for (source, target, kind), value in self.transfers.items()
@@ -333,8 +484,23 @@ class QwenRanges(torch.nn.Module):
                 raise PlacementRefused(
                     "Qwen layer KV positions must agree before the forward"
                 )
+        session = self._request.get()
+        result = (
+            session.run(embeds, caches, attention_mask, position_ids)
+            if session is not None
+            else None
+        )
+        if result is None:
+            result = self._forward_ranges(embeds, caches, attention_mask, position_ids)
+            self.replay_stats["eager"] += 1
+        for rank in range(len(self.ranges)):
+            self.range_calls[rank] += 1
+        return result
+
+    def _forward_ranges(self, embeds, caches, attention_mask, position_ids):
+        source = self.embedding_device
         next_caches = []
-        for rank, (span, view) in enumerate(self.ranges):
+        for span, view in self.ranges:
             embeds = self._move(embeds, source, span.device, "hidden")
             mask = self._move(
                 attention_mask,
@@ -365,7 +531,6 @@ class QwenRanges(torch.nn.Module):
             if caches is not None:
                 next_caches.extend(result[2])
             source = span.device
-            self.range_calls[rank] += 1
         embeds = self._move(embeds, source, self.head_device, "hidden")
         with (
             torch.cuda.device(self.head_device)
@@ -388,6 +553,20 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
     placed = copy.copy(model)
     placed._modules = dict(model._modules)
     placed.model = placement
+    if placement.replay_enabled:
+        original_generate = placed.generate
+
+        @functools.wraps(original_generate)
+        def generate(*args, **kwargs):
+            session = _StepReplay(placement)
+            token = placement._request.set(session)
+            try:
+                return original_generate(*args, **kwargs)
+            finally:
+                placement._request.reset(token)
+                session.close()
+
+        placed.generate = generate
     try:
         model_management.load_models_gpu(placement.patchers, force_full_load=True)
         for device, group in zip(placement.devices, placement.groups):
@@ -400,5 +579,10 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
         yield placed, placement
     finally:
         placement.active = False
-        for patcher in placement.patchers:
-            patcher.detach()
+        try:
+            session = placement._request.get()
+            if session is not None:
+                session.close()
+        finally:
+            for patcher in placement.patchers:
+                patcher.detach()

@@ -147,3 +147,81 @@ def test_streamed_plan_and_invalid_kv_are_refused_before_execution(model):
         assert caches[0][2] == 0
         with pytest.raises(PlacementRefused, match="planned batch, KV capacity"):
             placed.init_kv_cache(1, 17, torch.device("cpu"), torch.float32)
+
+
+@pytest.mark.parametrize("sample", [False, True])
+def test_opt_in_fixed_kv_preserves_public_generation_and_cpu_fallback(
+    model, monkeypatch, sample
+):
+    from dinkster_inference.text_encoders import llama
+    from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+
+    # Exercise actual FixedKV eager math on CPU with a reference for the CUDA-only
+    # flash operation. This is a cache/generation contract check, not graph proof.
+    def flash_reference(query, key, value, seqlen):
+        length = int(seqlen[0])
+        return torch.nn.functional.scaled_dot_product_attention(
+            query.transpose(1, 2),
+            key[:, :length].transpose(1, 2),
+            value[:, :length].transpose(1, 2),
+            enable_gqa=True,
+        ).transpose(1, 2)
+
+    monkeypatch.setattr(
+        llama.comfy_kitchen, "flash_attention_decode_is_available", lambda device: True
+    )
+    monkeypatch.setattr(llama.comfy_kitchen, "flash_attention_decode", flash_reference)
+    prompts = ([3, 11, 5, 23], [3], [3, 12, 5, 23], [3, 11, 5, 23])
+    results = []
+    for options in ({}, {"fixed_kv": True}, {"fixed_kv": True, "replay": True}):
+        runs = []
+        with place_qwen_ranges(model, ["cpu"], 16, **options) as (placed, placement):
+            with torch.inference_mode():
+                for prompt in prompts:
+                    callbacks = []
+
+                    def report(tokens):
+                        callbacks.append(list(tokens))
+                        # Leave and re-enter the opt-in path during a request.
+                        placement.replay_enabled = len(tokens) != 1
+
+                    with stream_generated_tokens(report):
+                        generated = placed.generate(
+                            embeds=placed.get_input_embeddings()(
+                                torch.tensor([prompt])
+                            ),
+                            do_sample=sample,
+                            seed=2374,
+                            max_length=4,
+                            stop_tokens=[],
+                            execution_dtype=model.dtype,
+                        )
+                    assert callbacks == [generated[: step + 1] for step in range(4)]
+                    runs.append(generated)
+                if options.get("fixed_kv"):
+                    assert cpu_forward_check(placed, list(prompts[0]))[
+                        "cache_positions"
+                    ] == [6, 6, 6]
+            evidence = placement.describe()["replay"]
+            assert (
+                evidence["captures"]
+                == evidence["replays"]
+                == evidence["live_graphs"]
+                == 0
+            )
+            if options.get("replay"):
+                assert evidence["fallbacks"]["requires one resident CUDA owner"] > 0
+        results.append(runs)
+        with (
+            torch.inference_mode(),
+            pytest.raises(PlacementRefused, match="loaded|scope"),
+        ):
+            placed.generate(
+                embeds=model.get_input_embeddings()(torch.tensor([[3]])),
+                do_sample=False,
+                max_length=1,
+                execution_dtype=model.dtype,
+            )
+    assert results[0] == results[1] == results[2]
+    assert not model.model.fixed_kv
+    assert not torch.cuda.is_initialized()
