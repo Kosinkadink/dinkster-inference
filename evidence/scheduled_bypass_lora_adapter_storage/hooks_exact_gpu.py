@@ -144,6 +144,9 @@ def main():
                              "both conditionings, and hook groups with different schedules per conditioning")
     parser.add_argument("--cfg", type=float, default=1.0, help="evaluations and regional plans: above 1 adds a negative conditioning")
     parser.add_argument("--pairs", default=None, help="evaluations plan: only these hook and reference pairs, comma separated")
+    parser.add_argument("--loader-path", action="store_true",
+                        help="each LoRA is written to a safetensors file and read back with utils.load_torch_file inside "
+                             "torch.inference_mode(), as the hook LoRA node reads it, and every sampling call runs inside inference mode")
     parser.add_argument("--job", action="store_true",
                         help="every run samples inside a memory job of its own, as a managed caller does, on a checkout with memory_reservations")
     args = parser.parse_args()
@@ -195,7 +198,26 @@ def main():
                     names.append(name)
         return state, names
 
+    def as_loaded(state, name):
+        """The LoRA as the hook LoRA node holds it: read from a file inside the node's inference mode.
+
+        The file stays in the run directory while the process lives, since the reader may map it.
+        """
+        if not args.loader_path:
+            return state
+        import safetensors.torch
+
+        import dinkster_inference.utils as utils
+
+        path = out_dir / f"lora_{name}.safetensors"
+        safetensors.torch.save_file(state, str(path))
+        with torch.inference_mode():
+            loaded = utils.load_torch_file(str(path), safe_load=True)
+        assert set(loaded) == set(state) and all(torch.equal(loaded[key], state[key]) for key in state)
+        return loaded
+
     lora, targets = make_lora(SEED)
+    lora = as_loaded(lora, "A")
     # "A" is that LoRA; the evaluations plan adds a second one, "B", with other values on the same layers.
     loras = {"A": lora}
     module_names = {id(m): n for n, m in base_model.diffusion_model.named_modules()}
@@ -314,10 +336,31 @@ def main():
             return None
         return {"jobs_with_copies": len(adapters._jobs), "copies_outside_a_job": len(adapters._serial_weights)}
 
+    lora_casts = {"calls": 0, "bytes": 0}
+    inner_cast = mm.cast_to
+
+    def counted_cast(weight, *a, **kw):
+        out = inner_cast(weight, *a, **kw)
+        if out is not weight and any(weight is matrix for matrix in lora_matrices.get(id(weight), ())):
+            lora_casts["calls"] += 1
+            lora_casts["bytes"] += out.numel() * out.element_size()
+        return out
+
+    mm.cast_to = counted_cast
+    lora_matrices = {}
+
+    def note_lora_matrices():
+        for state in loras.values():
+            for matrix in state.values():
+                lora_matrices.setdefault(id(matrix), []).append(matrix)
+
     def apply_model(self, x, t, *a, **kw):
         adapters = getattr(self, "dynamic_hook_adapters", None)
         applied = applied_of(adapters)
         adapter_calls.clear()
+        if not lora_matrices:
+            note_lora_matrices()
+        lora_casts["calls"], lora_casts["bytes"] = 0, 0
         record = {"sigma": float(t.flatten()[0]), "conds": list(kw.get("transformer_options", {}).get("cond_or_uncond", [])),
                   "batch": int(x.shape[0]),
                   "adapters_on_model": len(applied),
@@ -391,6 +434,8 @@ def main():
         record["blocks_with_adapters_run"] = len({int(n.split(".")[1]) for n in ran if n})
         record["adapter_runs_per_layer"] = sorted(set(adapter_calls.values()))
         record["adapter_device_mib"] = 0 if adapters is None else adapters.device_bytes() / 2**20
+        record["lora_matrix_casts"] = lora_casts["calls"]
+        record["lora_matrix_cast_mib"] = lora_casts["bytes"] / 2**20
         calls.append(record)
         return out
 
@@ -472,9 +517,11 @@ def main():
             import dinkster_inference.memory_reservations as memory_reservations
 
             job_scope = memory_reservations.job()
+        mode_scope = torch.inference_mode() if args.loader_path else contextlib.nullcontext()
+        lora_matrices.clear()
         start = time.perf_counter()
         try:
-            with job_scope, DevicePeak() as peak:
+            with mode_scope, job_scope, DevicePeak() as peak:
                 part = empty
                 for index, (patcher, positive, first, last) in enumerate(chain):
                     model_sampling.noise_scaling = take_state if index > 0 else scaling
@@ -511,6 +558,11 @@ def main():
             "torch_allocated_at_start_mib": allocated_at_start,
             "peak_adapter_device_mib": max(c["adapter_device_mib"] for c in calls),
             "model_calls_in_a_memory_job": sum(1 for c in calls if c["in_memory_job"]),
+            "lora_matrix_casts": sum(c["lora_matrix_casts"] for c in calls),
+            "lora_matrix_cast_mib": sum(c["lora_matrix_cast_mib"] for c in calls),
+            "lora_matrices_that_are_inference_tensors": [
+                sum(1 for k, m in state.items() if k.endswith(".weight") and m.is_inference()) for state in loras.values()],
+            "lora_matrices": [sum(1 for k in state if k.endswith(".weight")) for state in loras.values()],
             "adapter_copies_left_after_run": copies_left(getattr(base_model, "dynamic_hook_adapters", None)),
             "process_rss_gib": psutil.Process().memory_info().rss / 2**30, "commit_fraction": check_commit(),
             "events": placed,
@@ -718,7 +770,7 @@ def main():
         POSITIVE, NEGATIVE = 0, 1
         cfg = 2.0 if args.plan == "batched" else args.cfg
         negative = [[torch.zeros_like(c), d] for c, d in cond] if cfg > 1.0 else None
-        loras["B"], _ = make_lora(SEED + 1)
+        loras["B"] = as_loaded(make_lora(SEED + 1)[0], "B")
 
         # The reference model is the loaded model with the library's static bypass forward hooks, which involve no
         # hook code. They are put on the layers for one model call at a time, at the strength that call is to have.

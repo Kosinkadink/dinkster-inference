@@ -1,5 +1,5 @@
 == run44-storage-before-cedff0ea: library cedff0ea8eee1adec29b8ff5692db2ac647b9c65, sampler euler, cfg 2.0, size full
-   LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
    checks: 16 pass, 0 fail 
    run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent
    base | 0.0 | 1233 | 20001 to 20001 | 15.26 | 806c21594f1e
@@ -18,7 +18,7 @@
    base-again | 0.0 | 1522 | 20001 to 20001 | 15.33 | 806c21594f1e
 
 == run47-storage-pin-5a9d68b5: library 5a9d68b534090743f3321bf3a585eb2e460e66ff, sampler euler, cfg 2.0, size full
-   LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
    checks: 16 pass, 0 fail 
    run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent
    base | 0.0 | 1233 | 20001 to 20001 | 15.17 | 806c21594f1e
@@ -37,7 +37,7 @@
    base-again | 0.0 | 1522 | 20001 to 20001 | 15.62 | 806c21594f1e
 
 == run45-storage-stable-0cc9d679: library 0cc9d6798f3c5743adc4a472f1f0b7b431028197, sampler euler, cfg 2.0, size full
-   LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
    checks: 16 pass, 0 fail 
    run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent
    base | 0.0 | 1233 | 20001 to 20001 | 15.34 | 806c21594f1e
@@ -56,7 +56,7 @@
    base-again | 0.0 | 1522 | 20001 to 20001 | 15.33 | 806c21594f1e
 
 == run43-storage-smoke-stable-small: library 0cc9d6798f3c5743adc4a472f1f0b7b431028197, sampler euler, cfg 2.0, size small
-   LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
    checks: 12 pass, 0 fail 
    run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent
    base | 0.0 | 790 | 20001 to 20001 | 7.50 | 7a36af9f39fe
@@ -71,7 +71,7 @@
    base-again | 0.0 | 1079 | 20001 to 20001 | 7.56 | 7a36af9f39fe
 
 == run46-storage-stable-job-small: library 0cc9d6798f3c5743adc4a472f1f0b7b431028197, sampler euler, cfg 2.0, size small
-   LoRA 250 layers, 579.7 MiB for the two LoRAs A and B
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
    checks: 14 pass, 0 fail 
    run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent
    base | 0.0 | 790 | 20001 to 20001 | 7.54 | 7a36af9f39fe

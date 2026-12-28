@@ -1,0 +1,13 @@
+Seconds per step, hooked run against its reference, loader path. Step 1 includes the first transfer.
+
+run48-loader-before-cedff0ea-small | hook-on-off | hook 10.39 8.68 8.69 7.70 7.69 7.69 | reference 8.99 8.68 8.68 7.70 7.70 7.70 | mean difference after step 1: +0.001
+run48-loader-before-cedff0ea-small | hook-crossed-alternating | hook 10.46 8.84 8.69 8.68 8.69 8.69 | reference 9.07 8.68 8.68 8.68 8.69 8.69 | mean difference after step 1: +0.033
+run48-loader-before-cedff0ea-small | hook-A-two-strengths | hook 10.38 8.67 8.83 8.68 8.68 8.68 | reference 9.02 8.68 8.68 8.68 8.68 8.68 | mean difference after step 1: +0.028
+run49-loader-pin-5a9d68b5-small | hook-on-off | hook 10.72 8.62 8.62 7.55 7.55 7.56 | reference 8.82 8.52 8.52 7.55 7.55 7.56 | mean difference after step 1: +0.039
+run49-loader-pin-5a9d68b5-small | hook-crossed-alternating | hook 10.83 8.64 8.62 8.62 8.62 8.62 | reference 8.87 8.51 8.52 8.51 8.51 8.51 | mean difference after step 1: +0.113
+run49-loader-pin-5a9d68b5-small | hook-A-two-strengths | hook 10.73 8.62 8.62 8.62 8.62 8.81 | reference 8.81 8.51 8.51 8.52 8.52 8.52 | mean difference after step 1: +0.142
+run50-loader-stable-0cc9d679-small | hook-on-off | hook 10.78 8.64 8.65 7.57 7.56 7.57 | reference 8.83 8.53 8.53 7.56 7.57 7.56 | mean difference after step 1: +0.050
+run50-loader-stable-0cc9d679-small | hook-crossed-alternating | hook 10.83 8.64 8.64 8.65 8.64 8.65 | reference 8.89 8.53 8.53 8.53 8.53 8.53 | mean difference after step 1: +0.114
+run50-loader-stable-0cc9d679-small | hook-A-two-strengths | hook 10.75 8.64 8.65 8.64 8.64 8.63 | reference 8.84 8.53 8.53 8.53 8.53 8.53 | mean difference after step 1: +0.114
+run51-loader-before-cedff0ea | hook-crossed-alternating | hook 18.52 17.06 16.93 16.93 16.93 16.93 | reference 17.26 16.80 16.81 16.79 16.80 16.80 | mean difference after step 1: +0.158
+run52-loader-pin-5a9d68b5 | hook-crossed-alternating | hook 19.03 16.93 16.91 16.90 16.89 16.92 | reference 17.25 16.80 16.79 16.80 16.79 16.79 | mean difference after step 1: +0.120

@@ -1,0 +1,15 @@
+{
+ "torch": "2.16.0+cu132",
+ "safetensors.safe_open, the reader without AIMDO | inside inference mode, as the node runs": {
+  "matrices": 2,
+  "inference_tensors": 2,
+  "hook_carries_the_same_objects": true
+ },
+ "safetensors.safe_open, the reader without AIMDO | outside inference mode": {
+  "matrices": 2,
+  "inference_tensors": 0,
+  "hook_carries_the_same_objects": true
+ },
+ "load_safetensors, the reader with AIMDO | inside inference mode, as the node runs": "RuntimeError: comfy-aimdo is not initialized",
+ "load_safetensors, the reader with AIMDO | outside inference mode": "RuntimeError: comfy-aimdo is not initialized"
+}

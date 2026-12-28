@@ -1,0 +1,82 @@
+== run48-loader-before-cedff0ea-small: library cedff0ea8eee1adec29b8ff5692db2ac647b9c65, sampler euler, cfg 2.0, size small
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
+   checks: 14 pass, 0 fail 
+   LoRA matrices that are inference tensors, per LoRA: [500, 500] of [500, 500]
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent | casts of LoRA matrices in the run | MiB cast | casts per model call
+   base | 0.0 | 790 | 20001 to 20001 | 7.62 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   static-A-1 | 0.0 | 1724 | 20001 to 20001 | 8.64 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-nothing | 0.0 | 1079 | 20001 to 20001 | 7.68 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-A-1 | 0.0 | 2014 | 20001 to 20001 | 8.68 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-B-1 | 0.0 | 2014 | 20001 to 20001 | 8.68 | 9cf1e4e2c105 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-on-off | 0.0 | 2014 | 20001 to 20001 | 8.09 | 24d6799f0dea | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-on-off | 579.7 | 2304 | 20001 to 20001 | 8.09 | 24d6799f0dea | 1000 | 580 | 500 500 0 0 0 0 0 0 0 0 0 0
+   reference-crossed-alternating | 0.0 | 2304 | 20001 to 20001 | 8.68 | 01c13bf13647 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-crossed-alternating | 1159.4 | 2883 | 19745 to 20001 | 8.72 | 01c13bf13647 | 2000 | 1159 | 500 500 500 500 0 0 0 0 0 0 0 0
+   reference-A-two-strengths | 0.0 | 2014 | 20001 to 20001 | 8.68 | 9b420564609f | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-A-two-strengths | 579.7 | 2304 | 20001 to 20001 | 8.71 | 9b420564609f | 1000 | 580 | 500 500 0 0 0 0 0 0 0 0 0 0
+   base-again | 0.0 | 1079 | 20001 to 20001 | 7.69 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+
+== run49-loader-pin-5a9d68b5-small: library 5a9d68b534090743f3321bf3a585eb2e460e66ff, sampler euler, cfg 2.0, size small
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
+   checks: 14 pass, 0 fail 
+   LoRA matrices that are inference tensors, per LoRA: [500, 500] of [500, 500]
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent | casts of LoRA matrices in the run | MiB cast | casts per model call
+   base | 0.0 | 790 | 20001 to 20001 | 7.51 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   static-A-1 | 0.0 | 1724 | 20001 to 20001 | 8.51 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-nothing | 0.0 | 1079 | 20001 to 20001 | 7.55 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-A-1 | 0.0 | 2014 | 20001 to 20001 | 8.52 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-B-1 | 0.0 | 2014 | 20001 to 20001 | 8.52 | 9cf1e4e2c105 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-on-off | 0.0 | 2014 | 20001 to 20001 | 7.94 | 24d6799f0dea | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-on-off | 0.0 | 1725 | 20001 to 20001 | 7.98 | 24d6799f0dea | 4200 | 2231 | 700 700 700 700 700 700 0 0 0 0 0 0
+   reference-crossed-alternating | 0.0 | 2304 | 20001 to 20001 | 8.51 | 01c13bf13647 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-crossed-alternating | 0.0 | 1725 | 20001 to 20001 | 8.62 | 01c13bf13647 | 8400 | 4463 | 700 700 700 700 700 700 700 700 700 700 700 700
+   reference-A-two-strengths | 0.0 | 2014 | 20001 to 20001 | 8.52 | 9b420564609f | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-A-two-strengths | 0.0 | 1725 | 20001 to 20001 | 8.66 | 9b420564609f | 8400 | 4463 | 700 700 700 700 700 700 700 700 700 700 700 700
+   base-again | 0.0 | 1079 | 20001 to 20001 | 7.55 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+
+== run50-loader-stable-0cc9d679-small: library 0cc9d6798f3c5743adc4a472f1f0b7b431028197, sampler euler, cfg 2.0, size small
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
+   checks: 14 pass, 0 fail 
+   LoRA matrices that are inference tensors, per LoRA: [500, 500] of [500, 500]
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent | casts of LoRA matrices in the run | MiB cast | casts per model call
+   base | 0.0 | 790 | 20001 to 20001 | 7.54 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   static-A-1 | 0.0 | 1724 | 20001 to 20001 | 8.52 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-nothing | 0.0 | 1079 | 20001 to 20001 | 7.56 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-A-1 | 0.0 | 2014 | 20001 to 20001 | 8.53 | 7b83090e8179 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-B-1 | 0.0 | 2014 | 20001 to 20001 | 8.53 | 9cf1e4e2c105 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-on-off | 0.0 | 2014 | 20001 to 20001 | 7.95 | 24d6799f0dea | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-on-off | 0.0 | 1725 | 20001 to 20001 | 8.00 | 24d6799f0dea | 4200 | 2231 | 700 700 700 700 700 700 0 0 0 0 0 0
+   reference-crossed-alternating | 0.0 | 2304 | 20001 to 20001 | 8.53 | 01c13bf13647 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-crossed-alternating | 0.0 | 1725 | 20001 to 20001 | 8.64 | 01c13bf13647 | 8400 | 4463 | 700 700 700 700 700 700 700 700 700 700 700 700
+   reference-A-two-strengths | 0.0 | 2014 | 20001 to 20001 | 8.53 | 9b420564609f | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-A-two-strengths | 0.0 | 1725 | 20001 to 20001 | 8.64 | 9b420564609f | 8400 | 4463 | 700 700 700 700 700 700 700 700 700 700 700 700
+   base-again | 0.0 | 1079 | 20001 to 20001 | 7.56 | 7a36af9f39fe | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+
+== run51-loader-before-cedff0ea: library cedff0ea8eee1adec29b8ff5692db2ac647b9c65, sampler euler, cfg 2.0, size full
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
+   checks: 10 pass, 0 fail 
+   LoRA matrices that are inference tensors, per LoRA: [500, 500] of [500, 500]
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent | casts of LoRA matrices in the run | MiB cast | casts per model call
+   base | 0.0 | 1233 | 20001 to 20001 | 15.27 | 806c21594f1e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   static-A-1 | 0.0 | 2549 | 19777 to 19777 | 16.79 | 4b8b500e95e6 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-nothing | 0.0 | 1522 | 20001 to 20001 | 15.34 | 806c21594f1e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-A-1 | 0.0 | 2840 | 19617 to 19617 | 16.81 | 4b8b500e95e6 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-B-1 | 0.0 | 2840 | 19553 to 19553 | 16.80 | 689dbd68729d | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-crossed-alternating | 0.0 | 3131 | 19457 to 19457 | 16.80 | 0a0da2c2202e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-crossed-alternating | 1159.4 | 3712 | 18529 to 19457 | 16.96 | 0a0da2c2202e | 2000 | 1159 | 500 500 500 500 0 0 0 0 0 0 0 0
+   base-again | 0.0 | 1522 | 20001 to 20001 | 15.33 | 806c21594f1e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+
+== run52-loader-pin-5a9d68b5: library 5a9d68b534090743f3321bf3a585eb2e460e66ff, sampler euler, cfg 2.0, size full
+   LoRA 250 layers, 579.7 MiB per LoRA in float32 on the CPU
+   checks: 10 pass, 0 fail 
+   LoRA matrices that are inference tensors, per LoRA: [500, 500] of [500, 500]
+   run | hooks' device copies MiB (peak) | torch peak MiB | model loaded MiB, least and most over the steps | seconds per step after the first | latent | casts of LoRA matrices in the run | MiB cast | casts per model call
+   base | 0.0 | 1233 | 20001 to 20001 | 15.32 | 806c21594f1e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   static-A-1 | 0.0 | 2549 | 19777 to 19777 | 16.80 | 4b8b500e95e6 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-nothing | 0.0 | 1522 | 20001 to 20001 | 15.33 | 806c21594f1e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-A-1 | 0.0 | 2840 | 19617 to 19617 | 16.80 | 4b8b500e95e6 | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-B-1 | 0.0 | 2840 | 19553 to 19553 | 16.79 | 689dbd68729d | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   reference-crossed-alternating | 0.0 | 3131 | 19457 to 19457 | 16.79 | 0a0da2c2202e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+   hook-crossed-alternating | 0.0 | 2550 | 19841 to 19873 | 16.91 | 0a0da2c2202e | 8400 | 4463 | 700 700 700 700 700 700 700 700 700 700 700 700
+   base-again | 0.0 | 1522 | 20001 to 20001 | 15.31 | 806c21594f1e | 0 | 0 | 0 0 0 0 0 0 0 0 0 0 0 0
+
