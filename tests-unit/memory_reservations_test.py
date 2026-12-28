@@ -1682,7 +1682,7 @@ def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch)
         del result
         assert gone(made[0]), "the worker keeps a tensor its consumer dropped"
         # Work that returned and could not leave its job hands over the failure, not the result.
-        monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(attach=NeverLeaves, at_work={}))
+        monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(attach=NeverLeaves, at_work={}, models=(), running=()))
         pool.submit(cpu, make)
         result, error = pool.get_result(cpu)
         assert result is None and str(error) == "release failed"
@@ -2320,7 +2320,8 @@ def test_a_pool_thread_takes_no_pinned_memory_from_the_model_its_jobs_other_thre
 
 def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_model_there(world, monkeypatch):
     monkeypatch.setattr(mm, "set_torch_device", lambda device: None)
-    pool = MultiGPUThreadPool([DEVICE, OTHER])
+    third = torch.device("cuda", 2)
+    pool = MultiGPUThreadPool([DEVICE, OTHER, third])
     here, there = Patcher(world, GIB, dynamic=True), Patcher(world, GIB, device=OTHER, dynamic=True)
     a, taking, handed, seen = Job(), threading.Event(), threading.Event(), {}
 
@@ -2348,8 +2349,23 @@ def test_no_work_is_on_a_device_while_a_sibling_thread_takes_pins_from_the_jobs_
             seen["work on OTHER ran beside the claim"] = pool.get_result(OTHER)
         except memory_reservations.AdmissionRefused as refused:
             seen["refused"] = (refused.reason, refused.temporary)
+        # A device the model is not on is handed work as ever, and runs it beside the claim.
+        a.run(pool.submit, third, works)
+        assert pool.get_result(third) == (True, None)
         handed.set()
         seen["taken"] = pool.get_result(DEVICE)
+
+        # The thread for OTHER takes from the model there itself. More work for OTHER is handed
+        # to that thread, which runs it when it is done taking.
+        here.pinned = there.pinned = GIB
+        there.while_pins_are_taken = meanwhile
+        taking.clear()
+        handed.clear()
+        a.run(pool.submit, OTHER, take_pins)
+        assert taking.wait(10)
+        a.run(pool.submit, OTHER, works)
+        handed.set()
+        assert pool.get_result(OTHER) == (2 * GIB, None) and pool.get_result(OTHER) == (False, None)
         a.end()
     finally:
         handed.set()

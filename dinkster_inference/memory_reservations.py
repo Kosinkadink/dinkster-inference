@@ -910,14 +910,15 @@ def _ensure_not_alone(patcher):
             f"{patcher.model.__class__.__name__} is another job's alone while that job copies or changes it; "
             "it may be loaded or changed when that is done",
             MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-    if _TAKING_PINS.get(id(patcher.model), threading.get_ident()) != threading.get_ident():
+    if _TAKING_PINS.get(id(patcher.model), (threading.get_ident(),))[0] != threading.get_ident():
         raise AdmissionRefused(
             f"another thread is taking pinned memory from {patcher.model.__class__.__name__}, which nobody was using; "
             "it may be loaded, run or changed when that is done",
             MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
 
 
-# The models a thread is taking pinned memory from, by `id`, with the thread.
+# The models a thread is taking pinned memory from, by `id`, with the thread, the device of
+# the model and the device the thread has work on.
 _TAKING_PINS = {}
 
 
@@ -954,7 +955,9 @@ def taking_pins(patcher):
 
     A job that runs a model on several devices has a pool's thread on each. While one of
     them has work on a device, the job's models there are that thread's: it takes pins
-    from them itself, and the job's other threads leave them alone.
+    from them itself, and the job's other threads leave them alone. A device without work
+    is not handed any while another of the job's threads has the claim on a model of the
+    job there (`hand_over`).
 
     While the claim stands, a job that would load the model, plan for it, run it, unload it
     or change it is refused with `MODEL_IN_USE`, temporary: it would start on the stack the
@@ -971,7 +974,7 @@ def taking_pins(patcher):
         try:
             taken = key not in _TAKING_PINS and not _pins_in_use(_CURRENT.get(), patcher)
             if taken:
-                _TAKING_PINS[key] = threading.get_ident()
+                _TAKING_PINS[key] = (threading.get_ident(), patcher.load_device, _AT_WORK.get())
         finally:
             LOCK.release()
     try:
@@ -1187,9 +1190,20 @@ def hand_over(device, pool):
     a device named without its index is on every device of that kind.
 
     Under every rule, the calling job counts the work as unfinished on `device` until the
-    thread is done with it (`taking_pins`)."""
+    thread is done with it (`taking_pins`), and the work is refused with `MODEL_IN_USE`,
+    temporary, while a thread for another device is taking pinned memory from a model the
+    job holds or runs on `device`: the work would add to the pins that thread is changing.
+    That thread took them while the device had no work, and is done with them shortly."""
     me, busy = current(), None
     with LOCK:
+        if me is not None:
+            for model in (*me.models, *me.running):
+                _, there, taker = _TAKING_PINS.get(id(model), (None, None, None))
+                if there == device and taker != device:
+                    raise AdmissionRefused(
+                        f"another thread of this job is taking pinned memory from {model.__class__.__name__} on {device}, "
+                        "and no work is handed to the device under it; it may be when that is done",
+                        MODEL_IN_USE, device, 0, 0, True)
         if _one_job_per_device(device):
             named = me is not None and device in me.devices
             _use(me, [device])
