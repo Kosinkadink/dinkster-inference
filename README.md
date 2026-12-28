@@ -25,13 +25,20 @@ assert comfy.sd is dinkster_inference.sd
 
 MiniMax H3 audio-video and Flux.1 can replay resident blocks through the shared
 `model_prefetch` runner. Enable the existing `diffusion_graphs` performance feature
-and `cudaMallocAsync` before loading a model with `ModelPatcherDynamic`, then set
+and `cudaMallocAsync`, then set
 `model.model_options["transformer_options"]["diffusion_graph_group_size"]` on the
-patcher: `0` (the default) runs eagerly, `1` captures eligible individual blocks,
+`ModelPatcherDynamic` before loading it. Absence retains the original loading
+layout even when the performance feature is enabled. An explicit `0` opts into
+the graph-unit layout but runs eagerly, `1` captures eligible individual blocks,
 and larger positive integers bound the number of consecutive resident blocks in
 one graph. Nonresident blocks retain ordinary prefetch and eager execution.
-The performance feature also opts into block-ordered VBAR loading; compare graph
-on and off with that same layout when measuring replay alone.
+Compare eager and replay with the same explicit layout as well as untouched
+default loading when measuring performance.
+
+Clones share existing storage. Loading an incompatible clone does not tear that
+storage down to change its layout; replay is suppressed until the requested and
+loaded layouts agree. A per-forward option cannot turn stale block spans into
+an eligible layout. Configure a fresh load for the layout an experiment needs.
 
 Replay uses the existing model block bodies and allocation recorder. Hooks,
 replacement patches, controls, window mappings, tiling and initialized distributed
