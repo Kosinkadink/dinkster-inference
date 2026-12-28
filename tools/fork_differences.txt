@@ -7,6 +7,12 @@ dinkster_inference/model_management.py
 dinkster_inference/multigpu.py
 # Preparing a job's noise must not reseed other jobs' random streams.
 dinkster_inference/sample.py
+# Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
+dinkster_inference/samplers.py
+dinkster_inference/k_diffusion/sampling.py
+dinkster_inference/context_windows.py
+dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
+dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
 dinkster_inference/utils.py
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.

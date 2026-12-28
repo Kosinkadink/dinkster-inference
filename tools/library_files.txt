@@ -289,6 +289,7 @@ library dinkster_inference/rmsnorm.py
 library dinkster_inference/sample.py
 library dinkster_inference/sampler_helpers.py
 library dinkster_inference/samplers.py
+library dinkster_inference/sampling_seed.py
 library dinkster_inference/sd.py
 library dinkster_inference/sd1_clip.py
 library dinkster_inference/sd1_clip_config.json
