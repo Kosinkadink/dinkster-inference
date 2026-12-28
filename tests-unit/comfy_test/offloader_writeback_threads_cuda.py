@@ -24,7 +24,14 @@ run inside it, the weight's latest bytes must be where the registration that sto
 them, and the weight read back and the file after unloading must hold them.
 
 The weight is the one pinned last, and only its pin is freed: the pins of a model are a
-stack that this test leaves to one thread at a time.
+stack that those cases leave to one thread at a time.
+
+  release-write-every, release-read-every   not run by default: the weight is in the middle
+                                  of the stack and the first thread frees every pin
+Once the first thread has freed the weight's pin it goes on to the next one, and the second,
+no longer waiting, gives the weight a new pin on the same stack. No lock guards the stack:
+the first thread, stopped in the next pin's flush until the second has finished, then pops
+the weight's new entry in place of the one it is freeing and truncates the new pin with it.
 """
 import os
 from pathlib import Path
@@ -51,7 +58,8 @@ if len(sys.argv) == 1:
     print("OFFLOADER_WRITEBACK_THREADS_PASS", flush=True)
     sys.exit(0)
 
-held_at, operation = sys.argv[1].split("-")
+held_at, operation = sys.argv[1].split("-")[:2]
+every_pin = sys.argv[1].endswith("-every")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import torch
@@ -147,7 +155,7 @@ def displace(layer):
 
 
 expected = [write(layer) for layer in model]
-index = len(model) - 1
+index = 2 if every_pin else len(model) - 1
 target = model[index]
 writebacks = []
 writeback = ops.WritableWeight.writeback
@@ -156,6 +164,7 @@ displace(target)
 assert target._v_signature is None and not writebacks, "the offloader did not save the weight"
 assert target._pins[target._pin_subset]["dirty"] and torch.equal(pin_of(target), expected[index])
 assert not torch.equal(in_file(target), expected[index])
+assert not every_pin or (model[index - 1]._v_signature is None and model[index - 1]._pins[model[index - 1]._pin_subset]["dirty"])
 address = target._v[1]
 pin_ptr = pin_of(target).data_ptr()
 pin_size = target._pins[target._pin_subset]["pin"].nbytes
@@ -191,6 +200,8 @@ def watched_clear_writeback(alloc):
 def watched_write_file(weight, value):
     if held_at == "release" and weight is target.weight and threading.current_thread().name == "first":
         hold()
+    if every_pin and weight is model[index - 1].weight and threading.current_thread().name == "first":
+        second.join(LIMIT / 4)
     write_file(weight, value)
 
 
@@ -203,7 +214,10 @@ def make_current():
 
 
 def free_pin():
-    assert patcher.partially_unload_ram(1) == pin_size
+    if every_pin:
+        patcher.partially_unload_ram(1e32)
+    else:
+        assert patcher.partially_unload_ram(1) == pin_size
 
 
 def run(action):
