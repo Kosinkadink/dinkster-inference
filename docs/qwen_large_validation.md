@@ -218,7 +218,9 @@ records synchronized warmup and capture costs, failures, fallbacks and live grap
 `tools.qwen_replay_probe` compares local-checkpoint fixed-KV eager and replay
 through real `generate`, independently observes native capture exits, checks
 transfers stay outside capture, and records callback timing and peak memory.
-Its fault cases cover a later-shard capture failure and a callback exception.
+Its fault cases cover later-shard capture and replay failures and a callback exception.
+Native graph weak references and allocated bytes distinguish released graph
+objects and tensors from allocator reservations.
 
 Unlike `PositionGraphSession` in the decode probe, which builds 127 positional
 graphs and uses its own greedy loop, this prototype captures one step and keeps
@@ -231,9 +233,66 @@ A disposable CPU ATen trace replay also matched BF16 fixed-KV eager output:
 eight requests, 40 replayed steps, transitions through eager, and eight injected
 capture failures. CUDA stayed uninitialized. This exercises actual CPU tensor
 operations and controller bookkeeping, not CUDA capture or performance.
-CUDA graph capture, comfy-kitchen capture compatibility, device-stream ordering,
-graph memory peaks and large-checkpoint equivalence remain hardware gates.
-No replay GPU run or performance result is claimed.
+These CPU checks make no CUDA or performance claim. Large-checkpoint equivalence
+remains separate from the bounded official-checkpoint CUDA checks below.
+
+## Host-staged CUDA validation
+
+LesserRipperPC on 2026-12-28 has an RTX 5060 8 GiB (visible CUDA 0, SM 12.0)
+and RTX 3090 24 GiB (visible CUDA 1, SM 8.6), driver 595.112.07, PyTorch
+2.16.0+cu132 and comfy-kitchen 0.2.45. Both cards were claimed exclusively
+through `tools/gpu-claim run --count 2`. CUDA reported no peer access in either
+direction, matching the NODE topology. All boundary copies used the explicit
+host-staged route; capture-state checks verified they ran outside capture.
+
+The checkpoint was official `Qwen/Qwen3-0.6B` revision
+`c1899de289a04d12100db370d81485cdf75e47ca`, weight SHA256
+`f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b`.
+The tied loader validates its serialized duplicate head against the embedding
+and keeps one resident vocabulary weight. Each normal case used public
+`generate`, fixed KV, 16 output tokens, prompt IDs `[3, 11, 5, 23]` followed by
+their reversal, and two separate requests. Sampling used seed 2374.
+
+| Case | Layer counts on 5060/3090 | Embedding/head owner | Native captures | Shard replays | Eager/replay tokens |
+| --- | --- | --- | --- | --- | --- |
+| Greedy | 11/17 | 5060 | 4 | 60 | Exact |
+| Sampled | 11/17 | 5060 | 4 | 60 | Exact |
+| Reversed owners | 17/11 | 3090 | 4 | 60 | Exact |
+| Empty embedding rank | 0/28 | 5060 | 2, both on 3090 | 30 | Exact |
+
+Every case also passed replay/eager/replay transitions, an injected capture
+failure on the last shard, an injected replay exception on the last shard,
+and a callback exception. Failure invalidated the request instead of repeating
+already-consumed shards. Native graph objects became unreachable, live graph
+counts returned to zero, and allocated bytes returned exactly to their
+pre-generation values after every request, including failures. Detach moved
+model weights to CPU; only the probe's 8 KiB caller-owned embedding remained
+allocated on its owner. A separate non-timing observer compared every logit,
+active KV key/value and position/seqlen counter across all 28 layers and 16
+steps: replay, transitions and capture-failure fallback were bitwise equal to
+fixed-KV eager.
+
+For the 11/17 greedy diagnostic, synchronized median decode callbacks were
+15.3 ms eager and 3.94 ms replay. The warmed eager request took 248 ms and the
+second replay request took 126 ms including setup. Across the two replay
+requests, eight warmup shard forwards cost 62.5 ms and four captures cost
+35.8 ms. The first eager request included cold kernel setup and took 1.159 s;
+it is not a warmed comparison. Peak allocated memory was 660.0/543.5 MiB on
+5060/3090 in both modes. Peak reserved memory was 672/554 MiB eager and
+740/590 MiB replay. Reserved allocator memory is distinct from live graph/KV
+allocations. These are short, host-staged local diagnostics, not an 8B/32B,
+peer-transfer or general throughput claim.
+
+With the same checkpoint already local and both GPUs exclusively claimed:
+
+```bash
+python -m tools.qwen_replay_probe --checkpoint /local/Qwen3-0.6B \
+  --prompt-ids prompt.json --devices cuda:0 cuda:1 --counts 11 17 \
+  --outputs 16 --output replay.json
+```
+
+Add `--sample` for the seeded case, use `--counts 17 11 --embedding-device cuda:1`
+for reversed owners, or use `--counts 0 28` for an empty embedding rank.
 
 ## Commands remain local and CPU-only
 

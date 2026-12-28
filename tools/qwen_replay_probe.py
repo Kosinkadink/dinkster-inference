@@ -2,14 +2,18 @@
 
 import argparse
 import contextlib
+import gc
 import json
 from pathlib import Path
 import statistics
 import time
+import weakref
 from unittest.mock import patch
 
 
-def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
+def check_replay(
+    model, prompt, devices, outputs=16, repeats=2, do_sample=False, **options
+):
     import torch
     from dinkster_inference.qwen_placement import place_qwen_ranges
     from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
@@ -40,6 +44,7 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
         ],
         "prompt": prompt,
         "outputs": outputs,
+        "do_sample": do_sample,
         "runs": [],
     }
 
@@ -53,12 +58,14 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
         "replay",
         "transition",
         "capture_failure",
+        "replay_failure",
         "callback_failure",
     ):
         with place_qwen_ranges(
             model, devices, capacity, fixed_kv=True, replay=mode != "eager", **options
         ) as (placed, placement):
             native_captures = []
+            graphs = []
             move = placement._move
 
             def checked_move(tensor, source, target, kind):
@@ -80,6 +87,9 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
                     torch.tensor([current], device=placement.embedding_device)
                 )
                 sync()
+                memory_before = [
+                    torch.cuda.memory_allocated(device) for device in devices
+                ]
                 started = last = time.perf_counter()
 
                 def callback(tokens):
@@ -96,7 +106,13 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
                         raise RuntimeError("probe callback failure")
 
                 original_graph = torch.cuda.graph
+                original_replay = torch.cuda.CUDAGraph.replay
                 attempts = 0
+
+                def fail_replay(graph):
+                    if torch.cuda.current_device() == placement.spans[-1].device.index:
+                        raise RuntimeError("probe replay failure")
+                    return original_replay(graph)
 
                 @contextlib.contextmanager
                 def fail_later_shard(*args, **kwargs):
@@ -104,6 +120,7 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
                     attempts += 1
                     if mode == "capture_failure" and attempts == len(placement.spans):
                         raise RuntimeError("probe capture failure")
+                    graphs.append(weakref.ref(args[0]))
                     with original_graph(*args, **kwargs) as captured:
                         yield captured
                     native_captures.append(torch.cuda.current_device())
@@ -111,24 +128,32 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
                 with (
                     stream_generated_tokens(callback),
                     patch("torch.cuda.graph", fail_later_shard),
+                    patch.object(torch.cuda.CUDAGraph, "replay", fail_replay)
+                    if mode == "replay_failure"
+                    else contextlib.nullcontext(),
                 ):
                     try:
                         tokens = placed.generate(
                             embeds=embeds,
-                            do_sample=False,
+                            do_sample=do_sample,
+                            seed=2374,
                             max_length=outputs,
                             stop_tokens=[],
                             execution_dtype=model.dtype,
                         )
                     except RuntimeError as error:
-                        if (
-                            mode != "callback_failure"
-                            or str(error) != "probe callback failure"
-                        ):
+                        expected = {
+                            "callback_failure": "probe callback failure",
+                            "replay_failure": "probe replay failure",
+                        }.get(mode)
+                        if str(error) != expected:
                             raise
                         tokens = callbacks[-1]
                 sync()
                 elapsed = time.perf_counter() - started
+                gc.collect()
+                if any(graph() is not None for graph in graphs):
+                    raise AssertionError("request retained native graph objects")
                 if callbacks != [tokens[: index + 1] for index in range(len(tokens))]:
                     raise AssertionError("callbacks differ from generated tokens")
                 if mode == "eager":
@@ -144,8 +169,14 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
                         "tokens": tokens,
                         "seconds": elapsed,
                         "step_seconds": steps,
-                        "steady_decode_median_seconds": statistics.median(steps[2:]),
+                        "steady_decode_median_seconds": (
+                            statistics.median(steps[2:]) if len(steps) > 2 else None
+                        ),
                         "live_graphs_at_callbacks": live,
+                        "allocated_before_generate": memory_before,
+                        "allocated_after_generate": [
+                            torch.cuda.memory_allocated(device) for device in devices
+                        ],
                     }
                 )
             evidence = placement.describe()
@@ -188,6 +219,9 @@ def check_replay(model, prompt, devices, outputs=16, repeats=2, **options):
             parameter.device.type != "cpu" for parameter in model.parameters()
         ):
             raise AssertionError("detach retained a graph or resident model weights")
+        report["runs"][-1]["allocated_after_detach"] = [
+            torch.cuda.memory_allocated(device) for device in devices
+        ]
     report["token_agreement"] = True
     report["performance_scope"] = (
         "local checkpoint, fixed-KV eager versus replay; setup included in request times"
@@ -204,6 +238,7 @@ def main():
     parser.add_argument("--embedding-device")
     parser.add_argument("--head-device")
     parser.add_argument("--outputs", type=int, default=16)
+    parser.add_argument("--sample", action="store_true")
     parser.add_argument("--max-weight-gib", type=float, default=2.0)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
@@ -221,6 +256,7 @@ def main():
                 prompt,
                 args.devices,
                 args.outputs,
+                do_sample=args.sample,
                 counts=args.counts,
                 embedding_device=args.embedding_device,
                 head_device=args.head_device,
