@@ -33,6 +33,39 @@ metadata consume additional memory. Raw copies use at most 8 MiB read buffers.
 The converter refuses a budget too small for one expert or one raw leading-axis
 slice. It never transposes or expands a whole bank.
 
+## Reuse the released indexed reader
+
+Import `IndexedCheckpoint` and `PackedCheckpoint` from
+`dinkster_inference.magi2_packed`. Use `IndexedCheckpoint(local_index_path)`
+for the original `model.safetensors.index.json`, or
+`PackedCheckpoint(local_manifest_path)` for `magi2-packed-v1`. Neither makes
+network requests. The original index has a `weight_map`; packed manifests have
+`format: magi2-packed-v1`. Both readers expose the same bounded read methods,
+`logical_shapes`, and `manifest["tensors"]` metadata.
+
+`IndexedCheckpoint` shares the converter's validation of local paths, complete
+index/header key agreement, dtype/shape, contiguous offsets and source lengths.
+Construction reads metadata only, before any tensors. The caller must still
+check the complete released model signature/inventory before allocating the
+model; an internally valid partial index is not a complete model. The original
+index supplies no payload checksums, so source payloads are not authenticated.
+Index and header SHA256 values record provenance without bulk source reads.
+
+For the indexed reader, `manifest["format"]` is `safetensors-index` and all
+tensor encodings are `raw`. This describes the in-memory adapter, not a new
+on-disk index. Its `max_read_bytes` argument defaults to 256 MiB and bounds
+each leading-axis raw slice, independently of source file size. Physical source
+tensors use global offsets, while packed-part tensors use local offsets; the
+shared reader resolves both without exposing that distinction to consumers.
+
+Dense loading uses only non-routed keys with `iter_raw_parts`, retaining exact
+source dtypes, including FP32 router weights and biases. This method refuses
+routed banks even in an original index, preventing accidental full-bank dense
+loading. Expert reads use the same head-local bounded APIs below. Their raw
+components contain only `weight`; `dequantize_experts(components, "raw", dtype)`
+casts just that requested tile on its current device. Residency, interruption
+and stream-fencing ownership remain with the provider.
+
 ## Manifest and layouts
 
 `magi2-packed.json` is published atomically after all files finish. Its

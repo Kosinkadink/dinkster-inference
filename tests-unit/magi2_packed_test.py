@@ -112,6 +112,14 @@ def test_head_local_ranges_cross_different_projection_part_boundaries(tmp_path, 
     save_file(tensors, str(source))
     index = tmp_path / "index.json"
     index.write_text(json.dumps({"weight_map": dict.fromkeys(tensors, source.name)}))
+    raw = packed.IndexedCheckpoint(index, max_read_bytes=5120)
+    for key, reference in tensors.items():
+        assert torch.equal(raw.read_experts(key, 265, 277), reference[265:277])
+        spans = list(raw.iter_expert_parts(key, 265, 277))
+        assert len(spans) > 1
+        assert torch.equal(torch.cat([p["weight"] for _, _, p in spans]), reference[265:277])
+        with pytest.raises(ValueError, match="use bounded expert reads"):
+            next(raw.iter_raw_parts(key))
     manifest = packed.convert_checkpoint(index, tmp_path / "packed", encoding=encoding,
                                           experts_per_part=7, max_part_bytes=6144,
                                           max_working_bytes=32768)
@@ -151,6 +159,42 @@ def test_head_local_ranges_cross_different_projection_part_boundaries(tmp_path, 
     manifest.write_text(json.dumps(content))
     with pytest.raises(ValueError, match="Unsupported tensor encoding"):
         packed.PackedCheckpoint(manifest)
+
+
+def test_released_index_dense_precision_and_preallocation_validation(tmp_path):
+    generator = torch.Generator().manual_seed(931)
+    tensors = {GATE: torch.randn(5, 6, 32, generator=generator).bfloat16(),
+               DOWN: torch.randn(5, 3, 16, generator=generator).bfloat16(),
+               ROUTER: torch.randn(27, 8, generator=generator),
+               BIAS: torch.linspace(-.2, .8, 27),
+               "adapter.scalar": torch.tensor(1.125)}
+    first, second = tmp_path / "first.safetensors", tmp_path / "second.safetensors"
+    save_file({GATE: tensors[GATE], ROUTER: tensors[ROUTER]}, str(first))
+    save_file({key: value for key, value in tensors.items() if key not in (GATE, ROUTER)}, str(second))
+    weight_map = {key: first.name if key in (GATE, ROUTER) else second.name for key in tensors}
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"weight_map": weight_map}))
+    reader = packed.IndexedCheckpoint(index, max_read_bytes=768)
+    assert reader.logical_shapes == {key: tuple(value.shape) for key, value in tensors.items()}
+    for key in (ROUTER, BIAS, "adapter.scalar"):
+        parts = [value for _, _, value in reader.iter_raw_parts(key)]
+        assert all(value.numel() * value.element_size() <= 768 for value in parts)
+        actual = torch.cat(parts) if tensors[key].ndim else parts[0]
+        assert actual.dtype == torch.float32 and torch.equal(actual, tensors[key])
+    for key in (GATE, DOWN):
+        assert torch.equal(reader.read_experts(key, 1, 5), tensors[key][1:5])
+        assert torch.equal(reader.read_experts(key, 1, 5, dtype=torch.float32), tensors[key][1:5].float())
+    with pytest.raises(ValueError, match="Read budget"):
+        packed.IndexedCheckpoint(index, max_read_bytes=32)
+    index.write_text(json.dumps({"weight_map": {key: name for key, name in weight_map.items() if key != BIAS}}))
+    with pytest.raises(ValueError, match="Index/header key mismatch"):
+        packed.IndexedCheckpoint(index)
+    index.write_text(json.dumps({"weight_map": weight_map}))
+    # A late source shard must fail construction before the caller loads dense tensors.
+    with second.open("r+b") as stream:
+        stream.truncate(second.stat().st_size - 1)
+    with pytest.raises(ValueError, match="payload length mismatch"):
+        packed.IndexedCheckpoint(index)
 
 
 def test_nvfp4_physical_codes_scales_and_zero_blocks():

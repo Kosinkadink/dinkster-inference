@@ -142,6 +142,8 @@ def quantize_experts(weight, encoding):
 def dequantize_experts(tensors, encoding, dtype=torch.bfloat16):
     """Decode only the caller-supplied expert tile, on its existing device."""
     weight = tensors["weight"]
+    if encoding == "raw":
+        return weight.to(dtype=dtype)
     if encoding == "int8-row":
         return (weight.float() * tensors["weight_scale"]).to(dtype)
     if encoding != "nvfp4":
@@ -152,6 +154,32 @@ def dequantize_experts(tensors, encoding, dtype=torch.bfloat16):
     value = value.reshape(*value.shape[:-1], -1, 16)
     value = value * tensors["weight_scale"].float().unsqueeze(-1)
     return (value.flatten(-2) * tensors["weight_scale_2"]).to(dtype)
+
+
+def _source_index(index_path, source_revision):
+    index_path = Path(index_path).resolve()
+    root = index_path.parent
+    weight_map = _json(index_path.read_bytes())["weight_map"]
+    if not weight_map:
+        raise ValueError("Empty source tensor inventory")
+    headers = {}
+    source = {"revision": source_revision, "index_sha256": _digest(index_path), "files": {}, "tensors": {}}
+    for name in sorted(set(weight_map.values())):
+        path = _path(root, name)
+        header, base, digest = _header(path)
+        if set(header) != {key for key, file in weight_map.items() if file == name}:
+            raise ValueError(f"Index/header key mismatch: {name}")
+        headers[name] = (header, base)
+        source["files"][name] = {"header_sha256": digest, "size": path.stat().st_size}
+    for key, name in sorted(weight_map.items()):
+        desc = headers[name][0][key]
+        shape = desc["shape"]
+        if not all(shape):
+            raise ValueError(f"Empty source tensor: {key}")
+        if _routed(key) and (len(shape) != 3 or desc["dtype"] not in _FLOATS):
+            raise ValueError(f"Expected floating routed bank [E,N,K]: {key}")
+        source["tensors"][key] = {"file": name, "shape": shape, "dtype": desc["dtype"]}
+    return root, weight_map, headers, source
 
 
 def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_per_part=64,
@@ -166,19 +194,8 @@ def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_p
     """
     if encoding not in ("int8-row", "nvfp4") or min(experts_per_part, max_part_bytes, max_working_bytes) <= 0:
         raise ValueError("Invalid conversion limits or encoding")
-    index_path, output = Path(index_path).resolve(), Path(output_dir).resolve()
-    root = index_path.parent
-    index = _json(index_path.read_bytes())
-    weight_map = index["weight_map"]
-    headers = {}
-    source = {"revision": source_revision, "index_sha256": _digest(index_path), "files": {}, "tensors": {}}
-    for name in sorted(set(weight_map.values())):
-        path = _path(root, name)
-        header, base, digest = _header(path)
-        if set(header) != {key for key, file in weight_map.items() if file == name}:
-            raise ValueError(f"Index/header key mismatch: {name}")
-        headers[name] = (header, base)
-        source["files"][name] = {"header_sha256": digest, "size": path.stat().st_size}
+    root, weight_map, headers, source = _source_index(index_path, source_revision)
+    output = Path(output_dir).resolve()
     plan = []
     tensors = {}
     for key, name in sorted(weight_map.items()):
@@ -186,8 +203,6 @@ def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_p
         desc = header[key]
         shape = desc["shape"]
         routed = _routed(key)
-        if routed and (len(shape) != 3 or desc["dtype"] not in _FLOATS or not all(shape)):
-            raise ValueError(f"Expected floating routed bank [E,N,K]: {key}")
         if routed and encoding == "nvfp4" and shape[-1] % 16:
             raise ValueError(f"NVFP4 input width not divisible by 16: {key}")
         rows = shape[0] if shape else 1
@@ -199,7 +214,6 @@ def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_p
                 raise ValueError(f"Workspace budget cannot fit one expert: {key}")
         if count < 1 or rows < 1:
             raise ValueError(f"Part/workspace budget cannot fit one leading-axis slice: {key}")
-        source["tensors"][key] = {"file": name, "shape": shape, "dtype": desc["dtype"]}
         tensors[key] = {"shape": shape, "dtype": desc["dtype"], "encoding": encoding if routed else "raw", "parts": []}
         for start in range(0, rows, count):
             end = min(rows, start + count)
@@ -311,7 +325,107 @@ def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_p
         lock.unlink()
 
 
-class PackedCheckpoint:
+class _CheckpointReader:
+    """Metadata-only bounded reads shared by released and packed checkpoints."""
+
+    @property
+    def logical_shapes(self):
+        """Original tensor dimensions for detection, independent of packing."""
+        return {key: tuple(tensor["shape"]) for key, tensor in self.manifest["tensors"].items()}
+
+    def _expert_range(self, key, start, stop):
+        tensor = self.manifest["tensors"][key]
+        layer = key.split(".")[2] if key.startswith("block.layers.") else ""
+        if (not _routed(key) or not layer.isdecimal() or not 2 <= int(layer) <= 37
+                or type(start) is not int or type(stop) is not int
+                or not 0 <= start < stop <= min(tensor["shape"][0], 4096)
+                or stop - start > 16 or start // 256 != (stop - 1) // 256):
+            raise ValueError("Expected layer 2..37 and 1..16 consecutive experts within one head")
+        return tensor
+
+    def iter_expert_parts(self, key, start, stop):
+        """Yield (global start, stop, CPU packed components) for a bounded range.
+
+        IDs are head*256+local. Unaligned ranges may cross physical parts;
+        each yield clones only its intersection, including every scale level.
+        File mappings close before yielding. Callers own components, transfers,
+        interruption checks and compute-stream fences, and should release each
+        tile before requesting the next. No tensors are cached by the reader.
+        """
+        tensor = self._expert_range(key, start, stop)
+        for part in tensor["parts"]:
+            lo, hi = max(start, part["start"]), min(stop, part["end"])
+            if lo >= hi:
+                continue
+            origin = part.get("tensor_start", part["start"])
+            offset, end = lo - origin, hi - origin
+            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
+                packed = {name: stream.get_slice(component)[offset:end].clone()
+                          for name, component in part["keys"].items()}
+            yield lo, hi, packed
+            del packed
+
+    def read_experts(self, key, start, stop, *, dtype=torch.bfloat16):
+        """Return CPU [stop-start,N,K] for an arbitrary head-local <=16 range."""
+        tensor = self._expert_range(key, start, stop)
+        if dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+            raise ValueError("Expected floating expert compute dtype")
+        result = torch.empty((stop - start, *tensor["shape"][1:]), dtype=dtype, device="cpu")
+        for lo, hi, packed in self.iter_expert_parts(key, start, stop):
+            result[lo - start:hi - start].copy_(dequantize_experts(packed, tensor["encoding"], dtype=dtype))
+            del packed
+        return result
+
+    def read_expert(self, key, expert_id, *, dtype=torch.bfloat16):
+        """Return one [N,K] expert, never the whole bank, on CPU."""
+        if type(expert_id) is not int:
+            raise ValueError("Expected an integer global expert ID")
+        return self.read_experts(key, expert_id, expert_id + 1, dtype=dtype)[0]
+
+    def iter_raw_parts(self, key):
+        """Yield (leading-axis start, end, tensor) without assembling the tensor."""
+        tensor = self.manifest["tensors"][key]
+        if tensor["encoding"] != "raw" or _routed(key):
+            raise ValueError("Expected a preserved dense tensor; use bounded expert reads for routed banks")
+        for part in tensor["parts"]:
+            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
+                if tensor["shape"]:
+                    origin = part.get("tensor_start", part["start"])
+                    value = stream.get_slice(part["keys"]["weight"])[part["start"] - origin:part["end"] - origin].clone()
+                else:
+                    value = stream.get_tensor(part["keys"]["weight"]).clone()
+            yield part["start"], part["end"], value
+            del value
+
+
+class IndexedCheckpoint(_CheckpointReader):
+    """Released local index validated before any tensor allocation or reads.
+
+    Uses the converter's source checks. max_read_bytes bounds each raw part,
+    not the source file or process RSS. Payload hashes are not provided by the
+    original index; only its hash and source header hashes are recorded here.
+    The caller still validates the complete model-specific tensor inventory.
+    """
+
+    def __init__(self, index_path, *, max_read_bytes=256 << 20, source_revision=RELEASE_REVISION):
+        if type(max_read_bytes) is not int or max_read_bytes <= 0:
+            raise ValueError("Expected positive raw read budget")
+        self.root, _, _, source = _source_index(index_path, source_revision)
+        tensors = {}
+        for key, desc in source["tensors"].items():
+            shape = desc["shape"]
+            rows = shape[0] if shape else 1
+            row_bytes = math.prod(shape[1:]) * _SIZES[desc["dtype"]]
+            count = max_read_bytes // row_bytes
+            if count < 1:
+                raise ValueError(f"Read budget cannot fit one leading-axis slice: {key}")
+            parts = [{"file": desc["file"], "start": start, "end": min(rows, start + count),
+                      "tensor_start": 0, "keys": {"weight": key}} for start in range(0, rows, count)]
+            tensors[key] = {"shape": shape, "dtype": desc["dtype"], "encoding": "raw", "parts": parts}
+        self.manifest = {"format": "safetensors-index", "source": source, "tensors": tensors}
+
+
+class PackedCheckpoint(_CheckpointReader):
     """Validated local manifest with bounded raw-part and individual-expert reads.
 
     Construction checks every header, range and checksum before tensor reads.
@@ -344,6 +458,8 @@ class PackedCheckpoint:
             for part in tensor["parts"]:
                 if type(part["start"]) is not int or type(part["end"]) is not int or part["start"] != end or part["end"] <= end:
                     raise ValueError(f"Gap/overlap in logical tensor: {key}")
+                if "tensor_start" in part:
+                    raise ValueError("Packed parts must contain local tensor slices")
                 end = part["end"]
                 name = part["file"]
                 if name in used:
@@ -366,65 +482,3 @@ class PackedCheckpoint:
                     raise ValueError(f"Packed shard checksum mismatch: {name}")
             if end != (shape[0] if shape else 1):
                 raise ValueError(f"Incomplete logical tensor: {key}")
-
-    @property
-    def logical_shapes(self):
-        """Original tensor dimensions for detection, independent of packing."""
-        return {key: tuple(tensor["shape"]) for key, tensor in self.manifest["tensors"].items()}
-
-    def _expert_range(self, key, start, stop):
-        tensor = self.manifest["tensors"][key]
-        layer = key.split(".")[2] if key.startswith("block.layers.") else ""
-        if (tensor["encoding"] == "raw" or not layer.isdecimal() or not 2 <= int(layer) <= 37
-                or type(start) is not int or type(stop) is not int
-                or not 0 <= start < stop <= min(tensor["shape"][0], 4096)
-                or stop - start > 16 or start // 256 != (stop - 1) // 256):
-            raise ValueError("Expected layer 2..37 and 1..16 consecutive experts within one head")
-        return tensor
-
-    def iter_expert_parts(self, key, start, stop):
-        """Yield (global start, stop, CPU packed components) for a bounded range.
-
-        IDs are head*256+local. Unaligned ranges may cross physical parts;
-        each yield clones only its intersection, including every scale level.
-        File mappings close before yielding. Callers own components, transfers,
-        interruption checks and compute-stream fences, and should release each
-        tile before requesting the next. No tensors are cached by the reader.
-        """
-        tensor = self._expert_range(key, start, stop)
-        for part in tensor["parts"]:
-            lo, hi = max(start, part["start"]), min(stop, part["end"])
-            if lo >= hi:
-                continue
-            offset, end = lo - part["start"], hi - part["start"]
-            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
-                packed = {name: stream.get_slice(component)[offset:end].clone()
-                          for name, component in part["keys"].items()}
-            yield lo, hi, packed
-            del packed
-
-    def read_experts(self, key, start, stop, *, dtype=torch.bfloat16):
-        """Return CPU [stop-start,N,K] for an arbitrary head-local <=16 range."""
-        tensor = self._expert_range(key, start, stop)
-        if dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
-            raise ValueError("Expected floating expert compute dtype")
-        result = torch.empty((stop - start, *tensor["shape"][1:]), dtype=dtype, device="cpu")
-        for lo, hi, packed in self.iter_expert_parts(key, start, stop):
-            result[lo - start:hi - start].copy_(dequantize_experts(packed, tensor["encoding"], dtype=dtype))
-            del packed
-        return result
-
-    def read_expert(self, key, expert_id, *, dtype=torch.bfloat16):
-        """Return one [N,K] expert, never the whole bank, on CPU."""
-        if type(expert_id) is not int:
-            raise ValueError("Expected an integer global expert ID")
-        return self.read_experts(key, expert_id, expert_id + 1, dtype=dtype)[0]
-
-    def iter_raw_parts(self, key):
-        """Yield (leading-axis start, end, tensor) without assembling the tensor."""
-        tensor = self.manifest["tensors"][key]
-        if tensor["encoding"] != "raw":
-            raise ValueError("Expected a preserved tensor")
-        for part in tensor["parts"]:
-            with safe_open(_path(self.root, part["file"]), framework="pt", device="cpu") as stream:
-                yield part["start"], part["end"], stream.get_tensor(part["keys"]["weight"]).clone()
