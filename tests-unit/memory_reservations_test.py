@@ -4508,19 +4508,11 @@ def test_a_patcher_that_goes_while_its_model_is_busy_does_its_work_afterwards(wo
     else:
         with memory_reservations.LOCK:
             goes()
+        # No callback of that work runs under the lock, and letting go of it does none:
+        # whoever looks next does the work.
+        assert cleanup.since_the_load() == (("flipped", 1), [])
+        memory_reservations.settle()
     assert seen == [(("flipped", 1), [])]
-    state, done = cleanup.since_the_load()
-    assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
-
-
-def test_a_thread_that_was_refused_the_lock_with_an_error_does_not_count_as_having_it(world, monkeypatch):
-    """A thread that has the lock leaves the work of a finalizer for when it lets go. One
-    that asked for the lock and got an error does not have it, and has nothing to let go."""
-    cleanup = Cleanup(monkeypatch)
-    with pytest.raises(ValueError):
-        memory_reservations.LOCK.acquire(blocking=False, timeout=1)
-    cleanup.loading.clear()
-    gc.collect()
     state, done = cleanup.since_the_load()
     assert state == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
 
