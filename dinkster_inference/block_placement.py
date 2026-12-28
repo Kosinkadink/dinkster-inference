@@ -430,9 +430,10 @@ class BlockPlacement:
 
         A model another job holds, loaded or only planned for, is not sampled beside that
         job: the sampling is refused with `MODEL_IN_USE` before it plans or states
-        anything, and may run when that job ends. A sampling keeps state on the model
-        itself, its current patcher and the staged weights of its layers, so a second one
-        beside the first fails one of them or changes what they return."""
+        anything, and may run when that job ends. The refusal is temporary unless that job
+        never ends. A sampling keeps state on the model itself, its current patcher and the
+        staged weights of its layers, so a second one beside the first fails one of them or
+        changes what they return."""
         import dinkster_inference.sampler_helpers
 
         reservations = dinkster_inference.memory_reservations
@@ -443,8 +444,8 @@ class BlockPlacement:
         except reservations.AdmissionRefused as held:
             raise reservations.AdmissionRefused(
                 f"{model.model.__class__.__name__} is in use by another job, and a placed model is sampled by one "
-                "job at a time; it may run when that job ends",
-                reservations.MODEL_IN_USE, held.device, held.requested, held.available, True) from held
+                "job at a time; " + ("it may run when that job ends" if held.temporary else "that job never ends"),
+                reservations.MODEL_IN_USE, held.device, held.requested, held.available, held.temporary) from held
         # The working memory of a forward of one condition, which any device needs for the
         # blocks it runs. The sampler batches conditions only into memory left over.
         _, working = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)

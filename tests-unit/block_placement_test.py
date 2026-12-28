@@ -418,6 +418,36 @@ def test_a_cut_in_use_is_not_moved_beside_another_jobs_claim_and_moves_once_that
         assert world.unloads == [model]
 
 
+def test_a_cut_in_use_is_not_moved_beside_a_job_that_holds_a_model_and_reserves_nothing(world):
+    placement, model = placed()
+    held = placed()[1].get_additional_models_with_key("multigpu")[0]
+    with a_job_in_its_own_context() as (job, run):
+        # With 4 GiB on the first device it keeps one block and the second the other five.
+        world.free[A] = 4 * GIB
+        cut = [(A, 0, 1), (B, 1, 6)], {A: 2 * GIB, B: 2 * GIB}, {A: 2 * GIB, B: 5 * GIB}, set()
+        assert run(prepared, placement, model, job) == cut
+        room, unloads, patches = list(placement.room), list(world.unloads), dict(model.object_patches)
+        with a_job_in_its_own_context() as (other, _):
+            # Another job runs nothing on the second device and holds a copy there: it
+            # reserves no byte of the device and has a claim on it all the same.
+            other.place(weights={held: 0}, idle=[held])
+            # The first device now has room for every block and the second none for a
+            # forward of 4 GiB. The cut is not moved beside a job that ends: the sampling
+            # is refused where it is, before anything changes.
+            world.free.update({A: 16 * GIB, B: 3 * GIB})
+            model.model.memory_required = lambda shape, cond_shapes: 4 * GIB
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                run(prepared, placement, model, job)
+            refused = refused.value
+            assert (refused.reason, refused.device, refused.temporary) == (memory_reservations.PLACEMENT, B, True)
+            assert (refused.requested, refused.available) == (4 * GIB, 3 * GIB)
+            assert shares(job) == cut[1:3]
+            assert (ranges(placement.spans), placement.room, world.unloads, model.object_patches) == (cut[0], room, unloads, patches)
+        # Once that job has ended the same sampling moves every block to the first device.
+        assert run(prepared, placement, model, job) == ([(A, 0, 6)], {A: 4 * GIB, B: 2 * GIB}, {A: 7 * GIB, B: 0}, {B})
+        assert world.unloads == [*unloads, model]
+
+
 @pytest.mark.parametrize("in_a_job", [False, True], ids=["no job", "a job for each sampling"])
 def test_a_device_that_cannot_run_a_forward_even_alone_gets_no_blocks(world, in_a_job):
     world.free[A] = 6 * GIB
@@ -467,14 +497,18 @@ def test_a_model_another_job_holds_is_not_sampled_until_that_job_ends(world, loa
             load(world, placement, model)
         room, unloads, patches = list(placement.room), list(world.unloads), dict(model.object_patches)
 
-        def in_use(placement, model):
+        def in_use(placement, model, temporary=True):
             refused, working, weights, models = in_a_job_of_its_own(placement, model)
-            assert (refused.reason, refused.device, refused.available, refused.temporary) == (memory_reservations.MODEL_IN_USE, A, 0, True)
+            assert (refused.reason, refused.device, refused.available, refused.temporary) == (memory_reservations.MODEL_IN_USE, A, 0, temporary)
             assert (working, weights, models) == ({}, {}, 0)
 
         # A second job is not run on the holder's cut, though it has room there and would
         # change nothing: the model keeps the state of one sampling.
         in_use(placement, model)
+        # Waiting does not help where the holder never ends, and the refusal says so.
+        holder.never_ends = True
+        in_use(placement, model, temporary=False)
+        holder.never_ends = False
         # Nor a clone made before the holder's cut, which has the stand-ins of the cut before it,
         in_use(placement, stale)
         # nor a second placement of the same model, with a cut of its own on a clone.
