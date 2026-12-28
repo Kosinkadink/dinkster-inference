@@ -317,7 +317,9 @@ class SDClipModel(torch.nn.Module, ClipTokenWeightEncoder):
         else:
             tokens_only = tokens
         tokens_only = [[t[0] for t in b] for b in tokens_only]
-        embeds = self.process_tokens(tokens_only, device=self.execution_device)[0]
+        embeds, attention_mask, _, _ = self.process_tokens(tokens_only, device=self.execution_device)
+        if embeds.shape[0] == 1:
+            embeds = embeds[:, attention_mask[0].bool()]
         return self.transformer.generate(embeds, do_sample, max_length, temperature, top_k, top_p, min_p, repetition_penalty, seed, presence_penalty=presence_penalty)
 
 def parse_parentheses(string):
