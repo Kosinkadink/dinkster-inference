@@ -528,24 +528,20 @@ class CLIP:
                 raise PlacementRefused("weight-split generation requires a positive output length")
             model = encoder.transformer
             capacity = max(len(batch) for batch in batches) + max_length
-            # Unloading and range placement must exclude every clone of these weights.
-            with dinkster_inference.memory_reservations.job(), dinkster_inference.memory_reservations.exclusive(
-                [patcher], places=list(outer.modules())
-            ):
-                model_management.unload_model_and_clones(patcher, all_devices=True)
-                with place_qwen_ranges(
+            with place_qwen_ranges(
                     model, weight_split["devices"], capacity,
                     counts=weight_split["counts"], batch=len(batches), replay=False,
+                    source_patcher=patcher,
                 ) as (placed, placement):
-                    logging.warning("Qwen weight-split generation is one-shot; no managed continuation state is produced.")
-                    with model_management.cuda_device_context(placement.embedding_device):
-                        output = encoder.generate(
-                            tokens, do_sample=do_sample, max_length=max_length,
-                            temperature=temperature, top_k=top_k, top_p=top_p,
-                            min_p=min_p, repetition_penalty=repetition_penalty,
-                            seed=seed, presence_penalty=presence_penalty, mtp=mtp,
-                            generation_model=placed, execution_device=placement.embedding_device,
-                        )
+                logging.warning("Qwen weight-split generation is one-shot; no managed continuation state is produced.")
+                with model_management.cuda_device_context(placement.embedding_device):
+                    output = encoder.generate(
+                        tokens, do_sample=do_sample, max_length=max_length,
+                        temperature=temperature, top_k=top_k, top_p=top_p,
+                        min_p=min_p, repetition_penalty=repetition_penalty,
+                        seed=seed, presence_penalty=presence_penalty, mtp=mtp,
+                        generation_model=placed, execution_device=placement.embedding_device,
+                    )
             if state is not None:
                 state.metadata["qwen_weight_split_one_shot"] = True
             return output

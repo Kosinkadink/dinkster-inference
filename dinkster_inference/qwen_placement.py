@@ -715,12 +715,14 @@ class QwenRanges(torch.nn.Module):
 
 
 @contextlib.contextmanager
-def place_qwen_ranges(model, devices, capacity, **kwargs):
+def place_qwen_ranges(model, devices, capacity, *, source_patcher=None, **kwargs):
     """An exclusive execution scope returning (ordinary Qwen wrapper, placement).
 
     Supply an unpatched CPU model. ModelPatcher owns all weight movement and
     unloads to CPU on exit. KV belongs to each generation, never this adapter.
     The original wrapper, block list and state-dict keys remain unchanged.
+    A supplied source_patcher is unloaded under the same exclusive source claim
+    before placement, so an ordinary loaded CLIP needs no separate source claim.
 
     `workspace` is a per-device byte allowance for prefill/decode activations,
     projection, transfers and (when enabled) graph-private memory. Its default
@@ -734,6 +736,8 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
         raise PlacementRefused(
             "range execution supports dense text Qwen3 wrappers only"
         )
+    if source_patcher is not None and not any(module is model for module in source_patcher.model.modules()):
+        raise PlacementRefused("source patcher does not own the Qwen model")
     with memory_reservations.job() as job, contextlib.ExitStack() as ownership:
         # Shard wrappers are new objects, but their layers are the source's.
         # Protect those identities before even preparing a second placement.
@@ -748,7 +752,11 @@ def place_qwen_ranges(model, devices, capacity, **kwargs):
                     0,
                     True,
                 )
-            ownership.enter_context(memory_reservations.exclusive([], places=sources))
+            ownership.enter_context(memory_reservations.exclusive(
+                [] if source_patcher is None else [source_patcher], places=sources
+            ))
+        if source_patcher is not None:
+            model_management.unload_model_and_clones(source_patcher, all_devices=True)
         placement = QwenRanges(model, devices, capacity, **kwargs)
         ownership.enter_context(memory_reservations.executing(placement.patchers))
         working = {}
