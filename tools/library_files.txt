@@ -410,6 +410,8 @@ library dinkster_inference/weight_adapter/lora.py
 library dinkster_inference/weight_adapter/oft.py
 tooling docs/ledger.md
 documentation docs/quantization.md
+documentation docs/qwen_large_cpu_results.json
+documentation docs/qwen_large_validation.md
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
@@ -465,6 +467,7 @@ tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
+tests tests-unit/qwen_checkpoint_probe_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
@@ -477,5 +480,6 @@ tooling tools/compare_workflows.py
 tooling tools/fork_differences.txt
 tooling tools/inference_release.py
 tooling tools/library_files.txt
+tooling tools/qwen_checkpoint_probe.py
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
