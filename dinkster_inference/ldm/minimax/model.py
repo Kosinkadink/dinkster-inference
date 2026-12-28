@@ -29,6 +29,7 @@ import dinkster_inference.model_prefetch
 import dinkster_inference.ops
 import dinkster_inference.patcher_extension
 import dinkster_inference.quant_ops
+from dinkster_inference import sampling_seed
 from dinkster_inference.ldm.minimax import reference_pruning
 from dinkster_inference.ldm.modules.attention import ComfyAttention, AttentionTensorContainer, optimized_attention
 
@@ -594,7 +595,7 @@ class MiniMaxH3Model(nn.Module):
         for z in payload.get("cond_video_latents", []):
             r = patchify_video(z.to(torch.float32), self.patch_size)
             if aug < 1.0:
-                gen = torch.Generator("cpu").manual_seed(seed)
+                gen = sampling_seed.generator(seed)
                 noise = torch.randn(r.shape, generator=gen, dtype=torch.float32)
                 r = aug * r + (1.0 - aug) * noise.to(r.device)
             rows.append(r.to(device))
@@ -603,11 +604,11 @@ class MiniMaxH3Model(nn.Module):
     def _cond_audio_rows(self, payload, device):
         rows = []
         aug = payload.get("audio_cond_noise_aug", AUDIO_COND_TIMESTEP)
-        seed = int(payload.get("seed", 0)) + 1
+        seed = sampling_seed.offset_seed(int(payload.get("seed", 0)), 1)
         for z in payload.get("cond_audio_latents", []):
             r = pack_audio(z.to(torch.float32))
             if aug < 1.0:
-                gen = torch.Generator("cpu").manual_seed(seed)
+                gen = sampling_seed.generator(seed)
                 noise = torch.randn(r.shape, generator=gen, dtype=torch.float32)
                 r = aug * r + (1.0 - aug) * noise.to(r.device)
             rows.append(r.to(device))

@@ -28,6 +28,7 @@ import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
 import dinkster_inference.model_state  # noqa: E402
 from dinkster_inference import memory_reservations, model_patcher, sampler_helpers, samplers  # noqa: E402
+from dinkster_inference.multigpu import MultiGPUThreadPool  # noqa: E402
 
 GIB = 2 ** 30
 DEVICE = torch.device("cuda", 0)
@@ -1002,3 +1003,119 @@ def test_sampling_sizes_its_batches_without_what_other_jobs_reserved_and_hold(wo
     assert a.run(one_device.get_free_memory, SAMPLED) == 4 * GIB + 6 * GIB
     assert a.run(batches) == [[2], [2]]
     a.end()
+
+
+def test_work_queued_for_a_device_worker_keeps_its_job_until_it_is_done(world):
+    cpu = torch.device("cpu")
+    pool = MultiGPUThreadPool([cpu])
+    go_on = threading.Event()
+    try:
+        # The worker is busy when a job queues work for it, fails and leaves without the result.
+        pool.submit(cpu, go_on.wait, 10)
+        with pytest.raises(RuntimeError, match="failed"):
+            with memory_reservations.job() as job:
+                job.place(working={DEVICE: 4 * GIB})
+                pool.submit(cpu, memory_reservations.current)
+                raise RuntimeError("failed")
+        # The work has not begun. It is the job's, which has what it reserved until the work is done.
+        assert memory_reservations.reserved(DEVICE) == 4 * GIB
+        go_on.set()
+        assert pool.get_result(cpu) == (True, None)
+        assert pool.get_result(cpu) == (job, None)
+        assert memory_reservations.reserved(DEVICE) == 0
+    finally:
+        go_on.set()
+        pool.shutdown()
+
+
+def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch):
+    cpu = torch.device("cpu")
+    pool = MultiGPUThreadPool([cpu])
+    made = []
+
+    def make():
+        tensor = torch.zeros(4)
+        made.append(weakref.ref(tensor))
+        return tensor
+
+    def gone(reference):
+        # The worker lets go once it has handed the result over, which get_result does not wait for.
+        limit = time.monotonic() + 5
+        while reference() is not None and time.monotonic() < limit:
+            time.sleep(0.01)
+        return reference() is None
+
+    class NeverLeaves:
+        def __enter__(self):
+            pass
+
+        def __exit__(self, *error):
+            raise RuntimeError("release failed")
+
+    try:
+        pool.submit(cpu, make)
+        result, error = pool.get_result(cpu)
+        assert error is None and result is made[0]()
+        del result
+        assert gone(made[0]), "the worker keeps a tensor its consumer dropped"
+        # Work that returned and could not leave its job hands over the failure, not the result.
+        monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(attach=NeverLeaves))
+        pool.submit(cpu, make)
+        result, error = pool.get_result(cpu)
+        assert result is None and str(error) == "release failed"
+        assert gone(made[1]), "the worker keeps a tensor nobody was given"
+    finally:
+        pool.shutdown()
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")  # a join that only the collector undoes
+def test_a_call_is_wrapped_by_the_host_before_its_work_joins_the_job(world, monkeypatch):
+    cpu = torch.device("cpu")
+    pool = MultiGPUThreadPool([cpu])
+
+    def fails(fn):
+        raise RuntimeError("no state to capture")
+
+    try:
+        with memory_reservations.job() as job:
+            job.place(working={DEVICE: 4 * GIB})
+            # The worker runs the call as the host wrapped it, in the caller's job.
+            monkeypatch.setattr(mm, "capture_worker_call", lambda fn: lambda *arguments: ("wrapped", fn(*arguments)))
+            pool.submit(cpu, memory_reservations.current)
+            assert pool.get_result(cpu) == (("wrapped", job), None)
+            # A call the host cannot wrap is not queued, and nothing has joined the job for it.
+            monkeypatch.setattr(mm, "capture_worker_call", fails)
+            with pytest.raises(RuntimeError, match="no state to capture"):
+                pool.submit(cpu, memory_reservations.current)
+        assert memory_reservations.reserved(DEVICE) == 0
+    finally:
+        pool.shutdown()
+
+
+def test_a_step_on_several_devices_waits_for_every_device_before_it_raises(world):
+    fails, slow = torch.device("cpu"), SAMPLED
+    failed, done = threading.Event(), []
+
+    class Model(Sampled):
+        def apply_model(self, x, timestep, **conds):
+            if x.device == fails:
+                failed.set()
+                raise RuntimeError("out of memory")
+            # The other device is still at work when the first has failed.
+            failed.wait(10)
+            time.sleep(0.05)
+            done.append(x.shape[0])
+            return torch.zeros(x.shape)
+
+    model = Model(0)
+    pool = MultiGPUThreadPool([fails, slow])
+    ones = torch.ones(1)
+    options = {"multigpu_clones": {fails: model, slow: model}, "multigpu_thread_pool": pool,
+               "transformer_options": {"sample_sigmas": ones}}
+    conds = [[{"model_conds": {}, "uuid": 1}], [{"model_conds": {}, "uuid": 2}]]
+    try:
+        with pytest.raises(RuntimeError, match="out of memory"):
+            samplers.calc_cond_batch(model, conds, torch.zeros(1, 4, 8, 8), ones, options)
+        assert done == [1], "the caller cleans up next, and a device was still running the model"
+    finally:
+        pool.shutdown()

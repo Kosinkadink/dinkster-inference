@@ -10,6 +10,7 @@ import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
 import dinkster_inference.utils
 import dinkster_inference.conds
+from dinkster_inference import sampling_seed
 if TYPE_CHECKING:
     from dinkster_inference.model_base import BaseModel
     from dinkster_inference.model_patcher import ModelPatcher
@@ -695,7 +696,7 @@ class IndexListContextHandler(ContextHandlerABC):
 
         for wi, window in enumerate(windows):
             if extra_args.get("seed") is not None:
-                warm_args["seed"] = extra_args["seed"] + wi  # stochastic samplers draw fresh noise per window
+                warm_args["seed"] = sampling_seed.offset_seed(extra_args["seed"], wi)
             mod_windows = [window.get_window_for_modality(m) for m in range(len(dims))]
             sub_noise, sub_shapes = pack([w.get_tensor(p) for w, p in zip(mod_windows, noise_parts)])
             sub_latent, _ = pack([w.get_tensor(p) for w, p in zip(mod_windows, clean)])
