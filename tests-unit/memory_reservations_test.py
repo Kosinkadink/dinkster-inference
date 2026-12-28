@@ -4190,7 +4190,8 @@ def test_the_device_probe_of_pin_claims_ends_the_whole_group_of_a_process_it_sta
     assert len(output) == 200000 and status < 0 and problems == ["the process wrote more than 200000 bytes"]
 
 
-def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path):
+@pytest.mark.parametrize("attempt", range(40))
+def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_process_of_its_case(tmp_path, attempt):
     """The process that starts the cases is told to end while a case runs: the process of
     the case is gone before it ends itself, so whoever waits for it has waited for both."""
     driver = ("import sys; sys.path.insert(0, sys.argv[1]); import pin_claims_beside_finalizer_cuda as probe\n"
@@ -4212,7 +4213,7 @@ def test_the_device_probe_of_pin_claims_that_is_told_to_end_first_ends_the_proce
         assert alive(started)
         running.send_signal(signal.SIGTERM)
         try:
-            output, _ = running.communicate(timeout=60)
+            output, _ = running.communicate(timeout=25)
         except subprocess.TimeoutExpired:
             def signals(pid):
                 found = []
