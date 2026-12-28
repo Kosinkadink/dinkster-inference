@@ -82,8 +82,9 @@ def test_bounded_head_major_routing_uses_bias_for_selection_only():
     moe = Magi2Block(2, SMALL).mlp.moe_mlp
     moe.router.weight.zero_()
     moe.router.expert_bias.fill_(-10)
-    moe.router.expert_bias[[0, 16, 17, 33]] = torch.tensor([1., 2., 3., 4.])
-    moe.router.weight[[16, 33], 0] = math.log(3)
+    # First head has a trimmed range with a gap; second spans two tiles.
+    moe.router.expert_bias[[3, 11, 17, 33]] = torch.tensor([1., 2., 3., 4.])
+    moe.router.weight[[11, 33], 0] = math.log(3)
 
     class Source:
         live = False
@@ -98,8 +99,15 @@ def test_bounded_head_major_routing_uses_bias_for_selection_only():
             pair[:, 2, 1] = 1
             down = torch.zeros(stop - start, 2, 2, device=device, dtype=dtype)
             down[:, 0, 0] = torch.arange(start + 1, stop + 1, device=device)
+
+            def project(weight):
+                def linear(values, local_id):
+                    assert self.live and 0 <= local_id < stop - start
+                    return torch.nn.functional.linear(values, weight[local_id])
+                return linear
+
             try:
-                yield pair, down
+                yield project(pair), project(down)
             finally:
                 self.live = False
 
@@ -108,7 +116,7 @@ def test_bounded_head_major_routing_uses_bias_for_selection_only():
     assert not source.live
     # Scores 0.5 and 0.75 normalize to 0.4 and 0.6, irrespective of the biases.
     expected = []
-    for base, up in ((1, 2), (18, -2)):
+    for first, second, up in ((4, 12, 2), (18, 34, -2)):
         hidden = torch.tensor((1 + up) / (1 + math.exp(-1.702)), dtype=torch.bfloat16)
-        expected.extend([5.16 * (0.4 * float(hidden * base) + 0.6 * float(hidden * (base + 16))), 0.])
+        expected.extend([5.16 * (0.4 * float(hidden * first) + 0.6 * float(hidden * second)), 0.])
     torch.testing.assert_close(actual, torch.tensor([expected], dtype=torch.bfloat16))
