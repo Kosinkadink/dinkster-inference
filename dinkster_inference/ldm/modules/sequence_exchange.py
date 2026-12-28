@@ -169,8 +169,12 @@ class SequenceExchange:
         written with the rounded result.
     timeout: seconds a rank waits for its peers before it ends the exchange, or None
         to wait until they arrive or the exchange ends.
-    attend: optional Ulysses whole-attention callback `(q, k, v, scale=None) -> out`,
-        all [B,H,S,D]. Overrides the caller's attention without selecting a backend.
+    attend: for "ulysses", optionally the whole attention a rank runs for its heads over
+        the tokens of all ranks: `attend(q, k, v, scale=None) -> out`, all [B, H, S, D].
+        A rank called as the library's attention override runs it in place of the function
+        the layer hands over, and passes it the layer's `scale` and none of its other
+        keyword arguments. An attention function given with a call to
+        `SequenceRank.attention` runs instead of it for that call.
     """
 
     def __init__(self, ranks, mode="ulysses", partial=None, update=None, timeout=None, *, attend=None):
@@ -181,7 +185,7 @@ class SequenceExchange:
         if (mode == "ring") != (partial is not None) or (update is not None and mode != "ring"):
             raise ValueError("a Ring exchange, and no other, takes the kernel that attends over part of a row's keys")
         if attend is not None and (mode != "ulysses" or not callable(attend)):
-            raise ValueError("only Ulysses takes a callable whole-attention backend")
+            raise ValueError("a Ulysses exchange, and no other, takes the whole attention a rank runs, as a callable")
         self.ranks = ranks
         self.mode = mode
         self.attend = attend
@@ -293,7 +297,8 @@ class SequenceRank:
             return func(q, k, v, q.shape[1], attn_precision=attn_precision, skip_reshape=True,
                         skip_output_reshape=True, **kwargs)
 
-        out = self.attention(q, k, v, attend, scale=kwargs.get("scale"))
+        # An exchange that was given its whole attention runs that, not what the layer hands over.
+        out = self.attention(q, k, v, attend if self.exchange.attend is None else None, scale=kwargs.get("scale"))
         if skip_output_reshape:
             return out
         return out.transpose(1, 2).reshape(out.shape[0], out.shape[2], -1)
@@ -303,8 +308,9 @@ class SequenceRank:
 
         q, k and v are [B, H, S, D] for the S tokens this rank holds. `attend(q, k, v)`
         is the attention one device would run, returning [B, H, S, D]; "ulysses" calls
-        it for this rank's heads over the tokens of all ranks. "ring" runs the
-        exchange's part kernel and not `attend`.
+        it for this rank's heads over the tokens of all ranks, and without it the whole
+        attention the exchange was given, with `scale`. "ring" runs the exchange's part
+        kernel and not `attend`.
         """
         exchange = self.exchange
         try:
@@ -316,10 +322,13 @@ class SequenceRank:
             self.calls += 1
             if exchange.mode == "ring":
                 return self._ring(call, q, k, v, scale)
-            if exchange.attend is not None:
-                attend = lambda q, k, v: exchange.attend(q, k, v, scale=scale)
             if attend is None:
-                raise ValueError("a Ulysses exchange needs the attention function a rank runs")
+                given = exchange.attend
+                if given is None:
+                    raise ValueError("a Ulysses exchange needs the attention function a rank runs")
+
+                def attend(q, k, v):
+                    return given(q, k, v, scale=scale)
             return self._ulysses(call, q, k, v, attend)
         except SequenceExchangeEnded:
             _settle()
