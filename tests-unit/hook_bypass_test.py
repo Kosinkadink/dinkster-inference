@@ -546,6 +546,57 @@ def test_mixed_adapter_and_configuration_hooks_sample_once_and_restore(
         assert not model.dynamic_hook_adapters.device_weights
 
 
+def test_reused_guider_validates_source_after_configuration_delegation(monkeypatch):
+    model = network()
+    patcher = dynamic_patcher(model, monkeypatch)
+
+    def factory(disable_dynamic=False):
+        return dinkster_inference.model_patcher.ModelPatcher(copy.deepcopy(model), CPU, CPU)
+
+    patcher.cached_patcher_init = (factory, ())
+
+    class CustomOptionsHook(hooks.TransformerOptionsHook):
+        pass
+
+    custom = hooks.HookGroup()
+    custom.add(CustomOptionsHook({}))
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[None, {}]], [[None, {"hooks": custom}]])
+    delegate, previous = guider.model_patcher, guider.original_conds.copy()
+    assert not delegate.is_dynamic()
+    unsupported = hooks.WeightHook()
+    unsupported.need_weight_init = False
+    unsupported.weights = {"0.weight": ("diff", (torch.ones(20, 12),))}
+    group = hooks.HookGroup()
+    group.add(unsupported)
+    with pytest.raises(ValueError, match="Unsupported scheduled bypass: 0.weight.*diff"):
+        guider.set_conds([[None, {"hooks": group}]], [[None, {}]])
+    assert guider.model_patcher is delegate
+    assert guider.original_conds == previous
+
+    supported = hooks.WeightHook()
+    supported.need_weight_init = False
+    supported.weights = {"0.weight": lora(20, 12)}
+    supported_group = hooks.HookGroup()
+    supported_group.add(supported)
+    # Updating one role must still account for the retained custom-hook role.
+    with pytest.raises(ValueError, match="Unsupported scheduled bypass: CustomOptionsHook"):
+        guider.inner_set_conds({"positive": [[None, {"hooks": supported_group}]]})
+    assert guider.model_patcher is delegate
+    assert guider.original_conds == previous
+    guider.set_conds([[None, {"hooks": supported_group}]], [[None, {}]])
+    assert guider.model_patcher is patcher
+    assert guider.original_conds["positive"][0]["hooks"] is supported_group
+
+    # Ordinary CPU patching still accepts hooks that dynamic adapters cannot run.
+    static_guider = samplers.CFGGuider(factory())
+    static_guider.set_conds([[None, {"hooks": group}]], [[None, {}]])
+    sampler_helpers.prepare_model_patcher(
+        static_guider.model_patcher, static_guider.original_conds, static_guider.model_options
+    )
+    assert unsupported.hook_ref in static_guider.model_patcher.hook_patches
+
+
 @pytest.mark.parametrize("location", ["direct", "previous_control"])
 @pytest.mark.parametrize(
     "kind",
