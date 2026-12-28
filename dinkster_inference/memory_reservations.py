@@ -227,8 +227,10 @@ class MemoryJob:
         self.streams = {}
         self.queued = []
         # Per model, the events that end the work its runs had queued when their blocks were
-        # left, each with the device and stream it is on, that have not happened yet.
+        # left, that have not happened yet, and the devices the job ran a model on: it has
+        # work there, whether it reserved anything there or not.
         self.ran = weakref.WeakKeyDictionary()
+        self.ran_on = set()
         # Set when a block left and could not mark the end of what it had queued.
         self.unmarked = False
         self._release = []
@@ -372,7 +374,7 @@ def _joined(joined, or_new=False):
         try:
             _CURRENT.reset(token)
             with LOCK:
-                devices = list(joined.working)
+                devices = list(dict.fromkeys([*joined.working, *joined.ran_on]))
             # What this block queued, on the streams its thread works on.
             marks = marked(thread_streams(devices))
         except BaseException as error:
@@ -410,7 +412,8 @@ def _left(left, marks, unmarked=None):
         if left.users > 0:
             return
         left.ending = True
-        devices, streams, queued, proven = list(left.working), dict(left.streams), left.queued, not left.unmarked
+        devices, streams = list(dict.fromkeys([*left.working, *left.ran_on])), dict(left.streams)
+        queued, proven = left.queued, not left.unmarked
     first_error = unmarked
     try:
         streams.update(shared_streams(devices))
@@ -447,6 +450,7 @@ def _left(left, marks, unmarked=None):
             left.streams.clear()
             left.queued.clear()
             left.ran.clear()
+            left.ran_on.clear()
             left._release.clear()
     # The error that kept this block from marking is on its way out of the block already.
     if first_error is not None and first_error is not unmarked:
@@ -808,15 +812,13 @@ def _run_elsewhere(model):
     return any(model in active.running for active in _JOBS if active is not me)
 
 
-def _ensure_in_order(me, patcher, on):
+def _ensure_ran(me, patcher):
     """Refuses a run of `patcher`'s model by the job `me` while work that a run of it by
-    another job queued has not run, on a stream other than those of `on`, which the caller's
-    thread is on. On a stream the thread is on, what it queues comes after."""
+    another job queued is not shown to have run."""
     for other in _JOBS:
-        if other is not me and any(key not in on and not _happened(event) for key, event in other.ran.get(patcher.model, ())):
+        if other is not me and not all(_happened(event) for event in other.ran.get(patcher.model, ())):
             raise AdmissionRefused(
-                f"{patcher.model.__class__.__name__} was run by another job, on a stream this thread is not on, and the "
-                "work that run queued has not run; "
+                f"{patcher.model.__class__.__name__} was run by another job, and the work that run queued has not run; "
                 + ("it was never shown to have run, and that job keeps the model" if other.never_ends
                    else "it may run when that work has run"),
                 MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, not other.never_ends)
@@ -967,16 +969,15 @@ def executing(patchers):
     as before, and may run it once the other run is over.
 
     A run is over for its job when the last of its blocks is left, and the work it queued
-    on the device may not have run then. The next run of the model changes what that work
-    reads, so it has to come after it. On one stream it does: a stream runs what is queued
-    on it in order, and every caller of this library is on its device's default stream.
-    So each block of a run marks, as it is left, the end of what is queued on the streams
-    its thread is on, on the devices of the models; and until that has run, a job other
-    than the one that ran the model is refused a run of it from a thread that is on another
-    stream of the device. The job that ran it runs it again as before, on whatever stream:
-    it knows what it queued. Work a run left on a stream its thread was not on when the
-    block was left is not marked; the job still waits for the library's own streams, and
-    for those it named, before it ends.
+    on the device may not have run then. No other job runs the model until that work is
+    shown to have run. Each block of a run marks, as it is left, by its end or by an error,
+    the end of what is queued on the devices of the models: on the streams its thread is
+    on, on those the job named and on the library's own. Until every mark has happened, a
+    job other than the one that ran the model is refused a run of it: while the job goes
+    on, while it ends and waits for its work, and for good where that wait showed nothing
+    and the job never ends. The job that ran it runs it again as before: it knows what it
+    queued. Only the marks are asked, so nothing waits for a device, a load of the model is
+    shared as before, and other models are not looked at.
 
     Raises `AdmissionRefused`, with none of the models taken, where one of them is run
     already or another job has it to itself: the caller asks before it changes anything
@@ -985,7 +986,6 @@ def executing(patchers):
     inside it."""
     with job() as me:
         devices = list(dict.fromkeys(_resolved(patcher.load_device) for patcher in patchers))
-        on = thread_streams(devices)
         with LOCK:
             inside = _RUNS.get()
             for patcher in patchers:
@@ -996,8 +996,9 @@ def executing(patchers):
                         f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
                         "job, and one model is not run twice at once; it may run when that run is over",
                         MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-                _ensure_in_order(me, patcher, on)
+                _ensure_ran(me, patcher)
             runs = [(patcher.model, me.running.setdefault(patcher.model, _Run())) for patcher in patchers]
+            me.ran_on.update(devices)
             for _, run in runs:
                 run.blocks += 1
         entered = _RUNS.set(inside.union(run for _, run in runs))
@@ -1005,16 +1006,19 @@ def executing(patchers):
             yield
         finally:
             _RUNS.reset(entered)
-            # What this block queued, on the streams its thread is on. A block that cannot
-            # mark it leaves work that nothing is known to come after.
-            queued = [(None, None)]
+            # What this block queued. A block that cannot mark it leaves work that nothing
+            # shows to have run until the job has ended: an event that is none has not happened.
+            queued = [None]
             try:
-                streams = thread_streams(devices)
-                queued = list(zip(streams, marked(streams)))
+                with LOCK:
+                    streams = {key: stream for key, stream in me.streams.items() if key[0] in devices}
+                streams.update(shared_streams(devices))
+                streams.update(thread_streams(devices))
+                queued = marked(streams)
             finally:
                 with LOCK:
                     for model, run in runs:
-                        me.ran[model] = [(key, event) for key, event in me.ran.get(model, ()) if not _happened(event)] + queued
+                        me.ran[model] = [event for event in me.ran.get(model, ()) if not _happened(event)] + queued
                         run.blocks -= 1
                         if run.blocks == 0 and me.running.get(model) is run:
                             del me.running[model]
