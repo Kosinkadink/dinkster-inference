@@ -3,6 +3,8 @@ import torch
 import uuid
 import math
 import collections
+import functools
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.conds
 import dinkster_inference.model_patcher
@@ -133,6 +135,27 @@ def cleanup_additional_models(models):
         if hasattr(m, 'cleanup'):
             m.cleanup()
 
+def _copies_control_models_alone(prepare):
+    """`preprocess_multigpu_conds` unloads the models of every control in the conds and of the
+    controls before each, and then copies them for the other devices. It has all of them to
+    itself from before it unloads the first until the copies are linked, or is refused before
+    it has unloaded any: a model that another job loaded in between would be copied from its
+    device, with that job's patches in it."""
+    @functools.wraps(prepare)
+    def prepared(conds, model, model_options):
+        models = []
+        if len(model.get_additional_models_with_key("multigpu")) > 0:
+            for k in conds:
+                for control in get_models_from_cond(conds[k], "control"):
+                    for control_model in control.get_models():
+                        models += [control_model, *control_model.get_nested_additional_models()]
+        if len(models) == 0:
+            return prepare(conds, model, model_options)
+        with dinkster_inference.memory_reservations.exclusive(models):
+            return prepare(conds, model, model_options)
+    return prepared
+
+@_copies_control_models_alone
 def preprocess_multigpu_conds(conds: dict[str, list[dict[str]]], model: ModelPatcher, model_options: dict[str]):
     '''If multigpu acceleration required, creates deepclones of ControlNets and GLIGEN per device.'''
     multigpu_models: list[ModelPatcher] = model.get_additional_models_with_key("multigpu")

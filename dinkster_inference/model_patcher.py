@@ -449,7 +449,7 @@ class ModelPatcher:
         if dinkster_inference.memory_management.aimdo_enabled:
             aimdo_device = device.index if getattr(device, "type", None) == "cuda" else None
             aimdo_mem = comfy_aimdo.model_vbar.vbars_analyze(aimdo_device)
-        return dinkster_inference.model_management.get_free_memory(device) + aimdo_mem
+        return dinkster_inference.memory_reservations.spendable(device, dinkster_inference.model_management.get_free_memory(device), aimdo_mem)
 
     def get_clone_model_override(self):
         return self.model, (self.backup, self.backup_buffers, self.object_patches_backup, self.pinned)
