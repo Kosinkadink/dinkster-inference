@@ -201,6 +201,10 @@ class Job:
         self.context.run(self.stack.__exit__, type(error) if error else None, error, None)
 
 
+def nowhere():
+    raise RuntimeError("no thread of these tests is on a CUDA device, unless a test says which")
+
+
 @pytest.fixture
 def world(monkeypatch):
     world = World()
@@ -213,6 +217,7 @@ def world(monkeypatch):
         monkeypatch.setattr(mm, "vram_state", mm.VRAMState.NORMAL_VRAM)
     monkeypatch.setattr(mm, "MIN_WEIGHT_MEMORY_RATIO", 0.0)
     monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(torch.cuda, "current_device", nowhere)
     yield world
     left = list(memory_reservations._JOBS)
     memory_reservations._JOBS.clear()
@@ -295,6 +300,80 @@ def test_a_job_whose_minimum_does_not_fit_is_refused_until_the_first_job_ends(wo
     assert memory_reservations.reserved(DEVICE) == 0
     b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
     assert second.loaded_size() == 1 * GIB
+    b.end()
+
+
+def test_a_cuda_device_named_without_its_index_is_counted_as_the_one_its_caller_is_on(world, monkeypatch):
+    whichever, on = torch.device("cuda"), [0]
+    assert whichever != DEVICE, "Torch itself tells the two names apart"
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: on[0])
+    # The stand-in world resolves the name as a device does.
+    monkeypatch.setattr(mm, "get_free_memory", lambda device=DEVICE, torch_free_too=False: world.free(
+        torch.device("cuda", on[0]) if device == whichever else device, torch_free_too))
+    reserved, claimed = memory_reservations.reserved, memory_reservations.claimed
+
+    def place(job, **shares):
+        job.run(job.run(memory_reservations.current).place, **shares)
+
+    # Two jobs that each want 8 GiB of one card of 10 are told so under either name, in either order.
+    for first, second in ((DEVICE, whichever), (whichever, DEVICE), (whichever, whichever)):
+        a, b, c = Job(), Job(), Job()
+        place(a, working={first: 8 * GIB})
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            place(b, working={second: 8 * GIB})
+        assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.PLACEMENT, DEVICE, True)
+        assert b.run(reserved, DEVICE) == b.run(reserved, whichever) == 8 * GIB
+        assert b.run(claimed, whichever) and not b.run(claimed, OTHER)
+        # The other card is another card, and has room.
+        place(b, working={OTHER: 8 * GIB})
+        # The thread goes on to the other card. What was reserved stays where it was reserved,
+        # and the name without an index is the other card now.
+        on[0] = 1
+        assert c.run(reserved, DEVICE) == 8 * GIB and c.run(reserved, whichever) == c.run(reserved, OTHER) == 8 * GIB
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            place(c, working={whichever: 4 * GIB})
+        assert refused.value.device == OTHER
+        on[0] = 0
+        # A job gives back what it reserved where it reserved it.
+        a.end()
+        assert c.run(reserved, DEVICE) == 0
+        place(b, working={second: 8 * GIB})
+        b.end()
+        c.end()
+
+    # One device has one share in a placement.
+    a, b = Job(), Job()
+    with pytest.raises(ValueError, match="names cuda:0 twice"):
+        place(a, working={whichever: 1 * GIB, DEVICE: 1 * GIB})
+    assert not a.run(memory_reservations.current).working
+
+    # A model whose patcher names the card without its index is counted on the card it was placed
+    # on and loaded to: its weights are to come until they are there, and then they are there.
+    model = Patcher(world, 4 * GIB, device=whichever)
+    world.modules[model.model] = DEVICE
+    place(a, weights={model: 4 * GIB})
+    assert b.run(reserved, DEVICE) == 4 * GIB
+    a.run(mm.load_models_gpu, [model], memory_required=2 * GIB)
+    assert model.loaded_size() == 4 * GIB and world.free(DEVICE) == 6 * GIB
+    assert b.run(reserved, DEVICE) == 2 * GIB and a.run(memory_reservations.current).working == {DEVICE: 2 * GIB}
+    # Asked from a thread that is on the other card, it is still on the first.
+    on[0] = 1
+    assert b.run(reserved, DEVICE) == 2 * GIB and b.run(memory_reservations.unreserved, DEVICE) == 4 * GIB
+    assert b.run(reserved, whichever) == 0 and b.run(memory_reservations.unreserved, whichever) == 10 * GIB
+    # A job that states the model from there states it where it is: nothing of it is to come.
+    place(b, weights={model: 4 * GIB})
+    assert a.run(reserved, DEVICE) == 0 and a.run(reserved, OTHER) == 0
+    a.end()
+    b.end()
+
+    # A thread that cannot say which card it is on: the name is a device of its own, and no
+    # card is charged for it.
+    monkeypatch.setattr(torch.cuda, "current_device", nowhere)
+    a, b = Job(), Job()
+    place(a, working={DEVICE: 8 * GIB})
+    place(b, working={whichever: 8 * GIB})
+    assert b.run(reserved, DEVICE) == 8 * GIB and a.run(reserved, whichever) == 8 * GIB and a.run(reserved, OTHER) == 0
+    a.end()
     b.end()
 
 
@@ -689,6 +768,41 @@ def test_no_other_job_selects_a_model_state_while_one_is_selected(world, selects
         d.end()
     c.end()
     for made in (first, second, next):
+        made.release()
+
+
+def test_a_model_state_is_not_selected_under_another_run_of_its_job(world):
+    cpu = torch.device("cpu")
+    owner = StateOwner()
+
+    def state(value):
+        made = dinkster_inference.model_state.ModelState({"k": torch.full((4,), float(value))})
+        made.owner = owner
+        return made
+
+    start = state(0)
+    model = start.load(StateValues(), cpu)
+    a = Job()
+    beside = a.run(contextvars.copy_context)
+    run = contextlib.ExitStack()
+    a.run(run.enter_context, memory_reservations.executing([start.patcher]))
+
+    # The job runs the model. Another context of the job, which is not part of that run, would
+    # replace the values the run computes with: it is refused before it has read or changed any.
+    second = state(2)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="another run of this job") as refused:
+        beside.run(second.load, StateValues(), cpu)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert model.k.tolist() == [0] * 4 and start.patcher.attachments["model_state"] is start._values
+    assert second.tensors["k"].tolist() == [2] * 4 and owner.attachments["model_state_model"][1] is start.patcher
+    # The run selects for itself, from its own context and from one copied from it.
+    third = state(3)
+    assert a.run(contextvars.copy_context).run(third.load, StateValues(), cpu) is model and model.k.tolist() == [3] * 4
+    # Once the run is over, the model is the other context's to select into.
+    a.run(run.close)
+    assert beside.run(second.load, StateValues(), cpu) is model and model.k.tolist() == [2] * 4
+    a.end()
+    for made in (start, second, third):
         made.release()
 
 
@@ -1251,6 +1365,11 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
             mm.load_models_gpu([model], memory_required=3 * GIB)
             job.place(working={OTHER: GIB})
             job.on_release(lambda: released.append(memory_reservations.reserved(DEVICE)))
+            # The job runs its model on a stream of its own.
+            monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "its own"): None for device in devices})
+            with memory_reservations.executing([model]):
+                pass
+            monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {})
             assert not devices.waited, "devices are waited for whole after an error only"
     # Every device of the job was waited for, the second after the first had failed, outside the lock.
     assert devices.waited == [DEVICE, OTHER] and devices.locked == [False, False]
@@ -1289,6 +1408,11 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
                 memory_reservations.DEVICE_UNPROVEN, DEVICE, False)
             assert refused.value.__cause__ is memory_reservations.quarantined(DEVICE)
         assert newcomer.loads == 0 and memory_reservations.reserved(OTHER) == GIB
+        # Nor is the model run by anybody else: what its run queued was never shown to have run.
+        with pytest.raises(memory_reservations.AdmissionRefused, match="never shown to have run") as refused:
+            with memory_reservations.executing([alive()]):
+                pass
+        assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, False)
         with memory_reservations.job() as beside:
             beside.place(working={OTHER: 2 * GIB})
     finally:
@@ -1757,6 +1881,129 @@ def test_a_model_one_job_samples_is_sampled_by_no_other_job_until_that_sampling_
     assert torch.equal(b.run(sample, running.clone()), alone) and patcher.model.current_patcher is None
     a.end()
     b.end()
+
+
+def test_a_model_is_run_by_no_other_job_until_the_work_its_last_run_queued_is_shown_to_have_run(world, devices, monkeypatch):
+    class Queued(Mark):
+        ran = False
+
+        def query(self):
+            return self.ran
+
+    queued, waits, on = [], [], ["default"]
+
+    def marked(streams):
+        queued.extend(Queued(key) for key in streams)
+        return queued[len(queued) - len(streams):]
+
+    def work_done(marks):
+        if marks and waits:
+            waits.pop()(marks)
+        for mark in marks:
+            mark.ran = True
+
+    def has_run(on=None):
+        for mark in queued:
+            mark.ran = mark.ran or on in (None, mark.stream[1])
+
+    # A thread is on its device's default stream, as the callers of this library are, unless
+    # the test puts it on one of its own.
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, on[0]): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {(device, "library"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    monkeypatch.setattr(memory_reservations, "work_done", work_done)
+    model, other = Patcher(world, GIB), Patcher(world, GIB)
+    a, b = Job(), Job()
+
+    def run(patcher, error=None):
+        with memory_reservations.executing([patcher]):
+            if error is not None:
+                raise error
+
+    def refused(job=None, temporary=True):
+        with pytest.raises(memory_reservations.AdmissionRefused, match="the work that run queued has not run") as refusal:
+            job.run(run, model) if job is not None else run(model)
+        assert (refusal.value.reason, refusal.value.temporary) == (memory_reservations.MODEL_IN_USE, temporary)
+
+    a.run(mm.load_models_gpu, [model], memory_required=GIB)
+    a.run(lambda: memory_reservations.current().queues_on(types.SimpleNamespace(device=DEVICE, cuda_stream="handed")))
+    # The run is over for its job, which goes on, and what it queued has not run.
+    a.run(run, model)
+    refused(b)
+    refused()  # a caller with no job
+    assert not b.run(memory_reservations.current).running, "a refused run is no run"
+    # Another model is run, the job that ran the model runs it again, and a load of it is shared.
+    b.run(run, other)
+    a.run(run, model)
+    b.run(mm.load_models_gpu, [model], memory_required=0)
+    # The run may have queued on the stream its thread is on, on one its job named and on the
+    # library's: each of them keeps the model from the next job until it has run what was queued.
+    for stream in ("default", "handed", "library"):
+        a.run(run, model)
+        for ran in {"default", "handed", "library"} - {stream}:
+            has_run(ran)
+        refused(b)
+        has_run(stream)
+    b.run(run, model)
+    has_run()
+    # A later run of the job, on another stream, does not stand for the one before it.
+    on[0] = "its own"
+    a.run(run, model)
+    on[0] = "default"
+    a.run(run, model)
+    for ran in ("default", "handed", "library"):
+        has_run(ran)
+    refused(b)
+    has_run()
+
+    # A run that an error ended queued work as well.
+    with pytest.raises(RuntimeError, match="the forward failed"):
+        a.run(run, model, RuntimeError("the forward failed"))
+    refused(b)
+    has_run()
+
+    # A caller with no job, who reserved nothing: its job ends with the run and waits for the
+    # work on the device it ran on. The model is run by nobody else during that wait.
+    waiting, proceed, awaited = threading.Event(), threading.Event(), []
+    waits.append(lambda marks: (awaited.extend(mark.stream for mark in marks), waiting.set(), proceed.wait(10)))
+    caller = threading.Thread(target=contextvars.Context().run, args=(run, model))
+    caller.start()
+    assert waiting.wait(5), "the job of a run ended without a wait for the device it ran on"
+    assert sorted(awaited) == [(DEVICE, "default"), (DEVICE, "library")]
+    refused(b)
+    proceed.set()
+    caller.join()
+    b.run(run, model)
+    has_run()
+
+    # A block that could not mark what it had queued: nothing shows that to have run until
+    # the job has ended, which then asks the device itself.
+    def unmarkable(streams):
+        raise RuntimeError("no event")
+
+    monkeypatch.setattr(memory_reservations, "marked", unmarkable)
+    with pytest.raises(RuntimeError, match="no event"):
+        a.run(run, model)
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    has_run()
+    refused(b)
+    a.end()
+    assert devices.waited == [DEVICE]
+    b.run(run, model)
+    has_run()
+
+    # Where the wait of a caller with no job fails and the device does not answer, its job
+    # never ends, though it reserved nothing, and the model is no other job's to run again.
+    def fails(marks):
+        raise RuntimeError("wait failed")
+
+    devices.lost = {DEVICE}
+    waits.append(fails)
+    with pytest.raises(RuntimeError, match="wait failed"):
+        contextvars.Context().run(run, model)
+    refused(b, temporary=False)
+    b.end()
+    memory_reservations._JOBS.clear()
 
 
 def test_a_caller_with_no_job_samples_a_model_as_a_job_does(world):
