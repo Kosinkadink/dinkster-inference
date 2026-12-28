@@ -1511,10 +1511,22 @@ class ModelPatcher:
     def inject_model(self):
         if self.is_injected or self.skip_injection:
             return
-        for injections in self.injections.values():
-            for inj in injections:
-                inj.inject(self)
-                self.is_injected = True
+        installed = []
+        try:
+            for injections in self.injections.values():
+                for inj in injections:
+                    inj.inject(self)
+                    installed.append(inj)
+                    self.is_injected = True
+        except BaseException:
+            # Bypass managers unwind their partial work; undo completed injections.
+            for inj in reversed(installed):
+                try:
+                    inj.eject(self)
+                except BaseException:
+                    logging.exception("Failed to roll back a model injection")
+            self.is_injected = False
+            raise
         if self.is_injected:
             for callback in self.get_all_callbacks(CallbacksMP.ON_INJECT_MODEL):
                 callback(self)

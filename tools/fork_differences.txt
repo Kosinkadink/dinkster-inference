@@ -15,8 +15,10 @@ dinkster_inference/utils.py
 # Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
 dinkster_inference/sd.py
 # Plain linear bypass LoRAs can target output rows without modifying other rows.
+# Failed bypass activation unwinds only wrappers installed by that patcher.
 dinkster_inference/weight_adapter/bypass.py
 # Forward wrappers unwind in reverse across injection groups and items.
+# Failed injection callbacks roll back completed injections and preserve the exception.
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py
