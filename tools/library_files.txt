@@ -285,6 +285,7 @@ library dinkster_inference/patcher_extension.py
 library dinkster_inference/pinned_memory.py
 library dinkster_inference/pixel_space_convert.py
 library dinkster_inference/quant_ops.py
+library dinkster_inference/regional_conditioning.py
 library dinkster_inference/ravu/__init__.py
 library dinkster_inference/ravu/r2.f16
 library dinkster_inference/ravu/r3.f16
@@ -477,6 +478,7 @@ tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_diffsynth_control_test.py
 tests tests-unit/qwen_image_generation_test.py
+tests tests-unit/regional_conditioning_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/strength_schedule_test.py

@@ -23,8 +23,10 @@ dinkster_inference/model_patcher.py
 # Unsupported hooks keep the entire conditioning on the static delegate.
 dinkster_inference/sampler_helpers.py
 # Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
+# Picture masks are mapped onto latent streams; unweighted and repeated evaluations are not run.
 dinkster_inference/samplers.py
 # Packed latent boundaries belong to each sampling call and sequential window, never the shared model.
+# A family states the source frames its latent frames span; stream masks follow context windows.
 dinkster_inference/model_base.py
 dinkster_inference/context_windows.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.

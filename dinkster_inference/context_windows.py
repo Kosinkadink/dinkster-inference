@@ -10,6 +10,7 @@ import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
 import dinkster_inference.utils
 import dinkster_inference.conds
+import dinkster_inference.regional_conditioning
 if TYPE_CHECKING:
     from dinkster_inference.model_base import BaseModel
     from dinkster_inference.model_patcher import ModelPatcher
@@ -558,6 +559,7 @@ class IndexListContextHandler(ContextHandlerABC):
                         resized_actual_cond[key] = cond_item
                 finally:
                     del cond_item  # just in case to prevent VRAM issues
+            dinkster_inference.regional_conditioning.window_masks(resized_actual_cond, window, device)
             resized_cond.append(resized_actual_cond)
         return resized_cond
 
