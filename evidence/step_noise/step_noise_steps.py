@@ -122,7 +122,8 @@ def digest(value):
     tensors = value.unbind() if getattr(value, "is_nested", False) else [value]
     h = hashlib.sha256()
     for tensor in tensors:
-        h.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+        # the raw bytes, also for dtypes numpy does not have
+        h.update(tensor.detach().cpu().contiguous().flatten().view(torch.uint8).numpy().tobytes())
     return h.hexdigest()
 
 
@@ -156,7 +157,11 @@ SAMPLERS = [(f"{name} s_churn=3", lambda name=name: samplers.ksampler(name, {"s_
 SAMPLERS.append(("euler s_churn=3, churn only at sigma 1.5 and below", lambda: samplers.ksampler("euler", {"s_churn": 3.0, "s_tmax": 1.5}), "sigma 1.5 and below"))
 SAMPLERS.append(("LCM Upscale scale 1.0", lcm_upscale(1.0), "every step but the last"))
 NOISE = [("ordinary", plain, None, 2), ("indexed [0, 1]", plain, [0, 1], 2), ("indexed [3, 5]", plain, [3, 5], 2), ("indexed [5]", plain, [5], 1),
-         ("two tensors", two_tensors, None, 2)]
+         ("two tensors", two_tensors, None, 2),
+         # prepare_noise draws float32 and casts to the latent's dtype; the guider casts the noise back to float32
+         ("ordinary, bfloat16 latent", lambda batch: plain(batch).to(torch.bfloat16), None, 2),
+         ("ordinary, float16 latent", lambda batch: plain(batch).to(torch.float16), None, 2),
+         ("indexed [0, 1], bfloat16 latent", lambda batch: plain(batch).to(torch.bfloat16), [0, 1], 2)]
 
 
 def head(path):

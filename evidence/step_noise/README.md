@@ -90,6 +90,36 @@ A latent of several tensors takes the offset stream because its initial noise re
 the sampler packed into one tensor, which is not one draw from the seed. On CUDA no
 value changes.
 
+## Latents kept in float16 or bfloat16
+
+`prepare_noise` draws the initial noise in float32 and stores it in the latent's dtype,
+and sampling makes it float32 again. On 29953f90 with pack 4ceb063d the step noise
+sampler compared the initial noise with a fresh float32 draw. A latent kept in float16
+or bfloat16 no longer equals that draw, so on CPU every such run took the offset stream
+and differed from main from the first step-noise draw on: 18 of 18 cases, six samplers
+on three latents (`dtype_cpu_main_against_fixed_before.txt`).
+
+On 798570b9 with pack 0222d3ba the first draw is compared in each precision a latent
+can have kept it in: float32, float16 and bfloat16. All 18 cases then equal main at
+every step (`dtype_cpu_main_against_fixed_precision.txt`), and the 30 earlier cases
+have the digests they had before the change. The accepted difference above is
+unchanged. CUDA is unaffected: the comparison exists on CPU only and the change is
+inside it.
+
+`step_noise_steps.py` gained the three latents (ordinary noise in bfloat16 and float16,
+index `[0, 1]` in bfloat16) and hashes raw bytes so bfloat16 can be recorded; float32
+digests are the same as before. The JSON files are `dtype_cpu_main.json` (main
+65e50087, pack 3be6c067), `dtype_cpu_fixed_before.json` and
+`dtype_cpu_fixed_precision.json`. No CUDA device was visible
+(`CUDA_VISIBLE_DEVICES=-1`, `DINKSTER_ACCELERATOR=cpu`, zero devices in the
+interpreter).
+
+Tests: `tests-unit/step_noise_test.py` now runs the serial-value test for the three
+precisions (4 passed); with the earlier comparison restored the float16 and bfloat16
+cases fail. The LCM Upscale test in dinkster-nodes does the same (9 passed in its file;
+the two half-precision cases fail on the earlier comparison). Hosted checks are green
+on 798570b9 and 0222d3ba.
+
 ## Without churn
 
 `no_churn_outputs.py` runs the four samplers at `s_churn=0`, with and without a seed,
