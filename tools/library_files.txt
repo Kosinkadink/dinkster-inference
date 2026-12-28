@@ -416,6 +416,8 @@ documentation docs/qwen_decode_transfer_results.json
 documentation docs/qwen_decode_transfers.md
 documentation docs/qwen_hybrid_experiment.md
 documentation docs/qwen_hybrid_results.json
+documentation docs/qwen_multigpu_experiment.md
+documentation docs/qwen_multigpu_results.json
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
@@ -488,5 +490,6 @@ tooling tools/qwen_decode_control.cpp
 tooling tools/qwen_decode_control.py
 tooling tools/qwen_decode_probe.py
 tooling tools/qwen_hybrid_probe.py
+tooling tools/qwen_multigpu_probe.py
 tooling tools/regenerate_upstream_library.py
 tooling tools/rewrite_upstream_imports.py
