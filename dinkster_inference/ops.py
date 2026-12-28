@@ -1844,6 +1844,11 @@ def mixed_precision_ops(quant_config={}, compute_dtype=torch.bfloat16, full_prec
                     if use_fast:
                         qin = QuantizedTensor.from_float(input, self.layout_type) if QUANT_ALGOS[self.quant_format].get("quantize_input", True) else input
                         return torch.nn.functional.linear(qin, qw, b)
+                    if self.quant_format == "nvfp4":
+                        # Multiply block and outer scales in FP32, then round the
+                        # selected expert once to the input's compute precision.
+                        qw = QuantizedTensor(qw._qdata, qw._layout_cls,
+                                             dataclasses.replace(qw._params, orig_dtype=torch.float32))
                     qw = cast_to_input(qw.dequantize(), input, copy=False)
                 return torch.nn.functional.linear(input, qw, b)
 
