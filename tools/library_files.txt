@@ -520,3 +520,4 @@ tooling tools/library_files.txt
 tooling tools/regenerate_upstream_library.py
 tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py
+tooling .github/verify/mutate.py
