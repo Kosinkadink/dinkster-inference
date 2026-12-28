@@ -42,6 +42,7 @@ library dinkster_inference/conds.py
 library dinkster_inference/configurable.py
 library dinkster_inference/context_windows.py
 library dinkster_inference/controlnet.py
+library dinkster_inference/controlnet_patches.py
 library dinkster_inference/diffusers_convert.py
 library dinkster_inference/diffusers_load.py
 library dinkster_inference/extra_samplers/uni_pc.py
@@ -215,6 +216,7 @@ library dinkster_inference/ldm/pixeldit/model.py
 library dinkster_inference/ldm/pixeldit/modules.py
 library dinkster_inference/ldm/pixeldit/pid.py
 library dinkster_inference/ldm/qwen_image/controlnet.py
+library dinkster_inference/ldm/qwen_image/diffsynth.py
 library dinkster_inference/ldm/qwen_image/model.py
 library dinkster_inference/ldm/qwen_image21/model.py
 library dinkster_inference/ldm/raft/model.py
@@ -467,6 +469,7 @@ tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
+tests tests-unit/qwen_diffsynth_control_test.py
 tests tests-unit/qwen_image_generation_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt

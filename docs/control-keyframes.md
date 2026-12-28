@@ -62,3 +62,57 @@ weight counts. Expected convolution values are calculated independently. These
 are real tensor composition checks, not checkpoint generation or image-quality
 validation. They require only ordinary installed library dependencies, with no
 custom node, Rust runtime, or private allocator build.
+
+## Qwen DiffSynth conditioning controls
+
+`controlnet_patches.QwenDiffSynthControl(model_patch, source_mask=None)` adapts a
+Qwen blockwise DiffSynth checkpoint to the ordinary conditioning control chain.
+Set its image hint and VAE with `set_cond_hint`, then use the same `pre_run`,
+`get_control`, and cleanup lifecycle as other controls. Its `input` weights index
+the checkpoint's control blocks in forward order; `middle` and `output` have no
+slots. Fixed strength retains the original block formula and checkpoint keys.
+
+The adapter returns preceding residual controls unchanged and appends its block
+callback to this evaluation's transformer options. Each callback owns its encoded
+hint and resolved strengths. It installs no model-global callback and retains no
+encoded hint on the control or checkpoint. Two controls compose in conditioning
+chain order, including when both schedules are active. Encoding runs per
+evaluation; this trades repeated VAE work for explicit temporary-state ownership.
+
+The optional source mask supplies additional checkpoint input channels. It does
+not suppress residuals outside the mask. Omission supplies unit mask channels.
+Effect masks and per-frame strengths remain unsupported.
+
+Image hints are encoded at full resolution, selected by explicit global spatial
+indexes from `context_window_mapping`, then cropped in `cond_areas` chunk order.
+`cond_full_shape` describes the pre-region input. Reordered windows and equal-size
+regions therefore retain their source coordinates. This consumer supports T=1
+image latents only; it rejects guide suffixes, packed multimodal windows and
+legacy window metadata without explicit mappings. The window producer must also
+permit the adapter: consumer tests alone do not establish end-to-end window
+integration. Multi-GPU cloning requires the patcher's ordinary cached factory;
+the adapter does not provide a private clone fallback.
+
+`tests-unit/qwen_diffsynth_control_test.py` executes tiny real Qwen forwards with
+deterministic initialized control weights. It compares fixed strength and stacked
+distinct schedules to direct block injection, checks concurrent branch isolation,
+global spatial selection, chunk-ordered regions, unchanged tail tokens, and source
+mask input channels. Its VAE is a deterministic tensor fixture, not a checkpoint
+VAE. These CPU checks do not establish real-checkpoint image quality or GPU and
+offloading behavior.
+
+### Other control-style model patches need family-specific adapters
+
+- Z-Image injects at noise-refiner and transformer blocks, carries recurrent
+  control state, and builds Flux-normalized control/inpaint latent channels.
+  Its mask changes checkpoint inputs. A conversion must retain those hooks and
+  make the recurrent state local to each evaluation.
+- Wan Uni3C advances a control hidden state across blocks and injects at an image
+  token offset. Its rendered-video encoding depends on full temporal geometry.
+  A conversion must use global frame mappings rather than resize each window as
+  an independent video or repeat the first conditioning chunk into every branch.
+- Anima LLLite changes self-attention Q/K/V, cross-attention Q and MLP inputs.
+  Its mask also supplies checkpoint input channels. It needs execution-local
+  attention and MLP callbacks, not a Qwen-style post-block residual adapter.
+
+Those existing node routes are not migrated by this Qwen library slice.

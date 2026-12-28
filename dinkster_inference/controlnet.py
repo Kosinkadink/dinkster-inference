@@ -239,10 +239,11 @@ class ControlBase:
             return self.previous_controlnet.inference_memory_requirements(dtype)
         return 0
 
-    def control_merge(self, control, control_prev, output_dtype, timestep=None):
-        out = {'input':[], 'middle':[], 'output': []}
-        scheduled_strength = 1.0
-        weights = {}
+    def control_is_active(self, timestep):
+        return self.timestep_range is None or not (timestep[0] > self.timestep_range[0] or timestep[0] < self.timestep_range[1])
+
+    def control_keyframe_values(self, timestep):
+        """Resolve scalar settings for residual and block-injection controls."""
         if self.keyframes:
             if self._keyframe_schedule is None or timestep is None:
                 raise RuntimeError("Scheduled control requires pre_run and a current timestep")
@@ -254,10 +255,15 @@ class ControlBase:
                 boundaries_by_dtype[timestep.dtype] = boundaries
             # One device-to-host scalar read, independent of schedule length.
             index = bisect_right(boundaries, -float(timestep[0]))
-            scheduled_strength, weights = values[index]
-            for key, values in weights.items():
-                if len(values) != len(control.get(key, ())):
-                    raise ValueError(f"Control weights for {key} require {len(control.get(key, ()))} values, got {len(values)}")
+            return values[index]
+        return 1.0, {}
+
+    def control_merge(self, control, control_prev, output_dtype, timestep=None):
+        out = {'input':[], 'middle':[], 'output': []}
+        scheduled_strength, weights = self.control_keyframe_values(timestep)
+        for key, values in weights.items():
+            if len(values) != len(control.get(key, ())):
+                raise ValueError(f"Control weights for {key} require {len(control.get(key, ()))} values, got {len(values)}")
 
         for key in control:
             control_output = control[key]
@@ -331,12 +337,8 @@ class ControlNet(ControlBase):
         if self.previous_controlnet is not None:
             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
 
-        if self.timestep_range is not None:
-            if t[0] > self.timestep_range[0] or t[0] < self.timestep_range[1]:
-                if control_prev is not None:
-                    return control_prev
-                else:
-                    return None
+        if not self.control_is_active(t):
+            return control_prev
 
         dtype = self.control_model.dtype
         if self.manual_cast_dtype is not None:
@@ -992,12 +994,8 @@ class T2IAdapter(ControlBase):
         if self.previous_controlnet is not None:
             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
 
-        if self.timestep_range is not None:
-            if t[0] > self.timestep_range[0] or t[0] < self.timestep_range[1]:
-                if control_prev is not None:
-                    return control_prev
-                else:
-                    return None
+        if not self.control_is_active(t):
+            return control_prev
 
         if self.cond_hint is None or x_noisy.shape[2] * self.compression_ratio != self.cond_hint.shape[2] or x_noisy.shape[3] * self.compression_ratio != self.cond_hint.shape[3]:
             if self.cond_hint is not None:
