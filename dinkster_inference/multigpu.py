@@ -69,8 +69,11 @@ class MultiGPUThreadPool:
                 except Exception as e:
                     result_q.put((None, e))
                 finally:
-                    # Do not retain the last job while the worker waits for more work.
+                    # Do not retain the last job or what it returned while the worker waits
+                    # for more work: the result is its consumer's once it is handed over,
+                    # and nobody's where the work could not leave its job.
                     del item, context, joined, fn, args, kwargs
+                    result = None
         finally:
             dinkster_inference.model_prefetch.cleanup_malloc_graph()
 

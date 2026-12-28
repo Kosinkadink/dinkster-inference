@@ -998,6 +998,46 @@ def test_work_queued_for_a_device_worker_keeps_its_job_until_it_is_done(world):
         pool.shutdown()
 
 
+def test_a_device_worker_that_waits_for_work_keeps_no_result(world, monkeypatch):
+    cpu = torch.device("cpu")
+    pool = MultiGPUThreadPool([cpu])
+    made = []
+
+    def make():
+        tensor = torch.zeros(4)
+        made.append(weakref.ref(tensor))
+        return tensor
+
+    def gone(reference):
+        # The worker lets go once it has handed the result over, which get_result does not wait for.
+        limit = time.monotonic() + 5
+        while reference() is not None and time.monotonic() < limit:
+            time.sleep(0.01)
+        return reference() is None
+
+    class NeverLeaves:
+        def __enter__(self):
+            pass
+
+        def __exit__(self, *error):
+            raise RuntimeError("release failed")
+
+    try:
+        pool.submit(cpu, make)
+        result, error = pool.get_result(cpu)
+        assert error is None and result is made[0]()
+        del result
+        assert gone(made[0]), "the worker keeps a tensor its consumer dropped"
+        # Work that returned and could not leave its job hands over the failure, not the result.
+        monkeypatch.setattr(memory_reservations, "current", lambda: types.SimpleNamespace(attach=NeverLeaves))
+        pool.submit(cpu, make)
+        result, error = pool.get_result(cpu)
+        assert result is None and str(error) == "release failed"
+        assert gone(made[1]), "the worker keeps a tensor nobody was given"
+    finally:
+        pool.shutdown()
+
+
 @pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")  # a join that only the collector undoes
 def test_a_call_is_wrapped_by_the_host_before_its_work_joins_the_job(world, monkeypatch):
     cpu = torch.device("cpu")
