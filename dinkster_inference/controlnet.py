@@ -806,6 +806,9 @@ def convert_mistoline(sd):
 
 def load_controlnet_state_dict(state_dict, model=None, model_options={}):
     controlnet_data = state_dict
+    if "controlnet_blocks.0.y_rms.weight" in controlnet_data:
+        from dinkster_inference.controlnet_patches import load_qwen_diffsynth_control
+        return load_qwen_diffsynth_control(controlnet_data, model_options)
     if 'after_proj_list.18.bias' in controlnet_data.keys(): #Hunyuan DiT
         return load_controlnet_hunyuandit(controlnet_data, model_options=model_options)
 

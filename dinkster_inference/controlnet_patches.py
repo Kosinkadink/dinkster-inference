@@ -2,9 +2,35 @@
 
 import torch
 
-from dinkster_inference import model_management, utils
+from dinkster_inference import model_management, model_patcher, ops, storage, utils
 from dinkster_inference.controlnet import ControlBase, StrengthType, broadcast_image_to
 from dinkster_inference.ldm.qwen_image.diffsynth import QwenImageBlockWiseControlNet
+
+
+def load_qwen_diffsynth_control(state_dict, model_options):
+    """Load a blockwise checkpoint through the ordinary ControlNet loader."""
+    required = ('img_in.weight', 'controlnet_blocks.0.y_rms.weight')
+    if any(key not in state_dict for key in required):
+        raise ValueError("Qwen DiffSynth checkpoint is missing its input projection or first control block")
+    count = 0
+    while f'controlnet_blocks.{count}.y_rms.weight' in state_dict:
+        count += 1
+    additional = state_dict['img_in.weight'].shape[1] - 64
+    if additional < 0 or additional % 4:
+        raise ValueError("Qwen DiffSynth input projection requires 64 latent features and whole mask channels")
+    dtype = model_options.get('dtype', utils.weight_dtype(state_dict))
+    offload = model_management.unet_offload_device()
+    model = QwenImageBlockWiseControlNet(
+        additional_in_dim=additional, num_layers=count,
+        dim=state_dict['img_in.weight'].shape[0], device=offload, dtype=dtype,
+        operations=model_options.get('custom_operations', ops.manual_cast),
+    )
+    patcher = model_patcher.CoreModelPatcher(
+        model, load_device=model_management.get_torch_device(), offload_device=offload,
+        fast_disk=storage.state_dict_fast_disk(state_dict),
+    )
+    model.load_state_dict(state_dict, assign=patcher.is_dynamic())
+    return QwenDiffSynthControl(patcher)
 
 
 class QwenDiffSynthControl(ControlBase):
@@ -19,6 +45,11 @@ class QwenDiffSynthControl(ControlBase):
             raise ValueError("Qwen DiffSynth control requires a Qwen blockwise control checkpoint")
         self.model_patch = model_patch
         self.source_mask = source_mask
+        self.supports_spatial_context_mapping = True
+
+    def set_source_mask(self, source_mask):
+        self.source_mask = source_mask
+        return self
 
     def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
         if vae is None:
@@ -74,6 +105,8 @@ class QwenDiffSynthControl(ControlBase):
             raise ValueError("Qwen DiffSynth windows require explicit context_window_mapping")
         full_shape = mapping.full_shape if mapping is not None else (
             *x_noisy.shape[:2], *transformer_options.get('cond_full_shape', x_noisy.shape[2:]))
+        if len(full_shape) == 5 and full_shape[2] != 1:
+            raise ValueError("Qwen DiffSynth control supports single-frame image latents")
         compression = self.vae.spacial_compression_encode()
         hint = self.cond_hint_original
         if hint.shape[-2:] != (full_shape[-2] * compression, full_shape[-1] * compression):

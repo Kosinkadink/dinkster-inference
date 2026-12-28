@@ -65,6 +65,16 @@ custom node, Rust runtime, or private allocator build.
 
 ## Qwen DiffSynth conditioning controls
 
+`load_controlnet` detects Qwen DiffSynth checkpoints from their block signature
+and returns the conditioning control directly. In workflows, put the checkpoint
+in the ordinary `controlnet` model folder and use Load ControlNet Model followed
+by Apply ControlNet. No MODEL_PATCH conversion node is needed. Apply ControlNet's
+optional advanced keyframes configure this shared schedule; leaving them empty
+keeps fixed-strength behavior. Its separate `source_mask` input supplies the
+checkpoint's extra channels and is not an effect mask. The old DiffSynth model
+patch route rejects these checkpoints with a message naming the direct loader;
+Qwen 2.1 Fun and Z-Image model-patch routes remain separate.
+
 `controlnet_patches.QwenDiffSynthControl(model_patch, source_mask=None)` adapts a
 Qwen blockwise DiffSynth checkpoint to the ordinary conditioning control chain.
 Set its image hint and VAE with `set_cond_hint`, then use the same `pre_run`,

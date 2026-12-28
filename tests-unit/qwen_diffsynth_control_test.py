@@ -4,13 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from safetensors.torch import save_file
 
 from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import model_patcher, ops
-from dinkster_inference.controlnet import ControlKeyframe
+from dinkster_inference import ops
+from dinkster_inference.controlnet import ControlKeyframe, load_controlnet, load_controlnet_state_dict
 from dinkster_inference.controlnet_patches import QwenDiffSynthControl
 from dinkster_inference.ldm.qwen_image.diffsynth import QwenImageBlockWiseControlNet
 from dinkster_inference.ldm.qwen_image.model import QwenImageTransformer2DModel
@@ -25,7 +26,7 @@ class ImageVAE:
 
 
 @pytest.fixture
-def models():
+def models(tmp_path):
     generator = torch.Generator().manual_seed(2374)
     base = QwenImageTransformer2DModel(num_layers=2, attention_head_dim=8,
                                      num_attention_heads=1, joint_attention_dim=8,
@@ -36,8 +37,13 @@ def models():
     for model in (base, control):
         for parameter in model.parameters():
             parameter.data.copy_(torch.randn(parameter.shape, generator=generator) * 0.1)
-    patcher = model_patcher.CoreModelPatcher(control, load_device=torch.device('cpu'), offload_device=torch.device('cpu'))
-    return base, patcher
+    path = tmp_path / 'qwen-diffsynth.safetensors'
+    save_file(control.state_dict(), path)
+    loaded = load_controlnet(str(path))
+    assert isinstance(loaded, QwenDiffSynthControl)
+    for name, tensor in control.state_dict().items():
+        torch.testing.assert_close(loaded.model_patch.model.state_dict()[name], tensor, rtol=0, atol=0)
+    return base, loaded.model_patch
 
 
 def reference_patch(model, hint, strengths):
@@ -136,6 +142,10 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
             SimpleNamespace(axis='height', dim=2, indices=(2, 0)),
             SimpleNamespace(axis='width', dim=3, indices=(3, 1)),
         )), (None, None), hint[..., (2, 0), :][..., (3, 1)].repeat(2, 1, 1, 1)),
+        (SimpleNamespace(full_shape=(2, 16, 3, 4), axes=(
+            SimpleNamespace(axis='height', dim=2, indices=(2, 2)),
+            SimpleNamespace(axis='width', dim=3, indices=(3, 0)),
+        )), (None, None), hint[..., (2, 2), :][..., (3, 0)].repeat(2, 1, 1, 1)),
         (None, ((2, 2, 1, 2), (2, 2, 0, 0)), torch.cat((hint[..., 1:, 2:], hint[..., :2, :2]))),
     ):
         options = {'cond_areas': areas, 'cond_full_shape': (3, 4),
@@ -151,6 +161,10 @@ def test_qwen_windows_and_equal_sized_regional_crops_keep_global_hint_coordinate
         assert original_patches == {'double_block': []}
     with pytest.raises(ValueError, match='explicit context_window_mapping'):
         control.get_control(x, torch.tensor([0.5]), {}, 2, {'context_window': object()})
+    with pytest.raises(ValueError, match='single-frame'):
+        control.get_control(x, torch.tensor([0.5]), {}, 2, {
+            'context_window_mapping': (SimpleNamespace(full_shape=(2, 16, 2, 3, 4), axes=()),),
+        })
 
 
 @pytest.mark.parametrize('supplied_mask', [False, True])
@@ -160,10 +174,10 @@ def test_qwen_checkpoint_source_mask_is_encoded_as_input_channels(supplied_mask)
     generator = torch.Generator().manual_seed(2375)
     for parameter in model.parameters():
         parameter.data.copy_(torch.randn(parameter.shape, generator=generator) * 0.1)
-    patcher = model_patcher.CoreModelPatcher(model, load_device=torch.device('cpu'), offload_device=torch.device('cpu'))
     hint = torch.linspace(0, 1, 48).reshape(1, 3, 4, 4)
     source_mask = torch.tensor([[[0., 1.], [0.25, 0.75]]]) if supplied_mask else None
-    control = QwenDiffSynthControl(patcher, source_mask).set_cond_hint(hint, strength=0.6, vae=ImageVAE())
+    control = load_controlnet_state_dict(model.state_dict()).set_source_mask(source_mask)
+    control.set_cond_hint(hint, strength=0.6, vae=ImageVAE())
     control.pre_run(None, lambda p: 1 - p)
     options = {}
     control.get_control(torch.zeros(1, 16, 1, 4, 4), torch.tensor([0.5]), {}, 1, options)
