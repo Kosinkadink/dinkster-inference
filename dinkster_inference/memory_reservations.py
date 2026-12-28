@@ -1340,8 +1340,10 @@ def _do(taken):
 
 def settle():
     """Does the work of the finalizers of the patchers that have gone and whose models
-    nothing is busy with. A thread that has the lock leaves it for when it lets go."""
-    if LOCK.mine():
+    nothing is busy with. A thread that has the lock leaves it for when it lets go. A
+    thread inside a `taking_pins` block leaves it to the next thread that looks: it may be
+    inside a load or a page-out, and lets go of the lock at every pin it takes."""
+    if LOCK.mine() or getattr(_TAKING_HERE, "blocks", 0):
         return
     while _do(_claim_work()):
         pass
@@ -1434,6 +1436,8 @@ def _ensure_not_alone(patcher):
 # The models a thread is taking pinned memory from, by `id`, with the thread, the device of
 # the model and the device the thread has work on.
 _TAKING_PINS = {}
+# Per thread, the `taking_pins` blocks it is inside, with a claim or without.
+_TAKING_HERE = threading.local()
 
 
 def _pins_in_use(me, patcher):
@@ -1489,26 +1493,31 @@ def taking_pins(patcher):
     claim, as where the model is in use, and falls back as it does wherever no pin can be
     had."""
     key, taken = id(patcher.model), False
-    # The caller may be inside a load or a page-out: it does no finalizer's work here.
-    if LOCK.acquire(blocking=False, look=False):
-        try:
-            taken = (not _trimming(placed_device(patcher)) and key not in _TAKING_PINS
-                     and not _pins_in_use(_CURRENT.get(), patcher))
-            if taken:
-                _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
-                # Read after the claim is put down (`_claim_work`).
-                if finalizing(patcher.model):
-                    del _TAKING_PINS[key]
-                    taken = False
-        finally:
-            LOCK.release(look=False)
+    # The caller may be inside a load or a page-out: it does no finalizer's work, here or
+    # where it lets go of the lock inside the block (`settle`).
+    _TAKING_HERE.blocks = getattr(_TAKING_HERE, "blocks", 0) + 1
     try:
-        yield taken
+        if LOCK.acquire(blocking=False, look=False):
+            try:
+                taken = (not _trimming(placed_device(patcher)) and key not in _TAKING_PINS
+                         and not _pins_in_use(_CURRENT.get(), patcher))
+                if taken:
+                    _TAKING_PINS[key] = (threading.get_ident(), placed_device(patcher), _AT_WORK.get())
+                    # Read after the claim is put down (`_claim_work`).
+                    if finalizing(patcher.model):
+                        del _TAKING_PINS[key]
+                        taken = False
+            finally:
+                LOCK.release(look=False)
+        try:
+            yield taken
+        finally:
+            if taken:
+                # Without the lock: this ends a claim and admits nothing, and a thread that
+                # holds the lock may be waiting for this one.
+                del _TAKING_PINS[key]
     finally:
-        if taken:
-            # Without the lock: this ends a claim and admits nothing, and a thread that holds
-            # the lock may be waiting for this one.
-            del _TAKING_PINS[key]
+        _TAKING_HERE.blocks -= 1
 
 
 @contextlib.contextmanager
