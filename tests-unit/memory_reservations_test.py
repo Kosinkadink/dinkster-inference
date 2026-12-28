@@ -569,20 +569,22 @@ def test_a_load_the_device_runs_out_of_memory_for_is_refused_with_the_error_as_i
     patcher.detach()
 
 
-def test_a_module_no_patcher_wraps_is_one_jobs_alone_for_a_block(world):
+@pytest.mark.parametrize("guard", [memory_reservations.exclusive, memory_reservations.executing])
+def test_a_module_no_patcher_wraps_is_one_jobs_alone_for_a_block(world, guard):
     module = torch.nn.Linear(2, 2)
     a, b = Job(), Job()
 
-    def alone(then=lambda: None):
-        with memory_reservations.exclusive((), [module]):
+    def alone(then=lambda: None, guard=guard):
+        with guard((), places=[module, module]):
             then()
 
     def fails():
         # Another job, and a caller with no job, is told while the first moves, runs or copies it.
         for use in (b.run, contextvars.Context().run):
-            with pytest.raises(memory_reservations.AdmissionRefused, match="^Linear is another job's alone") as refused:
-                use(alone)
-            assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, None, True)
+            for other_guard in (memory_reservations.exclusive, memory_reservations.executing):
+                with pytest.raises(memory_reservations.AdmissionRefused, match="^Linear is") as refused:
+                    use(alone, guard=other_guard)
+                assert (refused.value.reason, refused.value.device, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, None, True)
         # The job's own blocks are not refused, and a model loads beside it.
         alone()
         b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=1 * GIB)

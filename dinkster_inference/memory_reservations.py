@@ -623,6 +623,12 @@ def exclusive(patchers, places=()):
                     raise AdmissionRefused(
                         f"{named} is another job's alone while that job changes it; it may be changed when that is done",
                         MODEL_IN_USE, None, 0, 0, True)
+                mine = me.running.get(place)
+                if _run_elsewhere(place) or (mine is not None and mine not in _RUNS.get()):
+                    raise AdmissionRefused(
+                        f"{place.__class__.__name__} is run by another job, or by another run of this job; "
+                        "it may be changed when that run is over",
+                        MODEL_IN_USE, None, 0, 0, True)
             taken = [mine for mine in [*(patcher.model for patcher in patchers), *places] if mine not in me.alone]
             me.alone.update(taken)
         try:
@@ -642,7 +648,7 @@ _RUNS = contextvars.ContextVar("dinkster_inference_model_runs", default=frozense
 
 
 @contextlib.contextmanager
-def executing(patchers):
+def executing(patchers, *, places=()):
     """Says that the calling context's job runs the models of `patchers` for the length of a
     `with` block: from before it prepares them, through their forwards, until it has
     cleaned up. A run keeps state on the model itself, so one model is not run twice at
@@ -657,6 +663,10 @@ def executing(patchers):
     which is over when the last of its blocks is left. A block entered from any other
     context of the job is another run of the model, and is refused the same way.
 
+    `places` are shared objects no patcher wraps, such as bare control modules and their
+    mutable wrappers. They share the same run lifetime and conflict with `exclusive`.
+    Repeated objects, including a place also named by a patcher, are claimed once.
+
     Loaded weights are still shared. A job that only loads a model another job runs, as
     the same patcher or a clone that leaves the model as it is, joins the loaded model
     as before, and may run it once the other run is over.
@@ -669,15 +679,24 @@ def executing(patchers):
     with job() as me:
         with LOCK:
             inside = _RUNS.get()
-            for patcher in patchers:
-                _ensure_not_alone(patcher)
-                mine = me.running.get(patcher.model)
-                if _run_elsewhere(patcher.model) or (mine is not None and mine not in inside):
+            models = {patcher.model: patcher for patcher in patchers}
+            for place in places:
+                models.setdefault(place, None)
+            for model, patcher in models.items():
+                if patcher is not None:
+                    _ensure_not_alone(patcher)
+                elif any(model in active.alone for active in _JOBS if active is not me):
                     raise AdmissionRefused(
-                        f"{patcher.model.__class__.__name__} is run by another job, or by another run of this "
+                        f"{model.__class__.__name__} is another job's alone while that job changes it; "
+                        "it may run when that is done", MODEL_IN_USE, None, 0, 0, True)
+                mine = me.running.get(model)
+                if _run_elsewhere(model) or (mine is not None and mine not in inside):
+                    raise AdmissionRefused(
+                        f"{model.__class__.__name__} is run by another job, or by another run of this "
                         "job, and one model is not run twice at once; it may run when that run is over",
-                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
-            runs = [(patcher.model, me.running.setdefault(patcher.model, _Run())) for patcher in patchers]
+                        MODEL_IN_USE, patcher.load_device if patcher is not None else None,
+                        patcher.model_size() if patcher is not None else 0, 0, True)
+            runs = [(model, me.running.setdefault(model, _Run())) for model in models]
             for _, run in runs:
                 run.blocks += 1
         entered = _RUNS.set(inside.union(run for _, run in runs))
