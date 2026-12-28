@@ -6,7 +6,9 @@ returns one whose forward runs each block on the device that keeps it:
 
 - `plan_spans` cuts the blocks, in the order the model runs them, into one range per
   device: by forced block counts, by shares of the weights, or by the room each device
-  has. It reports the ranges and bytes it uses and refuses what it cannot honor;
+  has. It reports the ranges and bytes it uses and refuses what it cannot honor. A cut
+  by room is made when sampling is prepared, from what each device has free then and
+  the working memory the model asks for the latent at hand;
 - on every device's patcher the blocks another device keeps are replaced by `PlacedBlock`
   through object patches, so a device loads, stages and keeps only its own range. The
   model's own block loop runs unchanged on the first device. A `PlacedBlock` passes the
@@ -63,13 +65,16 @@ def plan_spans(sizes, devices, counts=None, shares=None, room=None):
     - `shares`: relative weight bytes per device; each boundary is the block boundary
       nearest to its share;
     - neither: `room`, the weight bytes each device can keep. The first devices take what
-      they have room for. When all devices together are short, the blocks are shared in
-      proportion to room and each device stages what it cannot keep.
+      they have room for. When all devices together are short, every device takes its
+      room and an equal part of what is missing, and stages what it cannot keep: the
+      working memory a room leaves out is the same guess on every device, so an equal
+      part errs alike on all of them.
 
     With `counts` or `shares`, a `room` is a limit: a range that exceeds its device's room
     is refused with the shortfall. A device left without blocks has no span.
     """
     count, total = len(sizes), sum(sizes)
+    limit = room if counts is not None or shares is not None else None
     if counts is not None and shares is not None:
         raise PlacementRefused("give block counts or shares, not both")
     for name, given in (("counts", counts), ("shares", shares), ("room", room)):
@@ -93,7 +98,7 @@ def plan_spans(sizes, devices, counts=None, shares=None, room=None):
                     # Whole blocks do not pack into the rooms although their bytes would.
                     shares = room
             else:
-                shares = room
+                shares = [free + (total - sum(room)) / len(room) for free in room]
         if shares is not None:
             if any(s < 0 for s in shares) or sum(shares) <= 0:
                 raise PlacementRefused(f"shares {tuple(shares)} leave no device a part of the weights")
@@ -106,8 +111,8 @@ def plan_spans(sizes, devices, counts=None, shares=None, room=None):
                 bounds.append(nearest)
             bounds.append(count)
     spans = _cut(sizes, devices, bounds)
-    if room is not None and (counts is not None or (shares is not None and shares is not room)):
-        by_device = dict(zip(devices, room))
+    if limit is not None:
+        by_device = dict(zip(devices, limit))
         short = [(span, span.bytes - by_device[span.device]) for span in spans if span.bytes > by_device[span.device]]
         if short:
             raise PlacementRefused("; ".join(
@@ -297,11 +302,14 @@ class _Count(dict):
 class BlockPlacement:
     """The state `place_blocks` registers on a model patcher."""
 
-    def __init__(self, family, lengths, spans):
+    def __init__(self, family, lengths, spans, sizes=None):
         self.family = family
         # (attribute, blocks before it in the model's order, its blocks)
         self.lists = [(name, sum(lengths[:i]), length) for i, (name, length) in enumerate(zip(family.lists, lengths))]
         self.spans = spans
+        # The blocks' weight bytes when the cut is made by room, at each sampling.
+        self.sizes = sizes
+        self.room = None
         # device -> blocks it ran in another device's place, and bytes that crossed to it.
         self.ran: dict = _Count()
         self.moved: dict = _Count()
@@ -329,6 +337,23 @@ class BlockPlacement:
         # A copy is cloned from the first device's patcher and takes its stand-ins with it.
         self.patch(clone)
 
+    def prepare_sampling(self, executor, model, noise_shape, conds, *args, **kwargs):
+        if self.sizes is not None:
+            import dinkster_inference.sampler_helpers
+
+            # What each device has free, counting what this model already keeps there, less the
+            # working memory of a forward, which any device needs for the blocks it runs.
+            working, _ = dinkster_inference.sampler_helpers.estimate_memory(model, noise_shape, conds)
+            working += dinkster_inference.model_management.minimum_inference_memory()
+            patchers = [model] + model.get_additional_models_with_key("multigpu")
+            room = [max(0, int(dinkster_inference.model_management.get_free_memory(patcher.load_device)
+                               + patcher.loaded_size() - working)) for patcher in patchers]
+            room[0] = max(0, room[0] - (model.model_size() - sum(self.sizes)))
+            self.room = room
+            self.spans = plan_spans(self.sizes, [patcher.load_device for patcher in patchers], room=room)
+            self.patch(model)
+        return executor(model, noise_shape, conds, *args, **kwargs)
+
     def calc_cond_batch(self, executor, model, conds, x_in, timestep, model_options):
         clones = model_options.get("multigpu_clones")
         pool = model_options.get("multigpu_thread_pool")
@@ -347,9 +372,9 @@ def place_blocks(model, counts=None, shares=None, room=None):
     """A clone of `model` whose blocks are placed over its devices, and the placement.
 
     `counts`, `shares` and `room` are per device, the patcher's own first and its copies in
-    their order, as `plan_spans` takes them. With none of them the room is each device's
-    free memory less the library's working reserve, and less the weights outside the
-    blocks on the first device.
+    their order, as `plan_spans` takes them. With none of them the cut is made each time
+    sampling is prepared, by the room the devices have then; until the first, every block
+    stays on the first device.
     """
     if not model.is_dynamic():
         raise PlacementRefused("blocks are placed only under dynamic placement: the older patcher fills a device "
@@ -367,13 +392,14 @@ def place_blocks(model, counts=None, shares=None, room=None):
         raise PlacementRefused("the model's blocks are placed already")
     devices = [model.load_device] + [copy.load_device for copy in copies]
     sizes = [dinkster_inference.model_management.module_size(block) for blocks in lists for block in blocks]
+    lengths = [len(blocks) for blocks in lists]
     if counts is None and shares is None and room is None:
-        reserve = dinkster_inference.model_management.minimum_inference_memory()
-        room = [max(0, int(dinkster_inference.model_management.get_free_memory(device) - reserve)) for device in devices]
-        room[0] = max(0, room[0] - (model.model_size() - sum(sizes)))
-    placement = BlockPlacement(family, [len(blocks) for blocks in lists], plan_spans(sizes, devices, counts, shares, room))
+        placement = BlockPlacement(family, lengths, [Span(devices[0], 0, len(sizes), sum(sizes))], sizes)
+    else:
+        placement = BlockPlacement(family, lengths, plan_spans(sizes, devices, counts, shares, room))
     model = model.clone()
     placement.patch(model)
+    model.add_wrapper_with_key(dinkster_inference.patcher_extension.WrappersMP.PREPARE_SAMPLING, RUN, placement.prepare_sampling)
     model.add_callback_with_key(dinkster_inference.patcher_extension.CallbacksMP.ON_MATCH_MULTIGPU_CLONES, RUN, placement.match)
     model.add_wrapper_with_key(dinkster_inference.patcher_extension.WrappersMP.CALC_COND_BATCH, RUN, placement.calc_cond_batch)
     model.match_multigpu_clones()

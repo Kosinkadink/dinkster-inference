@@ -46,8 +46,10 @@ def test_room_alone_fills_the_first_devices_and_shares_a_shortage():
     sizes = [10] * 10
     assert ranges(plan_spans(sizes, [A, B], room=(100, 100))) == [(A, 0, 10)]
     assert ranges(plan_spans(sizes, [A, B], room=(35, 80))) == [(A, 0, 3), (B, 3, 10)]
-    # 60 bytes of room for 100 bytes of blocks: shared one to two, and no refusal.
-    assert ranges(plan_spans(sizes, [A, B], room=(20, 40))) == [(A, 0, 3), (B, 3, 10)]
+    # 60 bytes of room for 100 bytes of blocks: each device takes 20 bytes beyond its room,
+    # and no refusal. In proportion to room the cut would fall after block three.
+    assert ranges(plan_spans(sizes, [A, B], room=(20, 40))) == [(A, 0, 4), (B, 4, 10)]
+    assert ranges(plan_spans(sizes, [A, B], room=(0, 0))) == [(A, 0, 5), (B, 5, 10)]
     with pytest.raises(PlacementRefused, match="needs counts, shares or each device's room"):
         plan_spans(sizes, [A, B])
 
