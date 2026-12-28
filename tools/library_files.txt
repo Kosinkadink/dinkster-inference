@@ -8,6 +8,9 @@ LICENSE LICENSE
 packaging README.md
 tooling UPSTREAM_SYNC_GUARDED_PATHS
 library comfy/__init__.py
+library dinkster_inference/ldm/magi2/conditioning.py
+library dinkster_inference/ldm/magi2/sampling.py
+tests tests-unit/magi2_sampling_test.py
 library dinkster_inference/anonymous_file.py
 library dinkster_inference/audio.py
 library dinkster_inference/audio_encoders/audio_encoders.py
