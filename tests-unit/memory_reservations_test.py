@@ -3707,3 +3707,28 @@ def test_a_patcher_that_goes_does_no_work_on_a_model_whose_run_is_not_shown_to_h
         go_on.set()
         if not job_ends:
             a.end()
+
+
+def test_a_patcher_that_goes_while_a_run_is_not_shown_done_does_its_work_when_the_job_ends(world, monkeypatch):
+    """What a run queued on its device is not shown to have run when its last block is
+    left: the job runs the model until it ends. Nothing is loaded and no run ends after
+    that."""
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "thread"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Mark(stream) for stream in streams])
+    monkeypatch.setattr(memory_reservations, "work_done", lambda marks: None)
+    model = Injected()
+    a = Job()
+    loading = model.shared.clone()
+    assert torch.equal(a.run(sample, loading), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    del loading
+    gc.collect()
+    assert model.seen() == before
+    a.end()
+    after = model.seen()
+    done = after[0][len(before[0]):]
+    assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    mm.free_memory(1e30, torch.device("cpu"))
+    assert torch.equal(model.alone(model.base.clone()), model.plain)
