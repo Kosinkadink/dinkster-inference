@@ -267,6 +267,7 @@ library dinkster_inference/lora_convert.py
 library dinkster_inference/mediapipe/face_geometry.py
 library dinkster_inference/mediapipe/face_landmarker.py
 library dinkster_inference/memory_management.py
+library dinkster_inference/memory_reservations.py
 library dinkster_inference/model_base.py
 library dinkster_inference/model_detection.py
 library dinkster_inference/model_management.py
@@ -465,6 +466,8 @@ tests tests-unit/comfy_test/writable_weights_cuda.py
 tests tests-unit/dependencies_test.py
 tests tests-unit/gguf_test.py
 tests tests-unit/library_files_test.py
+tests tests-unit/memory_reservations_cuda.py
+tests tests-unit/memory_reservations_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/qwen_image_generation_test.py
