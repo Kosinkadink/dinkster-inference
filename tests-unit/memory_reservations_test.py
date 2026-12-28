@@ -3638,3 +3638,72 @@ def test_a_patcher_that_goes_as_the_run_of_its_model_ends_does_its_work_without_
     gc.collect()
     mm.free_memory(1e30, torch.device("cpu"))
     assert model.seen()[2:] == ("as loaded", 0)
+
+
+@pytest.mark.parametrize("the_run", ["has queued work that has not run", "is that of a job that waits to end"])
+def test_a_patcher_that_goes_does_no_work_on_a_model_whose_run_is_not_shown_to_have_run(world, monkeypatch, the_run):
+    """The block of the run is left, and the patcher that loaded the model goes while the
+    device may still read the model for that run. A job whose wait fails keeps the patcher
+    itself, with its models."""
+    class Queued(Mark):
+        ran = False
+
+        def query(self):
+            return self.ran
+
+    queued, measured, waiting, go_on = [], [], threading.Event(), threading.Event()
+    job_ends = the_run == "is that of a job that waits to end"
+
+    def marked(streams):
+        queued.extend(Queued(key) for key in streams if measured)
+        return queued[len(queued) - len(streams):] if measured else []
+
+    def work_done(marks):
+        if marks and job_ends and not waiting.is_set():
+            waiting.set()
+            assert go_on.wait(10)
+        for mark in marks:
+            mark.ran = True
+
+    def another_run_ends():
+        with memory_reservations.executing([other]):
+            pass
+
+    monkeypatch.setattr(memory_reservations, "thread_streams", lambda devices: {(device, "default"): None for device in devices})
+    monkeypatch.setattr(memory_reservations, "marked", marked)
+    monkeypatch.setattr(memory_reservations, "work_done", work_done)
+    model, other = Injected(), sampled_model()
+    measured.append(True)
+    a, loading = Job(), [model.shared.clone()]
+    assert torch.equal(a.run(sample, loading[0]), model.with_injection)
+    before = model.seen()
+    assert before[2:] == ("flipped", 1)
+    ending = threading.Thread(target=a.end)
+    if job_ends:
+        # What the run marked has run. The job's own wait, for everything it queued, is not over.
+        for mark in queued:
+            mark.ran = True
+        ending.start()
+        assert waiting.wait(10)
+    try:
+        loading.clear()
+        gc.collect()
+        # The run has the model as its patcher left it, also once a run of another model is over.
+        another_run_ends()
+        assert model.seen() == before
+        if job_ends:
+            go_on.set()
+            ending.join(10)
+            assert not ending.is_alive() and not memory_reservations._JOBS
+        else:
+            for mark in queued:
+                mark.ran = True
+        # What the run queued has run. The patcher does its work, once, when the next block of a run is left.
+        another_run_ends()
+        after = model.seen()
+        done = after[0][len(before[0]):]
+        assert after[2:] == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    finally:
+        go_on.set()
+        if not job_ends:
+            a.end()
