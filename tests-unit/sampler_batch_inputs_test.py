@@ -44,6 +44,7 @@ class Model:
 
     def apply_model(self, x, timestep, **c):
         options = c['transformer_options']
+        assert 'control_inputs' not in options
         self.calls.append((x.shape[0], options['uuids'], options['cond_or_uncond']))
         self.events.append(('model',))
         value = c['value'].reshape(-1, 1, 1, 1)
@@ -259,6 +260,62 @@ def test_input_changing_calc_wrappers_stay_serial_and_preplanning_refuses_them()
     actual = samplers.calc_cond_batch(model, conditions, x, t, options)
     torch.testing.assert_close(actual[0], torch.full_like(x, 33), rtol=0, atol=0)
     assert calls == [True] and model.calls == [(1, ['replacement'], [0])]
+
+
+@pytest.mark.parametrize('cfg', [False, True])
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_control_payload_is_private_to_control_evaluation_and_cleared_on_retry(cfg, wrapped):
+    seen = []
+
+    class Control(controlnet.ControlBase):
+        fail = True
+
+        def _prepare_inputs(self, x, t, cond, batched_number, options):
+            return {'hint': torch.full_like(x, 3)}
+
+        def get_control(self, x, t, cond, batched_number, options):
+            assert cond['transformer_options'] is options
+            hint = options['control_inputs'][self]['hint']
+            seen.append(options)
+            if self.fail:
+                raise RuntimeError('control refused')
+            return {'output': [hint]}
+
+    def wrapper(apply, inputs):
+        assert 'control_inputs' not in inputs['c']['transformer_options']
+        return apply(inputs['input'], inputs['timestep'], **inputs['c'])
+
+    control, model = Control(), Model()
+    control.pre_run(None, lambda p: 1 - p)
+    x, t = torch.zeros(1, 1, 2, 3), torch.tensor([0.5])
+    caller_options = {'keep': 'caller', 'sample_sigmas': t}
+    options = {'transformer_options': caller_options}
+    pool = MultiGPUThreadPool([torch.device('cpu')]) if cfg else None
+    if cfg:
+        options.update(multigpu_clones={torch.device('cpu'): SimpleNamespace(model=model)}, multigpu_thread_pool=pool)
+    if wrapped:
+        options['model_function_wrapper'] = wrapper
+
+    def evaluate(with_control):
+        conditions = [[conditioning(2, 'condition', **({'control': control} if with_control else {}))]]
+        if cfg:
+            return samplers.calc_cond_batch(model, conditions, x, t, options)
+        plan = samplers.prepare_cond_batch_inputs(model, conditions, x, t, options)
+        return samplers.calc_cond_batch_prepared(model, plan)
+
+    try:
+        torch.testing.assert_close(evaluate(False)[0], x + 2, rtol=0, atol=0)
+        with pytest.raises(RuntimeError, match='control refused'):
+            evaluate(True)
+        assert seen and all('control_inputs' not in options for options in seen)
+        assert caller_options == {'keep': 'caller', 'sample_sigmas': t}
+        control.fail = False
+        torch.testing.assert_close(evaluate(True)[0], x + 5, rtol=0, atol=0)
+        assert all('control_inputs' not in options for options in seen)
+        assert caller_options == {'keep': 'caller', 'sample_sigmas': t}
+    finally:
+        if pool is not None:
+            pool.shutdown()
 
 
 @pytest.mark.parametrize('failure', [None, 'preparation', 'missing payload', 'forward', 'undispatched'])

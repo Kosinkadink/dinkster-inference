@@ -2194,6 +2194,7 @@ def test_cfg_stream_handoffs_cover_prepared_hints_and_nested_worker_outputs(worl
 
     class Model(Sampled):
         def apply_model(self, x, timestep, control, transformer_options):
+            assert 'control_inputs' not in transformer_options
             assert threading.get_ident() != caller and len(prepared) % 2 == 0
             device = transformer_options['multigpu_thread_device']
             output = torch.zeros_like(x)
@@ -2209,7 +2210,10 @@ def test_cfg_stream_handoffs_cover_prepared_hints_and_nested_worker_outputs(worl
     options = {'multigpu_clones': dict.fromkeys(devices, model), 'multigpu_thread_pool': pool,
                'transformer_options': {'sample_sigmas': torch.ones(1)}}
     if wrapped:
-        options['model_function_wrapper'] = lambda apply, arguments: apply(arguments['input'], arguments['timestep'], **arguments['c'])
+        def wrapper(apply, arguments):
+            assert 'control_inputs' not in arguments['c']['transformer_options']
+            return apply(arguments['input'], arguments['timestep'], **arguments['c'])
+        options['model_function_wrapper'] = wrapper
     areas = ((2, 2, 0, 0), (2, 2, 1, 2))
     conds = [[{'model_conds': {}, 'uuid': (i, j), 'control': control, 'area': area}
               for j, area in enumerate(areas)] for i, control in enumerate(controls)]
