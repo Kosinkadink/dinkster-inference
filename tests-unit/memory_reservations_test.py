@@ -5484,3 +5484,105 @@ def test_no_work_of_a_patcher_that_has_gone_starts_while_a_pressure_trim_of_its_
     assert meanwhile == [((("flipped", 1), []), False)]
     assert state_of_the_model == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
     assert not memory_reservations._LEFT
+
+
+def test_probe_cancelled_work_at_the_end_of_a_call_that_trims(world, monkeypatch, request):
+    """Not a retained test. The patchers of two models have gone and their work waits for a
+    run. The run is over while a pressure trim waits, so the call that trims does the
+    work when it ends, and the work of the first is cancelled there. Shows what is left:
+    the count of calls under way, the device being trimmed, the claims, the work of the
+    second, and whether the job and a later call go on."""
+    first, second = Cleanup(monkeypatch), Cleanup(monkeypatch)
+    state = request.getfixturevalue("async_pool")
+    cancelled, during = asyncio.CancelledError(), []
+
+    def cancel(*arguments):
+        raise cancelled
+
+    first.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    models = [first.model.base.model, second.model.base.model]
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    for going in (first, second):
+        going.loading.clear()
+        gc.collect()
+    assert [left.model for left in memory_reservations._LEFT] == models
+
+    def during_trim():
+        standing[0] = False
+        memory_reservations.settle()
+        during.append((second.since_the_load(), [left.model for left in memory_reservations._LEFT] == models))
+
+    state.before_trim = during_trim
+    job, raised = Job(), []
+    try:
+        try:
+            job.run(mm.free_memory, 95, OTHER)
+        except asyncio.CancelledError as error:
+            raised.append(error)
+        facts = {
+            "library file": memory_reservations.__file__,
+            "trims": list(state.calls),
+            "during the trim": during,
+            "the call raised the cancellation": raised == [cancelled],
+            "calls under way": memory_reservations._CHANGING,
+            "devices being trimmed": list(memory_reservations._TRIMMING),
+            "claims taken": [memory_reservations.finalizing(model) for model in models],
+            "work left is the second's": [left.model for left in memory_reservations._LEFT] == [models[1]],
+        }
+        with memory_reservations.taking_pins(second.joining) as taken:
+            facts["pins of the second can be taken"] = taken
+        memory_reservations.settle()
+        facts["the second after one look"] = second.since_the_load()
+        state.driver[OTHER], state.cached[OTHER], state.before_trim = 20, 200, None
+        facts["during the trim"] = list(during)
+        facts["a later call"] = job.run(mm.free_memory, 95, OTHER)
+        facts["trims after it"] = list(state.calls)
+        # The model is on the CPU, of which the allocator of the trim tests says nothing.
+        state.driver[torch.device("cpu")], state.cached[torch.device("cpu")] = 10 * GIB, 0
+        facts["the second runs"] = torch.equal(job.run(sample, second.joining), second.model.with_injection)
+    finally:
+        job.end()
+    facts["jobs left"] = len(memory_reservations._JOBS)
+    for name, fact in facts.items():
+        print(name + ":", fact)
+    assert facts["the call raised the cancellation"] and facts["calls under way"] == 0 and not facts["devices being trimmed"]
+    assert facts["claims taken"] == [False, False] and facts["work left is the second's"] and facts["pins of the second can be taken"]
+    assert during == [((("flipped", 1), []), True)] and facts["trims"] == [(OTHER, 75)]
+    state_of_the_second, done = facts["the second after one look"]
+    assert state_of_the_second == ("as loaded", 0) and (done.count("eject"), done.count("detach")) == (1, 1)
+    assert facts["a later call"] == [] and facts["trims after it"] == [(OTHER, 75), (OTHER, 75)]
+    assert facts["the second runs"] and facts["jobs left"] == 0
+
+
+def test_probe_cancelled_work_where_a_job_ends(world, monkeypatch):
+    """Not a retained test. The work of a patcher that has gone is first looked for where a
+    job ends, and is cancelled there. Shows whether the job has ended all the same."""
+    cleanup = Cleanup(monkeypatch)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    cleanup.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    a = Job()
+    a.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=4 * GIB)
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    cleanup.loading.clear()
+    gc.collect()
+    standing[0] = False
+    assert [left.model for left in memory_reservations._LEFT] == [cleanup.model.base.model]
+    raised = []
+    for step in (a.end, memory_reservations.settle):
+        try:
+            step()
+        except asyncio.CancelledError as error:
+            raised.append(error)
+    facts = {"raised once, by the end of the job": raised == [cancelled], "work left": len(memory_reservations._LEFT),
+             "reserved": memory_reservations.reserved(DEVICE), "jobs left": len(memory_reservations._JOBS),
+             "claim taken": memory_reservations.finalizing(cleanup.model.base.model)}
+    for name, fact in facts.items():
+        print(name + ":", fact)
+    assert facts == {"raised once, by the end of the job": True, "work left": 0, "reserved": 0, "jobs left": 0, "claim taken": False}
