@@ -634,6 +634,36 @@ def test_a_load_reserves_no_working_memory_where_the_job_said_its_copy_runs_noth
     a.end()
 
 
+def test_a_device_is_claimed_where_a_job_holds_a_model_and_reserves_nothing(world):
+    # A job runs nothing on the second device and has its copy there whole: no byte of the
+    # device is reserved, and the model stays. 4 GiB that nobody says are in use as well.
+    held, mine = Patcher(world, 4 * GIB, device=OTHER), Patcher(world, 1 * GIB, device=OTHER, dynamic=True)
+    a, b = Job(), Job()
+    a.run(memory_reservations.current).place(weights={held: 4 * GIB}, idle=[held])
+    a.run(mm.load_models_gpu, [held], memory_required=3 * GIB)
+    scratch = Scratch(world, 4 * GIB, OTHER)
+    assert b.run(memory_reservations.reserved, OTHER) == 0 and b.run(memory_reservations.unreserved, OTHER, True) == 2 * GIB
+    assert b.run(memory_reservations.claimed, OTHER) and not b.run(memory_reservations.claimed, DEVICE)
+    assert not a.run(memory_reservations.claimed, OTHER), "a job's own claim is not another job's"
+    # A load there is checked for its working memory, whatever lesser share the job stated:
+    # a caller that plans a share states it whole on a claimed device, and is refused then.
+    other = b.run(memory_reservations.current)
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        other.place(working={OTHER: 3 * GIB}, weights={mine: 0})
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.PLACEMENT, True)
+    other.place(working={OTHER: 2 * GIB}, weights={mine: 0})
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        b.run(mm.load_models_gpu, [mine], memory_required=3 * GIB)
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.WORKING_MEMORY, True)
+    a.end()
+    # Nobody has a claim: the same load is sized as without jobs and unloads what it needs.
+    assert not b.run(memory_reservations.claimed, OTHER)
+    b.run(mm.load_models_gpu, [mine], memory_required=3 * GIB)
+    assert held.loaded_size() < 4 * GIB
+    b.end()
+    del scratch
+
+
 def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
     part, control, larger = Patcher(world, 8 * GIB, dynamic=True), Patcher(world, 1 * GIB), Patcher(world, 1 * GIB)
     a, b, c = Job(), Job(), Job()
