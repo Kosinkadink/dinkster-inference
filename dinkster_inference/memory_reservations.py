@@ -1192,10 +1192,11 @@ def leaving(patcher, work):
 
 def _busy(model):
     """Whether a job runs `model` or has it to itself, a load or an unload is under way,
-    which may be of any model, or a thread is taking pinned memory from `model`
-    (`taking_pins`)."""
+    which may be of any model, a thread is taking pinned memory from `model`
+    (`taking_pins`), or staging reads a pin of it (`staging_reader`)."""
     return (_CHANGING > 0 or _run_by_a_job(model) or any(model in active.alone for active in list(_JOBS))
-            or id(model) in _TAKING_PINS)
+            or id(model) in _TAKING_PINS
+            or any(id(pins) in _STAGING for pins in list(getattr(model, "dynamic_pins", {}).values())))
 
 
 def finalizing(model):
@@ -1249,7 +1250,13 @@ def _claim_work():
     a thread that takes pinned memory walks as well (`taking_pins`), and that thread is no
     job. It is busy with the model like the others: it puts its claim down before it
     reads the claim here. It ends its claim without the lock and looks for no work, since
-    it may be inside a load or a page-out, so its work waits for whoever looks next too."""
+    it may be inside a load or a page-out, so its work waits for whoever looks next too.
+
+    Staging reads a pin until the copy it queued out of it is proven over, with or without
+    a job, and the work cannot give up a pin that is read. A reader is busy with the model
+    as well and puts itself down before it reads the claim (`staging_reader`). The one
+    that takes the last reader of a model off looks, once what belongs to the reader is
+    given back."""
     taken = []
     for entry in list(_LEFT):
         model, claim = entry.model, entry.claim
@@ -1425,6 +1432,47 @@ def _ensure_not_alone(patcher):
 _TAKING_PINS = {}
 # Per thread, the `taking_pins` blocks it is inside, with a claim or without.
 _TAKING_HERE = threading.local()
+
+
+# The readers of pinned memory that staging has put down, by the `id` of the pins of their
+# model on a device, an entry of the model's `dynamic_pins`.
+_STAGING = {}
+
+
+def staging_reader(pins):
+    """Puts down a reader of a pin of the model whose pins on a device are `pins`, the
+    entry of its `dynamic_pins` there, and returns whether it may read. Called with the
+    lock, before the reader is recorded on the pin.
+
+    Staging queues a copy out of a pin for a block that has not run yet, and the pin is
+    read until that copy is proven over, which may be after the forward that queued it
+    and where no job runs the model. The work of a patcher that has gone gives up the
+    pins of the model and stops at one that is read, so it waits while a reader is live
+    (`_busy`). The reader puts itself down before it reads the claim on that work
+    (`_claim_work`); where the claim is taken it takes itself off again and does not
+    read, and the caller casts without the pin."""
+    key = id(pins)
+    _STAGING[key] = _STAGING.get(key, 0) + 1
+    if any(left.claim.locked() and any(there is pins for there in list(getattr(left.model, "dynamic_pins", {}).values()))
+           for left in list(_LEFT)):
+        staging_reader_gone(pins)
+        return False
+    return True
+
+
+def staging_reader_gone(pins):
+    """Takes a reader that `staging_reader` admitted off again, and returns whether it was
+    the last of these pins. Called with the lock, once the copy the reader read for is
+    proven over; a reader whose wait failed stays, and the work of a patcher that has
+    gone keeps waiting for it. Whoever takes the last one off calls `settle` when what
+    belongs to the reader is given back and it has no lock: nobody else says that the
+    model is no longer busy."""
+    key = id(pins)
+    _STAGING[key] -= 1
+    if _STAGING[key]:
+        return False
+    del _STAGING[key]
+    return True
 
 
 def _pins_in_use(me, patcher):
