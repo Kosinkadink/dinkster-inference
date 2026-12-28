@@ -1435,6 +1435,128 @@ CROSS_STEP_STATE = weakref.WeakSet()
 
 DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3
 
+# A cast that has no place of its own for a weight writes it into scratch memory of an
+# offload stream: STREAM_CAST_BUFFERS and STREAM_AIMDO_CAST_BUFFERS, one range per stream,
+# written from its start by whoever uses it. SCRATCH_HOLDS is the one record of whose
+# bytes are live in the scratch of a stream. A claimant takes the scratch with
+# claim_scratch and names every reader of what it writes there: a cast, or each module of
+# a prefetched group. The scratch is free for the next claim when its last reader has
+# given it back with release_scratch and the stream has been made to wait for that
+# reader's work. Until then nobody else writes it, drops it or replaces its buffer:
+# whoever finds it held allocates memory of its own or declines. The record holds its
+# holds strongly. One that nobody gives back stays until its invocation is cleaned up,
+# and one whose readers cannot be shown to have finished stays for good.
+SCRATCH_LOCK = threading.Lock()
+SCRATCH_HOLDS = {}
+
+
+class ScratchHold:
+    """The scratch of `stream`, taken by the invocation `owner`. `readers` are the uses
+    of its bytes that have not been given back, by identity. `submitted` is set by the
+    writer before its first copy into the scratch is queued. `error` is why the readers
+    could not be shown to have finished; such a hold is never released."""
+
+    def __init__(self, stream, device, owner):
+        self.stream = stream
+        self.device = device
+        self.owner = owner
+        self.readers = {}
+        self.submitted = False
+        self.error = None
+        self.retiring = False
+
+    def add(self, reader):
+        """Names one more reader, before the copy it reads is queued."""
+        with SCRATCH_LOCK:
+            if SCRATCH_HOLDS.get(self.stream) is not self or self.retiring or self.error is not None:
+                raise RuntimeError("scratch hold is not current")
+            self.readers[id(reader)] = reader
+
+
+def claim_scratch(offload_stream, device, reader):
+    """Takes the scratch of `offload_stream` for the calling invocation, with `reader` as
+    the first reader of what will be written there. Returns None where the stream is None
+    or its scratch has a hold, whoever's: the caller then writes nothing there and does
+    not size or replace its buffer."""
+    if offload_stream is None:
+        return None
+    ensure_device_available(device)
+    owner = graph_state()
+    with SCRATCH_LOCK:
+        if offload_stream in SCRATCH_HOLDS:
+            return None
+        hold = SCRATCH_HOLDS[offload_stream] = ScratchHold(offload_stream, device, owner)
+        hold.readers[id(reader)] = reader
+        return hold
+
+
+def release_scratch(hold, reader, ordered=False):
+    """Gives back `reader`'s use of a hold, from the thread that queued that use. None, a
+    reader the hold does not have and a second release do nothing. While other readers
+    remain the scratch stays held. With the last reader the stream is made to wait for
+    the work the calling thread has queued, outside the lock, and is then free; where
+    nothing was submitted, or the caller has just made the stream wait or shown its work
+    complete (`ordered`), it is free at once. A wait that fails frees the scratch only
+    when completion_fallback shows the work complete; otherwise the owner is quarantined
+    and the hold is kept. The wait's error is raised either way."""
+    if hold is None:
+        return
+    with SCRATCH_LOCK:
+        if SCRATCH_HOLDS.get(hold.stream) is not hold or hold.readers.get(id(reader)) is not reader:
+            return
+        if hold.error is not None or hold.retiring:
+            return
+        if len(hold.readers) > 1:
+            del hold.readers[id(reader)]
+            return
+        if ordered or not hold.submitted:
+            hold.readers.clear()
+            del SCRATCH_HOLDS[hold.stream]
+            return
+        # Held, with its last reader, until the wait below has been queued.
+        hold.retiring = True
+    try:
+        with cuda_device_context(hold.device):
+            current = current_stream(hold.device)
+            if current is not None:
+                hold.stream.wait_stream(current)
+    except BaseException as error:
+        devices = {hold.device, getattr(hold.stream, "device", hold.device)}
+        if not completion_fallback(devices):
+            keep_scratch(hold, error)
+            quarantine(hold.owner, devices, error)
+            raise
+        _free_scratch(hold)
+        raise
+    _free_scratch(hold)
+
+
+def _free_scratch(hold):
+    with SCRATCH_LOCK:
+        hold.readers.clear()
+        hold.retiring = False
+        if SCRATCH_HOLDS.get(hold.stream) is hold:
+            del SCRATCH_HOLDS[hold.stream]
+
+
+def keep_scratch(hold, error):
+    """Marks a hold whose readers cannot be shown to have finished: it stays for good."""
+    if hold is None:
+        return
+    with SCRATCH_LOCK:
+        if hold.error is None:
+            hold.error = error
+        hold.retiring = False
+
+
+def scratch_hold(offload_stream, reader):
+    """The hold on the scratch of `offload_stream` that has `reader`, or None."""
+    if offload_stream is None:
+        return None
+    with SCRATCH_LOCK:
+        hold = SCRATCH_HOLDS.get(offload_stream)
+        return hold if hold is not None and hold.readers.get(id(reader)) is reader else None
+
 # NOTE: devs/agents: this is temporary and will be removed in a future dinkster_inference. Not supported for custom node use.
 def _register_cross_step(module):
     CROSS_STEP_STATE.add(module)
@@ -1498,45 +1620,60 @@ def cleanup_cast_module(s):
             if lowvram_fn is not None:
                 lowvram_fn.clear_prepared()
     finally:
-        # A failed patch cleanup must still release this invocation's pin.
-        if prefetch["signature"] is not None:
-            comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
+        try:
+            # A failed patch cleanup must still release this invocation's pin.
+            if prefetch["signature"] is not None:
+                comfy_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
+        finally:
+            # A group's scratch goes back with its last member, cleaned up together or apart.
+            release_scratch(prefetch.get("scratch"), s)
 
 def uncast_weights(offload_state):
     if offload_state is None:
         return
     offload_stream, weight_a, bias_a = offload_state
     allocation = None
-    if isinstance(weight_a, torch.device):
+    pending = isinstance(weight_a, torch.device)
+    if pending:
         cast = PENDING_VBAR_CASTS.get(bias_a)
         if cast is None:
             return
+        # No allocation: the cast has no pin, only scratch to give back.
         allocation, _ = cast
         device = weight_a
+        reader = bias_a
     elif offload_stream is None:
         return
     elif weight_a is not None:
         device = weight_a.device
+        reader = weight_a
     elif bias_a is not None:
         device = bias_a.device
+        reader = bias_a
     else:
         return
     state = graph_state()
     if state.resources.completion_error is not None:
         raise RuntimeError("cast owner has unproven completion") from state.resources.completion_error
+    hold = scratch_hold(offload_stream, reader)
     first_error = None
-    with cuda_device_context(device) if allocation is not None else nullcontext():
+    with cuda_device_context(device) if pending else nullcontext():
         try:
             if offload_stream is not None:
                 offload_stream.wait_stream(current_stream(device))
         except BaseException as error:
             devices = {device, getattr(offload_stream, "device", device)}
             if not completion_fallback(devices):
+                keep_scratch(hold, error)
                 quarantine(state, devices, error, modules=[weight_a, bias_a])
                 raise
             first_error = error
-        if allocation is not None:
+        # The stream waits for this thread's work, or that work is complete: scratch the
+        # cast wrote into is the next claimant's from here.
+        release_scratch(hold, reader, ordered=True)
+        if pending:
             PENDING_VBAR_CASTS.pop(bias_a, None)
+        if allocation is not None:
             try:
                 comfy_aimdo.model_vbar.vbar_unpin(allocation)
             except BaseException:
@@ -1587,6 +1724,16 @@ def cleanup_vbar_casts():
         except BaseException as e:
             if first_error is None:
                 first_error = e
+    # Scratch of this invocation that no reader gave back, as when a forward failed with
+    # a cast in its hands: its readers are over with the invocation.
+    with SCRATCH_LOCK:
+        left = [(hold, reader) for hold in SCRATCH_HOLDS.values() if hold.owner is state for reader in list(hold.readers.values())]
+    for hold, reader in left:
+        try:
+            release_scratch(hold, reader)
+        except BaseException as e:
+            if first_error is None:
+                first_error = e
     state.patches.clear()
     if first_error is not None:
         raise first_error
@@ -1629,8 +1776,11 @@ def reset_cast_buffers():
             for subset in ("patches", "patches-loaded", "patches-fast"):
                 pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
 
-    STREAM_CAST_BUFFERS.clear()
-    STREAM_AIMDO_CAST_BUFFERS.clear()
+    # Scratch with a hold has bytes in use: its buffer stays until a reset finds it free.
+    with SCRATCH_LOCK:
+        for buffers in (STREAM_CAST_BUFFERS, STREAM_AIMDO_CAST_BUFFERS):
+            for offload_stream in [stream for stream in buffers if stream not in SCRATCH_HOLDS]:
+                del buffers[offload_stream]
     soft_empty_cache()
 
 def new_stream(device):
@@ -1650,27 +1800,35 @@ def new_stream(device):
 
 def get_offload_stream(device):
     ensure_device_available(device)
-    stream_counter = stream_counters.get(device, 0)
     if NUM_STREAMS == 0:
         return None
 
     if torch.compiler.is_compiling():
         return None
 
-    if device in STREAMS:
-        ss = STREAMS[device]
+    # Threads that cast on one device take turns at its streams. The lock covers the
+    # turn only: the wait is queued outside it.
+    with SCRATCH_LOCK:
+        stream_counter = stream_counters.get(device, 0)
+        if device in STREAMS:
+            ss = STREAMS[device]
+            oldest = ss[stream_counter]
+            stream_counter = (stream_counter + 1) % len(ss)
+            stream_counters[device] = stream_counter
+            offload_stream = ss[stream_counter]
+        else:
+            oldest = None
+            s = new_stream(device)
+            if s is None:
+                return None
+            ss = [s] + [new_stream(device) for _ in range(NUM_STREAMS - 1)]
+            STREAMS[device] = ss
+            stream_counters[device] = stream_counter
+            offload_stream = ss[stream_counter]
+    if oldest is not None:
         #Sync the oldest stream in the queue with the current
-        ss[stream_counter].wait_stream(current_stream(device))
-        stream_counter = (stream_counter + 1) % len(ss)
-        stream_counters[device] = stream_counter
-        return ss[stream_counter]
-    s = new_stream(device)
-    if s is None:
-        return None
-    ss = [s] + [new_stream(device) for _ in range(NUM_STREAMS - 1)]
-    STREAMS[device] = ss
-    stream_counters[device] = stream_counter
-    return ss[stream_counter]
+        oldest.wait_stream(current_stream(device))
+    return offload_stream
 
 DATA_STREAMS = {}
 
