@@ -12,6 +12,7 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 dinkster_inference/sd.py
+# Fresh clone hook state belongs to its own model; failed loads stay detached.
 dinkster_inference/model_patcher.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 dinkster_inference/ldm/minimax/model.py

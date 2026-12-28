@@ -283,11 +283,13 @@ class AutoPatcherEjector:
             self.model.eject_model()
             self.was_injected = True
 
-    def __exit__(self, *args):
+    def __exit__(self, exc_type, exc_value, traceback):
         if self.skip_and_inject_on_exit_only:
             self.model.skip_injection = self.prev_skip_injection
-            self.model.inject_model()
-        if self.was_injected and not self.model.skip_injection:
+            # A failed load has already detached; do not inject its incomplete model.
+            if exc_type is None:
+                self.model.inject_model()
+        elif self.was_injected and not self.model.skip_injection:
             self.model.inject_model()
         self.model.skip_injection = self.prev_skip_injection
 
@@ -469,6 +471,7 @@ class ModelPatcher:
             model_override = self.get_clone_model_override()
 
         n = class_(model_override[0], self.load_device, self.offload_device, self.model_size(), weight_inplace_update=self.weight_inplace_update, fast_disk=self.fast_disk)
+        same_model = n.model is self.model
         n.patches = {}
         for k in self.patches:
             n.patches[k] = self.patches[k][:]
@@ -504,19 +507,23 @@ class ModelPatcher:
             for k1, w1 in w.items():
                 n.wrappers[k][k1] = w1.copy()
         # injection
-        n.is_injected = self.is_injected
-        n.skip_injection = self.skip_injection
+        if same_model:
+            n.is_injected = self.is_injected
+            n.skip_injection = self.skip_injection
         for k, i in self.injections.items():
             n.injections[k] = i.copy()
         # hooks
         n.hook_patches = create_hook_patches_clone(self.hook_patches)
         n.hook_patches_backup = create_hook_patches_clone(self.hook_patches_backup) if self.hook_patches_backup else self.hook_patches_backup
-        for group in self.cached_hook_patches:
-            n.cached_hook_patches[group] = {}
-            for k in self.cached_hook_patches[group]:
-                n.cached_hook_patches[group][k] = self.cached_hook_patches[group][k]
-        n.hook_backup = self.hook_backup
-        n.current_hooks = self.current_hooks.clone() if self.current_hooks else self.current_hooks
+        # Applied hooks and injections describe the source module, not its configuration.
+        # A different module must build its own restore ledger and cached hook weights.
+        if same_model:
+            for group in self.cached_hook_patches:
+                n.cached_hook_patches[group] = {}
+                for k in self.cached_hook_patches[group]:
+                    n.cached_hook_patches[group][k] = self.cached_hook_patches[group][k]
+            n.hook_backup = self.hook_backup
+            n.current_hooks = self.current_hooks.clone() if self.current_hooks else self.current_hooks
         n.forced_hooks = self.forced_hooks.clone() if self.forced_hooks else self.forced_hooks
         n.is_clip = self.is_clip
         n.hook_mode = self.hook_mode
@@ -553,8 +560,6 @@ class ModelPatcher:
         # no longer corresponds to anything in n.model.
         model_override = (temp_model_patcher.model, ({}, {}, {}, set()))
         n = self.clone(model_override=model_override)
-        # clone() copies hook_backup by reference from self; reset since model is pristine.
-        n.hook_backup = {}
         # set load device, if present
         if new_load_device is not None:
             n.load_device = new_load_device
