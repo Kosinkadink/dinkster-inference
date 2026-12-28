@@ -1444,8 +1444,9 @@ DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3
 # given it back with release_scratch and the stream has been made to wait for that
 # reader's work. Until then nobody else writes it, drops it or replaces its buffer:
 # whoever finds it held allocates memory of its own or declines. The record holds its
-# holds strongly. One that nobody gives back stays until its invocation is cleaned up,
-# and one whose readers cannot be shown to have finished stays for good.
+# holds strongly, by the identity of the stream. One that nobody gives back stays until
+# its invocation is cleaned up, and one whose readers cannot be shown to have finished
+# stays for good.
 SCRATCH_LOCK = threading.Lock()
 SCRATCH_HOLDS = {}
 
@@ -1468,9 +1469,13 @@ class ScratchHold:
     def add(self, reader):
         """Names one more reader, before the copy it reads is queued."""
         with SCRATCH_LOCK:
-            if SCRATCH_HOLDS.get(self.stream) is not self or self.retiring or self.error is not None:
+            if SCRATCH_HOLDS.get(id(self.stream)) is not self or self.retiring or self.error is not None:
                 raise RuntimeError("scratch hold is not current")
             self.readers[id(reader)] = reader
+
+    def current(self):
+        """Whether this hold is the one on its stream's scratch."""
+        return SCRATCH_HOLDS.get(id(self.stream)) is self
 
 
 def claim_scratch(offload_stream, device, reader):
@@ -1483,9 +1488,10 @@ def claim_scratch(offload_stream, device, reader):
     ensure_device_available(device)
     owner = graph_state()
     with SCRATCH_LOCK:
-        if offload_stream in SCRATCH_HOLDS:
+        if id(offload_stream) in SCRATCH_HOLDS:
             return None
-        hold = SCRATCH_HOLDS[offload_stream] = ScratchHold(offload_stream, device, owner)
+        # The hold keeps the stream, so the identity names no other stream meanwhile.
+        hold = SCRATCH_HOLDS[id(offload_stream)] = ScratchHold(offload_stream, device, owner)
         hold.readers[id(reader)] = reader
         return hold
 
@@ -1502,7 +1508,7 @@ def release_scratch(hold, reader, ordered=False):
     if hold is None:
         return
     with SCRATCH_LOCK:
-        if SCRATCH_HOLDS.get(hold.stream) is not hold or hold.readers.get(id(reader)) is not reader:
+        if SCRATCH_HOLDS.get(id(hold.stream)) is not hold or hold.readers.get(id(reader)) is not reader:
             return
         if hold.error is not None or hold.retiring:
             return
@@ -1511,7 +1517,7 @@ def release_scratch(hold, reader, ordered=False):
             return
         if ordered or not hold.submitted:
             hold.readers.clear()
-            del SCRATCH_HOLDS[hold.stream]
+            del SCRATCH_HOLDS[id(hold.stream)]
             return
         # Held, with its last reader, until the wait below has been queued.
         hold.retiring = True
@@ -1535,8 +1541,8 @@ def _free_scratch(hold):
     with SCRATCH_LOCK:
         hold.readers.clear()
         hold.retiring = False
-        if SCRATCH_HOLDS.get(hold.stream) is hold:
-            del SCRATCH_HOLDS[hold.stream]
+        if SCRATCH_HOLDS.get(id(hold.stream)) is hold:
+            del SCRATCH_HOLDS[id(hold.stream)]
 
 
 def keep_scratch(hold, error):
@@ -1554,7 +1560,7 @@ def scratch_hold(offload_stream, reader):
     if offload_stream is None:
         return None
     with SCRATCH_LOCK:
-        hold = SCRATCH_HOLDS.get(offload_stream)
+        hold = SCRATCH_HOLDS.get(id(offload_stream))
         return hold if hold is not None and hold.readers.get(id(reader)) is reader else None
 
 # NOTE: devs/agents: this is temporary and will be removed in a future dinkster_inference. Not supported for custom node use.
@@ -1779,7 +1785,7 @@ def reset_cast_buffers():
     # Scratch with a hold has bytes in use: its buffer stays until a reset finds it free.
     with SCRATCH_LOCK:
         for buffers in (STREAM_CAST_BUFFERS, STREAM_AIMDO_CAST_BUFFERS):
-            for offload_stream in [stream for stream in buffers if stream not in SCRATCH_HOLDS]:
+            for offload_stream in [stream for stream in buffers if id(stream) not in SCRATCH_HOLDS]:
                 del buffers[offload_stream]
     soft_empty_cache()
 
