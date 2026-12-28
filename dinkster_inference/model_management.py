@@ -1753,6 +1753,16 @@ def cleanup_cast_module(s):
         if graph_state().resources.completion_error is not None or prefetch["scratch"].error is not None:
             raise
         first_error = error
+    if prefetch["signature"] is not None and (prefetch.get("staging_pin_state") is not None or prefetch.get("packed_source") is not None):
+        # Completion of the reader does not prove native release. Keep the cast
+        # and its model owner if release fails, and never retry an ambiguous unpin.
+        try:
+            dinkster_aimdo.model_vbar.vbar_unpin(prefetch.get("allocation", s._v))
+        except BaseException as error:
+            state = graph_state()
+            quarantine(state, state.devices or {None}, error, modules=[s])
+            raise
+        prefetch["signature"] = None
     try:
         retire_private_casts(prefetch.get("private_allocations", ()))
         PREFETCHED_CASTS.pop(s)
