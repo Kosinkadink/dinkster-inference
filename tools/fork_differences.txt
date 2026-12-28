@@ -21,6 +21,7 @@ dinkster_inference/model_management.py
 # Bare control cleanup releases partial run state and adapter forwards offload on error.
 # Hint encode failures restore loaded models and never cache unencoded pixels.
 # Callers prepare batch-owned hints and effects before destination workers run learned controls.
+# Deep-cloned controls declare the same destination device as their model patcher.
 dinkster_inference/controlnet.py
 # Graph replay and streams belong to their execution and cannot cross jobs.
 # Failed completion retains graph and prefetch ownership and blocks device reuse.
