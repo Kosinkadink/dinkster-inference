@@ -43,6 +43,22 @@ network requests. The original index has a `weight_map`; packed manifests have
 `format: magi2-packed-v1`. Both readers expose the same bounded read methods,
 `logical_shapes`, and `manifest["tensors"]` metadata.
 
+`is_packed_checkpoint(path)` identifies the packed format family in local JSON
+metadata, including renamed `.json` manifests. It returns false for non-JSON
+paths without opening them, and for an original indexed checkpoint. It does not
+validate a checkpoint. Malformed JSON and I/O errors propagate; unknown packed
+versions return true so `PackedCheckpoint` rejects them explicitly rather than
+falling back to a dense loader.
+
+Both readers expose `.tensors`, the same validated metadata mapping as
+`manifest["tensors"]`. Treat it as read-only. It includes routed banks as well
+as dense tensors; `encoding == "raw"` alone cannot identify dense tensors in an
+original index. Dense-only model configuration must exclude the two routed
+bank key suffixes listed above. `iter_raw_parts(key)` also refuses those banks.
+Construct the reader and validate the model-specific inventory before model
+allocation, then retain the reader as the per-call expert source through the
+patcher's model options. The reader does not own patcher or model lifetime.
+
 `IndexedCheckpoint` shares the converter's validation of local paths, complete
 index/header key agreement, dtype/shape, contiguous offsets and source lengths.
 Construction reads metadata only, before any tensors. The caller must still

@@ -39,6 +39,21 @@ def _json(data):
     return json.loads(data, object_pairs_hook=_unique)
 
 
+def is_packed_checkpoint(path):
+    """Identify packed JSON metadata, without opening tensor payloads.
+
+    This is dispatch only, not validation. Unknown packed versions still route
+    to PackedCheckpoint so they fail explicitly. Invalid JSON and I/O errors
+    propagate rather than falling back to another checkpoint loader.
+    """
+    path = Path(path)
+    if path.suffix.lower() != ".json":
+        return False
+    metadata = _json(path.read_bytes())
+    version = metadata.get("format") if isinstance(metadata, dict) else None
+    return isinstance(version, str) and version.startswith("magi2-packed-")
+
+
 def _path(root, name):
     if not isinstance(name, str) or not name or Path(name).is_absolute() or ".." in Path(name).parts:
         raise ValueError(f"Expected local relative path: {name!r}")
@@ -327,6 +342,15 @@ def convert_checkpoint(index_path, output_dir, *, encoding="int8-row", experts_p
 
 class _CheckpointReader:
     """Metadata-only bounded reads shared by released and packed checkpoints."""
+
+    @property
+    def tensors(self):
+        """Validated metadata for all keys; routed banks are not dense tensors.
+
+        Treat this mapping as read-only. Dense loading selects non-routed keys
+        and uses iter_raw_parts, which independently refuses routed banks.
+        """
+        return self.manifest["tensors"]
 
     @property
     def logical_shapes(self):

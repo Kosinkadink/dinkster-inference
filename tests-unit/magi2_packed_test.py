@@ -50,10 +50,19 @@ def test_conversion_restart_and_nonzero_expert_reads(tmp_path, monkeypatch, enco
     assert not (output / "magi2-packed.json").exists()
     prior = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in output.glob("*.safetensors")}
     manifest_path = packed.convert_checkpoint(index, output, **options)
+    assert not packed.is_packed_checkpoint(index)
+    assert not packed.is_packed_checkpoint(source)
+    assert packed.is_packed_checkpoint(manifest_path)
+    indexed = packed.IndexedCheckpoint(index)
+    assert set(indexed.tensors) == set(tensors)
+    assert indexed.tensors[ROUTER]["dtype"] == "F32"
     for name, (data, mtime) in prior.items():
         assert (output / name).read_bytes() == data
         assert (output / name).stat().st_mtime_ns == mtime
     reader = packed.PackedCheckpoint(manifest_path)
+    assert set(reader.tensors) == set(tensors)
+    assert reader.tensors[GATE]["shape"] == list(tensors[GATE].shape)
+    assert reader.tensors[ROUTER]["dtype"] == "F32"
     for key in (GATE, DOWN):
         for expert_id in (0, 1, 2, 4):
             actual = reader.read_expert(key, expert_id, dtype=torch.float32)
@@ -95,6 +104,22 @@ def test_conversion_restart_and_nonzero_expert_reads(tmp_path, monkeypatch, enco
     source.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
     with pytest.raises(ValueError, match="Source payload changed"):
         packed.convert_checkpoint(index, output, **options)
+
+
+def test_dispatch_rejects_invalid_metadata_without_fallback(tmp_path):
+    path = tmp_path / "renamed.json"
+    path.write_text(json.dumps({"format": "magi2-packed-v999"}))
+    assert packed.is_packed_checkpoint(path)
+    with pytest.raises(ValueError, match="Unsupported MAGI-2"):
+        packed.PackedCheckpoint(path)
+    path.write_text('{"format":"magi2-packed-v1","format":"other"}')
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        packed.is_packed_checkpoint(path)
+    path.write_text('{"format":')
+    with pytest.raises(ValueError):
+        packed.is_packed_checkpoint(path)
+    path.write_text(json.dumps({"format": 7}))
+    assert not packed.is_packed_checkpoint(path)
 
 
 @pytest.mark.parametrize("encoding", ["int8-row", "nvfp4"])
