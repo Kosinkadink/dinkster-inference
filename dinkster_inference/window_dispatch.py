@@ -87,6 +87,8 @@ def ordered_device_jobs(pool, devices, jobs, evaluate, *, prepare=None):
         if isinstance(value, torch.Tensor):
             if value.device == stream.device:
                 value.record_stream(stream)
+        elif isinstance(value, CONDRegular):
+            record_tensors(value.cond, stream)
         elif isinstance(value, dict):
             for item in value.values():
                 record_tensors(item, stream)

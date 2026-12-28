@@ -15,6 +15,8 @@ args.use_pytorch_cross_attention = True
 args.disable_xformers = True
 
 from dinkster_inference import utils, sd, model_patcher, memory_reservations
+from dinkster_inference.conds import CONDList
+from dinkster_inference.context_windows import ContextResults
 from dinkster_inference.ldm.minimax.vae import ViT3DDecoder, MiniMaxH3VideoVAE
 from dinkster_inference.multigpu import MultiGPUThreadPool
 from dinkster_inference.window_dispatch import ordered_device_jobs
@@ -68,19 +70,22 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool
         tensor = torch.zeros(1)
         prepared.append((device, tensor))
         current(device).work.append(lambda: tensor.fill_(value))
-        return {"input": (tensor,)}
+        return {"input": CONDList([tensor])}
 
     def evaluate(device, item):
-        tensor, = item["input"]
+        tensor, = item["input"].cond
         output = torch.zeros(1)
+        conditioning = torch.zeros(1)
         # Reading now needs the preparation wait; returning needs the output wait.
         value = tensor.item() * 3
         current(device).work.append(lambda: output.fill_(value))
-        return [output]
+        current(device).work.append(lambda: conditioning.fill_(value + 1))
+        return ContextResults(0, [output], {"input": CONDList([conditioning])}, None)
 
     output = list(ordered_device_jobs(pool, pool.devices, [2, 5, 7], evaluate, prepare=prepare))
-    assert [item[0].item() for item in output] == [6, 15, 21]
-    assert all(any(tensor is item[0] and stream is current(device) for tensor, stream in records)
+    assert [item.sub_conds_out[0].item() for item in output] == [6, 15, 21]
+    assert [item.sub_conds["input"].cond[0].item() for item in output] == [7, 16, 22]
+    assert all(any(tensor is item.sub_conds["input"].cond[0] and stream is current(device) for tensor, stream in records)
                for item, device in zip(output, [*pool.devices, pool.devices[0]]))
     assert all(any(recorded is tensor and stream is worker
                    for recorded, stream in records
@@ -119,7 +124,7 @@ def test_ordered_jobs_wait_for_stream_handoffs_and_drain_failed_preparation(pool
             with pytest.raises(RuntimeError, match="second device preparation failed"):
                 pending.result(timeout=30)
     reused = list(ordered_device_jobs(pool, pool.devices, [17, 19], evaluate, prepare=prepare))
-    assert [item[0].item() for item in reused] == [51, 57]
+    assert [item.sub_conds_out[0].item() for item in reused] == [51, 57]
 
 
 @pytest.mark.parametrize("shape", [(1, 4, 1, 2, 3), (2, 4, 8, 5, 7)])
