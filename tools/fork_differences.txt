@@ -6,6 +6,7 @@
 # Failed completion fences retain casts until explicit CUDA completion is proven.
 # Staged casts release their original allocation after placement changes.
 # Stream scratch stays held by its readers until proven cleanup, including failed waits.
+# Failed scratch-reader completion retains the claiming invocation, even when another invocation releases it.
 # Resets claim idle scratch and model pins while mmap and cross-step registries stay invocation-owned.
 # Reset completion belongs to its readers; the last reader reclaims shared backing and deferred pins.
 # Reset and final job release leave process-wide allocator trimming to explicit pressure reclamation.
