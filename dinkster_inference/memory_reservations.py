@@ -366,6 +366,7 @@ def _left(left, marks, unmarked=None):
             return
         left.ending = True
         devices, streams, queued, proven = list(left.working), dict(left.streams), left.queued, not left.unmarked
+        used = list(left.devices)
     first_error = unmarked
     try:
         streams.update(shared_streams(devices))
@@ -375,10 +376,13 @@ def _left(left, marks, unmarked=None):
         if first_error is None:
             first_error = error
     if not proven:
-        failed = unfinished([*devices, *(device for device, _ in streams)])
+        failed = unfinished([*devices, *(device for device, _ in streams), *used])
         if failed:
             with LOCK:
                 left.never_ends = True
+                # The devices that answered are free for the next job to use, beside what this
+                # one keeps on them. Those that did not are closed to everyone.
+                left.devices.clear()
                 left.kept = [loaded.model for loaded in dinkster_inference.model_management.current_loaded_models
                              if loaded.model is not None and loaded.model.model in left.models]
             for device, error in failed.items():
@@ -974,6 +978,7 @@ def _use(me, devices):
     any of them."""
     devices = [device for device in devices if _one_job_per_device(device)]
     for device in devices:
+        _ensure_proven(device, 0)
         if any(device in active.devices for active in _JOBS if active is not me):
             raise AdmissionRefused(
                 f"{device} is in use by another job, and two jobs do not use one device at the same time "

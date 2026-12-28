@@ -1794,6 +1794,32 @@ def test_of_jobs_that_sample_one_model_at_the_same_moment_one_is_admitted(world)
 
 
 
+def test_a_job_that_never_ends_gives_up_the_devices_that_answered(world, devices, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [Unfinished() for _ in streams])
+    third = torch.device("cuda", 2)
+    devices.lost = {DEVICE}
+    with pytest.raises(RuntimeError, match="wait failed"):
+        with memory_reservations.job() as kept:
+            kept.place(working={DEVICE: GIB, OTHER: GIB})
+            # A device the job only uses, with nothing reserved there, is waited for as well.
+            memory_reservations.use_devices([third])
+    monkeypatch.setattr(memory_reservations, "marked", lambda streams: [])
+    try:
+        assert devices.waited == [DEVICE, OTHER, third] and memory_reservations._JOBS == [kept]
+        with memory_reservations.job() as next_job:
+            # The devices that answered are the next job's to use, beside what is kept there.
+            memory_reservations.use_devices([OTHER, third])
+            next_job.place(working={OTHER: GIB})
+            assert memory_reservations.reserved(OTHER) == GIB
+            # The one that did not is closed, which waiting does not change.
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                memory_reservations.use_devices([DEVICE])
+            assert (refused.value.reason, refused.value.temporary) == (memory_reservations.DEVICE_UNPROVEN, False)
+    finally:
+        memory_reservations._JOBS.clear()
+
+
 def test_one_job_at_a_time_uses_a_device_whose_memory_aimdo_places(world, monkeypatch):
     monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
     monkeypatch.setattr(comfy_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
