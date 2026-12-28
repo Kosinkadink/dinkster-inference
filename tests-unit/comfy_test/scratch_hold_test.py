@@ -439,6 +439,29 @@ def test_scratch_whose_wait_fails_is_used_again_only_when_its_work_is_shown_comp
     in_another_thread(lambda: [used(layer(value)) for value in (2, 3)])
     assert intact(made, weight, bias)
 
+    # Nor does the reset of another invocation, which has nothing unproven of its own. It
+    # ends without an error, leaves the hold and the buffers of its stream where they are,
+    # and casts of its own afterwards are given other memory.
+    def buffers():
+        return [cache[stream] for cache in (mm.STREAM_CAST_BUFFERS, mm.STREAM_AIMDO_CAST_BUFFERS) if stream in cache]
+
+    kept, theirs = buffers(), {}
+
+    def another_invocation():
+        with dinkster_inference.model_prefetch.graph_execution():
+            state = graph_memory.graph_state()
+            theirs.update(owner=state, unproven=state.resources.completion_error)
+            mm.reset_cast_buffers()
+            theirs.update(reset=True, places=scratch_places(layer))
+
+    in_another_thread(another_invocation)
+    assert theirs["owner"] is not hold.owner and theirs["unproven"] is None and theirs["reset"]
+    assert mm.SCRATCH_HOLDS.get(id(stream)) is hold and hold.error is error and hold.readers
+    assert kept and len(buffers()) == len(kept) and all(now is before for now, before in zip(buffers(), kept))
+    assert failing_wait == [(hold.owner, error)]
+    assert scratch not in theirs["places"] and mm.claim_scratch(stream, DEVICE, object()) is None
+    assert scratch not in scratch_places(layer) and intact(made, weight, bias)
+
 
 @STREAMS
 @PROVEN
