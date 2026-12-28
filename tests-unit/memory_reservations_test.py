@@ -6,6 +6,7 @@ same rules on a real one.
 
 import asyncio
 import contextlib
+import ctypes
 import contextvars
 import itertools
 import math
@@ -24,7 +25,8 @@ args.cpu = True  # no test here touches a device; a hidden GPU must not fail the
 import comfy_aimdo.model_vbar  # noqa: E402
 import dinkster_inference.memory_management  # noqa: E402
 import dinkster_inference.model_management as mm  # noqa: E402
-from dinkster_inference import memory_reservations, model_patcher, samplers  # noqa: E402
+import dinkster_inference.model_state  # noqa: E402
+from dinkster_inference import memory_reservations, model_patcher, sampler_helpers, samplers  # noqa: E402
 
 GIB = 2 ** 30
 DEVICE = torch.device("cuda", 0)
@@ -100,6 +102,7 @@ class Patcher:
         self.loads += 1
         self.model.patched_by = self.patches
         if self.dynamic:
+            self.model.dynamic_pins[self.load_device]["active"] = True
             return 0
         added = int(min(extra_memory, self.size - self.loaded_size()))
         time.sleep(0.001)  # a load takes time, and another thread runs meanwhile
@@ -107,14 +110,15 @@ class Patcher:
         return added
 
     def partially_unload(self, device, memory_to_free=0, force_patch_weights=False):
-        freed = int(min(math.ceil(memory_to_free), self.model.model_loaded_weight_memory))  # at least what was asked
-        self.model.model_loaded_weight_memory -= freed
+        where = "staged" if self.dynamic else "model_loaded_weight_memory"
+        freed = int(min(math.ceil(memory_to_free), getattr(self.model, where)))  # at least what was asked
+        setattr(self.model, where, getattr(self.model, where) - freed)
         return freed
 
     def detach(self, unpatch_all=True):
         self.detached += 1
         if unpatch_all:
-            self.model.model_loaded_weight_memory = 0
+            self.model.model_loaded_weight_memory = self.model.staged = 0
         return self.model
 
 
@@ -307,7 +311,6 @@ def test_weights_a_running_job_has_on_the_device_are_not_what_a_load_frees(world
     a, b = Job(), Job()
     a.run(mm.load_models_gpu, [running], memory_required=1 * GIB)
     running.model.staged = 4 * GIB
-    running.model.dynamic_pins[DEVICE]["active"] = True  # as a load of a dynamic model leaves it
 
     # The running model stays, so the room comes from the model nobody holds.
     b.run(mm.load_models_gpu, [Patcher(world, 1 * GIB, dynamic=True)], memory_required=2 * GIB)
@@ -343,7 +346,100 @@ def test_a_model_a_job_holds_stays_loaded_until_the_job_ends(world, monkeypatch)
     a.end()
     b.run(mm.unload_model_and_clones, clone, all_devices=True)
     assert first.loaded_size() == 0
+
+    # A model a job has planned for and not loaded yet is as much in use: nothing is loaded to
+    # unload, and the caller would go on to change the model the plan was made for.
+    planned = Patcher(world, 2 * GIB)
+    c = Job()
+    c.run(memory_reservations.current).place(weights={planned: 2 * GIB})
+    with pytest.raises(memory_reservations.AdmissionRefused, match="in use by another job") as refused:
+        b.run(mm.unload_model_and_clones, Patcher(world, 2 * GIB, module=planned.model), all_devices=True)
+    assert (refused.value.reason, refused.value.temporary) == (memory_reservations.MODEL_IN_USE, True)
+    c.run(mm.unload_model_and_clones, planned, all_devices=True)
+    c.end()
+    b.run(mm.unload_model_and_clones, planned, all_devices=True)
     b.end()
+
+
+def test_sampling_copies_no_control_of_which_a_model_is_held_and_does_when_the_job_ends(world, monkeypatch):
+    monkeypatch.setattr(mm, "get_torch_device", lambda: DEVICE)
+
+    class Control:
+        """A control as sampling prepares it for a second device."""
+
+        def __init__(self, patcher):
+            self.patcher, self.multigpu_clones, self.previous_controlnet = patcher, {}, None
+
+        def get_models(self):
+            return [self.patcher]
+
+        def deepclone_multigpu(self, device, autoregister=False):
+            self.multigpu_clones[device] = Control(self.patcher)
+
+        def get_instance_for_device(self, device):
+            return self.multigpu_clones[device]
+
+        def set_previous_controlnet(self, control):
+            self.previous_controlnet = control
+
+    free, running = Control(Patcher(world, 1 * GIB)), Control(Patcher(world, 1 * GIB))
+    model = types.SimpleNamespace(get_additional_models_with_key=lambda key: [types.SimpleNamespace(load_device=OTHER)])
+    conds = {"positive": [{"control": free}], "negative": [{"control": running}]}
+    mm.load_models_gpu([free.patcher])
+    a = Job()
+    a.run(mm.load_models_gpu, [running.patcher], memory_required=1 * GIB)
+
+    # Another job runs one of the two controls. Sampling is told so, and has copied neither.
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        sampler_helpers.preprocess_multigpu_conds(conds, model, {})
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert not free.multigpu_clones and not running.multigpu_clones
+    assert running.patcher.loaded_size() == 1 * GIB and running.patcher.detached == 0
+
+    a.end()
+    sampler_helpers.preprocess_multigpu_conds(conds, model, {})
+    assert list(free.multigpu_clones) == [OTHER] and list(running.multigpu_clones) == [OTHER]
+    assert running.patcher.loaded_size() == 0
+
+
+def test_a_model_state_leaves_the_values_of_a_model_another_job_runs(world, monkeypatch):
+    def write_host_to_file(file, offset, size, pointer):
+        file.seek(offset)
+        file.write(ctypes.string_at(pointer, size))
+
+    # The state's model is one whose values AIMDO places, backed by a file, with no device behind it.
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "HostBuffer", lambda *args: types.SimpleNamespace(size=0))
+    monkeypatch.setattr(model_patcher.comfy_aimdo.host_buffer, "write_host_to_file", write_host_to_file)
+    monkeypatch.setattr(mm, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(mm, "synchronize", lambda: None)
+
+    class Values(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("k", torch.empty(4, 8))
+
+    state = dinkster_inference.model_state.ModelState()
+    model = state.load(Values(), DEVICE)
+    earlier = state.copy()
+    state.load(Values(), DEVICE)
+    a = Job()
+    a.run(memory_reservations.current).place(weights={state.patcher: 1})
+
+    # The job runs the model with the later values. Selecting the earlier ones is refused
+    # before the later ones are read out of the model, which would end the job's use of them.
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        earlier.load(Values(), DEVICE)
+    assert refused.value.reason == memory_reservations.MODEL_IN_USE and refused.value.temporary
+    assert state.tensors is None and state.patcher.attachments["model_state"] is state._values
+    # A state with the values the model has is selected beside the job: the model stays as it is.
+    same = state.copy()
+    assert same.load(Values(), DEVICE) is model
+
+    a.end()
+    assert earlier.load(Values(), DEVICE) is model
+    for selected in (state, same, earlier):
+        selected.release()
 
 
 def test_jobs_that_load_one_model_load_it_once_and_a_clone_with_other_patches_is_refused(world):
@@ -378,9 +474,18 @@ def test_a_placement_reserves_its_share_of_every_device_or_of_none(world):
     near = Patcher(world, 8 * GIB, dynamic=True)
     far = Patcher(world, 8 * GIB, device=OTHER, dynamic=True)
     a, b = Job(), Job()
-    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     job = b.run(memory_reservations.current)
 
+    # A share that does not fit a device on which no other job has a claim is refused for all
+    # devices, and not as something to wait for: the caller plans again.
+    scratch = Scratch(world, 4 * GIB, device=OTHER)
+    with pytest.raises(memory_reservations.AdmissionRefused, match="no other job has a claim") as refused:
+        job.place(working={DEVICE: 2 * GIB, OTHER: 7 * GIB})
+    assert (refused.value.device, refused.value.available, refused.value.temporary) == (OTHER, 6 * GIB, False)
+    assert memory_reservations.reserved(DEVICE) == 0
+    del scratch
+
+    a.run(memory_reservations.current).place(working={OTHER: 7 * GIB})
     # A load over both devices that one of them refuses loads and reserves on neither.
     plain = [Patcher(world, 1 * GIB), Patcher(world, 1 * GIB, device=OTHER)]
     with pytest.raises(memory_reservations.AdmissionRefused) as refused:
@@ -447,6 +552,66 @@ def test_a_job_is_admitted_once_for_a_share_and_checked_whole_for_more(world):
     del allocated, theirs
     for ended in (a, b, c):
         ended.end()
+
+
+def test_a_job_that_plans_again_states_less_of_a_model_for_a_device(world):
+    model = Patcher(world, 7 * GIB, dynamic=True)
+    a = Job()
+    job = a.run(memory_reservations.current)
+    job.place(working={DEVICE: 2 * GIB}, weights={model: 7 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 2 * GIB + 7 * GIB
+
+    # What a job states for a patcher replaces what it stated before: 4 GiB of working memory
+    # beside 6 GiB of the model fit a device of 10, where the 7 GiB it stated first would not.
+    job.place(working={DEVICE: 4 * GIB}, weights={model: 6 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 6 * GIB
+    with pytest.raises(memory_reservations.AdmissionRefused, match="has 10240 MiB .* needs 11264 MiB"):
+        job.place(weights={model: 7 * GIB})
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB + 6 * GIB
+    a.end()
+
+
+def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(world):
+    writable, loading = Patcher(world, 6 * GIB, dynamic=True), Patcher(world, 1 * GIB, dynamic=True)
+    mm.load_models_gpu([writable])
+    writable.model.staged = 6 * GIB
+    a = Job()
+    # Pages AIMDO placed give way to an allocation, and a job counts them as room.
+    assert world.free() == 4 * GIB and a.run(memory_reservations.unreserved, DEVICE) == 10 * GIB
+    assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 10 * GIB
+
+    # So are a writable model's, where its library says that it saves them itself when an
+    # allocation takes them.
+    writable.model.comfy_writable = True
+    writable.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: True)}
+    assert a.run(memory_reservations.unreserved, DEVICE) == 10 * GIB
+    assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 10 * GIB
+
+    # Those that only the model's page-out callback can save an allocation leaves, and where
+    # the library cannot say which it is, nothing confirms that an allocation would get them.
+    # Either way they are room for a plan, since a load unloads them, and for nothing else.
+    for vbar in (types.SimpleNamespace(evicted_by_allocations=lambda: False), types.SimpleNamespace()):
+        writable.model.dynamic_vbars = {DEVICE: vbar}
+        assert a.run(memory_reservations.unreserved, DEVICE) == 4 * GIB
+        assert a.run(memory_reservations.unreserved, DEVICE, unloadable=True) == 10 * GIB
+        assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 4 * GIB
+
+    # A load that needs 5 GiB of working memory is short of what is free, and only those pages
+    # can make it up. The load unloads as many as it needs before it counts on them.
+    a.run(mm.load_models_gpu, [loading], memory_required=5 * GIB)
+    needed = 1.1 * GIB + 5 * GIB + mm.extra_reserved_memory()
+    assert world.free() >= needed and writable.model.staged == 10 * GIB - math.ceil(needed)
+    a.end()
+
+    # Under another job that runs the writable model they are not unloaded, and the load is refused.
+    b, c = Job(), Job()
+    b.run(mm.load_models_gpu, [writable], memory_required=1 * GIB)
+    placed = writable.model.staged
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        c.run(mm.load_models_gpu, [Patcher(world, 1 * GIB, dynamic=True)], memory_required=7 * GIB)
+    assert refused.value.temporary and writable.model.staged == placed
+    b.end()
+    c.end()
 
 
 def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(world):
