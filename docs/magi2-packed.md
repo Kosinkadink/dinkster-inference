@@ -119,6 +119,10 @@ to E4M3FN. Zero-rounded block scales decode as zero. Codes use nearest-even
 rounding after division by the two stored scales. No clipping calibration,
 rotation, activation quantization, or physical GPU swizzle is applied.
 
+NVFP4 dequantization computes signed E2M1 * block scale * outer scale in
+FP32, then rounds once to the requested compute dtype (BF16 by default).
+Neither scale multiplication rounds through BF16 first.
+
 The release's fused gate/up matrix remains [4096,4096,512], with gate rows
 before up rows inside each expert. Down remains [4096,512,2048]. Expert IDs
 remain global head-major IDs: head = ID // 256. The outer scale spans both
@@ -138,6 +142,8 @@ Raw-encoded routed banks are rejected at construction, before dense loading.
 
 `read_experts(key, start, stop, dtype=torch.bfloat16)` returns CPU [stop-start,N,K].
 `read_expert(key, expert_id, dtype=torch.bfloat16)` returns one CPU [N,K].
+The end (`stop`, or `expert_end` in a provider) is exclusive: [15,17) contains
+experts 15 and 16, even when a physical part ends at 16.
 Both read only requested codes and scales, then decode them. Requests use
 absolute layers 2 through 37 and flattened global IDs `head*256+local`, with
 1 through 16 consecutive experts entirely within one head. There is no
