@@ -495,8 +495,8 @@ class ControlNet(ControlBase):
             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
         if not self.control_is_active(t):
             return control_prev
-        prepared = transformer_options.get('control_inputs')
-        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        inputs = (transformer_options['control_inputs'][self] if 'control_inputs' in transformer_options
+                  else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options))
         dtype = self.control_model.dtype if self.manual_cast_dtype is None else self.manual_cast_dtype
         context = cond.get('crossattn_controlnet', cond['c_crossattn'])
         extra = self.extra_args.copy()
@@ -1145,8 +1145,8 @@ class T2IAdapter(ControlBase):
             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
         if not self.control_is_active(t):
             return control_prev
-        prepared = transformer_options.get('control_inputs')
-        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        inputs = (transformer_options['control_inputs'][self] if 'control_inputs' in transformer_options
+                  else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options))
         cached = inputs['control']
         if cached is None:
             try:

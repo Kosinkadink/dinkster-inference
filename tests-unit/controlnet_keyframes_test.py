@@ -186,9 +186,21 @@ def test_prepared_chain_keeps_each_batch_geometry_without_worker_preprocessing(m
         torch.testing.assert_close(result['output'][0], expected, rtol=0, atol=0)
         assert len(forwards) == count + (0 if adapter else 2)
         assert len(encodes) == (0 if adapter else 4)
+        for missing in (tail, head):
+            incomplete = dict(options['control_inputs'])
+            del incomplete[missing]
+            pool.submit(torch.device('cpu'), head.get_control, latest, t, cond, 1, {'control_inputs': incomplete})
+            _, error = pool.get_result(torch.device('cpu'))
+            assert isinstance(error, KeyError) and error.args == (missing,)
+        pool.submit(torch.device('cpu'), head.get_control, latest, t, cond, 1, {'control_inputs': None})
+        _, error = pool.get_result(torch.device('cpu'))
+        assert isinstance(error, TypeError)
     finally:
         pool.shutdown()
         head.cleanup()
+    assert all(control.cond_hint is None for control in controls)
+    if adapter:
+        assert all(control.control_input is None for control in controls)
 
 
 @pytest.mark.parametrize('adapter', [False, True])

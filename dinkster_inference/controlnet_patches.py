@@ -267,8 +267,8 @@ class QwenDiffSynthControl(ModelPatchControl):
             previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
         if not self.control_is_active(t):
             return previous
-        prepared = transformer_options.get('control_inputs')
-        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        inputs = (transformer_options['control_inputs'][self] if 'control_inputs' in transformer_options
+                  else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options))
         if inputs is None:
             return previous
         model = self.model_patch.model
@@ -411,8 +411,8 @@ class ZImageControl(ModelPatchControl):
             previous = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
         if not self.control_is_active(t):
             return previous
-        prepared = transformer_options.get('control_inputs')
-        inputs = prepared[self] if prepared is not None else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options)
+        inputs = (transformer_options['control_inputs'][self] if 'control_inputs' in transformer_options
+                  else self._prepare_inputs(x_noisy, t, cond, batched_number, transformer_options))
         if inputs is None:
             return previous
         model = self.model_patch.model
