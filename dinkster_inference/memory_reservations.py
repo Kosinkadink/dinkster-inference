@@ -413,9 +413,16 @@ def evicted_on_demand(patcher):
     are taken as left: nothing confirms that an allocation would get them, and room that
     is not there is worse than a load that unloads what an allocation would have taken.
     A model that is not writable has no page-out callback, and its pages always give way."""
+    said = _said_of_allocations(patcher)
+    return said if said is not None else not getattr(patcher.model, "comfy_writable", False)
+
+
+def _said_of_allocations(patcher):
+    """What the library says of whether an allocation takes the pages of `patcher`'s model,
+    or None where it cannot say."""
     vbar = getattr(patcher.model, "dynamic_vbars", {}).get(patcher.load_device)
     asked = getattr(vbar, "evicted_by_allocations", None)
-    return asked() if asked is not None else not getattr(patcher.model, "comfy_writable", False)
+    return asked() if asked is not None else None
 
 
 def _placed(patcher):
@@ -493,15 +500,21 @@ def unreserved(device, unloadable=False):
 
 def spendable(device, free, gives_way=0):
     """What the calling context's job can spend on `device` when it decides how much to
-    run at once: of `free` bytes, and of `gives_way` bytes that AIMDO placed there for
-    weights. What other jobs reserved is not its to spend, nor are the weights of models
-    they hold, nor pages an allocation leaves where they are. Where no other job has a
-    claim on the device and an allocation takes every page, that is all of both."""
+    run at once: of `free` bytes, and of `gives_way` bytes, the library's count of what
+    AIMDO placed there for weights. What other jobs reserved is not its to spend, nor are
+    the weights of models they hold, nor pages an allocation leaves where they are. Where
+    no other job has a claim on the device and an allocation takes every page, that is
+    all of both.
+
+    A library that says which pages an allocation takes has left the others out of its
+    count, and they are not taken out of it again here. One that cannot say counts every
+    page."""
     me = _CURRENT.get()
     with LOCK:
         others = [active for active in _JOBS if active is not me]
-        stay = sum(_placed(patcher) for patcher in _patchers(device).values() if patcher.is_dynamic() and (
-            not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
+        stay = sum(_placed(patcher) for patcher in _patchers(device).values()
+                   if patcher.is_dynamic() and _said_of_allocations(patcher) is not False and (
+                       not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
         gives_way = max(0, gives_way - stay)
         if not _claimed(device, me):
             return free + gives_way

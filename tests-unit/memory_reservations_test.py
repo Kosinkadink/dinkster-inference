@@ -953,7 +953,9 @@ def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(
         writable.model.dynamic_vbars = {DEVICE: vbar}
         assert a.run(memory_reservations.unreserved, DEVICE) == 4 * GIB
         assert a.run(memory_reservations.unreserved, DEVICE, unloadable=True) == 10 * GIB
-        assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, 6 * GIB) == 4 * GIB
+        # A library that says so leaves those pages out of its count; one that cannot say counts them.
+        counted = 0 if hasattr(vbar, "evicted_by_allocations") else 6 * GIB
+        assert a.run(memory_reservations.spendable, DEVICE, 4 * GIB, counted) == 4 * GIB
 
     # A load that needs 5 GiB of working memory is short of what is free, and only those pages
     # can make it up. The load unloads as many as it needs before it counts on them.
@@ -971,6 +973,25 @@ def test_pages_an_allocation_leaves_are_room_only_once_a_load_has_unloaded_them(
     assert refused.value.temporary and writable.model.staged == placed
     b.end()
     c.end()
+
+
+@pytest.mark.parametrize("library_says", [True, False])
+def test_weights_that_give_way_are_spent_beside_pages_an_allocation_leaves(world, library_says):
+    left, gives = Patcher(world, 3 * GIB, dynamic=True), Patcher(world, 2 * GIB, dynamic=True)
+    mm.load_models_gpu([left, gives])
+    left.model.staged, gives.model.staged, left.model.comfy_writable = 3 * GIB, 2 * GIB, True
+    counted = 5 * GIB  # a library that cannot say which pages an allocation takes counts every page
+    if library_says:
+        left.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: False)}
+        gives.model.dynamic_vbars = {DEVICE: types.SimpleNamespace(evicted_by_allocations=lambda: True)}
+        counted = 2 * GIB  # and one that says leaves out those it leaves
+    # 5 GiB free and 2 GiB that give way, whichever library counted them.
+    assert memory_reservations.spendable(DEVICE, world.free(), counted) == 7 * GIB
+    # Under another job that holds the model they are that job's, whichever library counted them.
+    holder = Job()
+    holder.run(mm.load_models_gpu, [gives])
+    assert memory_reservations.spendable(DEVICE, world.free(), counted) == 5 * GIB - memory_reservations.reserved(DEVICE)
+    holder.end()
 
 
 def test_a_part_of_a_model_that_a_job_keeps_on_a_device_is_counted_as_the_part(world):
