@@ -4556,3 +4556,41 @@ def test_work_of_a_finalizer_that_is_cancelled_leaves_no_other_model_claimed(wor
     b = Job()
     assert torch.equal(b.run(sample, second.joining), second.model.with_injection)
     b.end()
+
+
+def test_a_job_ends_although_work_of_a_finalizer_was_cancelled_while_a_block_joined_it(world, monkeypatch):
+    """A patcher has gone and its work is still to do while a block joins a job, and that
+    work is cancelled wherever it is done. Whoever did it gets the error, once. The block
+    is not left counted as inside the job: the job ends with its last block, and gives
+    back what it reserved."""
+    cleanup = Cleanup(monkeypatch)
+    cancelled = asyncio.CancelledError()
+
+    def cancel(*arguments):
+        raise cancelled
+
+    cleanup.loading[0].add_callback_with_key(patcher_extension.CallbacksMP.ON_DETACH, "cancel", cancel)
+    a = Job()
+    a.run(mm.load_models_gpu, [Patcher(world, 1 * GIB)], memory_required=4 * GIB)
+    assert memory_reservations.reserved(DEVICE) == 4 * GIB
+    # A run of the model is stood in for while its patcher goes, so the work waits for
+    # whoever looks next.
+    standing, run_by_a_job = [True], memory_reservations._run_by_a_job
+    monkeypatch.setattr(memory_reservations, "_run_by_a_job", lambda model: standing[0] or run_by_a_job(model))
+    cleanup.loading.clear()
+    gc.collect()
+    standing[0] = False
+    assert [left.model for left in memory_reservations._LEFT] == [cleanup.model.base.model]
+
+    def joins():
+        with memory_reservations.job():
+            pass
+
+    raised = []
+    for step in (lambda: a.run(joins), a.end, memory_reservations.settle):
+        try:
+            step()
+        except asyncio.CancelledError as error:
+            raised.append(error)
+    assert raised == [cancelled] and not memory_reservations._LEFT
+    assert memory_reservations.reserved(DEVICE) == 0 and not memory_reservations._JOBS
