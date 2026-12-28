@@ -7,7 +7,7 @@ args.cpu = True
 
 from dinkster_inference import hooks, sampler_helpers, samplers
 from dinkster_inference.controlnet import ControlBase
-from dinkster_inference.model_patcher import ModelPatcher, ModelPatcherDynamic
+from dinkster_inference.model_patcher import ModelPatcher
 
 
 class RoutingPatcher(ModelPatcher):
@@ -45,7 +45,7 @@ def test_filtered_empty_hooks_can_be_reused_for_dynamic_conditioning():
 @pytest.mark.parametrize("scope", list(hooks.EnumHookScope))
 @pytest.mark.parametrize("weight_first", [False, True])
 @pytest.mark.parametrize("preregister", [False, True])
-def test_mixed_hooks_delegate_and_replay_once(scope, weight_first, preregister):
+def test_static_mixed_hooks_replay_once(scope, weight_first, preregister):
     class Model(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -61,9 +61,6 @@ def test_mixed_hooks_delegate_and_replay_once(scope, weight_first, preregister):
                 output = transform(output)
             return output
 
-    class DelegateRoutingPatcher(RoutingPatcher):
-        get_non_dynamic_delegate = ModelPatcherDynamic.get_non_dynamic_delegate
-
     cpu = torch.device("cpu")
     weight = torch.tensor([[2.0, -3.0], [5.0, 7.0]]).reshape(2, 2, 1, 1)
     bias = torch.tensor([-1.0, 2.0])
@@ -73,15 +70,13 @@ def test_mixed_hooks_delegate_and_replay_once(scope, weight_first, preregister):
         model.load_state_dict({"projection.weight": weight, "projection.bias": bias})
         return ModelPatcher(model, cpu, cpu)
 
-    source = DelegateRoutingPatcher(factory().model, cpu, cpu)
-    source.non_dynamic_delegate_model = None
-    source.cached_patcher_init = (factory, ())
+    source = factory()
     additional = factory()
     delta = torch.ones_like(weight) * 0.5
     weight_hook = hooks.WeightHook()
     weight_hook.need_weight_init = False
     weight_hook.weights = {"projection.weight": ("diff", (delta,))}
-    # Existing registrations must survive delegate cloning without being added twice.
+    # Existing registrations must survive replay without being added twice.
     if preregister:
         source.add_hook_patches(weight_hook, weight_hook.weights)
 
@@ -101,7 +96,7 @@ def test_mixed_hooks_delegate_and_replay_once(scope, weight_first, preregister):
     guider.set_conds([[None, {"hooks": group}]], [[None, {}]])
     delegate = guider.model_patcher
     assert type(delegate) is ModelPatcher
-    assert delegate.model is not source.model
+    assert delegate is source
     sampler_helpers.prepare_model_patcher(
         delegate, guider.original_conds, guider.model_options
     )
@@ -127,7 +122,6 @@ def test_mixed_hooks_delegate_and_replay_once(scope, weight_first, preregister):
         torch.testing.assert_close(negative, negative_expected, rtol=0, atol=0)
         delegate.clean_hooks()
         torch.testing.assert_close(delegate.model.projection(x), plain, rtol=0, atol=0)
-        torch.testing.assert_close(source.model.projection(x), plain, rtol=0, atol=0)
 
 
 def test_configuration_hooks_sample_without_reloading_and_restore_cpu_outputs():
@@ -242,6 +236,11 @@ def test_configuration_routing_keeps_unsupported_hooks_on_the_delegate(
         previous.extra_hooks = tested
         options = {"control": control}
     guider = samplers.CFGGuider(patcher)
+    if hook_type is hooks.WeightHook:
+        with pytest.raises(ValueError, match="Unsupported scheduled bypass"):
+            guider.set_conds([[None, {"hooks": safe}]], [[None, options]])
+        assert guider.model_patcher is patcher and guider.original_conds == {}
+        return
     guider.set_conds([[None, {"hooks": safe}]], [[None, options]])
     supported = hook_type in (hooks.TransformerOptionsHook, hooks.AdditionalModelsHook)
     assert (guider.model_patcher is patcher) == supported

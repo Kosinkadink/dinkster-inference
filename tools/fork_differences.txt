@@ -35,6 +35,8 @@ dinkster_inference/sample.py
 # Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
 # Batches on several devices are sized without the memory other jobs reserved there.
 # A step on several devices waits for every device before it raises the error of one.
+# Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
+# Model-carried hooks reach every conditioning before whole-run capability routing.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py
@@ -62,8 +64,7 @@ dinkster_inference/model_patcher.py
 # H3 and Flux expose shared resident-block CUDA replay units.
 dinkster_inference/model_base.py
 # Configuration and supported forward-adapter hooks keep capable dynamic patchers.
-# Unsupported hooks keep the entire conditioning on the static delegate.
-# Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
+# Unsupported scheduled bypass fails before static delegation changes its semantics.
 # No other job loads or changes a control model between its unload and its copy for another device.
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.

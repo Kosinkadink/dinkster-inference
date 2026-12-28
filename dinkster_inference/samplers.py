@@ -1232,9 +1232,24 @@ class CFGGuider:
         self.cfg = cfg
 
     def inner_set_conds(self, conds):
+        # Model bindings apply to every role, before capability routing sees the run.
+        model_hooks = self.model_patcher.get_attachment("model_hooks")
+        if model_hooks is not None:
+            combined = {}
+            attached = {}
+            for role, entries in conds.items():
+                attached[role] = []
+                for tensor, metadata in entries:
+                    local = metadata.get("hooks")
+                    if local not in combined:
+                        combined[local] = dinkster_inference.hooks.HookGroup.combine_all_hooks([model_hooks, local])
+                    attached[role].append([tensor, {**metadata, "hooks": combined[local]}])
+            conds = attached
+        # Check the complete run before changing patchers or registering any hooks.
+        if self.model_patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_requires_static_patcher(
+                [entry for entries in conds.values() for entry in entries], self.model_patcher):
+            self.model_patcher = self.model_patcher.get_non_dynamic_delegate()
         for k in conds:
-            if self.model_patcher.is_dynamic() and dinkster_inference.sampler_helpers.cond_requires_static_patcher(conds[k], self.model_patcher):
-                self.model_patcher = self.model_patcher.get_non_dynamic_delegate()
             self.original_conds[k] = dinkster_inference.sampler_helpers.convert_cond(conds[k])
 
     def __call__(self, *args, **kwargs):

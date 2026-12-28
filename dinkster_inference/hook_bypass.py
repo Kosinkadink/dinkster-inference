@@ -7,7 +7,7 @@ result comes from adding the LoRA path to the layer's output, which leaves the b
 weights and their placement untouched.
 
 Everything else a weight hook can carry stays unsupported here: callers ask
-`hook_runs_as_adapter` first and keep their weight-patching path for the rest.
+`hook_adapter_reason` before selecting this path.
 """
 import copy
 import contextvars
@@ -26,7 +26,8 @@ def patch_reason(model, key, patch):
     """Why one hook patch cannot run as a forward adapter, or None when it can."""
     _, adapter, strength_model, offset, function = patch
     if type(adapter) is not LoRAAdapter:
-        return "it is not a plain LoRA"
+        kind = adapter[0] if isinstance(adapter, tuple) and adapter else type(adapter).__name__
+        return f"{kind} is not a plain LoRA"
     up, down, _, mid, dora_scale, reshape = adapter.weights
     if mid is not None or dora_scale is not None or reshape is not None:
         return "the LoRA has a mid, DoRA or resizing part"
@@ -44,23 +45,31 @@ def patch_reason(model, key, patch):
     return None
 
 
-def hook_runs_as_adapter(patcher, hook):
-    """Whether the patches registration will use for this hook can run as adapters."""
+def hook_adapter_reason(patcher, hook):
+    """Why the patches registration will use cannot run as adapters, or None."""
     # Registration first restores the persistent patches, discarding the previous run's additions.
     registrations = patcher.hook_patches if patcher.hook_patches_backup is None else patcher.hook_patches_backup
     registered = registrations.get(hook.hook_ref)
     if registered is not None:
-        return all(patch_reason(patcher.model, key, patch) is None
-                   for key, patches in registered.items() for patch in patches)
+        for key, patches in registered.items():
+            for patch in patches:
+                reason = patch_reason(patcher.model, key, patch)
+                if reason is not None:
+                    return f"{key}: {reason}"
+        return None
     weights = hook.weights
+    if weights is None:
+        return "the hook has no weights or registered patches"
     if hook.need_weight_init:
         weights = dinkster_inference.lora.load_lora(weights, dinkster_inference.lora.model_lora_keys_unet(patcher.model, {}), log_missing=False)
     model_keys = set(patcher.model.state_dict().keys())
     for k, patch in weights.items():
         key, offset, function = (k, None, None) if isinstance(k, str) else (k[0], k[1], k[2] if len(k) > 2 else None)
-        if key in model_keys and patch_reason(patcher.model, key, (1.0, patch, 1.0, offset, function)) is not None:
-            return False
-    return True
+        if key in model_keys:
+            reason = patch_reason(patcher.model, key, (1.0, patch, 1.0, offset, function))
+            if reason is not None:
+                return f"{key}: {reason}"
+    return None
 
 
 class _ModuleAdapters:
