@@ -972,6 +972,10 @@ def load_controlnet(ckpt_path, model=None, model_options={}):
     cnet = load_controlnet_state_dict(dinkster_inference.utils.load_torch_file(ckpt_path, safe_load=True), model=model, model_options=model_options)
     if cnet is None:
         logging.error("error checkpoint does not contain controlnet or t2i adapter data {}".format(ckpt_path))
+    elif hasattr(cnet, 'model_patch'):
+        from dinkster_inference.controlnet_patches import QwenDiffSynthControl, load_qwen_diffsynth_patcher
+        if isinstance(cnet, QwenDiffSynthControl):
+            cnet.model_patch.cached_patcher_init = (load_qwen_diffsynth_patcher, (ckpt_path, model_options.copy()))
     return cnet
 
 class T2IAdapter(ControlBase):

@@ -46,6 +46,32 @@ def models(tmp_path):
     return base, loaded.model_patch
 
 
+def test_disk_loaded_qwen_clone_owns_checkpoint_weights_and_preserves_output(models):
+    _, patcher = models
+    source = QwenDiffSynthControl(patcher).set_cond_hint(
+        torch.linspace(0, 1, 48).reshape(1, 3, 4, 4), strength=0.6, vae=ImageVAE())
+    source.set_keyframes([ControlKeyframe(0, 0.5)])
+    cloned = source.deepclone_multigpu(torch.device('cpu'), autoregister=True)
+    assert cloned.model_patch.model is not patcher.model
+    assert cloned.load_device == cloned.model_patch.load_device == torch.device('cpu')
+    assert source.get_instance_for_device(torch.device('cpu')) is cloned
+    for original, independent in zip(patcher.model.parameters(), cloned.model_patch.model.parameters()):
+        assert original.data_ptr() != independent.data_ptr()
+        torch.testing.assert_close(original, independent, rtol=0, atol=0)
+    outputs = []
+    for control in (source, cloned):
+        control.pre_run(None, lambda p: 1 - p)
+        options = {}
+        control.get_control(torch.zeros(1, 16, 1, 4, 4), torch.tensor([0.5]), {}, 1, options)
+        outputs.append(options['patches']['double_block'][0]({
+            'img': torch.linspace(-0.3, 0.7, 32).reshape(1, 4, 8), 'block_index': 0,
+        })['img'])
+    torch.testing.assert_close(*outputs, rtol=0, atol=0)
+    with torch.no_grad():
+        next(cloned.model_patch.model.parameters()).add_(1)
+    assert not torch.equal(next(patcher.model.parameters()), next(cloned.model_patch.model.parameters()))
+
+
 def reference_patch(model, hint, strengths):
     # The previous node's block math and timing-free fixed-strength injection.
     encoded = model.process_input_latent_image(ImageVAE().encode(hint.movedim(1, -1)))

@@ -10,7 +10,15 @@ from dinkster_inference.ldm.common_dit import pad_to_patch_size
 from dinkster_inference.latent_formats import Flux
 
 
-def load_qwen_diffsynth_control(state_dict, model_options):
+def load_qwen_diffsynth_patcher(ckpt_path, model_options, disable_dynamic=False):
+    """Reload checkpoint weights for the core patcher's independent-device clone."""
+    return load_qwen_diffsynth_control(
+        utils.load_torch_file(ckpt_path, safe_load=True), model_options,
+        disable_dynamic=disable_dynamic,
+    ).model_patch
+
+
+def load_qwen_diffsynth_control(state_dict, model_options, disable_dynamic=False):
     """Load a blockwise checkpoint through the ordinary ControlNet loader."""
     required = ('img_in.weight', 'controlnet_blocks.0.y_rms.weight')
     if any(key not in state_dict for key in required):
@@ -28,7 +36,8 @@ def load_qwen_diffsynth_control(state_dict, model_options):
         dim=state_dict['img_in.weight'].shape[0], device=offload, dtype=dtype,
         operations=model_options.get('custom_operations', ops.manual_cast),
     )
-    patcher = model_patcher.CoreModelPatcher(
+    patcher_class = model_patcher.ModelPatcher if disable_dynamic else model_patcher.CoreModelPatcher
+    patcher = patcher_class(
         model, load_device=model_management.get_torch_device(), offload_device=offload,
         fast_disk=storage.state_dict_fast_disk(state_dict),
     )
