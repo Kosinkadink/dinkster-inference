@@ -95,7 +95,11 @@ def worker(options):
 
     memory_management.aimdo_enabled = True
     aimdo.set_simple_vram_headroom(headroom)
-    from dinkster_inference import model_management as mm, model_prefetch as prefetch, sd
+    from dinkster_inference import model_management as mm, model_patcher, model_prefetch as prefetch, sd
+
+    # This standalone process has no server startup to select the VBAR patcher.
+    # Both sides must load through the same dynamic path before staging differs.
+    model_patcher.CoreModelPatcher = model_patcher.ModelPatcherDynamic
     if options.mode == "normal":
         prefetch._stage_next = lambda *args: None
     torch.manual_seed(options.seed)
