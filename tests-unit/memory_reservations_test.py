@@ -1409,6 +1409,40 @@ def test_a_job_whose_wait_fails_ends_where_every_device_answers_and_never_where_
         memory_reservations._JOBS.clear()
 
 
+@pytest.mark.parametrize("cleanup", ["mark", "release"])
+@pytest.mark.parametrize("body_fails", [False, True])
+@pytest.mark.parametrize("inside_except", [False, True])
+def test_job_cleanup_reports_its_own_failure_during_a_handled_exception(world, monkeypatch, cleanup, body_fails, inside_except):
+    body_error = ValueError("body failed")
+    cleanup_error = RuntimeError("cleanup failed")
+    cleaned = []
+
+    def fails(*arguments):
+        cleaned.append(True)
+        raise cleanup_error
+
+    if cleanup == "mark":
+        monkeypatch.setattr(memory_reservations, "marked", fails)
+
+    def attempt():
+        with memory_reservations.job() as job:
+            if cleanup == "release":
+                job.on_release(fails)
+            if body_fails:
+                raise body_error
+
+    with pytest.raises(ValueError if body_fails else RuntimeError) as raised:
+        if inside_except:
+            try:
+                raise LookupError("previous attempt failed")
+            except LookupError:
+                attempt()
+        else:
+            attempt()
+    assert raised.value is (body_error if body_fails else cleanup_error)
+    assert cleaned and not memory_reservations._JOBS
+
+
 @pytest.mark.parametrize("failure", [None, "forward", "mark", "event", "device"])
 def test_same_model_execution_is_excluded_until_completion_is_proven(world, devices, monkeypatch, request, failure):
     patcher = Patcher(world, 2 * GIB)

@@ -384,10 +384,14 @@ def _joined(joined, or_new=False, runs=()):
             raise RuntimeError("this memory job has ended")
         joined.users += 1
     token = _CURRENT.set(joined)
+    body_error = None
     try:
         yield joined
+    except BaseException as error:
+        body_error = error
+        raise
     finally:
-        marks, unmarked, body_error = [], None, sys.exc_info()[1]
+        marks, unmarked = [], None
         try:
             try:
                 _CURRENT.reset(token)
