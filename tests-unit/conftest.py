@@ -18,3 +18,5 @@ def graph_resource_containers(monkeypatch):
     management = sys.modules.get("dinkster_inference.model_management")
     if management is not None:
         monkeypatch.setattr(management, "PENDING_VBAR_CASTS", graph_memory.LocalResources("casts"))
+        # A hold a test leaves behind is not another test's.
+        monkeypatch.setattr(management, "SCRATCH_HOLDS", {})
