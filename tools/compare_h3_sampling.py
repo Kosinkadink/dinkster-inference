@@ -29,7 +29,6 @@ import time
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCT = "a0a5023c13892baba5027274a7241562a8a2dd2d"
 STOCK = "798b234e81e0ef4de497c88937c9bacc536d6986"
 BUDGET = 10 << 30
 EVIDENCE = 1 << 30
@@ -86,6 +85,9 @@ def require_preflight(options, source):
         raise RuntimeError("Child preflight differs from the approved aggregate")
     if approved.get("harness") != source:
         raise RuntimeError("Retained preflight harness HEAD/tree/digest changed")
+    if (approved.get("product") != (STOCK if options.child == "stock" else options.product)
+            or approved.get("stock") != STOCK):
+        raise RuntimeError("Retained preflight product or stock revision changed")
     for path, expected in approved["identity"]["files"].items():
         if digest(path) != expected:
             raise RuntimeError("Retained preflight binary identity changed")
@@ -462,7 +464,7 @@ def child(options):
     conds, latent, noise, sigmas, manifest = inputs(modules, options.assets, options.family)
     checkpoint_stat = options.checkpoint.stat()
     record = {"side": options.child, "identity": identity, "inputs": manifest, "harness": source,
-              "product": STOCK if stock else PRODUCT,
+              "product": STOCK if stock else options.product, "stock": STOCK,
               "checkpoint": {"path": str(options.checkpoint), "bytes": checkpoint_stat.st_size,
                              "mtime_ns": checkpoint_stat.st_mtime_ns},
               "cpu_preflight": cpu, "budget_bytes": BUDGET,
@@ -671,6 +673,7 @@ def main(stops):
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--approved-head", required=True, help="Exact reviewed 40-hex harness commit, for preflight and execution")
+    parser.add_argument("--product", required=True, help="Exact 40-hex intended product commit; checked against the source tree")
     parser.add_argument("--approved-preflight-sha256", help="Reviewed aggregate preflight.json digest, required for --run")
     parser.add_argument("--family", choices=("h3", "flux"), default="h3")
     parser.add_argument("--prepare-flux-conditioning", action="store_true", help="CPU-only saved-prompt preparation, no diffusion model")
@@ -683,6 +686,10 @@ def main(stops):
     if options.prepare_flux_conditioning and (options.run or options.family != "flux" or options.encoders is None
                                              or options.child not in (None, "normal")):
         parser.error("Conditioning preparation requires --family flux --encoders and forbids --run or other rows")
+    product = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "--verify",
+                                       options.product + "^{commit}"], text=True).strip()
+    if product != options.product:
+        parser.error("--product requires the full commit hash")
     if options.child:
         child(options)
         return
@@ -691,7 +698,7 @@ def main(stops):
         raise RuntimeError("Wrong stock source pin")
     if subprocess.check_output(["git", "-C", str(options.stock), "status", "--porcelain"], text=True).strip():
         raise RuntimeError("Stock source must stay clean")
-    if subprocess.check_output(["git", "-C", str(ROOT), "diff", PRODUCT, "--", "dinkster_inference", "comfy", "pyproject.toml"], text=True):
+    if subprocess.check_output(["git", "-C", str(ROOT), "diff", options.product, "--", "dinkster_inference", "comfy", "pyproject.toml"], text=True):
         raise RuntimeError("Product differs from the frozen source")
     if not options.output_dir.exists():
         options.output_dir.mkdir(parents=True)
@@ -703,10 +710,11 @@ def parent(options, source, stops, output_lock_fd):
     if options.run:
         for side in ("normal", "packed", "stock"):
             require_preflight(argparse.Namespace(output_dir=options.output_dir, child=side,
+                                                product=options.product,
                                                 approved_preflight_sha256=options.approved_preflight_sha256), source)
         # Exclusive creation also prevents retry after a child fails before its receipt.
         with (options.output_dir / "run-started.json").open("x") as marker:
-            json.dump({"product": PRODUCT, "stock": STOCK, "harness": source}, marker)
+            json.dump({"product": options.product, "stock": STOCK, "harness": source}, marker)
         if digest(options.checkpoint) != (CHECKPOINT_SHA if options.family == "h3" else FLUX_CHECKPOINT_SHA):
             raise RuntimeError("Checkpoint identity changed")
     else:
@@ -729,7 +737,7 @@ def parent(options, source, stops, output_lock_fd):
         if side == "stock":
             environment.pop("PYTHONPATH", None)
         command = [sys.executable, str(Path(__file__).resolve()), "--child", side,
-                   "--family", options.family,
+                   "--family", options.family, "--product", options.product,
                    "--approved-head", options.approved_head, "--parent-pid", str(os.getpid()),
                    "--output-lock-fd", str(output_lock_fd),
                    "--assets", str(options.assets.resolve()), "--stock", str(options.stock.resolve()),
