@@ -1,5 +1,6 @@
 import json
 from contextlib import contextmanager
+import functools
 import torch
 from enum import Enum
 import logging
@@ -516,6 +517,17 @@ class CLIP:
         return self.patcher.is_dynamic()
 
 SEAMLESS_PAD = 18  # latent cells wrapped around each tiling edge
+
+def _runs_vae(operation):
+    @functools.wraps(operation)
+    def run(self, *args, **kwargs):
+        self.throw_exception_if_invalid()
+        # Direct callers need a job too; nested calls join the caller's existing job.
+        with dinkster_inference.memory_reservations.job():
+            with dinkster_inference.memory_reservations.executing([self.patcher]):
+                return operation(self, *args, **kwargs)
+    return run
+
 
 class VAE:
     seamless_tiling = (False, False)  # (y, x) edges that wrap around
@@ -1454,8 +1466,8 @@ class VAE:
             args["overlap_t"] = overlap_t
         return args
 
+    @_runs_vae
     def decode(self, samples_in, vae_options={}, *, tile_pool=None):
-        self.throw_exception_if_invalid()
         if tile_pool is not None:
             if not hasattr(self.first_stage_model, "decode_tile_batch"):
                 raise ValueError("This VAE requires decode_tiled for replica dispatch")
@@ -1587,8 +1599,8 @@ class VAE:
             s[-1] = min(s[-1], tile_x)
         return tuple(s)
 
+    @_runs_vae
     def decode_tiled(self, samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None, *, tile_pool=None):
-        self.throw_exception_if_invalid()
         samples = self.seamless_pad(samples, (-2, -1), 1)
         memory_used = self.memory_used_decode(self._tile_bounded_shape(samples.shape, tile_x, tile_y, tile_t), self.vae_dtype)
         if tile_pool is not None:
@@ -1645,9 +1657,9 @@ class VAE:
                 output = self.decode_tiled_3d(samples, **args)
         return self.seamless_crop(output.movedim(1, -1), (-3, -2), self.spacial_compression_decode())
 
+    @_runs_vae
     def encode(self, pixel_samples, *, on_tiled_fallback=None):
         """Encode pixels, optionally reporting the settings of an OOM tile retry."""
-        self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
         pixel_samples = self.seamless_pad(pixel_samples, (-3, -2), self.spacial_compression_encode())
         pixel_samples = pixel_samples.movedim(-1, 1)
@@ -1714,8 +1726,8 @@ class VAE:
             samples = self.format_encoded(samples)
         return samples
 
+    @_runs_vae
     def encode_tiled(self, pixel_samples, tile_x=None, tile_y=None, overlap=None, tile_t=None, overlap_t=None):
-        self.throw_exception_if_invalid()
         pixel_samples = self.vae_encode_crop_pixels(pixel_samples)
         pixel_samples = self.seamless_pad(pixel_samples, (-3, -2), self.spacial_compression_encode())
         dims = self.latent_dim

@@ -13,8 +13,8 @@ device with the reserved memory taken: its loads are sized without it, `free_mem
 does not unload the job's models, their weights are not counted as memory that gives
 way, and a load that cannot have its minimum beside all that is refused with
 `AdmissionRefused` instead of taking it. So are `unload_model_and_clones` of a model
-the job holds, whose caller is about to change the model, and a model state that would
-replace the values of one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
+the job holds, whose caller is about to change the model, and the selection of a model
+state into one. Nothing here waits for another job. Within a job a device's working memory only grows and its models add up, so a load
 made in the middle of a forward takes nothing from the forward.
 
 The job is the calling context's: code after an await, and a thread or task that runs
@@ -42,18 +42,28 @@ A job that spreads a model over devices states its share of each with `MemoryJob
 for all of them or none: the working memory it allocates on each device and, for a
 patcher that brings a part of its model to its device, the bytes of that part. Of a copy
 that runs nothing on its device it says so, and a load then takes no working memory there
-for it: a load has one figure of working memory for every device it loads to.
+for it: a load has one figure of working memory for every device it loads to. A load is
+checked for that figure on every device another job has a claim on (`claimed`), also one
+where no byte is reserved, so a share is stated whole there.
 
 A caller that unloads models to copy them has them to itself with `exclusive`, from
 before it unloads the first until its copies are made: a job that loaded one in between
-would have it copied from its device, with the job's patches in it.
+would have it copied from its device, with the job's patches in it. `ModelState.load`
+has the same way the model it selects its values in and the place where that model is
+attached to its owner, from before it looks at either: a job that selected for the same
+owner meanwhile would attach a model of its own, or have its values replaced under it.
 
 Code that opens no job reserves nothing and is protected from nothing but that, and still
 leaves alone what jobs reserved. With no job open, loads and frees are sized as without
 this module.
 
-This module decides what may be loaded and unloaded. It does not make it safe for two
-jobs to run one model at once, and it does not choose which weights comfy-aimdo evicts
+A caller that runs a model says so with `executing`, from before it prepares the run
+until it has cleaned up, and sampling does. A run keeps state on the model, so a second
+job that would run the same model meanwhile is refused, loaded or not, while a job that
+only loads it still joins the loaded weights.
+
+This module decides what may be loaded, unloaded and run. Only sampling says what it runs:
+two jobs that run one text encoder, VAE or control model at once are not kept apart. It does not choose which weights comfy-aimdo evicts
 for an allocation that goes beyond what a job reserved.
 """
 
@@ -115,6 +125,8 @@ class MemoryJob:
         self.models = weakref.WeakSet()
         # Models the job has to itself, inside an `exclusive` block.
         self.alone = weakref.WeakSet()
+        # Models the job runs, inside `executing` blocks, and how many of its blocks run each.
+        self.running = weakref.WeakKeyDictionary()
         # Per device, the bytes of a model the job keeps there when that is not all of it.
         self.weights = {}
         # Per device, the models whose copy there the job said runs nothing.
@@ -270,6 +282,7 @@ def _left(left, marks):
             _JOBS[:] = [active for active in _JOBS if active is not left]
             left.working.clear()
             left.models.clear()
+            left.running.clear()
             left.weights.clear()
             left.idle.clear()
             left.streams.clear()
@@ -409,10 +422,15 @@ def _room(device, me, mine, unloadable=False):
     return dinkster_inference.model_management.get_free_memory(device) + gives_way - _reserved(device, me, mine)
 
 
+def _claimed(device, me):
+    """Whether a job other than `me` has a claim on `device`."""
+    return any(device in active.working for active in _JOBS if active is not me)
+
+
 def _refusal(reason, device, requested, available, me, needs):
     """The refusal of `requested` bytes on `device` where `me` can count on `available`."""
     total = dinkster_inference.model_management.get_total_memory(device)
-    contended = any(device in active.working for active in _JOBS if active is not me)
+    contended = _claimed(device, me)
     if requested > total:
         outlook = f"the device has {total / 2 ** 20:.0f} MiB in all"
     elif contended:
@@ -431,6 +449,16 @@ def reserved(device):
     me = _CURRENT.get()
     with LOCK:
         return _reserved(device, me, _kept(device, [me] if me is not None else []))
+
+
+def claimed(device):
+    """Whether a job other than the calling context's has a claim on `device`: it reserved
+    working memory there, stated weights for it or loaded a model to it, however little
+    of that is still to come. A load there is then checked for its working memory, and a
+    refusal there is temporary. `reserved` can be nothing on such a device: a job that
+    runs nothing there and has its weights on it reserves no byte, and its model stays."""
+    with LOCK:
+        return _claimed(device, _CURRENT.get())
 
 
 def unreserved(device, unloadable=False):
@@ -457,7 +485,7 @@ def spendable(device, free, gives_way=0):
         stay = sum(_placed(patcher) for patcher in _patchers(device).values() if patcher.is_dynamic() and (
             not evicted_on_demand(patcher) or any(patcher.model in active.models for active in others)))
         gives_way = max(0, gives_way - stay)
-        if not any(device in active.working for active in others):
+        if not _claimed(device, me):
             return free + gives_way
         return max(0, free + gives_way - _reserved(device, me, _kept(device, [me] if me is not None else [])))
 
@@ -479,10 +507,16 @@ def weights_to_load(loaded_model):
 
 def held(model):
     """Whether a job other than the calling context's holds `model`, the module a
-    patcher wraps."""
+    patcher wraps: has it loaded, has planned for it, or runs it."""
     me = _CURRENT.get()
     with LOCK:
-        return any(model in active.models for active in _JOBS if active is not me)
+        return any(model in active.models or model in active.running for active in _JOBS if active is not me)
+
+
+def _run_elsewhere(model):
+    """Whether a job other than the calling context's runs `model`."""
+    me = _CURRENT.get()
+    return any(model in active.running for active in _JOBS if active is not me)
 
 
 def join_held(models_to_load):
@@ -502,8 +536,17 @@ def join_held(models_to_load):
                 using = next((loaded for loaded in dinkster_inference.model_management.current_loaded_models
                               if loaded.model is not None and loaded.model.model is patcher.model), None)
             if using is None:
+                if _run_elsewhere(patcher.model):
+                    raise AdmissionRefused(
+                        f"{patcher.model.__class__.__name__} is run by another job that has not loaded it yet, and is "
+                        "that job's to load; it may load when that job has loaded it or its run ends",
+                        MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
                 load.append(loaded_model)
-            elif using.model is patcher or (using.model.clone_has_same_weights(patcher)
+            # `clone_has_same_weights` looks up each kind of callback and wrapper of the loaded
+            # patcher in the clone, so a clone without one of them is told apart before it.
+            elif using.model is patcher or (using.model.callbacks.keys() == patcher.callbacks.keys()
+                                            and using.model.wrappers.keys() == patcher.wrappers.keys()
+                                            and using.model.clone_has_same_weights(patcher)
                                             and using.model.object_patches == patcher.object_patches):
                 joined.append(using)
             else:
@@ -541,26 +584,76 @@ def _ensure_not_alone(patcher):
 
 
 @contextlib.contextmanager
-def exclusive(patchers):
+def exclusive(patchers, places=()):
     """Gives the calling context's job the models of `patchers` to itself for the length of
     a `with` block, in which it unloads them and copies or changes them: until the block
     is left, a job that would load one, plan for one, unload one or change one is refused
     with `MODEL_IN_USE`. What the caller copies is the models as it unloaded them.
 
-    Raises `AdmissionRefused`, with none of the models taken, where another job holds one
-    of them or has it to itself: the caller asks for all of them before it touches any. A
-    caller with no job has one for the block. Nothing waits for the block, and loads and
-    frees of other models go on beside it."""
+    `places` are objects that stand for where the caller puts a model that may not exist
+    yet, and it has them to itself as well: a job that asks for one of them is refused.
+
+    Raises `AdmissionRefused`, with nothing taken, where another job holds one of the
+    models or has it or one of the places to itself: the caller asks for all of them
+    before it touches any. A caller with no job has one for the block. Nothing waits for
+    the block, and loads and frees of other models go on beside it."""
     with job() as me:
         with LOCK:
             ensure_unheld(patchers)
-            taken = [patcher.model for patcher in patchers if patcher.model not in me.alone]
+            for place in places:
+                if any(place in active.alone for active in _JOBS if active is not me):
+                    raise AdmissionRefused(
+                        f"{place} is another job's alone while that job changes it; it may be changed when that is done",
+                        MODEL_IN_USE, None, 0, 0, True)
+            taken = [mine for mine in [*(patcher.model for patcher in patchers), *places] if mine not in me.alone]
             me.alone.update(taken)
         try:
             yield
         finally:
             with LOCK:
                 me.alone.difference_update(taken)
+
+
+@contextlib.contextmanager
+def executing(patchers):
+    """Says that the calling context's job runs the models of `patchers` for the length of a
+    `with` block: from before it prepares them, through their forwards, until it has
+    cleaned up. A run keeps state on the model itself, so two jobs do not run one model at
+    once: until the block is left, a job that would run one of them, through the same
+    patcher or any clone, is refused with `MODEL_IN_USE`, whether the model is loaded yet
+    or not. So is a job that would unload or change one, or load one the running job has
+    not loaded yet.
+
+    Loaded weights are still shared. A job that only loads a model another job runs, as
+    the same patcher or a clone that leaves the model as it is, joins the loaded model
+    as before, and may run it once the other run is over.
+
+    Raises `AdmissionRefused`, with none of the models taken, where another job runs one
+    of them or has it to itself: the caller asks before it changes anything for the run.
+    Blocks of one job do not refuse each other. A caller with no job is refused the same
+    way and says nothing: no job is told of its run. Nothing waits for the block, and the
+    lock is not held inside it."""
+    with LOCK:
+        me = current()
+        for patcher in patchers:
+            _ensure_not_alone(patcher)
+            if _run_elsewhere(patcher.model):
+                raise AdmissionRefused(
+                    f"{patcher.model.__class__.__name__} is run by another job, and two jobs do not run one "
+                    "model at once; it may run when that job's run is over",
+                    MODEL_IN_USE, patcher.load_device, patcher.model_size(), 0, True)
+        run = [patcher.model for patcher in patchers] if me is not None else []
+        for model in run:
+            me.running[model] = me.running.get(model, 0) + 1
+    try:
+        yield
+    finally:
+        with LOCK:
+            for model in run:
+                if me.running.get(model, 0) > 1:
+                    me.running[model] -= 1
+                else:
+                    me.running.pop(model, None)
 
 
 def ensure_room(device, minimum):
@@ -571,7 +664,7 @@ def ensure_room(device, minimum):
     load is sized from what is left."""
     me = _CURRENT.get()
     with LOCK:
-        if not any(device in active.working for active in _JOBS if active is not me):
+        if not _claimed(device, me):
             return
         if me is not None and minimum - dinkster_inference.model_management.extra_reserved_memory() <= me.working.get(device, 0):
             return

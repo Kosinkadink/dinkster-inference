@@ -32,7 +32,7 @@ if DYNAMIC:
 
     assert comfy_aimdo.control.init("cuda") and comfy_aimdo.control.init_device(0)
 
-from dinkster_inference import memory_management, memory_reservations, model_management as mm, model_patcher, model_prefetch, model_state, multigpu, ops, samplers, utils
+from dinkster_inference import memory_management, memory_reservations, model_base, model_management as mm, model_patcher, model_prefetch, model_state, multigpu, ops, samplers, supported_models, utils
 
 memory_management.aimdo_enabled = DYNAMIC
 
@@ -472,33 +472,132 @@ def batching(report):
 
 
 def state(report):
-    """A model state is not selected into a model that another job runs with other values."""
+    """A model state is not selected into a model that another job runs, and no job selects
+    for an owner while another does."""
     class Values(torch.nn.Module):
         comfy_writable = DYNAMIC
 
-        def __init__(self):
+        def __init__(self, before=lambda: None):
             super().__init__()
             if DYNAMIC:
                 self.k = ops.WritableWeight((1024, 1024), torch.float32)
             else:
                 self.register_buffer("k", torch.empty(1024, 1024))
+            self.before = before
 
-    a, b = Thread(), Thread()
+        def state_dict(self, *arguments, **named):
+            before, self.before = self.before, lambda: None
+            before()
+            return super().state_dict(*arguments, **named)
+
+    def refused(thread, selection, key):
+        try:
+            thread.do(selection.load, Values(), device)
+            raise AssertionError("a state was selected under the job that runs or selects the model")
+        except memory_reservations.AdmissionRefused as refusal:
+            assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
+            report[key] = described(refusal)
+
+    owner = patcher_of(LAYER)
+    a, b, without_job = Thread(), Thread(), Thread(in_job=False)
     selected = model_state.ModelState()
-    model = a.do(selected.load, Values(), device)
+    selected.owner = owner
+    # While one job is putting the first values into the owner's model, another selects none.
+    reached, resume = threading.Event(), threading.Event()
+    a.calls.put(lambda: selected.load(Values(lambda: (reached.set(), resume.wait(60))), device))
+    assert reached.wait(60)
+    other = model_state.ModelState()
+    other.owner = owner
+    refused(b, other, "state_refusal_while_selected")
+    assert other.patcher is None
+    unrelated = patcher_of(LAYER)
+    b.do(mm.load_models_gpu, [unrelated])
+    assert unrelated.loaded_size() > 0 or DYNAMIC
+    resume.set()
+    model, error = a.results.get()
+    assert error is None and owner.get_attachment("model_state_model")[1] is selected.patcher, error
+
     earlier = selected.copy()
     a.do(selected.load, Values(), device)
-    try:
-        b.do(earlier.load, Values(), device)
-        raise AssertionError("a state replaced the values of a model under the job that runs it")
-    except memory_reservations.AdmissionRefused as refusal:
-        assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
-        report["state_refusal"] = described(refusal)
+    refused(b, earlier, "state_refusal")
     assert selected.tensors is None, "the running job's values were read out of the model"
+    refused(without_job, selected.copy(), "state_refusal_same_values")
     a.end()
     assert b.do(earlier.load, Values(), device) is model
+    b.end()
+    # A caller with no job selects, and nothing is held for it afterwards.
+    assert without_job.do(selected.load, Values(), device) is model and memory_reservations._JOBS == []
     selected.release()
     earlier.release()
+    settle(a, b, without_job)
+
+
+def sampling(report):
+    """A model one job samples is sampled by no other job until that sampling is over."""
+    def sampled_model():
+        unet = {"image_size": 32, "in_channels": 4, "out_channels": 4, "model_channels": 128, "num_res_blocks": 2, "channel_mult": [1, 2, 4],
+                "transformer_depth": [0] * 6, "transformer_depth_middle": 0, "transformer_depth_output": [0] * 9, "use_spatial_transformer": False,
+                "context_dim": None, "num_heads": 1, "num_head_channels": -1, "dtype": torch.float16, "adm_in_channels": None,
+                "use_linear_in_transformer": False, "legacy": False, "use_temporal_attention": False, "use_temporal_resblock": False}
+        memory_management.aimdo_enabled = False
+        model = model_base.BaseModel(supported_models.SD15(unet), device=cpu)
+        memory_management.aimdo_enabled = DYNAMIC
+        values = torch.Generator().manual_seed(1)
+        for parameter in model.parameters():
+            parameter.data.copy_(torch.randn(parameter.shape, generator=values) * 0.02)
+        return (model_patcher.ModelPatcherDynamic if DYNAMIC else model_patcher.ModelPatcher)(model, device, cpu)
+
+    def sample(patcher, after_step=None):
+        guider = samplers.CFGGuider(patcher)
+        guider.set_conds([[torch.zeros(1, 4, 8), {}]], [[torch.zeros(1, 4, 8), {}]])
+        guider.set_cfg(2.0)
+        noise = torch.randn(1, 4, 32, 32, generator=torch.Generator().manual_seed(2))
+        return guider.sample(noise, torch.zeros(1, 4, 32, 32), samplers.sampler_object("euler"), torch.linspace(5.0, 0.0, 9),
+                             callback=after_step, disable_pbar=True, seed=1).cpu()
+
+    def as_it_is(patcher):
+        return (patcher.model.current_patcher, patcher.hook_mode, len(patcher.hook_patches), patcher.loaded_size(),
+                [loaded.model for loaded in mm.current_loaded_models])
+
+    patcher, other = sampled_model(), sampled_model()
+    a, b = Thread(), Thread()
+    alone = a.do(sample, patcher)
+    reached, resume = threading.Event(), threading.Event()
+
+    def held_up(step, *arguments):
+        if step == 3:
+            reached.set()
+            assert resume.wait(120)
+
+    a.calls.put(lambda: sample(patcher, held_up))
+    assert reached.wait(120)
+    before, attempts = as_it_is(patcher), []
+    patched = patcher.clone()
+    patched.add_object_patch("manual_cast_dtype", torch.float16)
+    for name, thread, tried in (("the same patcher", b, patcher), ("a clone that leaves the model as it is", b, patcher.clone()),
+                                ("a clone with another object patch", b, patched), ("a caller with no job", Thread(in_job=False), patcher.clone())):
+        start = time.perf_counter()
+        try:
+            thread.do(sample, tried)
+            raise AssertionError(f"{name} sampled a model that another job was sampling")
+        except memory_reservations.AdmissionRefused as refusal:
+            assert refusal.reason == memory_reservations.MODEL_IN_USE and refusal.temporary, refusal
+            attempts.append({"by": name, "seconds": time.perf_counter() - start, **described(refusal)})
+        assert as_it_is(patcher) == before, f"{name} changed the model or what is loaded"
+        if thread is not b:
+            thread.end()
+    # Another model is sampled meanwhile, and the weights of this one are shared with a job that only loads it.
+    independent = b.do(sample, other)
+    b.do(mm.load_models_gpu, [patcher])
+    assert as_it_is(patcher)[:4] == before[:4]
+    resume.set()
+    held, error = a.results.get()
+    assert error is None, error
+    retried = b.do(sample, patcher)
+    report["sampling"] = {"refused": attempts, "holder_bytes_equal_alone": torch.equal(held, alone),
+                          "retry_bytes_equal_alone": torch.equal(retried, alone),
+                          "another_model_sampled_meanwhile": bool(independent.isfinite().all())}
+    assert torch.equal(held, alone) and torch.equal(retried, alone) and independent.isfinite().all(), report["sampling"]
     settle(a, b)
 
 
@@ -513,6 +612,7 @@ def main():
         keeping(report)
         batching(report)
         state(report)
+        sampling(report)
         sys.stdout.write(json.dumps(report, indent=1) + "\n")
         return
 
@@ -594,6 +694,9 @@ def main():
 
     # 8. A model state leaves the values of a model another job runs.
     state(report)
+
+    # 9. A model one job samples is sampled by no other job meanwhile.
+    sampling(report)
 
     sys.stdout.write(json.dumps(report, indent=1) + "\n")
 
