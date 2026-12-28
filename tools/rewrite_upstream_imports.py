@@ -12,6 +12,8 @@ REWRITES = (
     # Protocol is in the standard library on every supported Python version.
     (re.compile(r"(?m)^([ \t]*)from typing_extensions import Protocol$"), r"\1from typing import Protocol"),
     (re.compile(r"\bcomfy_extras\.mediapipe\b"), "dinkster_inference.mediapipe"),
+    # The library runs on Dinkster's build of the offloader, which keeps upstream's module layout.
+    (re.compile(r"\bcomfy_aimdo\b"), "dinkster_aimdo"),
     (re.compile(r"\bcomfy\.(?!gguf\.orig_shape\.)"), "dinkster_inference."),
     (re.compile(r"\bfrom comfy\b"), "from dinkster_inference"),
     (re.compile(r"\bimport comfy\b"), "import dinkster_inference"),

@@ -34,9 +34,9 @@ import dinkster_inference.memory_reservations
 import dinkster_inference.system_memory
 import dinkster_inference.utils
 import dinkster_inference.quant_ops
-import comfy_aimdo.host_buffer
-import comfy_aimdo.model_vbar
-import comfy_aimdo.vram_buffer
+import dinkster_aimdo.host_buffer
+import dinkster_aimdo.model_vbar
+import dinkster_aimdo.vram_buffer
 from dinkster_inference.internal_logging import detail
 
 from typing import TYPE_CHECKING
@@ -1475,7 +1475,7 @@ def get_cast_buffer(offload_stream, device, size, ref):
 def get_aimdo_cast_buffer(offload_stream, device):
     cast_buffer = STREAM_AIMDO_CAST_BUFFERS.get(offload_stream, None)
     if cast_buffer is None:
-        cast_buffer = comfy_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
+        cast_buffer = dinkster_aimdo.vram_buffer.VRAMBuffer(DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE, device.index)
         STREAM_AIMDO_CAST_BUFFERS[offload_stream] = cast_buffer
     return cast_buffer
 
@@ -1489,7 +1489,7 @@ def cleanup_cast_module(s):
             if lowvram_fn is not None:
                 lowvram_fn.clear_prepared()
         if prefetch["signature"] is not None:
-            comfy_aimdo.model_vbar.vbar_unpin(s._v)
+            dinkster_aimdo.model_vbar.vbar_unpin(s._v)
     finally:
         delattr(s, "_prefetch")
 
@@ -1518,7 +1518,7 @@ def uncast_weights(offload_state):
                 offload_stream.wait_stream(current_stream(device))
         finally:
             if allocation is not None:
-                comfy_aimdo.model_vbar.vbar_unpin(allocation)
+                dinkster_aimdo.model_vbar.vbar_unpin(allocation)
 
 def cleanup_vbar_casts():
     first_error = None
@@ -1565,7 +1565,7 @@ def reset_cast_buffers():
 
             model.partially_unload_ram(1e30, subsets=[ "patches", "patches-loaded", "patches-fast" ])
             for subset in ("patches", "patches-loaded", "patches-fast"):
-                pin_state[subset] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
+                pin_state[subset] = (dinkster_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, pinned_hostbuf_size(model.model_size())), [], [-1], [0], [0], {})
 
     STREAM_CAST_BUFFERS.clear()
     STREAM_AIMDO_CAST_BUFFERS.clear()

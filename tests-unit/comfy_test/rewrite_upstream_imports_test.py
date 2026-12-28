@@ -28,6 +28,22 @@ def test_rewrite_preserves_external_gguf_metadata_key(tmp_path):
     )
 
 
+def test_rewrite_names_the_dinkster_offloader(tmp_path):
+    source = tmp_path / "source.py"
+    source.write_text(
+        "import comfy_aimdo.model_vbar\n"
+        "from comfy_aimdo import control\n"
+        "fault = comfy.ops.comfy_aimdo.model_vbar.vbar_fault\n"
+    )
+
+    assert rewrite(source)
+    assert source.read_text() == (
+        "import dinkster_aimdo.model_vbar\n"
+        "from dinkster_aimdo import control\n"
+        "fault = dinkster_inference.ops.dinkster_aimdo.model_vbar.vbar_fault\n"
+    )
+
+
 def test_rewrite_cli_skips_its_fixture_file(tmp_path, monkeypatch):
     source = tmp_path / "rewrite_upstream_imports_test.py"
     source.write_text("import comfy\n")

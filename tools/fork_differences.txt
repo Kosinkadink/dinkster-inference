@@ -35,6 +35,7 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # No other job loads or changes a control model between its unload and its copy for another device.

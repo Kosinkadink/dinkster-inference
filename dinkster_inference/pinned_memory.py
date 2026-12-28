@@ -3,8 +3,8 @@ import bisect
 import dinkster_inference.model_management
 import dinkster_inference.memory_management
 import dinkster_inference.utils
-import comfy_aimdo.host_buffer
-import comfy_aimdo.torch
+import dinkster_aimdo.host_buffer
+import dinkster_aimdo.torch
 import torch
 
 def flush_pin(module, module_pin):
@@ -112,7 +112,7 @@ def pin_memory(module, subset="weights", size=None):
     try:
         hostbuf.extend(size=size, register=False)
         extended = True
-        pin = comfy_aimdo.torch.hostbuf_to_tensor(hostbuf)[offset:offset + size]
+        pin = dinkster_aimdo.torch.hostbuf_to_tensor(hostbuf)[offset:offset + size]
         pin.untyped_storage()._comfy_hostbuf = hostbuf
         if torch.cuda.cudart().cudaHostRegister(pin.data_ptr(), size, 1) != 0:
             dinkster_inference.model_management.discard_cuda_async_error()

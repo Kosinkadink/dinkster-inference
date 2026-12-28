@@ -36,18 +36,19 @@ import dinkster_inference.hooks
 import dinkster_inference.lora
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
+import dinkster_inference.offloader_writeback
 import dinkster_inference.ops
 import dinkster_inference.patcher_extension
 import dinkster_inference.storage
 import dinkster_inference.utils
-import comfy_aimdo.host_buffer
+import dinkster_aimdo.host_buffer
 from dinkster_inference.comfy_types import UnetWrapperFunction
 from dinkster_inference.configurable import ConfigurableModule
 from dinkster_inference.internal_logging import detail
 from dinkster_inference.quant_ops import QuantizedTensor
 from dinkster_inference.patcher_extension import CallbacksMP, PatcherInjection, WrappersMP
 
-import comfy_aimdo.model_vbar
+import dinkster_aimdo.model_vbar
 
 def is_model_patcher_output(output):
     return isinstance(output, ModelPatcher) or isinstance(getattr(output, "patcher", None), ModelPatcher)
@@ -447,7 +448,7 @@ class ModelPatcher:
         aimdo_mem = 0
         if dinkster_inference.memory_management.aimdo_enabled:
             aimdo_device = device.index if getattr(device, "type", None) == "cuda" else None
-            aimdo_mem = comfy_aimdo.model_vbar.vbars_analyze(aimdo_device)
+            aimdo_mem = dinkster_aimdo.model_vbar.vbars_analyze(aimdo_device)
         return dinkster_inference.memory_reservations.spendable(device, dinkster_inference.model_management.get_free_memory(device), aimdo_mem)
 
     def get_clone_model_override(self):
@@ -1874,12 +1875,12 @@ class ModelPatcherDynamic(ModelPatcher):
         """
         if device not in self.model.dynamic_pins:
             self.model.dynamic_pins[device] = {
-                "weights": (comfy_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
-                "patches": (comfy_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
-                "weights-loaded": (comfy_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
-                "patches-loaded": (comfy_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
-                "weights-fast": (comfy_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
-                "patches-fast": (comfy_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
+                "weights": (dinkster_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
+                "patches": (dinkster_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
+                "weights-loaded": (dinkster_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
+                "patches-loaded": (dinkster_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
+                "weights-fast": (dinkster_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
+                "patches-fast": (dinkster_aimdo.host_buffer.HostBuffer(0, 0, 0), [], [-1], [0], [0], {}),
                 "fast_disk": self.fast_disk,
                 "writable": self.model.comfy_writable,
                 "hostbufs_initialized": False,
@@ -1948,7 +1949,10 @@ class ModelPatcherDynamic(ModelPatcher):
                             m.writeback(m._v_weight)
                             m._v_signature = None
 
-            vbar = comfy_aimdo.model_vbar.ModelVBAR(size, self.load_device.index, pageout_callback=pageout)
+            vbar = dinkster_aimdo.model_vbar.ModelVBAR(size, self.load_device.index, pageout_callback=pageout)
+            if pageout is not None:
+                # offloader_writeback registers every device copy this callback would save.
+                vbar.set_writeback_complete()
             self.model.dynamic_vbars[self.load_device] = vbar
         return vbar
 
@@ -2024,6 +2028,7 @@ class ModelPatcherDynamic(ModelPatcher):
             if modules != pin_state["load_modules"] and self._vbar_get() is not None:
                 dinkster_inference.model_management.synchronize()
                 dinkster_inference.model_prefetch.cleanup_prefetch_queues()
+                dinkster_inference.offloader_writeback.discard(self.model.modules())
                 for m in self.model.modules():
                     for name in ("_v", "_v_block", "_v_signature", "_v_weight", "_v_bias"):
                         m.__dict__.pop(name, None)
@@ -2035,12 +2040,12 @@ class ModelPatcherDynamic(ModelPatcher):
             vbar = self._vbar_get(create=True)
             if not pin_state["hostbufs_initialized"]:
                 hostbuf_size = dinkster_inference.model_management.pinned_hostbuf_size(self.model_size())
-                pin_state["weights"] = (comfy_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
-                pin_state["patches"] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
-                pin_state["weights-loaded"] = (comfy_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
-                pin_state["patches-loaded"] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
-                pin_state["weights-fast"] = (comfy_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
-                pin_state["patches-fast"] = (comfy_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
+                pin_state["weights"] = (dinkster_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
+                pin_state["patches"] = (dinkster_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
+                pin_state["weights-loaded"] = (dinkster_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
+                pin_state["patches-loaded"] = (dinkster_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
+                pin_state["weights-fast"] = (dinkster_aimdo.host_buffer.HostBuffer(0, 64 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
+                pin_state["patches-fast"] = (dinkster_aimdo.host_buffer.HostBuffer(0, 8 * 1024 * 1024, hostbuf_size), [], [-1], [0], [0], {})
                 pin_state["hostbufs_initialized"] = True
             pin_state["failed"] = False
             pin_state["active"] = True
@@ -2147,7 +2152,7 @@ class ModelPatcherDynamic(ModelPatcher):
 
                     if force_load:
                         if hasattr(m, "_v"):
-                            comfy_aimdo.model_vbar.vbar_unpin(m._v)
+                            dinkster_aimdo.model_vbar.vbar_unpin(m._v)
                             delattr(m, "_v")
                         force_load_param(self, "weight", device_to)
                         force_load_param(self, "bias", device_to)
@@ -2280,6 +2285,7 @@ class ModelPatcherDynamic(ModelPatcher):
             while len(stack) > 0:
                 module, offset = stack[-1]
                 module_pin = module._pins[subset]
+                dinkster_inference.offloader_writeback.release_pin(module, subset)
                 dinkster_inference.pinned_memory.flush_pin(module, module_pin)
                 stack.pop()
                 pin = module_pin["pin"]
