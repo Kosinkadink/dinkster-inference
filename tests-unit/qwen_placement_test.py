@@ -45,6 +45,7 @@ def test_range_evidence_matches_independent_full_forward(model):
 
 def test_dynamic_split_reuses_backing_without_borrowing_clone_slots(model, monkeypatch):
     from dinkster_inference import memory_reservations, model_management, model_patcher
+    from dinkster_inference.qwen_placement import validate_qwen_source
 
     # Exercise dynamic loading and casts on CPU with simulated VBARs and pins.
     bars = []
@@ -109,10 +110,14 @@ def test_dynamic_split_reuses_backing_without_borrowing_clone_slots(model, monke
             if hasattr(m, "_v")
         ]
         assert before
+        validate_qwen_source(model, clone)
         with model.model.norm.register_forward_hook(lambda *_: None):
+            with pytest.raises(PlacementRefused, match="without hooks"):
+                validate_qwen_source(model, clone)
             with pytest.raises(PlacementRefused, match="without hooks"):
                 with place_qwen_ranges(model, [A], 16, source_patcher=clone):
                     pytest.fail("hook cannot be discarded")
+        assert source in model_management.loaded_models()
         fail = True
         with pytest.raises(MemoryError, match="second range"):
             with place_qwen_ranges(
