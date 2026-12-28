@@ -29,7 +29,7 @@ import time
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-PRODUCT = "1d36d9751a9e39899d7ed22c96a846055c9ad5f2"
+PRODUCT = "a0a5023c13892baba5027274a7241562a8a2dd2d"
 STOCK = "798b234e81e0ef4de497c88937c9bacc536d6986"
 BUDGET = 10 << 30
 EVIDENCE = 1 << 30
