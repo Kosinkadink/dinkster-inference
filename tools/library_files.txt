@@ -465,6 +465,7 @@ tests tests-unit/configuration_hooks_test.py
 tests tests-unit/dependencies_test.py
 tests tests-unit/gguf_test.py
 tests tests-unit/hook_bypass_test.py
+tests tests-unit/hook_schedule_test.py
 tests tests-unit/library_files_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
