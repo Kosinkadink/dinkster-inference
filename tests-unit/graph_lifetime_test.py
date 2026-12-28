@@ -16,7 +16,9 @@ args.cpu = True
 from dinkster_inference import model_management as management
 from dinkster_inference import model_prefetch as prefetch
 from dinkster_inference import memory_reservations as reservations
+from dinkster_inference import hook_bypass, ops
 from dinkster_inference.multigpu import MultiGPUThreadPool
+from dinkster_inference.weight_adapter.lora import LoRAAdapter
 
 
 def test_cleanup_does_not_release_another_threads_queue(monkeypatch):
@@ -228,9 +230,10 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
 
 
 @pytest.mark.parametrize("keyed", [False, True])
-def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, keyed):
+@pytest.mark.parametrize("patch_kind", ["weight_function", "forward_adapter"])
+def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, keyed, patch_kind):
     backend = graph_backend
-    modules = [torch.nn.Linear(1, 1, bias=False) for _ in range(3)]
+    modules = [ops.manual_cast.Linear(1, 1, bias=False) for _ in range(3)]
     for index, (module, scale) in enumerate(zip(modules, (2, 3, 5))):
         module.weight.requires_grad_(False)
         module.weight.fill_(scale)
@@ -243,6 +246,9 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
     out = torch.empty_like(x)
     factor = [2]
     calls = []
+    model = torch.nn.Sequential(*modules)
+    adapters = hook_bypass.HookAdapters()
+    adapter = LoRAAdapter(set(), (torch.ones(1, 1), torch.ones(1, 1), 1.0, None, None, None))
 
     @contextlib.contextmanager
     def capture(graph, **kwargs):
@@ -263,6 +269,9 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
         calls.append(True)
         value = x
         for module in modules:
+            if patch_kind == "forward_adapter":
+                value = module(value.unsqueeze(-1)).squeeze(-1)
+                continue
             weight = module.weight[0, 0]
             for patch in getattr(module, "weight_function", ()):
                 weight = patch(weight)
@@ -289,13 +298,21 @@ def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(gr
             submit([60.0, -150.0])  # reuse across worker submissions
             if keyed:
                 assert len(calls) == 2
-            modules[1].weight_function = [lambda weight: weight * factor[0]]
+            if patch_kind == "forward_adapter":
+                adapters.apply(model, {"1.weight": [(3.0, adapter, 1.0, None, None)]})
+            else:
+                modules[1].weight_function = [lambda weight: weight * factor[0]]
             submit([120.0, -300.0])
             factor[0] = 4  # Same callable, weight tensor, resolved signatures and pages.
+            if patch_kind == "forward_adapter":
+                adapters.apply(model, {"1.weight": [(9.0, adapter, 1.0, None, None)]})
             submit([240.0, -600.0])
             assert backend.residency[0] is page_identity
             assert tuple(module._v_signature for module in modules) == resolved
-            del modules[1].weight_function
+            if patch_kind == "forward_adapter":
+                adapters.remove()
+            else:
+                del modules[1].weight_function
             calls_before_recovery = len(calls)
             submit([60.0, -150.0])
             if keyed:

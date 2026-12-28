@@ -38,7 +38,7 @@ import comfy_aimdo.host_buffer
 import comfy_aimdo.model_vbar
 import comfy_aimdo.vram_buffer
 from dinkster_inference.internal_logging import detail
-from dinkster_inference.graph_memory import LocalResources
+from dinkster_inference.graph_memory import LocalResources, graph_state
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -1430,6 +1430,7 @@ LARGEST_CASTED_WEIGHT = (None, 0)
 STREAM_AIMDO_CAST_BUFFERS = {}
 LARGEST_AIMDO_CASTED_WEIGHT = (None, 0)
 PENDING_VBAR_CASTS = LocalResources("casts")
+PREFETCHED_CASTS = LocalResources("prefetches")
 CROSS_STEP_STATE = weakref.WeakSet()
 
 DEFAULT_AIMDO_CAST_BUFFER_RESERVATION_SIZE = 16 * 1024 ** 3
@@ -1478,7 +1479,7 @@ def get_aimdo_cast_buffer(offload_stream, device):
     return cast_buffer
 
 def cleanup_cast_module(s):
-    prefetch = getattr(s, "_prefetch", None)
+    prefetch = PREFETCHED_CASTS.pop(s, None)
     if prefetch is None:
         return
     try:
@@ -1486,10 +1487,10 @@ def cleanup_cast_module(s):
             lowvram_fn = getattr(s, param_key + "_lowvram_function", None)
             if lowvram_fn is not None:
                 lowvram_fn.clear_prepared()
+    finally:
+        # A failed patch cleanup must still release this invocation's pin.
         if prefetch["signature"] is not None:
             comfy_aimdo.model_vbar.vbar_unpin(s._v)
-    finally:
-        delattr(s, "_prefetch")
 
 def uncast_weights(offload_state):
     if offload_state is None:
@@ -1520,12 +1521,19 @@ def uncast_weights(offload_state):
 
 def cleanup_vbar_casts():
     first_error = None
+    for module in list(PREFETCHED_CASTS):
+        try:
+            cleanup_cast_module(module)
+        except Exception as e:
+            if first_error is None:
+                first_error = e
     for _, offload_state in list(PENDING_VBAR_CASTS.values()):
         try:
             uncast_weights(offload_state)
         except Exception as e:
             if first_error is None:
                 first_error = e
+    graph_state().patches.clear()
     if first_error is not None:
         raise first_error
 

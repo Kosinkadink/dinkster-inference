@@ -259,7 +259,7 @@ def resolve_pinned_modules(comfy_modules, device, dtype, offload_stream, fully_f
     # A miss whose modules all have VBAR slots and no runtime weight functions is resolved
     # here rather than in the forward, so the block is combined and relaid out on its first
     # residency and the eager warm pass runs the kernels the graph captures on the next hit.
-    elif dtype is not None and all(s._prefetch["signature"] is not None and not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias")):
+    elif dtype is not None and all(dinkster_inference.model_management.PREFETCHED_CASTS[s]["signature"] is not None and not getattr(s, param_key + "_function", []) for s in comfy_modules for param_key in ("weight", "bias")):
         for comfy_module in comfy_modules:
             dinkster_inference.ops.resolve_cast_module_with_vbar(comfy_module, dtype, device, dtype, None, False, return_weights=False)
     else:
@@ -302,7 +302,7 @@ def _stage_next(queue, device):
     if not modules:
         return "no_vbar_modules"
     for s in modules:
-        if hasattr(s, "_prefetch"):
+        if s in dinkster_inference.model_management.PREFETCHED_CASTS:
             return "shared_prefetch_owner"
         if isinstance(s, dinkster_inference.ops.WritableWeight):
             return "writable_weight"
@@ -359,7 +359,7 @@ def _stage_next(queue, device):
     return "staged"
 
 def cleanup_prefetched_modules(module, comfy_modules):
-    # Always drop the _prefetch marker, even if unpinning fails: a stale marker makes cast_bias_weight
+    # Always drop the prefetch record, even if unpinning fails: a stale record makes cast_bias_weight
     # skip the fresh cast and read the old transfer state. Clean up every module, then raise the first error.
     first_error = None
     for s in comfy_modules:
@@ -596,7 +596,9 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     prefetch = queue[1]
     prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
     comfy_modules = [s for root in prefetch_modules if root is not None for s in root.modules() if hasattr(s, "_v")]
-    runtime_weights = any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
+    runtime_weights = (any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
+                       or any(getattr(s, "_dynamic_hook_adapters", None) is not None
+                              and s._dynamic_hook_adapters.selected(s) is not None for s in comfy_modules))
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     signatures = None
     graph_hit = False

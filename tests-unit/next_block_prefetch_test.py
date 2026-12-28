@@ -16,6 +16,8 @@ args.cpu = True
 
 from dinkster_inference import model_management as mm, model_prefetch as prefetch  # noqa: E402
 from dinkster_inference import memory_reservations as reservations  # noqa: E402
+from dinkster_inference import hook_bypass, ops  # noqa: E402
+from dinkster_inference.weight_adapter.lora import LoRAAdapter  # noqa: E402
 
 
 def test_admission_pin_inspection_does_not_register_storage(monkeypatch):
@@ -44,7 +46,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager"])
+@pytest.mark.parametrize("stop", [None, "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -73,7 +75,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
 
         def synchronize(self):
             for s in pending.get(self, ()):
-                s._prefetch["ready"] = True
+                mm.PREFETCHED_CASTS[s]["ready"] = True
 
     streams = [Stream(), Stream()]
     cursor = iter(streams * 20)
@@ -88,7 +90,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
             return [1] * 4
 
     vbar = VBar()
-    modules = [torch.nn.Linear(n, 1, bias=False) for n in (3, 7, 5, 9)]
+    modules = [ops.manual_cast.Linear(n, 1, bias=False) for n in (3, 7, 5, 9)]
     for i, s in enumerate(modules):
         s.weight.data.fill_(i + 1)
         s._v = (vbar, i * (32 << 20), 1024)
@@ -96,6 +98,16 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         s._pin_state = {"fast_disk": False}
     if stop == "cast_capacity":
         modules[1].weight._model_dtype = torch.float64
+    hooked = stop in ("hooked", "hooked_cancel")
+    if hooked:
+        adapters = hook_bypass.HookAdapters()
+        model = torch.nn.Sequential(*modules)
+        adapters.apply(model, {
+            f"{index}.weight": [(index + 1, LoRAAdapter(set(), (
+                torch.tensor([[2.0]]), torch.ones(1, module.in_features),
+                1.0, None, None, None,
+            )), 1.0, None, None)] for index, module in enumerate(modules)
+        })
 
     def stream(device):
         return next(cursor)
@@ -107,7 +119,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         for s in unit:
             assert s not in copied
             copied.append(s)
-            s._prefetch = {"signature": None, "ready": False, "value": s.weight.clone()}
+            mm.PREFETCHED_CASTS[s] = {"signature": None, "ready": False, "value": s.weight.clone()}
         if stop == "copy" and unit[0] is modules[1]:
             raise RuntimeError("copy failed")
         return selected, False
@@ -122,7 +134,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     if stop == "capacity":
         monkeypatch.setattr(mm, "STREAMS", {device: streams})
         monkeypatch.setattr(mm, "stream_counters", {device: 0})
-    monkeypatch.setattr(mm, "sync_stream", lambda device, selected: selected.synchronize())
+    monkeypatch.setattr(mm, "sync_stream", lambda device, selected: selected.synchronize() if selected is not None else None)
     monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
     monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {
         s: SimpleNamespace(size=lambda: 1 if stop in ("capacity", "resident_capacity", "cast_capacity") else 4096) for s in streams
@@ -153,26 +165,31 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         monkeypatch.setattr(prefetch.comfy_aimdo.model_vbar, "vbar_unpin", released.append)
 
     def run(s):
-        assert s._prefetch["ready"]
+        assert mm.PREFETCHED_CASTS[s]["ready"]
         if stop == "capacity":
             assert mm.stream_counters[device] == (modules.index(s) + 1) % 2
         if stop == "graph_to_eager":
             assert released == ["previous_graph_block"]
             assert not hasattr(previous, "_v_blocks_faulted")
         computed.add(s)
-        output.append(s._prefetch["value"].sum().item())
+        value = mm.PREFETCHED_CASTS[s]["value"]
+        output.append(s(value).item() if hooked else value.sum().item())
         if s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched"):
             # Lookahead is submitted before compute, but compute does not wait for it.
-            assert modules[1] in copied and not modules[1]._prefetch["ready"]
+            assert modules[1] in copied and not mm.PREFETCHED_CASTS[modules[1]]["ready"]
         if s is modules[0] and stop == "cast_capacity":
             assert modules[1] not in copied
         if stop == "core":
             raise RuntimeError("cancelled")
+        if stop == "hooked_cancel":
+            raise asyncio.CancelledError()
 
     try:
-        if stop in ("copy", "core"):
-            with pytest.raises(RuntimeError, match="copy failed|cancelled"):
+        if stop in ("copy", "core", "hooked_cancel"):
+            with pytest.raises(asyncio.CancelledError) if stop == "hooked_cancel" else pytest.raises(RuntimeError, match="copy failed|cancelled"):
                 prefetch.prefetch_queue_pop(queue, device, modules[0], core=lambda: run(modules[0]))
+            if hooked:
+                assert output == [9]
         elif stop == "completion":
             prefetch.prefetch_queue_pop(queue, device, modules[0], core=lambda: run(modules[0]))
             with pytest.raises(RuntimeError, match="completion failed"):
@@ -190,12 +207,14 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                 prefetch.prefetch_queue_pop(queue, device, s, core=lambda: run(s), enable_graph=graph_requested)
                 prefetch.MALLOC_GRAPHS.clear()
             prefetch.prefetch_queue_pop(queue, device, None)
-            assert output == [3, 14, 15, 36]
+            assert output == ([9, 84, 135, 432] if hooked else [3, 14, 15, 36])
             assert copied == modules
     finally:
         prefetch.MALLOC_GRAPHS.clear()
         prefetch.cleanup_prefetch_queues()
-    assert all(not hasattr(s, "_prefetch") for s in modules)
+        if hooked:
+            adapters.release()
+    assert all(s not in mm.PREFETCHED_CASTS for s in modules)
     assert prefetch.PREFETCH_QUEUES == []
 
 
@@ -236,7 +255,7 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
         for module in unit:
             transfer = torch.empty(17)
             transfers.append(weakref.ref(transfer))
-            module._prefetch = {"signature": "pinned", "xfer_dest": transfer}
+            mm.PREFETCHED_CASTS[module] = {"signature": "pinned", "xfer_dest": transfer}
         if stream is staged and failure is RuntimeError:
             raise RuntimeError("partial staged copy failed")
         return stream, False
@@ -276,7 +295,7 @@ def test_job_turnover_releases_partial_staging_and_pending_casts(monkeypatch, fa
                 assert queue.staged is not None
         assert queue.staged is None and queue[0] is None and queue.consumer_stream is None
         assert not prefetch.PREFETCH_QUEUES and not mm.PENDING_VBAR_CASTS
-        assert all(not hasattr(module, "_prefetch") for module in modules)
+        assert all(module not in mm.PREFETCHED_CASTS for module in modules)
         gc.collect()  # Exception tracebacks can keep the transport's locals in cycles.
         assert all(transfer() is None for transfer in transfers)
         assert "pending" in released

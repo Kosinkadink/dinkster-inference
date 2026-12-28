@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 import dinkster_inference.lora
 import dinkster_inference.model_management
 import dinkster_inference.patcher_extension
+from dinkster_inference.strength_schedule import StrengthValue, compile_schedule, evaluate_schedule
 from node_helpers import conditioning_set_values
 
 # #######################################################################################################
@@ -447,10 +448,9 @@ class HookKeyframeGroup:
     def __init__(self):
         self.keyframes: list[HookKeyframe] = []
         self._current_keyframe: HookKeyframe = None
-        self._current_used_steps = 0
-        self._current_index = 0
-        self._current_strength = None
-        self._curr_t = -1.
+        self._schedule_state = None
+        self._compiled_schedule = None
+        self._comparison_key = None
 
     # properties shadow those of HookWeightsKeyframe
     @property
@@ -461,16 +461,15 @@ class HookKeyframeGroup:
 
     def reset(self):
         self._current_keyframe = None
-        self._current_used_steps = 0
-        self._current_index = 0
-        self._current_strength = None
-        self.curr_t = -1.
+        self._schedule_state = None
+        self._compiled_schedule = None
         self._set_first_as_current()
 
     def add(self, keyframe: HookKeyframe):
         # add to end of list, then sort
         self.keyframes.append(keyframe)
         self.keyframes = get_sorted_list_via_attr(self.keyframes, "start_percent")
+        self._compiled_schedule = None
         self._set_first_as_current()
 
     def _set_first_as_current(self):
@@ -501,40 +500,32 @@ class HookKeyframeGroup:
     def initialize_timesteps(self, model: BaseModel):
         for keyframe in self.keyframes:
             keyframe.start_t = model.model_sampling.percent_to_sigma(keyframe.start_percent)
+        self._compiled_schedule = None
 
     def prepare_current_keyframe(self, curr_t: float, transformer_options: dict[str, torch.Tensor]) -> bool:
         if self.is_empty():
             return False
-        if curr_t == self._curr_t:
+        sigma = float(curr_t)
+        if self._schedule_state is not None and sigma == self._schedule_state.sigma:
             return False
         max_sigma = torch.max(transformer_options["sample_sigmas"])
-        prev_index = self._current_index
-        prev_strength = self._current_strength
-        # if met guaranteed steps, look for next keyframe in case need to switch
-        if self._current_used_steps >= self._current_keyframe.get_effective_guarantee_steps(max_sigma):
-            # if has next index, loop through and see if need to switch
-            if self.has_index(self._current_index+1):
-                for i in range(self._current_index+1, len(self.keyframes)):
-                    eval_c = self.keyframes[i]
-                    # check if start_t is greater or equal to curr_t
-                    # NOTE: t is in terms of sigmas, not percent, so bigger number = earlier step in sampling
-                    if eval_c.start_t >= curr_t:
-                        self._current_index = i
-                        self._current_strength = eval_c.strength
-                        self._current_keyframe = eval_c
-                        self._current_used_steps = 0
-                        # if guarantee_steps greater than zero, stop searching for other keyframes
-                        if self._current_keyframe.get_effective_guarantee_steps(max_sigma) > 0:
-                            break
-                    # if eval_c is outside the percent range, stop looking further
-                    else:
-                        break
-        # update steps current context is used
-        self._current_used_steps += 1
-        # update current timestep this was performed on
-        self._curr_t = curr_t
-        # return True if keyframe changed, False if no change
-        return prev_index != self._current_index and prev_strength != self._current_strength
+        dtype = curr_t.dtype if isinstance(curr_t, torch.Tensor) else torch.float64
+        comparison_key = (dtype, max_sigma.dtype, float(max_sigma))
+        if self._compiled_schedule is None or comparison_key != self._comparison_key:
+            # Holds compare against sample_sigmas, which can have a different
+            # precision from curr_t. Resolve them before compiling eligibility.
+            self._compiled_schedule = compile_schedule(
+                [keyframe.start_t for keyframe in self.keyframes],
+                [StrengthValue(keyframe.strength) for keyframe in self.keyframes],
+                guarantees=[keyframe.get_effective_guarantee_steps(max_sigma) for keyframe in self.keyframes],
+                dtype=dtype,
+            )
+            self._comparison_key = comparison_key
+        result = evaluate_schedule(self._compiled_schedule, sigma, policy='hooks',
+                                   state=self._schedule_state, max_sigma=math.inf)
+        self._schedule_state = result.state
+        self._current_keyframe = self.keyframes[result.state.index]
+        return result.changed
 
 
 class InterpolationMethod:

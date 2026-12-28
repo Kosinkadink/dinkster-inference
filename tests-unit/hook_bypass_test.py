@@ -1,0 +1,537 @@
+"""Weight hooks on the dynamic patcher: same result as patched weights, without touching the weights."""
+import copy
+import concurrent.futures
+import contextlib
+import threading
+from unittest import mock
+
+import pytest
+import torch
+
+from dinkster_inference.cli_args import args as cli_args
+
+if not torch.cuda.is_available():
+    cli_args.cpu = True
+
+import dinkster_inference.hook_bypass
+import dinkster_inference.hooks
+import dinkster_inference.model_patcher
+import dinkster_inference.ops
+from dinkster_inference import hooks, sampler_helpers, samplers
+from dinkster_inference import memory_reservations, multigpu
+from dinkster_inference.controlnet import ControlBase
+from dinkster_inference.weight_adapter.lora import LoRAAdapter
+
+CPU = torch.device("cpu")
+
+
+@pytest.mark.parametrize("route", ["direct", "worker", "single_sampler", "multi_sampler"])
+@pytest.mark.parametrize("failure", [RuntimeError, dinkster_inference.model_management.InterruptProcessingException])
+@pytest.mark.parametrize("same_patcher", [False, True])
+def test_overlapping_hook_calls_keep_selection_and_cleanup_local(monkeypatch, route, failure, same_patcher):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = dinkster_inference.ops.manual_cast.Linear(12, 12)
+            self.current_patcher = None
+
+        def memory_required(self, *args, **kwargs):
+            return 0
+
+        def apply_model(self, x, timestep, transformer_options):
+            output = dinkster_inference.ops.linear_input_act(self.projection, x.movedim(1, -1), None)
+            if transformer_options.get("fail"):
+                raise failure("cancelled or failed forward")
+            return output.movedim(-1, 1)
+
+    model = Model()
+    weight = (torch.arange(144, dtype=torch.float32).reshape(12, 12) % 9 - 4) / 8
+    bias = torch.arange(12, dtype=torch.float32) / 4
+    model.load_state_dict({"projection.weight": weight, "projection.bias": bias})
+    # Exercise the weight-direct fused route on CPU too: without local dispatch it
+    # bypasses module forward and silently omits the selected LoRA.
+    monkeypatch.setattr(dinkster_inference.ops, "_fp16_linear_wanted", lambda x: True)
+    patchers = [dynamic_patcher(model, monkeypatch) for _ in range(3)]
+    if same_patcher:
+        patchers = [patchers[0]] * 3
+    x = torch.arange(24, dtype=torch.float32).reshape(1, 12, 1, 2) / 13
+    up = (torch.arange(36, dtype=torch.float64).reshape(12, 3) % 5 - 2) / 8
+    down = (torch.arange(36, dtype=torch.float64).reshape(3, 12) % 7 - 3) / 4
+    groups = [hook_group(p, {"projection.weight": LoRAAdapter(set(), (up, down, alpha, None, None, None))}, strength, 1.0)[0]
+              for p, alpha, strength in zip(patchers[:2], (1.5, 4.5), (0.7, -0.4))] + [None]
+    expected = []
+    for alpha, strength in ((1.5, 0.7), (4.5, -0.4), (1.5, 0.0)):
+        merged = weight + (up.float() @ down.float()) * (alpha / down.shape[0]) * strength
+        expected.append(torch.nn.functional.linear(x.movedim(1, -1), merged, bias).movedim(-1, 1))
+    entered = threading.Barrier(3)
+    called = threading.Barrier(3)
+    failed = threading.Event()
+    retried = threading.Event()
+    first_applied = threading.Event()
+    second_applied = threading.Event()
+    same_group_applied = threading.Event()
+    same_group_checked = threading.Barrier(3)
+
+    def run(index):
+        patcher = patchers[index]
+        pool = multigpu.MultiGPUThreadPool([CPU]) if route in ("worker", "multi_sampler") else None
+
+        def forward(fail=False):
+            if route.endswith("sampler"):
+                options = {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0]), "fail": fail}}
+                if route == "multi_sampler":
+                    options.update(multigpu_clones={CPU: patcher}, multigpu_thread_pool=pool)
+                return samplers.calc_cond_batch(
+                    model, [[{"model_conds": {}, "hooks": groups[index], "uuid": str(index)}]],
+                    x, torch.tensor([0.5]), options,
+                )[0]
+            return model.apply_model(x, None, {"fail": fail})
+
+        try:
+            with pytest.raises(failure) if index == 0 else contextlib.nullcontext():
+                with memory_reservations.job():
+                    patcher.pre_run()
+                    if same_patcher:
+                        if index:
+                            assert same_group_applied.wait(10)
+                        # Reusing the same conditioning in another job must apply it
+                        # there, even when this patcher already selected it elsewhere.
+                        patcher.apply_hooks(groups[0])
+                        same_group_applied.set()
+                        torch.testing.assert_close(model.apply_model(x, None, {}), expected[0], rtol=1e-5, atol=1e-5)
+                        same_group_checked.wait(10)
+                    if index:
+                        assert first_applied.wait(10)
+                    if index == 2:
+                        assert second_applied.wait(10)
+                    patcher.apply_hooks(groups[index])
+                    (first_applied if index == 0 else second_applied).set()
+                    entered.wait(10)
+                    if route == "worker":
+                        proceed = threading.Event()
+
+                        def queued_forward():
+                            assert proceed.wait(10)
+                            return forward()
+
+                        pool.submit(CPU, queued_forward)
+                        # The submitted call keeps its selection even after the parent switches.
+                        patcher.apply_hooks(None)
+                        proceed.set()
+                        output, error = pool.get_result(CPU)
+                        assert error is None
+                        patcher.apply_hooks(groups[index])
+                    else:
+                        output = forward()
+                    torch.testing.assert_close(output, expected[index], rtol=1e-5, atol=1e-5)
+                    assert "forward" not in model.projection.__dict__
+                    assert model.projection.comfy_force_forward is False
+                    weights = model.dynamic_hook_adapters.device_weights
+                    called.wait(10)
+                    if index == 0:
+                        try:
+                            forward(fail=True)
+                        finally:
+                            patcher.cleanup()
+                            # Cleanup deselects, but resources live until the job ends.
+                            assert weights
+                    assert failed.wait(10)
+                    if index == 1:
+                        assert model.dynamic_hook_adapters.device_bytes() == (up.numel() + down.numel()) * 4
+                    torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
+                    assert retried.wait(10)
+                    torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
+                    patcher.cleanup()
+            if index == 0:
+                assert not weights
+                failed.set()
+                with memory_reservations.job():
+                    patcher.pre_run()
+                    patcher.apply_hooks(groups[index])
+                    torch.testing.assert_close(forward(), expected[index], rtol=1e-5, atol=1e-5)
+                    if route == "worker":
+                        proceed.clear()
+                        pool.submit(CPU, queued_forward)
+                        weights = model.dynamic_hook_adapters.device_weights
+                    patcher.cleanup()
+                if route == "worker":
+                    # The parent left its job, but the submitted invocation still owns it.
+                    assert weights
+                    proceed.set()
+                    output, error = pool.get_result(CPU)
+                    assert error is None
+                    torch.testing.assert_close(output, expected[index], rtol=1e-5, atol=1e-5)
+                    assert not weights
+                retried.set()
+        finally:
+            if pool:
+                pool.shutdown()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+        futures = [executor.submit(run, i) for i in range(3)]
+        for future in futures:
+            future.result(timeout=30)
+    torch.testing.assert_close(model.apply_model(x, None, {}), expected[2])
+
+
+def network():
+    torch.manual_seed(7)
+    ops = dinkster_inference.ops.manual_cast
+    model = torch.nn.Sequential(ops.Linear(12, 20), torch.nn.GELU(), ops.Linear(20, 6))
+    for parameter in model.parameters():
+        torch.nn.init.normal_(parameter, std=0.5)
+    model.model_loaded_weight_memory = 0
+    return model
+
+
+def lora(out_features, in_features, rank=3, alpha=1.5, dora_scale=None):
+    up, down = torch.randn(out_features, rank), torch.randn(rank, in_features)
+    return LoRAAdapter(set(), (up, down, alpha, None, dora_scale, None))
+
+
+def dynamic_patcher(model, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.model_patcher.comfy_aimdo.host_buffer, "HostBuffer", mock.MagicMock())
+    # CPU construction reroutes to ModelPatcher, so build the dynamic patcher directly.
+    patcher = object.__new__(dinkster_inference.model_patcher.ModelPatcherDynamic)
+    dinkster_inference.model_patcher.ModelPatcher.__init__(patcher, model, CPU, CPU)
+    dinkster_inference.model_patcher.ModelPatcherDynamic.__init__(patcher, model, CPU, CPU)
+    return patcher
+
+
+def hook_group(patcher, patches, strength_patch, keyframe_strength):
+    hook = dinkster_inference.hooks.WeightHook()
+    hook.hook_keyframe.add(dinkster_inference.hooks.HookKeyframe(strength=keyframe_strength))
+    patcher.add_hook_patches(hook, patches, strength_patch=strength_patch)
+    group = dinkster_inference.hooks.HookGroup()
+    group.add(hook)
+    return group, hook
+
+
+def test_hooks_match_patched_weights_and_leave_the_model_as_it_was(monkeypatch):
+    model = network()
+    patches = {"0.weight": lora(20, 12), "2.weight": lora(6, 20, rank=2, alpha=0.5)}
+    x = torch.randn(4, 12)
+    unhooked = model(x)
+    weights = {k: v.clone() for k, v in model.state_dict().items()}
+
+    reference_model = copy.deepcopy(model)
+    reference = dinkster_inference.model_patcher.ModelPatcher(reference_model, CPU, CPU)
+    # Without the keyframe machinery nothing drops cached patched weights when the strength changes.
+    reference.set_hook_mode(dinkster_inference.hooks.EnumHookMode.MinVram)
+    reference_group, reference_hook = hook_group(reference, patches, 0.8, 1.0)
+
+    patcher = dynamic_patcher(model, monkeypatch)
+    group, hook = hook_group(patcher, patches, 0.8, 1.0)
+
+    for keyframe_strength in (1.0, 0.35, -0.6):
+        for h in (hook, reference_hook):
+            h.hook_keyframe.keyframes[0].strength = keyframe_strength
+        reference.patch_hooks(None)
+        reference.apply_hooks(reference_group)
+        patcher.patch_hooks(None)
+        patcher.apply_hooks(group)
+        hooked = model(x)
+        torch.testing.assert_close(hooked, reference_model(x), rtol=1e-5, atol=1e-5)
+        assert (hooked - unhooked).abs().max() > 0.05
+        assert all(torch.equal(v, weights[k]) for k, v in model.state_dict().items())
+
+    hook.hook_keyframe.keyframes[0].strength = 0.0
+    patcher.patch_hooks(None)
+    patcher.apply_hooks(group)
+    assert torch.equal(model(x), unhooked)
+
+    patcher.apply_hooks(group)
+    hook.hook_keyframe.keyframes[0].strength = 1.0
+    patcher.patch_hooks(None)
+    patcher.apply_hooks(group)
+    assert not torch.equal(model(x), unhooked)
+    # Another conditioning without hooks runs the unhooked model in between.
+    patcher.apply_hooks(None)
+    assert torch.equal(model(x), unhooked)
+    patcher.apply_hooks(group)
+    patcher.clean_hooks()
+    assert torch.equal(model(x), unhooked)
+    assert patcher.current_hooks is None
+    assert not model.dynamic_hook_adapters.device_weights
+    for layer in (model[0], model[2]):
+        assert "forward" not in layer.__dict__ and layer.comfy_force_forward is False
+
+
+@pytest.mark.parametrize("inference_tensors", [False, True])
+def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monkeypatch, inference_tensors):
+    model = torch.nn.Sequential(network()[0])
+    # Small dyadic values keep strict equality independent of CPU reduction order.
+    model.load_state_dict({
+        "0.weight": (torch.arange(240, dtype=torch.float32).reshape(20, 12) % 9 - 4) / 8,
+        "0.bias": torch.arange(20, dtype=torch.float32) / 4,
+    })
+    x = (torch.arange(48, dtype=torch.float32).reshape(4, 12) % 11 - 5) / 8
+    plain = model(x)
+    with torch.inference_mode(inference_tensors):
+        up = (torch.arange(60, dtype=torch.float64).reshape(20, 3) % 5 - 2) / 8
+        down = (torch.arange(36, dtype=torch.float64).reshape(3, 12) % 7 - 3) / 4
+    first = LoRAAdapter(set(), (up, down, 1.5, None, None, None))
+    second = LoRAAdapter(set(), (up, down, 4.5, None, None, None))
+    manager = dinkster_inference.hook_bypass.HookAdapters()
+    pair_bytes = (up.numel() + down.numel()) * 4
+
+    def expected(alpha, strength):
+        return plain + torch.nn.functional.linear(
+            torch.nn.functional.linear(x, down.float()), up.float()
+        ) * (alpha / 3 * strength)
+
+    try:
+        for adapter, strength in ((first, 0.75), (second, -0.25), (first, 0.5)):
+            manager.remove()
+            manager.apply(model, {"0.weight": [(strength, adapter, 1.0, None, None)]})
+            torch.testing.assert_close(model(x), expected(adapter.weights[2], strength), rtol=0, atol=0)
+            assert manager.device_bytes() == (0 if inference_tensors else pair_bytes)
+
+        original_h = LoRAAdapter.h
+        failed_adapters = []
+
+        def fail(adapter, *args):
+            failed_adapters.append(adapter)
+            raise RuntimeError("injected adapter failure")
+
+        monkeypatch.setattr(LoRAAdapter, "h", fail)
+        with pytest.raises(RuntimeError, match="injected adapter failure"):
+            model(x)
+        assert failed_adapters.pop().weights is None
+        monkeypatch.setattr(LoRAAdapter, "h", original_h)
+        torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+        with torch.inference_mode(inference_tensors):
+            up.add_(0.125)
+        torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+        assert manager.device_bytes() == (0 if inference_tensors else pair_bytes)
+
+        # The parent and a copied worker context can execute one selected adapter
+        # together. Finishing one call must not clear the other's temporary weights.
+        parent = threading.get_ident()
+        worker_entered = threading.Event()
+        parent_finished = threading.Event()
+
+        def overlap(adapter, *args):
+            if threading.get_ident() != parent:
+                worker_entered.set()
+                assert parent_finished.wait(10)
+            return original_h(adapter, *args)
+
+        monkeypatch.setattr(LoRAAdapter, "h", overlap)
+        pool = multigpu.MultiGPUThreadPool([CPU])
+        try:
+            with memory_reservations.job():
+                manager.apply(model, {"0.weight": [(0.5, first, 1.0, None, None)]})
+                pool.submit(CPU, model, x)
+                assert worker_entered.wait(10)
+                try:
+                    torch.testing.assert_close(model(x), expected(1.5, 0.5), rtol=0, atol=0)
+                finally:
+                    parent_finished.set()
+                output, error = pool.get_result(CPU)
+                assert error is None
+                torch.testing.assert_close(output, expected(1.5, 0.5), rtol=0, atol=0)
+        finally:
+            parent_finished.set()
+            pool.shutdown()
+    finally:
+        manager.release()
+    assert manager.device_bytes() == 0
+    assert torch.equal(model(x), plain)
+    assert first.weights[0] is up and second.weights[1] is down
+
+
+def test_only_plain_linear_loras_run_as_adapters(monkeypatch):
+    model = network()
+    model.conv = dinkster_inference.ops.manual_cast.Conv2d(4, 4, 1)
+    patcher = dynamic_patcher(model, monkeypatch)
+
+    def supported(key, patch, strength_model=1.0, offset=None):
+        return dinkster_inference.hook_bypass.patch_reason(model, key, (1.0, patch, strength_model, offset, None)) is None
+
+    assert supported("0.weight", lora(20, 12))
+    assert not supported("0.weight", lora(20, 12, dora_scale=torch.ones(20, 1)))
+    assert not supported("0.weight", ("diff", (torch.zeros(20, 12),)))
+    assert not supported("0.weight", lora(20, 12), strength_model=0.5)
+    assert not supported("0.weight", lora(20, 12), offset=(0, 0, 10))
+    assert not supported("0.weight", lora(12, 20))
+    assert not supported("0.bias", lora(20, 12))
+    assert not supported("conv.weight", lora(4, 4))
+
+    group, _ = hook_group(patcher, {"0.weight": ("diff", (torch.ones(20, 12),))}, 1.0, 1.0)
+    with pytest.raises(RuntimeError, match="cannot run without patching weights"):
+        patcher.apply_hooks(group)
+    assert "forward" not in model[0].__dict__
+
+
+@pytest.mark.parametrize("scope", list(hooks.EnumHookScope))
+@pytest.mark.parametrize("preregister", [False, True])
+@pytest.mark.parametrize("weight_first", [False, True])
+def test_mixed_adapter_and_configuration_hooks_sample_once_and_restore(
+    monkeypatch, scope, preregister, weight_first
+):
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.projection = dinkster_inference.ops.manual_cast.Linear(12, 12)
+            self.current_patcher = None
+
+        def memory_required(self, *args, **kwargs):
+            return 0
+
+        def apply_model(self, x, timestep, transformer_options):
+            output = self.projection(x.movedim(1, -1)).movedim(-1, 1)
+            for transform in transformer_options.get("patches", {}).get("output", []):
+                output = transform(output)
+            return output
+
+    model = Model()
+    weight = (torch.arange(144, dtype=torch.float32).reshape(12, 12) % 9 - 4) / 8
+    bias = torch.arange(12, dtype=torch.float32) / 4
+    model.load_state_dict({"projection.weight": weight, "projection.bias": bias})
+    patcher = dynamic_patcher(model, monkeypatch)
+    up = (torch.arange(24, dtype=torch.float32).reshape(12, 2) % 5 - 2) / 8
+    down = (torch.arange(24, dtype=torch.float32).reshape(2, 12) % 7 - 3) / 4
+    adapter = LoRAAdapter(set(), (up, down, 1.0, None, None, None))
+    weight_hook = hooks.WeightHook(strength_model=0.5)
+    weight_hook.need_weight_init = False
+    weight_hook.weights = {"projection.weight": adapter}
+    if preregister:
+        patcher.add_hook_patches(weight_hook, weight_hook.weights, strength_patch=0.5)
+
+    def transform(output):
+        return output * -0.5 + 1.5
+
+    options_hook = hooks.TransformerOptionsHook(
+        {"patches": {"output": [transform]}}, hook_scope=scope
+    )
+    additional = dinkster_inference.model_patcher.ModelPatcher(
+        torch.nn.Linear(1, 1), CPU, CPU
+    )
+    group = hooks.HookGroup()
+    for hook in (
+        [weight_hook, options_hook] if weight_first else [options_hook, weight_hook]
+    ):
+        group.add(hook)
+    group.add(hooks.AdditionalModelsHook([additional]))
+    # Filtering is a production source of an explicit hooks=None entry.
+    empty = {"negative": [{"hooks": hooks.HookGroup()}]}
+    samplers.filter_registered_hooks_on_conds(empty, {"registered_hooks": group})
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[None, {"hooks": group}]], [[None, empty["negative"][0]]])
+    assert guider.model_patcher is patcher
+    sampler_helpers.prepare_model_patcher(
+        patcher, guider.original_conds, guider.model_options
+    )
+    assert sampler_helpers.get_additional_models_from_model_options(
+        guider.model_options
+    ) == [additional]
+    patcher.pre_run()
+    x = (torch.arange(24, dtype=torch.float32) % 7 - 3).reshape(1, 12, 1, 2)
+    plain = torch.nn.functional.linear(x.movedim(1, -1), weight, bias).movedim(-1, 1)
+    merged = weight + (up @ down) * 0.25
+    weighted = torch.nn.functional.linear(x.movedim(1, -1), merged, bias).movedim(-1, 1)
+    for _ in range(3):
+        positive, negative = samplers.calc_cond_batch(
+            model,
+            [guider.original_conds["positive"], guider.original_conds["negative"]],
+            x,
+            torch.tensor([0.5]),
+            guider.model_options,
+        )
+        torch.testing.assert_close(positive, transform(weighted), rtol=0, atol=0)
+        torch.testing.assert_close(
+            negative,
+            transform(plain) if scope == hooks.EnumHookScope.AllConditioning else plain,
+            rtol=0,
+            atol=0,
+        )
+        patcher.clean_hooks()
+        torch.testing.assert_close(model.projection.weight, weight, rtol=0, atol=0)
+        torch.testing.assert_close(model.projection.bias, bias, rtol=0, atol=0)
+        torch.testing.assert_close(
+            model.apply_model(x, None, {}), plain, rtol=0, atol=0
+        )
+        assert "forward" not in model.projection.__dict__
+        assert not model.dynamic_hook_adapters.device_weights
+
+
+@pytest.mark.parametrize("location", ["direct", "previous_control"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "supported",
+        "diff",
+        "registered_diff",
+        "registered_scale",
+        "restored_supported",
+        "restored_diff",
+        "custom",
+        "incapable",
+    ],
+)
+def test_mixed_group_routing_uses_actual_patcher_capabilities(
+    monkeypatch, location, kind
+):
+    model = network()
+    patcher = dynamic_patcher(model, monkeypatch)
+    if kind == "incapable":
+
+        class RoutingOnly(dinkster_inference.model_patcher.ModelPatcher):
+            def is_dynamic(self):
+                return True
+
+            get_non_dynamic_delegate = dinkster_inference.model_patcher.ModelPatcherDynamic.get_non_dynamic_delegate
+
+        patcher = RoutingOnly(model, CPU, CPU)
+        patcher.non_dynamic_delegate_model = None
+
+    def factory(disable_dynamic=False):
+        return dinkster_inference.model_patcher.ModelPatcher(
+            copy.deepcopy(model), CPU, CPU
+        )
+
+    patcher.cached_patcher_init = (factory, ())
+    hook = hooks.WeightHook()
+    hook.need_weight_init = False
+    hook.weights = {"0.weight": lora(20, 12)}
+    if kind == "diff":
+        hook.weights = {"0.weight": ("diff", (torch.ones(20, 12),))}
+    elif kind == "registered_diff":
+        patcher.add_hook_patches(hook, {"0.weight": ("diff", (torch.ones(20, 12),))})
+    elif kind == "registered_scale":
+        patcher.add_hook_patches(hook, hook.weights, strength_model=0.5)
+    mixed = hooks.HookGroup()
+    mixed.add(hooks.TransformerOptionsHook({}))
+    mixed.add(hook)
+    mixed.add(hooks.AdditionalModelsHook([]))
+    if kind in ("restored_supported", "restored_diff"):
+        supported_weights = hook.weights
+        diff_weights = {"0.weight": ("diff", (torch.ones(20, 12),))}
+        hook.weights = (
+            diff_weights if kind == "restored_supported" else supported_weights
+        )
+        sampler_helpers.prepare_model_patcher(
+            patcher, {"positive": [{"hooks": mixed}]}, patcher.model_options
+        )
+        hook.weights = (
+            supported_weights if kind == "restored_supported" else diff_weights
+        )
+    if kind == "custom":
+
+        class CustomOptionsHook(hooks.TransformerOptionsHook):
+            pass
+
+        mixed.add(CustomOptionsHook({}))
+    if location == "direct":
+        options = {"hooks": mixed}
+    else:
+        control, previous = ControlBase(), ControlBase()
+        control.previous_controlnet = previous
+        previous.extra_hooks = mixed
+        options = {"control": control, "hooks": None}
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[None, options]], [[None, {"hooks": None}]])
+    assert (guider.model_patcher is patcher) == (
+        kind in ("supported", "restored_supported")
+    )
