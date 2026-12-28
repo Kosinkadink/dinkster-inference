@@ -16,6 +16,7 @@ dinkster_inference/utils.py
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
 # The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# VAE encode and decode keep their model exclusive to the executing job through cleanup.
 dinkster_inference/sd.py
 dinkster_inference/model_patcher.py
 # Batches on several devices are sized without the memory other jobs reserved there.
