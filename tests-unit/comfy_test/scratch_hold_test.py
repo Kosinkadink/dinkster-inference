@@ -294,6 +294,105 @@ def test_apparent_working_headroom_is_not_allocation_coverage(monkeypatch):
     assert reservations.reserved(DEVICE) == 0
 
 
+@pytest.fixture
+def private_capacity(monkeypatch, request):
+    device = torch.device("cuda", 0)
+    allocated = []
+    empty = torch.empty
+
+    def tracked_empty(size, dtype, device):
+        tensor = empty(size, dtype=dtype)
+        allocated.append((StorageWeakRef(tensor.untyped_storage()), tensor.untyped_storage().nbytes()))
+        return tensor
+
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: request.param)
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: request.param - sum(
+        size for storage, size in allocated if not storage.expired()))
+    monkeypatch.setattr(torch, "empty", tracked_empty)
+    return device
+
+
+@pytest.mark.parametrize("private_capacity", [12288], indirect=True)
+def test_private_admission_preserves_the_clipped_working_share(private_capacity):
+    device = private_capacity
+    peer = contextvars.Context()
+    scope = reservations.job()
+    peer.run(scope.__enter__)
+    try:
+        peer.run(reservations.current).place(working={device: 4096})
+        with reservations.job() as job:
+            reservations.reserve_loaded([device], 12288, [], minimum=2048)
+            assert job.working == {device: 8192}
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(1, device)
+            assert refused.value.available == 0 and refused.value.temporary
+            peer.run(scope.__exit__, None, None, None)
+            tensor, allocation = reservations.allocate_private(4096, device)
+            assert tensor.numel() == 4096
+            assert peer.run(reservations.reserved, device) == 12288
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(1, device)
+            assert refused.value.available == 0
+            allocation.retire()
+            del tensor
+            assert peer.run(reservations.reserved, device) == 8192
+            assert job.working == {device: 8192}
+        assert peer.run(reservations.reserved, device) == 0
+    finally:
+        if peer.run(reservations.current) is not None:
+            peer.run(scope.__exit__, None, None, None)
+
+
+@pytest.mark.parametrize("private_capacity", [8192], indirect=True)
+def test_private_admission_debits_pending_but_not_measured_storage_twice(monkeypatch, private_capacity):
+    device = private_capacity
+    empty = torch.empty
+    nested = []
+
+    def interleaved_empty(size, dtype, device):
+        # The outer 2048-byte claim exists, but none of its storage does yet.
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", empty)
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(4097, device)
+            assert refused.value.available == 4096
+            # Its traceback points back into the still-running outer allocation.
+            del refused
+            nested.append(reservations.allocate_private(4096, device))
+        return empty(size, dtype=dtype, device=device)
+
+    peer = contextvars.Context()
+    with reservations.job() as job:
+        job.place(working={device: 2048})
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", interleaved_empty)
+            tensor, allocation = reservations.allocate_private(2048, device)
+        assert peer.run(reservations.reserved, device) == 8192
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(1, device)
+        assert refused.value.available == 0
+        nested_tensor, nested_allocation = nested.pop()
+        nested_allocation.retire()
+        del nested_tensor
+        # The surviving outer buffer already reduced physical free memory.
+        # Charging it again would incorrectly refuse this exact-fit retry.
+        retry, retry_allocation = reservations.allocate_private(4096, device)
+        assert retry.numel() == 4096
+        assert peer.run(reservations.reserved, device) == 8192
+        allocation.retire()
+        retry_allocation.retire()
+        del tensor, retry
+        # Reentrant refusal tracebacks can retain the outer allocation frame.
+        gc.collect()
+        assert peer.run(reservations.reserved, device) == 2048
+    assert peer.run(reservations.reserved, device) == 0
+
+
 def used(layer):
     """Casts `layer`, checks that it was given its own weight, and gives the cast back."""
     weight, bias, state = cast(layer)
