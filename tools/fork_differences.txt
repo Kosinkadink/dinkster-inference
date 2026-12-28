@@ -2,6 +2,7 @@
 # the same lines, so keep the list short. CI rejects a changed upstream file that is not here.
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
+# Loads and frees leave alone the working memory and models that jobs running side by side reserved.
 dinkster_inference/model_management.py
 # Temporal windows share bounded device dispatch, immutable input mappings and FP32 fusion with spatial windows.
 dinkster_inference/context_windows.py
