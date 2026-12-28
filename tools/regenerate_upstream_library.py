@@ -37,8 +37,10 @@ EXCLUDED = ("comfy/comfy_types/node_typing.py", "comfy/comfy_types/examples/")
 CONSUMER_NAMES = {"disable_metadata"}  # read by dinkster-nodes save nodes
 TEST_ROOTS = ("tests-unit/comfy_test", "tests-unit/comfy_quant")
 # Upstream distribution -> the Dinkster build of it that this library declares in its place.
-# The two share version numbers, so upstream's specifier is carried to the Dinkster name.
+# The pin of the Dinkster build is this fork's own and is never moved by upstream's. What
+# upstream requires is recorded in REPLACED_REQUIREMENTS instead, so that a change is seen.
 FORK_DISTRIBUTIONS = {"comfy-aimdo": "dinkster-aimdo"}
+REPLACED_REQUIREMENTS = "tools/replaced_requirements.txt"
 
 
 def classify(path: str) -> str:
@@ -342,8 +344,7 @@ def requirement_specifiers(upstream: Path) -> dict[str, str]:
     for line in path.read_text().splitlines() if path.exists() else ():
         match = re.match(r"([A-Za-z0-9][\w.-]*)\s*([^#]*)", line.strip())
         if match:
-            name = match[1].lower().replace("_", "-")
-            found[FORK_DISTRIBUTIONS.get(name, name)] = match[2].strip()
+            found[match[1].lower().replace("_", "-")] = match[2].strip()
     return found
 
 
@@ -371,6 +372,17 @@ def carry_dependency_specifiers(baseline: Path, upstream: Path, destination: Pat
     updated = re.sub(r'"([A-Za-z0-9][\w.-]*)([^"]*)"', carry, block[1])
     if updated != block[1]:
         project.write_text(text[:block.start(1)] + updated + text[block.end(1):])
+
+
+def record_replaced_requirements(upstream: Path, destination: Path) -> None:
+    """Record what upstream requires of each distribution this library replaces with a Dinkster build."""
+    record = destination / REPLACED_REQUIREMENTS
+    if not record.exists():
+        return
+    required = requirement_specifiers(upstream)
+    lines = [line for line in record.read_text().splitlines() if line.startswith("#")]
+    lines += [f"{name}{required[name]} -> {fork}" for name, fork in sorted(FORK_DISTRIBUTIONS.items()) if name in required]
+    record.write_text("".join(line + "\n" for line in lines))
 
 
 def update_inventory(destination: Path, added: list[str], deleted: list[str]) -> None:
@@ -406,6 +418,7 @@ def regenerate(baseline: Path, upstream: Path, destination: Path, *, reverse: bo
     deleted = sorted(path.as_posix() for path in before - after)
     update_inventory(destination, added, deleted)
     carry_dependency_specifiers(baseline, upstream, destination)
+    record_replaced_requirements(upstream, destination)
     return added, deleted
 
 

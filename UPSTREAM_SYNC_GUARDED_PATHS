@@ -1,7 +1,10 @@
 # The sync writes only transformed upstream files, docs/ledger.md, tools/library_files.txt and
 # dependency specifiers in pyproject.toml. A sync that changes anything below is not automatic.
+# It changes tools/replaced_requirements.txt itself when upstream moves the requirement of a
+# distribution this library replaces with a Dinkster build.
 comfy/*
 tools/*.py
+tools/replaced_requirements.txt
 tests-unit/comfy_test/rewrite_upstream_imports_test.py
 tests-unit/comfy_test/upstream_sync_test.py
 .github/workflows/*

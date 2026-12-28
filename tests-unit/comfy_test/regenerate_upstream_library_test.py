@@ -44,13 +44,17 @@ def test_regenerate_carries_fork_changes_and_rewrites_upstream_scope(tmp_path):
     (baseline / "requirements.txt").write_text("numpy>=1.25\ntyping-extensions\ncomfy-aimdo==0.6.2\n")
     (upstream / "requirements.txt").write_text("numpy>=1.26\ntyping-extensions\naiohttp>=3.11\ncomfy-aimdo==0.6.3\n")
     (destination / "pyproject.toml").write_text('[project]\ndependencies = [\n"numpy>=1.25",\n"dinkster-aimdo==0.6.2",\n]\n')
+    (destination / "tools").mkdir()
+    (destination / "tools/replaced_requirements.txt").write_text("# Kept.\ncomfy-aimdo==0.6.2 -> dinkster-aimdo\n")
     (upstream / "comfy/protocol.py").write_text(
         "from typing_extensions import Protocol\nfrom typing_extensions import TypeIs\n"
     )
     regenerate(baseline, upstream, destination)
 
+    # The pin of a Dinkster build is not upstream's to move; what upstream now requires is recorded.
     assert tomllib.loads((destination / "pyproject.toml").read_text())["project"]["dependencies"] == [
-        "numpy>=1.26", "dinkster-aimdo==0.6.3"]
+        "numpy>=1.26", "dinkster-aimdo==0.6.2"]
+    assert (destination / "tools/replaced_requirements.txt").read_text() == "# Kept.\ncomfy-aimdo==0.6.3 -> dinkster-aimdo\n"
     assert (destination / "dinkster_inference/protocol.py").read_text() == (
         "from typing import Protocol\nfrom typing_extensions import TypeIs\n"
     )

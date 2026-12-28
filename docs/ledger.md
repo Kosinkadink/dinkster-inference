@@ -40,9 +40,16 @@ The transformed difference between the recorded commit and the new one, the
 commit above, the entries of added and removed upstream files in
 `tools/library_files.txt`, and the version specifier of a dependency in
 `pyproject.toml` when upstream's `requirements.txt` changes that dependency's
-specifier (upstream's `comfy-aimdo` specifier moves `dinkster-aimdo`).
-Everything else is fork-owned: the `comfy` alias, packaging, tools, workflows
-and documents.
+specifier. Everything else is fork-owned: the `comfy` alias, packaging, tools,
+workflows and documents.
+
+`dinkster-aimdo` is the exception among the dependencies. It replaces
+upstream's `comfy-aimdo`, and its pin is this fork's own: the sync never moves
+it. The sync records upstream's `comfy-aimdo` requirement in
+`tools/replaced_requirements.txt` instead. That file is a guarded path, so a
+sync in which upstream moves the requirement opens a draft pull request that
+names the file and is not merged automatically. An owner then pins the
+Dinkster build that answers the new requirement.
 
 ## Adapted upstream tests in stable releases
 
