@@ -140,6 +140,10 @@ def test_source_frame_mask_follows_the_family_frame_spans_on_the_picture_stream_
     video[:, 4, :, :2] = 0.25
     video[:, 5, :, :2] = 1.0
     torch.testing.assert_close(conds[0]["mask"], torch.cat([video.flatten(), torch.zeros(20)]).unsqueeze(0))
+    # a conditioning that names a frame space the mapping does not know is not read as either
+    with pytest.raises(ValueError):
+        regional_conditioning.resolve_masks(make_model(model_base.MiniMaxH3), [{"mask": mask, "mask_frame_space": "pixel"}],
+                                            torch.zeros(1, 1, per_element.shape[1]), shapes, "cpu")
 
 
 @pytest.mark.parametrize("packed", [False, True])
@@ -232,6 +236,13 @@ def test_full_frame_strengths_leave_nothing_to_the_base(x):
     ("video", lambda: {"frame_strengths": [0.0, 0.5, float("nan"), 1.0, 1.0, 0.0]}),
     ("video", lambda: {"frame_strengths": []}),
     ("video", lambda: {}),
+    # a stated frame space takes no count of the other one: six latents here are eighteen source frames
+    ("packed", lambda: {"frame_strengths": [1.0] * 6, "frame_space": "source"}),
+    ("packed", lambda: {"frame_strengths": [1.0] * 18, "frame_space": "latent"}),
+    ("packed", lambda: {"mask": torch.ones(6, 2, 2), "frame_space": "source"}),
+    ("packed", lambda: {"mask": torch.ones(18, 2, 2), "frame_space": "latent"}),
+    # a frame space that is neither is refused when the region is built, also where frames are a batch
+    ("batch", lambda: {"frame_strengths": [1.0] * 6, "frame_space": "pixel"}),
 ])
 def test_frame_weights_that_do_not_name_the_frames_of_the_latent_raise(layout, region):
     shapes = None
@@ -248,6 +259,43 @@ def test_frame_weights_that_do_not_name_the_frames_of_the_latent_raise(layout, r
     with pytest.raises(ValueError):
         predict(model, regional_conditioning.regions_over_base(prompt(BASE), [region()]), x, latent_shapes=shapes)
     assert model.calls == []
+
+
+class LeadingReference(model_base.BaseModel):
+    """Three latent frames from three source frames: one that holds none of them, then spans of one and of two."""
+
+    def latent_frame_starts(self, latent_frames):
+        return [0, 0, 1, 3]
+
+
+@pytest.mark.parametrize("frame_space,weights", [
+    # as source frames, the first latent frame holds none of them and the last the mean of two
+    ("source", [0.0, 1.0, 0.25]),
+    # as latent frames, every latent frame has its own
+    ("latent", [1.0, 0.0, 0.5]),
+    # a caller that does not say gets latent frames, because the count is the latent's
+    (None, [1.0, 0.0, 0.5]),
+])
+@pytest.mark.parametrize("as_mask", [False, True])
+def test_frame_space_decides_frames_whose_count_is_both_the_source_and_the_latent_count(frame_space, weights, as_mask):
+    values = [1.0, 0.0, 0.5]
+    region = {"conditioning": prompt(FIRST), "frame_space": frame_space}
+    if as_mask:
+        region["mask"] = torch.tensor(values).reshape(3, 1, 1).expand(3, 2, 2).clone()
+    else:
+        region["frame_strengths"] = values
+    x = torch.zeros(1, 1, 3, 2, 2)
+    out = predict(make_model(LeadingReference), regional_conditioning.regions_over_base(prompt(BASE), [region]), x)
+    weights = torch.tensor(weights).reshape(1, 1, 3, 1, 1)
+    torch.testing.assert_close(out, (weights * FIRST + (1.0 - weights) * BASE).expand_as(x))
+
+
+@pytest.mark.parametrize("frame_space", ["source", "latent"])
+def test_one_picture_weights_every_frame_in_either_frame_space(frame_space):
+    region = {"conditioning": prompt(FIRST), "mask": halves(1, 0), "frame_space": frame_space}
+    out = predict(make_model(LeadingReference), regional_conditioning.regions_over_base(prompt(BASE), [region]), torch.zeros(1, 1, 3, 8, 8))
+    torch.testing.assert_close(out[..., :4], torch.full((1, 1, 3, 8, 4), FIRST))
+    torch.testing.assert_close(out[..., 4:], torch.full((1, 1, 3, 8, 4), BASE))
 
 
 def test_curve_holds_from_each_point_and_before_the_first_with_no_guaranteed_step():
