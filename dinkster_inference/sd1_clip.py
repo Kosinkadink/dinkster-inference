@@ -326,11 +326,23 @@ class SDClipModel(torch.nn.Module, ClipTokenWeightEncoder):
         else:
             tokens_only = tokens
         tokens_only = [[t[0] for t in b] for b in tokens_only]
-        if model_state is not None:
-            pending = model_state.metadata.get("pending", [])
-            tokens_only = [pending + batch for batch in tokens_only]
+        pending = [] if model_state is None else model_state.metadata.get("pending", [])
+        if not tokens_only and pending:
+            tokens_only = [[]]
+        if not tokens_only:
+            raise ValueError("generation needs at least one valid prompt token")
         device = self.execution_device if execution_device is None else execution_device
-        embeds = self.process_tokens(tokens_only, device=device)[0]
+        embeds, attention_mask, _, _ = self.process_tokens(tokens_only, device=device)
+        if embeds.shape[0] == 1:
+            embeds = embeds[:, attention_mask[0].bool()]
+        if pending:
+            # Generated tokens are cache input, even when their IDs are prompt
+            # padding or end markers. Only caller prompt positions are filtered.
+            pending_ids = torch.tensor([pending] * len(tokens_only), device=device, dtype=torch.long)
+            pending_embeds = self.transformer.get_input_embeddings()(pending_ids, out_dtype=torch.float32)
+            embeds = torch.cat((pending_embeds, embeds), dim=1)
+        if embeds.shape[1] == 0:
+            raise ValueError("generation needs at least one valid prompt token")
         model = self.transformer if generation_model is None else generation_model
         options = {} if generation_model is None else {"execution_dtype": model.dtype, "model_state": model_state}
         generate = model.generate
