@@ -555,6 +555,7 @@ tooling tools/replaced_requirements.txt
 tooling tools/rewrite_upstream_imports.py
 tooling tools/torch_ck.py
 tooling tools/torch_ring.py
+tooling tools/ulysses_probe.py
 documentation docs/vae_context_cpu.json
 documentation docs/vae_tile_execution.md
 tests tests-unit/tile_execution_test.py
