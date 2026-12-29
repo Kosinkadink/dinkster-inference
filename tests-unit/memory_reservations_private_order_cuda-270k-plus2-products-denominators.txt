@@ -1,0 +1,30 @@
+{"name": "p-1-shared", "kind": "delays", "cell": "set P, arm shared"}
+{"name": "p-1-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.7122802734375}
+{"name": "p-1-own", "kind": "delays", "cell": "set P, arm own"}
+{"name": "p-1-own", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.858154296875}
+{"name": "p-1-sleep", "kind": "delays", "cell": "set P, arm sleep"}
+{"name": "p-1-sleep", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.537353515625}
+{"name": "p-2-own", "kind": "delays", "cell": "set P, arm own"}
+{"name": "p-2-own", "whole": true, "wrong": 0, "delays": 768, "median_ms": 11.3502197265625}
+{"name": "p-2-sleep", "kind": "delays", "cell": "set P, arm sleep"}
+{"name": "p-2-sleep", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.538360595703125}
+{"name": "p-2-shared", "kind": "delays", "cell": "set P, arm shared"}
+{"name": "p-2-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.73828125}
+{"name": "p-3-sleep", "kind": "delays", "cell": "set P, arm sleep"}
+{"name": "p-3-sleep", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.53857421875}
+{"name": "p-3-shared", "kind": "delays", "cell": "set P, arm shared"}
+{"name": "p-3-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.740234375}
+{"name": "p-3-own", "kind": "delays", "cell": "set P, arm own"}
+{"name": "p-3-own", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.8603515625}
+{"name": "p-4-shared", "kind": "delays", "cell": "set P, arm shared"}
+{"name": "p-4-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.73974609375}
+{"name": "p-4-sleep", "kind": "delays", "cell": "set P, arm sleep"}
+{"name": "p-4-sleep", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.538330078125}
+{"name": "p-4-own", "kind": "delays", "cell": "set P, arm own"}
+{"name": "p-4-own", "whole": true, "wrong": 0, "delays": 768, "median_ms": 11.4390869140625}
+{"name": "p-5-own", "kind": "delays", "cell": "set P, arm own"}
+{"name": "p-5-own", "whole": true, "wrong": 0, "delays": 768, "median_ms": 11.4541015625}
+{"name": "p-5-shared", "kind": "delays", "cell": "set P, arm shared"}
+{"name": "p-5-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.74072265625}
+{"name": "p-5-sleep", "kind": "delays", "cell": "set P, arm sleep"}
+{"name": "p-5-sleep", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.53857421875}

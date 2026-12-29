@@ -1,0 +1,89 @@
+0.799 s: the delay is made, and one product of it takes 4.511 ms
+0.801 s: the streams are made: [765608064, 765621408]
+0.802 s: the overlap begins
+6.836 s: the overlap is over, the threads handed over [384, 384] delays
+{
+ "way": "delays_alone",
+ "arrangement": "own",
+ "by": "products",
+ "threads": 2,
+ "device": "NVIDIA GeForce RTX 5070 Ti",
+ "torch": "2.15.0+cu132",
+ "allocator": "cudaMallocAsync",
+ "identity": {
+  "script_sha256": "4ec0ed2faf376dfc26a38dfc73e4ca5ca24da0efef17e74874a50a98ca46602e",
+  "library_tree": "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag",
+  "library_modules_outside_this_tree": [],
+  "native_libraries": {}
+ },
+ "streams": {
+  "default": "0",
+  "made": [
+   "765608064",
+   "765621408"
+  ],
+  "ran_in": [
+   [
+    "765608064"
+   ],
+   [
+    "765621408"
+   ]
+  ]
+ },
+ "overlap": {
+  "rounds": 48,
+  "layers": 8,
+  "seconds": 6.034232787991641,
+  "delays_each_thread_handed_over": [
+   384,
+   384
+  ],
+  "errors_the_threads_ended_by": []
+ },
+ "delays": {
+  "by": "products",
+  "cycles": null,
+  "asked_ms": 10.0,
+  "one_ms": 4.511,
+  "repeats": 2,
+  "ms": [
+   {
+    "least": 7.73828125,
+    "median": 11.3896484375,
+    "most": 19.343971252441406
+   },
+   {
+    "least": 7.748779296875,
+    "median": 11.5185546875,
+    "most": 14.651748657226562
+   }
+  ]
+ },
+ "products": {
+  "want": 4096.0,
+  "checked": [
+   768,
+   768
+  ],
+  "with_another_value": [
+   0,
+   0
+  ],
+  "the_first_of_them": [
+   [],
+   []
+  ],
+  "outputs_right_at_the_end": [
+   true,
+   true
+  ]
+ },
+ "trace": {
+  "records": 768,
+  "marks": 1536,
+  "errors": []
+ },
+ "library_modules_in_the_process": []
+}
+TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
