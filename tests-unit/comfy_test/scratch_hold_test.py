@@ -1766,7 +1766,7 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
     def work(self, repeats):
         works.append(None)
         if len(works) == 8 + 2 and wrong_from == "before":
-            pool.blocks[0][0, :2] = 0
+            pool.blocks[0][0, 1:3] = 0
 
     def copied(self, other, **how):
         mine = len(works) == 8 + 1
@@ -1774,13 +1774,13 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
             return self
         copy_(self, other, **how)
         if mine and torch.equal(other, weight) and wrong_from == ("written" if how.get("non_blocking") else "source"):
-            self[0, :2] = 0
+            self[0, 1:3] = 0
         return self
 
     def computed(entered, weight):
         output = linear(entered, weight)
         if len(works) == 8 + 2 and wrong_from == "after" and weight.shape == (8, 8):
-            weight[0, :2] = 0
+            weight[0, 1:3] = 0
         return output
 
     monkeypatch.setattr(script.Lag, "work", work)
@@ -1798,8 +1798,8 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
     assert len(pool.blocks) == 1 and json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
     back, whens = report["trace"]["rows_read_back"], ["source", "written", "before", "after"]
     never = wrong_from == "never written"
-    wrong = {"by": ["first", 0, 1], "values": 8 if never else 2, "of": 8, "first": 0, "last": 7 if never else 1, "read_as_zero": 0 if never else 2,
-             "read_as_not_a_number": 8 if never else 0, "copies_there_before": 1}
+    wrong = {"by": ["first", 0, 1], "values": 8 if never else 2, "of": 8, "first": 0 if never else 1, "last": 7 if never else 2, "read_as_zero": 0 if never else 2,
+             "read_as_not_a_number": 8 if never else 0, "copies_there_before": 1, "other_blocks_of_a_layers_own_taken_before": 0}
     readings = back["differ_from_the_weight"]
     # A reading on the device has the device's time for it: the one behind the copy
     # between the copy's beginning and its end, the two around the compute between the
@@ -1811,13 +1811,15 @@ def test_the_device_scripts_torch_only_way_reads_back_the_first_row_of_memory_of
     for when, at in sampled:
         low, high = {"source": (None, None), "written": (copy[7], copy[8])}.get(when, (copy[-2], copy[-1]))
         assert (at is None) if low is None else float(low) < at < float(high)
+    # The address of the first value that differs: the block's, and four bytes on where the second value is the first.
+    assert all(each.pop("first_changed_address") == hex(int(copy[5], 16) + (0 if never else 4)) for each in readings)
     assert all(each.pop("stream") == copy[4] and each.pop("address") == copy[5] for each in readings) and readings == [wrong] * len(told)
     assert back["layers"] == 12 and back["readings"] == {when: {"made": 12, "differ": int(when in told)} for when in whens}
     # Every layer has its line: where its weight went, how many copies went there before
     # it, each reading, and the device's times in order.
     assert len(back["lines"]) == 12 and all(len(line.split()) == len(back["lines_are"].split()) for line in back["lines"])
     mine = next(line.split() for line in back["lines"] if line.split()[:3] == ["first", "0", "1"])
-    said = "8:0-7:0" if never else "2:0-1:2"
+    said = "8:0-7:0" if never else "2:1-2:2"
     assert mine[3:6] == [copy[4], copy[5], "1"] and mine[6:10] == [said if when in told else "ok" for when in whens]
     assert [float(each) for each in mine[10:]] == sorted(float(each) for each in mine[10:]) and (mine[10], mine[12], mine[15]) == (copy[7], copy[8], copy[11])
     assert [line.split()[5] for line in back["lines"]] == [str(index) for index in range(12)]
@@ -2027,3 +2029,51 @@ def test_the_device_scripts_delays_alone_tells_what_was_not_as_asked(monkeypatch
     else:
         assert min(report["overlap"]["delays_each_thread_handed_over"]) < 12 == max(report["overlap"]["delays_each_thread_handed_over"])
         assert report["overlap"]["errors_the_threads_ended_by"] == ["RuntimeError: CUDA error: unspecified launch failure"]
+
+
+@pytest.mark.parametrize("ahead", [False, True], ids=["unchanged", "a product each before the barrier"])
+def test_the_device_scripts_torch_only_way_has_each_thread_make_its_first_product_before_the_barrier(monkeypatch, ahead):
+    script = device_script()
+    clock, compute, works, settled, asked, lock = Ordered(), Stream(DEVICE), [], [], {}, threading.Lock()
+    trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
+    work, wait = script.Lag.work, threading.Barrier.wait
+
+    # Every piece of the delay, with the thread that asked for it (the thread itself: a
+    # thread that has ended gives its number to the next), how many products, and how many
+    # forwards had begun by then: two through scratch are begun before the threads are.
+    def worked(self, repeats, into=None):
+        with lock:
+            works.append((threading.current_thread(), repeats, len(trace.forwards)))
+            asked.setdefault(threading.current_thread(), float(clock.mark(None)))
+        work(self, repeats, into)
+
+    # A thread that comes to the barrier says what it had asked for and waited for by then.
+    def came(self, timeout=None):
+        with lock:
+            settled.append((threading.current_thread(), [made for made in works if made[0] is threading.current_thread()], sum(each is threading.current_thread() for each in settles)))
+        return wait(self, timeout)
+
+    settles = []
+    monkeypatch.setattr(script.Lag, "work", worked)
+    monkeypatch.setattr(threading.Barrier, "wait", came)
+    bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: settles.append(threading.current_thread()), width=8, layers=4, dtype=torch.float32)
+    assert trace.lag.repeats > 1
+    report = script.apart(bench, 3, {}, 2, first_product=ahead)
+
+    assert json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
+    jobs = [thread for thread, _, _ in settled]
+    assert len(set(jobs)) == 2 and threading.main_thread() not in jobs
+    # At the barrier each thread has made one product and waited for the device once, or nothing; never a layer's delay.
+    assert [(made, waited) for _, made, waited in settled] == [([(thread, 1, 2)], 1) if ahead else ([], 0) for thread in jobs]
+    # The rounds are what they were: a delay of every product for each layer, behind the barrier.
+    rounds = [made for made in works if made[0] in jobs and made[2] > 2]
+    assert len(rounds) == 2 * 3 * 4 and {repeats for _, repeats, _ in rounds} == {trace.lag.repeats}
+    assert sum(made[0] in jobs for made in works) == len(rounds) + (2 if ahead else 0)
+    told = report["first_products"]
+    assert [each["thread"] for each in told["made_ahead"]] == (["first", "second"] if ahead else [])
+    assert all(each["begun_ms"] < each["done_ms"] < min(told["first_delay_of_the_rounds_begun_ms"]) for each in told["made_ahead"])
+    # The two times it tells of each are around the product: one thread's is asked for between the first's, the other's between the second's.
+    spans = [(each["begun_ms"], each["done_ms"]) for each in told["made_ahead"]]
+    assert any(all(begun < asked[thread] < done for thread, (begun, done) in zip(order, spans)) for order in (jobs, jobs[::-1]))
+    assert len(told["first_delay_of_the_rounds_begun_ms"]) == 2 and told["the_delays_output_is_the_product_at_the_end"] is True
+    assert report["overlap"]["forwards_each_thread_gave"] == [3, 3] and report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[], []]
