@@ -1,0 +1,16 @@
+{
+ "python": "3.12.14",
+ "version": "0.6.2.post2",
+ "installed_from": "file:///C:/Users/kosin/comfy-vibe-station/lanes/minimax-reference-pruning-2374/aimdo-wheels/2d6e23a1/dinkster_aimdo-0.6.2.post2-cp312-abi3-win_amd64.whl",
+ "wheel_sha256": "7d93a6fe14a24a47c36d70086264a81a0d220d3ba3b7a82d9b4793d970893d55",
+ "names_with_trim": {
+  "control": [
+   "PoolTrim",
+   "_POOL_TRIM_STATUS",
+   "trim_pool"
+  ]
+ },
+ "files_with_the_bytes_trim_pool": [
+  "control.py"
+ ]
+}

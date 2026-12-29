@@ -1,0 +1,73 @@
+.....................................................
+=================================== PASSES ====================================
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-False] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-True] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-False] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-True] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+=========================== short test summary info ===========================
+PASSED tests-unit/graph_lifetime_test.py::test_cleanup_does_not_release_another_threads_queue
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[False-None]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[False-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[False-CancelledError]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[True-None]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[True-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[True-CancelledError]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[False-None]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[False-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[False-InterruptProcessingException]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[True-None]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[True-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[True-InterruptProcessingException]
+PASSED tests-unit/graph_lifetime_test.py::test_cancelled_scope_releases_pins_and_copied_context_cannot_revive_it
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-False-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-False-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-False-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-True-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-True-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-True-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-False-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-False-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-False-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-True-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-True-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-True-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_device_is_closed_before_waiting_for_a_healthy_peer
+PASSED tests-unit/graph_lifetime_test.py::test_unproven_worker_storage_survives_exit_without_recovery[False]
+PASSED tests-unit/graph_lifetime_test.py::test_unproven_worker_storage_survives_exit_without_recovery[True]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-False]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-True]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-False]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-True]
+PASSED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-first]
+PASSED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[trim-first]
+PASSED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-error]
+PASSED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-cancel]
+PASSED tests-unit/graph_lifetime_test.py::test_replay_reuses_only_unchanged_weights_and_releases_after_last_use
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[weight_function-False]
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[weight_function-True]
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[forward_adapter-False]
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[forward_adapter-True]
+PASSED tests-unit/graph_lifetime_test.py::test_selected_adapter_without_vbar_slot_never_enters_replay[keyed]
+PASSED tests-unit/graph_lifetime_test.py::test_selected_adapter_without_vbar_slot_never_enters_replay[unkeyed]
+PASSED tests-unit/graph_lifetime_test.py::test_selected_adapter_without_vbar_slot_never_enters_replay[grouped]
+PASSED tests-unit/graph_lifetime_test.py::test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue
+PASSED tests-unit/graph_lifetime_test.py::test_worker_completes_invocation_before_unpinning_retained_resources[False]
+PASSED tests-unit/graph_lifetime_test.py::test_worker_completes_invocation_before_unpinning_retained_resources[True]
+PASSED tests-unit/graph_lifetime_test.py::test_h3_failure_unwinds_recording_before_same_job_worker_retry
+PASSED tests-unit/graph_lifetime_test.py::test_job_fences_recorder_stream_without_a_working_claim
+PASSED tests-unit/graph_lifetime_test.py::test_job_release_attempts_all_resources_before_removing_claim[False]
+PASSED tests-unit/graph_lifetime_test.py::test_job_release_attempts_all_resources_before_removing_claim[True]
+PASSED tests-unit/graph_lifetime_test.py::test_both_prefetch_replay_sites_exclude_reclaim_without_resetting_reusable_graphs
+53 passed in 4.45s

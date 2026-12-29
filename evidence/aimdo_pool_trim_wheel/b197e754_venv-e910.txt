@@ -1,0 +1,480 @@
+.................................FFFF................
+================================== FAILURES ===================================
+_ test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-first] _
+
+graph_backend = namespace(captured=[namespace(replays=1, resets=1, replay=<function graph_backend.<locals>.capture.<locals>.replay at ...locals>.<lambda> at 0x000001C4E80C0900>, synchronize=<function graph_backend.<locals>.<lambda> at 0x000001C4FFBDBA60>))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C4E8093D40>
+order = 'capture-first'
+
+    @pytest.mark.parametrize("order", ["capture-first", "trim-first", "capture-error", "capture-cancel"])
+    def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(graph_backend, monkeypatch, order):
+        import dinkster_aimdo.control as control
+        from dinkster_inference import memory_management
+    
+        device = torch.device("cuda", 1)
+        graph_backend.stream.device = device
+        module = torch.nn.Linear(1, 1)
+        module._v_block = "weights"
+        entered, release, done = (threading.Event() for _ in range(3))
+        active = [False]
+        trims, errors = [], []
+    
+        class Library:
+            def get_devctx(self, index):
+                assert index == 1
+                return 0x1001
+    
+            def aimdo_pool_trim(self, context, shortfall, released, cached):
+                assert not reservations.LOCK._is_owned()
+                trims.append(shortfall)
+                if order == "trim-first" and len(trims) == 1:
+                    entered.set()
+                    assert done.wait(5)
+                assert not active[0], "native device wait raced a non-AIMDO capture"
+                return 6  # unsupported: the native wrapper reports zero recovery
+    
+        @contextlib.contextmanager
+        def capture(*args, **kwargs):
+            active[0] = True
+            try:
+                if order != "trim-first":
+                    entered.set()
+                    assert release.wait(5)
+                yield
+            finally:
+                active[0] = False
+    
+        monkeypatch.setattr(control, "lib", Library())
+        monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+        monkeypatch.setattr(management, "current_loaded_models", [])
+        monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+        monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+        monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+        monkeypatch.setattr(torch.cuda, "graph", capture)
+        failure = asyncio.CancelledError("capture cancelled") if order == "capture-cancel" else RuntimeError("capture failed")
+    
+        def core():
+            if active[0] and order in ("capture-error", "capture-cancel"):
+                raise failure
+    
+        def run():
+            with prefetch.malloc_graph_scope(device):
+                queue = [None, module, None]
+                prefetch.PREFETCH_QUEUES.append(queue)
+                prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+                prefetch.prefetch_queue_pop(queue, device, None)
+    
+        def worker():
+            try:
+                with prefetch.graph_execution():
+                    run()
+                    if order == "trim-first":
+                        assert entered.wait(5)
+                    run()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                done.set()
+    
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            if order != "trim-first":
+                assert entered.wait(5)
+            assert management.free_memory(95, device) == []
+            assert trims == ([75] if order == "trim-first" else [])
+        finally:
+            release.set()
+            thread.join(5)
+        assert not thread.is_alive()
+        if order == "trim-first":
+            assert len(errors) == 1 and isinstance(errors[0], reservations.AdmissionRefused)
+            assert errors[0].reason == reservations.DEVICE_IN_USE
+        elif order == "capture-first":
+            assert not errors
+        else:
+            assert errors == [failure]
+        # Successful completion, exceptions and cancellation all release the fence.
+        management.free_memory(95, device)
+>       assert trims == ([75, 75] if order == "trim-first" else [75])
+E       assert [] == [75]
+E         
+E         Right contains one more item: 75
+E         Use -v to get more diff
+
+tests-unit\graph_lifetime_test.py:691: AssertionError
+_ test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[trim-first] _
+
+graph_backend = namespace(captured=[], recorders=[namespace(rogue_count=0, recording=False, aborts=0, pause=<function graph_backend.<l...locals>.<lambda> at 0x000001C4FFBDBF60>, synchronize=<function graph_backend.<locals>.<lambda> at 0x000001C4FFBDB9C0>))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C4E8093260>
+order = 'trim-first'
+
+    @pytest.mark.parametrize("order", ["capture-first", "trim-first", "capture-error", "capture-cancel"])
+    def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(graph_backend, monkeypatch, order):
+        import dinkster_aimdo.control as control
+        from dinkster_inference import memory_management
+    
+        device = torch.device("cuda", 1)
+        graph_backend.stream.device = device
+        module = torch.nn.Linear(1, 1)
+        module._v_block = "weights"
+        entered, release, done = (threading.Event() for _ in range(3))
+        active = [False]
+        trims, errors = [], []
+    
+        class Library:
+            def get_devctx(self, index):
+                assert index == 1
+                return 0x1001
+    
+            def aimdo_pool_trim(self, context, shortfall, released, cached):
+                assert not reservations.LOCK._is_owned()
+                trims.append(shortfall)
+                if order == "trim-first" and len(trims) == 1:
+                    entered.set()
+                    assert done.wait(5)
+                assert not active[0], "native device wait raced a non-AIMDO capture"
+                return 6  # unsupported: the native wrapper reports zero recovery
+    
+        @contextlib.contextmanager
+        def capture(*args, **kwargs):
+            active[0] = True
+            try:
+                if order != "trim-first":
+                    entered.set()
+                    assert release.wait(5)
+                yield
+            finally:
+                active[0] = False
+    
+        monkeypatch.setattr(control, "lib", Library())
+        monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+        monkeypatch.setattr(management, "current_loaded_models", [])
+        monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+        monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+        monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+        monkeypatch.setattr(torch.cuda, "graph", capture)
+        failure = asyncio.CancelledError("capture cancelled") if order == "capture-cancel" else RuntimeError("capture failed")
+    
+        def core():
+            if active[0] and order in ("capture-error", "capture-cancel"):
+                raise failure
+    
+        def run():
+            with prefetch.malloc_graph_scope(device):
+                queue = [None, module, None]
+                prefetch.PREFETCH_QUEUES.append(queue)
+                prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+                prefetch.prefetch_queue_pop(queue, device, None)
+    
+        def worker():
+            try:
+                with prefetch.graph_execution():
+                    run()
+                    if order == "trim-first":
+                        assert entered.wait(5)
+                    run()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                done.set()
+    
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            if order != "trim-first":
+                assert entered.wait(5)
+            assert management.free_memory(95, device) == []
+>           assert trims == ([75] if order == "trim-first" else [])
+E           assert [] == [75]
+E             
+E             Right contains one more item: 75
+E             Use -v to get more diff
+
+tests-unit\graph_lifetime_test.py:677: AssertionError
+_ test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-error] _
+
+graph_backend = namespace(captured=[namespace(replays=0, resets=1, replay=<function graph_backend.<locals>.capture.<locals>.replay at ...locals>.<lambda> at 0x000001C4FFBDB240>, synchronize=<function graph_backend.<locals>.<lambda> at 0x000001C4FFBD8360>))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C4E8092420>
+order = 'capture-error'
+
+    @pytest.mark.parametrize("order", ["capture-first", "trim-first", "capture-error", "capture-cancel"])
+    def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(graph_backend, monkeypatch, order):
+        import dinkster_aimdo.control as control
+        from dinkster_inference import memory_management
+    
+        device = torch.device("cuda", 1)
+        graph_backend.stream.device = device
+        module = torch.nn.Linear(1, 1)
+        module._v_block = "weights"
+        entered, release, done = (threading.Event() for _ in range(3))
+        active = [False]
+        trims, errors = [], []
+    
+        class Library:
+            def get_devctx(self, index):
+                assert index == 1
+                return 0x1001
+    
+            def aimdo_pool_trim(self, context, shortfall, released, cached):
+                assert not reservations.LOCK._is_owned()
+                trims.append(shortfall)
+                if order == "trim-first" and len(trims) == 1:
+                    entered.set()
+                    assert done.wait(5)
+                assert not active[0], "native device wait raced a non-AIMDO capture"
+                return 6  # unsupported: the native wrapper reports zero recovery
+    
+        @contextlib.contextmanager
+        def capture(*args, **kwargs):
+            active[0] = True
+            try:
+                if order != "trim-first":
+                    entered.set()
+                    assert release.wait(5)
+                yield
+            finally:
+                active[0] = False
+    
+        monkeypatch.setattr(control, "lib", Library())
+        monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+        monkeypatch.setattr(management, "current_loaded_models", [])
+        monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+        monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+        monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+        monkeypatch.setattr(torch.cuda, "graph", capture)
+        failure = asyncio.CancelledError("capture cancelled") if order == "capture-cancel" else RuntimeError("capture failed")
+    
+        def core():
+            if active[0] and order in ("capture-error", "capture-cancel"):
+                raise failure
+    
+        def run():
+            with prefetch.malloc_graph_scope(device):
+                queue = [None, module, None]
+                prefetch.PREFETCH_QUEUES.append(queue)
+                prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+                prefetch.prefetch_queue_pop(queue, device, None)
+    
+        def worker():
+            try:
+                with prefetch.graph_execution():
+                    run()
+                    if order == "trim-first":
+                        assert entered.wait(5)
+                    run()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                done.set()
+    
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            if order != "trim-first":
+                assert entered.wait(5)
+            assert management.free_memory(95, device) == []
+            assert trims == ([75] if order == "trim-first" else [])
+        finally:
+            release.set()
+            thread.join(5)
+        assert not thread.is_alive()
+        if order == "trim-first":
+            assert len(errors) == 1 and isinstance(errors[0], reservations.AdmissionRefused)
+            assert errors[0].reason == reservations.DEVICE_IN_USE
+        elif order == "capture-first":
+            assert not errors
+        else:
+            assert errors == [failure]
+        # Successful completion, exceptions and cancellation all release the fence.
+        management.free_memory(95, device)
+>       assert trims == ([75, 75] if order == "trim-first" else [75])
+E       assert [] == [75]
+E         
+E         Right contains one more item: 75
+E         Use -v to get more diff
+
+tests-unit\graph_lifetime_test.py:691: AssertionError
+_ test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-cancel] _
+
+graph_backend = namespace(captured=[namespace(replays=0, resets=1, replay=<function graph_backend.<locals>.capture.<locals>.replay at ...locals>.<lambda> at 0x000001C4FFBD93A0>, synchronize=<function graph_backend.<locals>.<lambda> at 0x000001C4FFBDA020>))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000001C4FF8FE990>
+order = 'capture-cancel'
+
+    @pytest.mark.parametrize("order", ["capture-first", "trim-first", "capture-error", "capture-cancel"])
+    def test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard(graph_backend, monkeypatch, order):
+        import dinkster_aimdo.control as control
+        from dinkster_inference import memory_management
+    
+        device = torch.device("cuda", 1)
+        graph_backend.stream.device = device
+        module = torch.nn.Linear(1, 1)
+        module._v_block = "weights"
+        entered, release, done = (threading.Event() for _ in range(3))
+        active = [False]
+        trims, errors = [], []
+    
+        class Library:
+            def get_devctx(self, index):
+                assert index == 1
+                return 0x1001
+    
+            def aimdo_pool_trim(self, context, shortfall, released, cached):
+                assert not reservations.LOCK._is_owned()
+                trims.append(shortfall)
+                if order == "trim-first" and len(trims) == 1:
+                    entered.set()
+                    assert done.wait(5)
+                assert not active[0], "native device wait raced a non-AIMDO capture"
+                return 6  # unsupported: the native wrapper reports zero recovery
+    
+        @contextlib.contextmanager
+        def capture(*args, **kwargs):
+            active[0] = True
+            try:
+                if order != "trim-first":
+                    entered.set()
+                    assert release.wait(5)
+                yield
+            finally:
+                active[0] = False
+    
+        monkeypatch.setattr(control, "lib", Library())
+        monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+        monkeypatch.setattr(management, "current_loaded_models", [])
+        monkeypatch.setattr(management, "cuda_device_context", lambda device: contextlib.nullcontext())
+        monkeypatch.setattr(management, "get_free_memory", lambda device, torch_free_too=False: (220, 200) if torch_free_too else 220)
+        monkeypatch.setattr(torch.cuda, "get_allocator_backend", lambda: "cudaMallocAsync")
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (20, 2048))
+        monkeypatch.setattr(torch.cuda, "graph", capture)
+        failure = asyncio.CancelledError("capture cancelled") if order == "capture-cancel" else RuntimeError("capture failed")
+    
+        def core():
+            if active[0] and order in ("capture-error", "capture-cancel"):
+                raise failure
+    
+        def run():
+            with prefetch.malloc_graph_scope(device):
+                queue = [None, module, None]
+                prefetch.PREFETCH_QUEUES.append(queue)
+                prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+                prefetch.prefetch_queue_pop(queue, device, None)
+    
+        def worker():
+            try:
+                with prefetch.graph_execution():
+                    run()
+                    if order == "trim-first":
+                        assert entered.wait(5)
+                    run()
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                done.set()
+    
+        thread = threading.Thread(target=worker)
+        thread.start()
+        try:
+            if order != "trim-first":
+                assert entered.wait(5)
+            assert management.free_memory(95, device) == []
+            assert trims == ([75] if order == "trim-first" else [])
+        finally:
+            release.set()
+            thread.join(5)
+        assert not thread.is_alive()
+        if order == "trim-first":
+            assert len(errors) == 1 and isinstance(errors[0], reservations.AdmissionRefused)
+            assert errors[0].reason == reservations.DEVICE_IN_USE
+        elif order == "capture-first":
+            assert not errors
+        else:
+            assert errors == [failure]
+        # Successful completion, exceptions and cancellation all release the fence.
+        management.free_memory(95, device)
+>       assert trims == ([75, 75] if order == "trim-first" else [75])
+E       assert [] == [75]
+E         
+E         Right contains one more item: 75
+E         Use -v to get more diff
+
+tests-unit\graph_lifetime_test.py:691: AssertionError
+=================================== PASSES ====================================
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-False] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-True] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-False] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+_ test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-True] _
+------------------------------ Captured log call ------------------------------
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 7
+INFO     root:model_prefetch.py:757 Comfy model compiler graph breaks: 2, rogues: 3
+=========================== short test summary info ===========================
+PASSED tests-unit/graph_lifetime_test.py::test_cleanup_does_not_release_another_threads_queue
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[False-None]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[False-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[False-CancelledError]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[True-None]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[True-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_shared_graph_root_keeps_each_invocations_block_pins[True-CancelledError]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[False-None]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[False-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[False-InterruptProcessingException]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[True-None]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[True-RuntimeError]
+PASSED tests-unit/graph_lifetime_test.py::test_persistent_worker_releases_each_submission_before_return[True-InterruptProcessingException]
+PASSED tests-unit/graph_lifetime_test.py::test_cancelled_scope_releases_pins_and_copied_context_cannot_revive_it
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-False-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-False-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-False-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-True-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-True-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[RuntimeError-True-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-False-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-False-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-False-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-True-consumer]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-True-staged]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_completion_keeps_pins_until_all_devices_are_proven[CancelledError-True-pending]
+PASSED tests-unit/graph_lifetime_test.py::test_failed_device_is_closed_before_waiting_for_a_healthy_peer
+PASSED tests-unit/graph_lifetime_test.py::test_unproven_worker_storage_survives_exit_without_recovery[False]
+PASSED tests-unit/graph_lifetime_test.py::test_unproven_worker_storage_survives_exit_without_recovery[True]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-False]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[False-True]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-False]
+PASSED tests-unit/graph_lifetime_test.py::test_graph_diagnostics_survive_peer_cleanup_and_retained_recorders[True-True]
+PASSED tests-unit/graph_lifetime_test.py::test_replay_reuses_only_unchanged_weights_and_releases_after_last_use
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[weight_function-False]
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[weight_function-True]
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[forward_adapter-False]
+PASSED tests-unit/graph_lifetime_test.py::test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity[forward_adapter-True]
+PASSED tests-unit/graph_lifetime_test.py::test_selected_adapter_without_vbar_slot_never_enters_replay[keyed]
+PASSED tests-unit/graph_lifetime_test.py::test_selected_adapter_without_vbar_slot_never_enters_replay[unkeyed]
+PASSED tests-unit/graph_lifetime_test.py::test_selected_adapter_without_vbar_slot_never_enters_replay[grouped]
+PASSED tests-unit/graph_lifetime_test.py::test_job_reuses_worker_graphs_and_preserves_a_resumed_multiblock_queue
+PASSED tests-unit/graph_lifetime_test.py::test_worker_completes_invocation_before_unpinning_retained_resources[False]
+PASSED tests-unit/graph_lifetime_test.py::test_worker_completes_invocation_before_unpinning_retained_resources[True]
+PASSED tests-unit/graph_lifetime_test.py::test_h3_failure_unwinds_recording_before_same_job_worker_retry
+PASSED tests-unit/graph_lifetime_test.py::test_job_fences_recorder_stream_without_a_working_claim
+PASSED tests-unit/graph_lifetime_test.py::test_job_release_attempts_all_resources_before_removing_claim[False]
+PASSED tests-unit/graph_lifetime_test.py::test_job_release_attempts_all_resources_before_removing_claim[True]
+PASSED tests-unit/graph_lifetime_test.py::test_both_prefetch_replay_sites_exclude_reclaim_without_resetting_reusable_graphs
+FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-first]
+FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[trim-first]
+FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-error]
+FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-cancel]
+4 failed, 49 passed in 9.44s
