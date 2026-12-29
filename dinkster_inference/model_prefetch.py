@@ -689,6 +689,7 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
                     raise first_error if first_error is not None else e
                 if first_error is None:
                     first_error = e
+        state.resources.h3_post_bindings.clear()
         GRAPH_CAPTURE_STREAMS.clear()
     # Only proven completion permits detaching ownership. Release errors still
     # attempt the remaining completed entries, but wait errors never do.

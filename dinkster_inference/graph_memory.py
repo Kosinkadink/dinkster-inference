@@ -66,6 +66,7 @@ class GraphResources:
         self.streams = {}
         self.allocations = {}
         self.graphs = weakref.WeakKeyDictionary()
+        self.h3_post_bindings = {}
         self.malloc_graph_breaks = 0
         self.malloc_graph_rogues = 0
         self.malloc_graph_used = False

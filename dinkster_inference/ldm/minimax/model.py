@@ -186,6 +186,9 @@ class Attention(nn.Module):
             self.to_gate_compress = operations.Linear(hidden, inner, bias=False, dtype=dtype, device=device)
 
     def forward(self, x, rope_freqs=None, transformer_options={}):
+        return self.out_proj(self.attend(x, rope_freqs, transformer_options))
+
+    def attend(self, x, rope_freqs, transformer_options):
         s = x.shape[0]
         q, k, v = self.qkv_proj(x).split(self.heads * self.head_dim, dim=-1)
         v = v.view(s, self.heads, self.head_dim)
@@ -212,7 +215,7 @@ class Attention(nn.Module):
         k = AttentionTensorContainer(k.transpose(0, 1).unsqueeze(0))
         v = AttentionTensorContainer(v.transpose(0, 1).unsqueeze(0))
         out = optimized_attention(q, k, v, self.heads, preferred_attention=self.comfy_attention, mask=None, skip_reshape=True, transformer_options=transformer_options)
-        return self.out_proj(out.squeeze(0))
+        return out.squeeze(0)
 
 
 class MLP(nn.Module):
@@ -323,9 +326,22 @@ class DiTBlock(nn.Module):
 
     def forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
         attention = self.attn if attention is None else attention
+        post_exchange = transformer_options.get("_h3_post_exchange")
+        if attention is self.attn and post_exchange is not None:
+            result = post_exchange(self, x, t_emb, mod_segments, rope_freqs, transformer_options)
+            if result is not None:
+                return result
+        h, gates = self.prepare(x, t_emb, mod_segments)
+        return self.finish(x, attention(h, rope_freqs=rope_freqs, transformer_options=transformer_options), gates, mod_segments)
+
+    def prepare(self, x, t_emb, mod_segments):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb)
         h = _mod_scale_shift(self.norm1(x), shift_msa, scale_msa, mod_segments)
-        x = _mod_gate(x, gate_msa, attention(h, rope_freqs=rope_freqs, transformer_options=transformer_options), mod_segments)
+        return h, (gate_msa, shift_mlp, scale_mlp, gate_mlp)
+
+    def finish(self, x, attended, gates, mod_segments):
+        gate_msa, shift_mlp, scale_mlp, gate_mlp = gates
+        x = _mod_gate(x, gate_msa, attended, mod_segments)
         h = _mod_scale_shift(self.norm2(x), shift_mlp, scale_mlp, mod_segments)
         if h.shape[0] <= MLP_CHUNK_TOKENS or dinkster_inference.model_management.in_training:
             return _mod_gate(x, gate_mlp, self.mlp(h), mod_segments)

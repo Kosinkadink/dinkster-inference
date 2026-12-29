@@ -57,6 +57,7 @@ dinkster_inference/controlnet.py
 # Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
 # Block runners retain native cast granularity and share feature selection with split ranks.
 # Grouped decode metadata plans revalidate ordered module registrations and current weight fields at use.
+# Job-owned H3 post-exchange input bindings release after graph completion.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -166,6 +167,7 @@ dinkster_inference/model_base.py
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 # H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
+# H3 exposes its eager attention result and local tail for opt-in Ring post-exchange replay.
 dinkster_inference/ldm/minimax/model.py
 # The upstream direct loops retain per-operation casts unless a shared feature opts in.
 dinkster_inference/ldm/flux/model.py
