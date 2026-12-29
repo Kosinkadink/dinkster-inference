@@ -39,7 +39,8 @@ def test_hook_schedule_reset_replays_same_sigma_without_consuming_reuses():
             assert schedule.strength == expected
 
 
-def test_sampling_jobs_do_not_share_hook_hold_state():
+@pytest.mark.parametrize("model_carried", [False, True])
+def test_sampling_jobs_do_not_share_hook_hold_state(model_carried):
     schedule = HookKeyframeGroup()
     for strength, start, hold in ((0.25, 0.25, 2), (0.75, 0.5, 2), (-0.5, 0.75, 1)):
         schedule.add(HookKeyframe(strength, start_percent=start, guarantee_steps=hold))
@@ -86,7 +87,11 @@ def test_sampling_jobs_do_not_share_hook_hold_state():
         model.model_sampling = SimpleNamespace(percent_to_sigma=lambda percent: 10 * (1 - percent))
         patcher = model_patcher.ModelPatcher(model, torch.device("cpu"), torch.device("cpu"))
         guider = Guider(patcher)
-        guider.set_conds([[None, {"hooks": group}] for group in groups], [[None, {"hooks": groups[0]}]])
+        if model_carried:
+            patcher.set_attachments("model_hooks", groups[0])
+            guider.set_conds([[None, {}], [None, {"hooks": groups[1]}]], [[None, {}]])
+        else:
+            guider.set_conds([[None, {"hooks": group}] for group in groups], [[None, {"hooks": groups[0]}]])
         guiders.append(guider)
     first, second = guiders
     first.sample(latent, latent, None, torch.tensor([10.0, 9.0, 5.0, 0.0]))
