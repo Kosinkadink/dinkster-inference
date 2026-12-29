@@ -226,27 +226,20 @@ def _same(a, b):
         return False
 
 
-class SharedEvaluations:
-    """Evaluations that were not run because another one has the same model inputs, by the uuid of the one that runs."""
+def expand_shared(followers, uuids, output, mult, area, cond_or_uncond):
+    """Give every evaluation that shares a prediction its own weighted share of it.
 
-    def __init__(self):
-        self.followers = {}
-
-    def expand(self, uuids, output, mult, area, cond_or_uncond):
-        """Give every evaluation that shares a prediction its own weighted share of it.
-
-        Appends to `mult`, `area` and `cond_or_uncond` and returns the predictions with their new count.
-        """
-        if not self.followers:
-            return output, len(output)
-        output = list(output)
-        for o in range(len(uuids)):
-            for follower_mult, cond_index in self.followers.get(uuids[o], ()):
-                output.append(output[o])
-                mult.append(follower_mult)
-                area.append(None)
-                cond_or_uncond.append(cond_index)
-        return output, len(output)
+    `followers` is what `share_evaluations` returned. Appends to `mult`, `area` and
+    `cond_or_uncond` and returns the predictions with their new count.
+    """
+    output = list(output)
+    for o in range(len(uuids)):
+        for follower_mult, cond_index in followers.get(uuids[o], ()):
+            output.append(output[o])
+            mult.append(follower_mult)
+            area.append(None)
+            cond_or_uncond.append(cond_index)
+    return output, len(output)
 
 
 def share_evaluations(hooked_to_run):
@@ -256,8 +249,13 @@ def share_evaluations(hooked_to_run):
     cover the whole latent, give the model equal conditioning and the same control, and
     their hooks act the same on this model call. That is how a region whose LoRA is at
     zero strength equals the base it was made from; its weight still counts in the blend.
+
+    Returns the evaluations left out, as (weight, conditioning list) pairs by the uuid of
+    the one that runs. It is a dict of lists of tuples and nothing else: a dispatcher that
+    hands a prepared plan to a worker finds the plan's tensors by walking such containers,
+    and a weight it does not find is released while the worker's use of it is still queued.
     """
-    shared = SharedEvaluations()
+    followers = {}
     running = {}
     uuids = [entry[0].uuid for to_run in hooked_to_run.values() for entry in to_run]
     for hooks, to_run in hooked_to_run.items():
@@ -271,13 +269,13 @@ def share_evaluations(hooked_to_run):
             candidates = running.setdefault((cond_index, active, id(evaluation.control)), [])
             for leader in candidates:
                 if _same(leader.conditioning, evaluation.conditioning):
-                    shared.followers.setdefault(leader.uuid, []).append((evaluation.mult, cond_index))
+                    followers.setdefault(leader.uuid, []).append((evaluation.mult, cond_index))
                     break
             else:
                 candidates.append(evaluation)
                 kept.append(entry)
         to_run[:] = kept
-    return shared
+    return followers
 
 
 def curve_keyframes(points):

@@ -244,7 +244,7 @@ class CondBatch(NamedTuple):
     timestep: torch.Tensor
     items: list
     control_inputs: Any = None
-    shared: Any = None  # evaluations left out of the batches because one of these has their model inputs
+    shared: dict | None = None  # weights of evaluations left out because one that runs has their model inputs
 
 
 @dataclass
@@ -345,9 +345,7 @@ def _cond_batches(model, conds, x_in, timestep, model_options):
     dinkster_inference.regional_conditioning.drop_unweighted(hooked_to_run)
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
-    shared = dinkster_inference.regional_conditioning.share_evaluations(hooked_to_run)
-    if not shared.followers:
-        shared = None
+    shared = dinkster_inference.regional_conditioning.share_evaluations(hooked_to_run) or None
 
     dinkster_inference.model_patcher.current_patcher(model).prepare_state(timestep, model_options)
 
@@ -428,7 +426,8 @@ def _eval_cond_batches(model, batches, x_in, timestep, model_options, num_conds,
         else:
             output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
         if batch.shared is not None:
-            output, batch_chunks = batch.shared.expand([p.uuid for p, _ in batch.items], output, mult, area, cond_or_uncond)
+            output, batch_chunks = dinkster_inference.regional_conditioning.expand_shared(
+                batch.shared, [p.uuid for p, _ in batch.items], output, mult, area, cond_or_uncond)
 
         for o in range(batch_chunks):
             cond_index = cond_or_uncond[o]
