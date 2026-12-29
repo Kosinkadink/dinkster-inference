@@ -291,3 +291,67 @@ def test_configuration_routing_keeps_unsupported_hooks_on_the_delegate(
     guider.set_conds([[None, {"hooks": safe}]], [[None, options]])
     supported = hook_type in (hooks.TransformerOptionsHook, hooks.AdditionalModelsHook)
     assert (guider.model_patcher is patcher) == supported
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+@pytest.mark.parametrize("fail", [False, True])
+def test_managed_placement_context_tracks_converted_weights_and_restores_modes(
+    monkeypatch, tracked, fail
+):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from dinkster_inference import model_management, model_prefetch
+    from dinkster_inference.model_patcher import ModelPatcherDynamic
+    from dinkster_inference.patcher_extension import CallbacksMP
+    from dinkster_inference.text_encoders.llama import RMSNorm
+
+    model = torch.nn.Sequential(RMSNorm(7, dtype=torch.bfloat16, device="cpu"))
+    model[0].weight.requires_grad_(False)
+    source = model[0].weight
+    monkeypatch.setattr(
+        model_management.dinkster_aimdo.host_buffer, "HostBuffer",
+        lambda *args: SimpleNamespace(size=0),
+    )
+    patcher = ModelPatcherDynamic(model, torch.device("meta"), torch.device("cpu"))
+    patcher.model.dynamic_pins[patcher.load_device]["hostbufs_initialized"] = True
+    monkeypatch.setattr(patcher, "_vbar_get", lambda create=False: None)
+    loaded = model_management.LoadedModel(patcher)
+
+    @contextmanager
+    def caller_placement():
+        with torch.inference_mode(False), torch.no_grad():
+            yield
+
+    if tracked:
+        monkeypatch.setattr(model_management, "managed_weight_placement", caller_placement)
+
+    def check_placed(*args):
+        assert not torch.is_grad_enabled()
+        assert torch.is_inference_mode_enabled() != tracked
+        assert model[0].weight.device.type == "meta"
+        assert model[0].weight.is_inference() != tracked
+        signature = model_prefetch._graph_weights((model,))
+        assert (signature == model_prefetch._graph_weights((model,))) == tracked
+        if tracked:
+            model[0].weight.add_(1)
+            assert signature != model_prefetch._graph_weights((model,))
+        if fail:
+            raise ValueError("placement failed")
+
+    patcher.add_callback(CallbacksMP.ON_LOAD, check_placed)
+    try:
+        with torch.inference_mode():
+            if fail:
+                with pytest.raises(ValueError, match="placement failed"):
+                    loaded.model_use_more_vram(1024)
+            else:
+                assert loaded.model_use_more_vram(1024) is None
+            assert torch.is_inference_mode_enabled()
+            assert not torch.is_grad_enabled()
+        assert not torch.is_inference_mode_enabled()
+    finally:
+        patcher.restore_loaded_backups()
+        patcher.model.dynamic_patchers.discard(id(patcher))
+    assert model[0].weight.data_ptr() == source.data_ptr()
+    assert not model[0].weight.is_inference()

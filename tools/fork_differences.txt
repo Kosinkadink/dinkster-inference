@@ -25,6 +25,7 @@
 # Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
 # Graph backing reclaim requires qualified managed submissions and pressure or explicit full unload.
 # Emptying the allocator's cache waits for no device under a graph capture or in another job's use.
+# Managed weight placement enters an execution-host context without changing library tensor modes.
 dinkster_inference/model_management.py
 # Residual and block-injection controls share core timing, strength and layer weights.
 # Enumerating control models leaves shared chains unchanged before execution admission.
