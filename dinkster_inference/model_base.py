@@ -2310,9 +2310,22 @@ class MiniMaxH3(BaseModel):
     def extra_conds(self, **kwargs):
         out = super().extra_conds(**kwargs)
         cross_attn = kwargs.get("cross_attn", None)
+        hooks = kwargs.get("hooks")
+        patcher = dinkster_inference.model_patcher.current_patcher(self)
+        if hooks is not None and patcher is None:
+            raise ValueError("MiniMax H3 conditioning hooks require a running model patcher")
+        # Registered targets, not the initial strength, decide whether text can
+        # be cached: each conditioning selects its current hooks in the forward.
+        patches = patcher.get_combined_hook_patches(hooks) if hooks is not None else {}
+        deferred = any(key.startswith(("diffusion_model.condition_proj.", "diffusion_model.token_refiner."))
+                       for key in patches)
+        if deferred and (cross_attn is None or cross_attn.ndim != 3 or cross_attn.shape[0] != 1
+                         or cross_attn.shape[-1] != self.diffusion_model.condition_proj.in_features
+                         or cross_attn.shape[-1] == self.diffusion_model.hidden_size):
+            raise ValueError("MiniMax H3 text hooks require raw text embeddings [1, tokens, text_dim], not pre-refined or ambiguous context")
         if cross_attn is not None:
-            # run condition_proj + token refiner once per sampling instead of per step
-            if not dinkster_inference.model_management.in_training:
+            # Unaffected text still runs condition_proj + token refiner once per sampling.
+            if not deferred and not dinkster_inference.model_management.in_training:
                 cross_attn = self.diffusion_model.preprocess_text_embeds(
                     cross_attn.to(device=kwargs["device"], dtype=self.get_dtype_inference()))
             out['c_crossattn'] = dinkster_inference.conds.CONDRegular(cross_attn)
