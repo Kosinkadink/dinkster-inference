@@ -25,6 +25,9 @@ model schedule through it. CPU only, on Windows. Nothing is merged or published.
   `HookKeyframe` per point is replaced by `StrengthCurve(points)`; one row is added to the
   expectations of `test_ordered_predictions`. Nothing else changes. The models pack stays
   at 0.0.43, the version c2a2d4a6 already carries.
+- dinkster-nodes `apply-lora-curve-support-2374` at
+  3f3ad42218a4803d1b70c12f0ff1699af4027849: one commit on 91c8c98f, described under
+  "A library without the curve".
 
 ## What the curve gives
 
@@ -146,12 +149,60 @@ dynamic check also asserts that sampling ran on `ModelPatcherDynamic`.
 - `ruff check`, `ruff format --check` and `pyright` pass on the nodes head;
   `check_library_files.py`, `check_dependencies.py` and `ruff check` pass on the library head.
 
+## A library without the curve: `missing_support/`
+
+dinkster-nodes `apply-lora-curve-support-2374` at
+3f3ad42218a4803d1b70c12f0ff1699af4027849, one commit on 91c8c98f, changes
+`ApplyLora.execute` and adds one test:
+
+- A row needs the curve when its model strength is not zero and any multiplier of its
+  schedule is not 1. Such a row imports `dinkster_inference.strength_curve` before its file
+  is resolved. When the module is missing it raises `RuntimeError`: "Apply LoRA model
+  schedules require dinkster-inference with strength_curve support. Update
+  dinkster-inference, or set every multiplier of the model schedule to 1." Any other import
+  failure is raised as it is.
+- A row whose schedule is empty or all ones keeps the hook's own empty keyframe group, which
+  has strength 1 at every sigma, and never imports the curve.
+- The check is made row by row, in order. A row of ones ahead of a scheduled row has its
+  file read before the scheduled row is refused.
+
+`apply_lora_curve_support.py` runs nine row lists through `ApplyLora.execute` with real
+adapter files and a one-weight model, then predicts at sigmas 12, 10, 6, 5, 6, 2 through
+`CFGGuider.sample` (position 0 is sigma 10). Four processes (`apply_lora_curve_support.ps1`):
+the node at 3f3ad422 and at 91c8c98f, each on the a9abec2b wheel and on the source of
+7c55e36b1edd7a23e8250287fd014b3f06ed2171, which has `model_hooks` support and no
+`strength_curve` module. dinkster_inference is a namespace package, so the script replaces
+the installed library whole and asserts every loaded library module comes from one root.
+
+| Rows | 91c8c98f, no curve module | 3f3ad422, no curve module | 3f3ad422 against 91c8c98f, with the module |
+| --- | --- | --- | --- |
+| empty schedule | `ModuleNotFoundError` after 1 file | runs, equal to the curve library | bit-identical |
+| all ones | `ModuleNotFoundError` after 1 file | runs, equal | bit-identical |
+| one point of 1 at position 0.25 | `ModuleNotFoundError` after 1 file | runs, equal | bit-identical |
+| two rows of ones | `ModuleNotFoundError` after 1 file | runs, equal | bit-identical |
+| scheduled | `ModuleNotFoundError` after 1 file | update error, 0 files read | bit-identical |
+| ones, then scheduled | `ModuleNotFoundError` after 1 file | update error, 1 file read (the row of ones) | bit-identical |
+| scheduled, then ones | `ModuleNotFoundError` after 1 file | update error, 0 files read | bit-identical |
+| scheduled, model strength 0 | row skipped, model returned | same | bit-identical |
+| all-zero schedule | row dropped, model returned | same | bit-identical |
+
+28 of 28 checks pass (`summary.txt`; reports in the four `.json` files). The scheduled cases
+show the schedule at work on the library with the module: scales 0.5, 0, 0, 1, 0, 1 for
+ones then scheduled, with multiplier 1 at sigma 12 and the multiplier of sigma 6 again on
+the return.
+
+The added test `test_model_schedule_without_strength_curve` hides the module and has no
+adapter file: a scheduled row must raise the update error, and a row of ones must go on to
+resolve its file. On 91c8c98f it fails (the scheduled row reaches the file first). Node
+tests: 191 passed on 3f3ad422, 190 on c2a2d4a6 (`node_tests.txt`). `ruff check` and
+`ruff format --check` pass on the checkout, `pyright` on the two changed files.
+
 ## Not covered
 
 - No GPU run. The dynamic patcher is exercised on CPU only, with the switch named above.
-- A library without `dinkster_inference.strength_curve` was not run. From the code, the
-  node would raise `ModuleNotFoundError` for that module after reading the first LoRA
-  file; the existing check for `model_hooks` support still comes before any file is read.
-  The pack declares no library floor.
+- The pack declares no library floor. The floor waits for the first stable
+  dinkster-inference release verified to contain `strength_curve`.
+- A library older than `model_hooks` support was not run with the successor node; its check
+  is unchanged and still comes before any file is read.
 - The nodes lock pins dinkster-inference 0.1.19.dev6412 from PyPI. That pairing was not
   run. c2a2d4a6 has no hosted check runs.

@@ -1,0 +1,73 @@
+base_with_curve: strength_curve_found=True supports_model_hooks=True
+candidate_with_curve: strength_curve_found=True supports_model_hooks=True
+base_without_curve: strength_curve_found=False supports_model_hooks=True
+candidate_without_curve: strength_curve_found=False supports_model_hooks=True
+
+case | run | result | adapter files read | keyframe groups
+empty | base_with_curve | scales 0 0 0 0 0 0 | 1 | StrengthCurve:1
+empty | candidate_with_curve | scales 0 0 0 0 0 0 | 1 | HookKeyframeGroup:0
+empty | base_without_curve | ModuleNotFoundError | 1 | -
+empty | candidate_without_curve | scales 0 0 0 0 0 0 | 1 | HookKeyframeGroup:0
+ones | base_with_curve | scales 0 0 0 0 0 0 | 1 | StrengthCurve:2
+ones | candidate_with_curve | scales 0 0 0 0 0 0 | 1 | HookKeyframeGroup:0
+ones | base_without_curve | ModuleNotFoundError | 1 | -
+ones | candidate_without_curve | scales 0 0 0 0 0 0 | 1 | HookKeyframeGroup:0
+ones_from_25 | base_with_curve | scales 0 0 0 0 0 0 | 1 | StrengthCurve:1
+ones_from_25 | candidate_with_curve | scales 0 0 0 0 0 0 | 1 | HookKeyframeGroup:0
+ones_from_25 | base_without_curve | ModuleNotFoundError | 1 | -
+ones_from_25 | candidate_without_curve | scales 0 0 0 0 0 0 | 1 | HookKeyframeGroup:0
+two_rows_of_ones | base_with_curve | scales 0.5 0.5 0.5 0.5 0.5 0.5 | 2 | StrengthCurve:1 StrengthCurve:2
+two_rows_of_ones | candidate_with_curve | scales 0.5 0.5 0.5 0.5 0.5 0.5 | 2 | HookKeyframeGroup:0 HookKeyframeGroup:0
+two_rows_of_ones | base_without_curve | ModuleNotFoundError | 1 | -
+two_rows_of_ones | candidate_without_curve | scales 0.5 0.5 0.5 0.5 0.5 0.5 | 2 | HookKeyframeGroup:0 HookKeyframeGroup:0
+scheduled | base_with_curve | scales 0 1.67772e+07 1.67772e+07 -1.67772e+07 1.67772e+07 -1.67772e+07 | 1 | StrengthCurve:2
+scheduled | candidate_with_curve | scales 0 1.67772e+07 1.67772e+07 -1.67772e+07 1.67772e+07 -1.67772e+07 | 1 | StrengthCurve:2
+scheduled | base_without_curve | ModuleNotFoundError | 1 | -
+scheduled | candidate_without_curve | RuntimeError | 0 | -
+ones_then_scheduled | base_with_curve | scales 0.5 0 0 1 0 1 | 2 | StrengthCurve:1 StrengthCurve:2
+ones_then_scheduled | candidate_with_curve | scales 0.5 0 0 1 0 1 | 2 | HookKeyframeGroup:0 StrengthCurve:2
+ones_then_scheduled | base_without_curve | ModuleNotFoundError | 1 | -
+ones_then_scheduled | candidate_without_curve | RuntimeError | 1 | -
+scheduled_then_ones | base_with_curve | scales 0.5 1.67772e+07 1.67772e+07 -1.67772e+07 1.67772e+07 -1.67772e+07 | 2 | StrengthCurve:2 StrengthCurve:1
+scheduled_then_ones | candidate_with_curve | scales 0.5 1.67772e+07 1.67772e+07 -1.67772e+07 1.67772e+07 -1.67772e+07 | 2 | StrengthCurve:2 HookKeyframeGroup:0
+scheduled_then_ones | base_without_curve | ModuleNotFoundError | 1 | -
+scheduled_then_ones | candidate_without_curve | RuntimeError | 0 | -
+scheduled_with_zero_strength | base_with_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+scheduled_with_zero_strength | candidate_with_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+scheduled_with_zero_strength | base_without_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+scheduled_with_zero_strength | candidate_without_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+all_zero_schedule | base_with_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+all_zero_schedule | candidate_with_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+all_zero_schedule | base_without_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+all_zero_schedule | candidate_without_curve | scales 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 1.67772e+07 | 0 | -
+
+PASS empty: candidate equals base on the library with the curve
+PASS empty: candidate without the curve equals base with the curve
+PASS empty: base without the curve fails with ModuleNotFoundError
+PASS ones: candidate equals base on the library with the curve
+PASS ones: candidate without the curve equals base with the curve
+PASS ones: base without the curve fails with ModuleNotFoundError
+PASS ones_from_25: candidate equals base on the library with the curve
+PASS ones_from_25: candidate without the curve equals base with the curve
+PASS ones_from_25: base without the curve fails with ModuleNotFoundError
+PASS two_rows_of_ones: candidate equals base on the library with the curve
+PASS two_rows_of_ones: candidate without the curve equals base with the curve
+PASS two_rows_of_ones: base without the curve fails with ModuleNotFoundError
+PASS scheduled: candidate equals base on the library with the curve
+PASS scheduled: candidate without the curve reports the update
+PASS scheduled: candidate without the curve reads no file of the scheduled row
+PASS scheduled: base without the curve fails with ModuleNotFoundError after reading a file
+PASS ones_then_scheduled: candidate equals base on the library with the curve
+PASS ones_then_scheduled: candidate without the curve reports the update
+PASS ones_then_scheduled: candidate without the curve reads no file of the scheduled row
+PASS ones_then_scheduled: base without the curve fails with ModuleNotFoundError after reading a file
+PASS scheduled_then_ones: candidate equals base on the library with the curve
+PASS scheduled_then_ones: candidate without the curve reports the update
+PASS scheduled_then_ones: candidate without the curve reads no file of the scheduled row
+PASS scheduled_then_ones: base without the curve fails with ModuleNotFoundError after reading a file
+PASS scheduled_with_zero_strength: candidate equals base on the library with the curve
+PASS scheduled_with_zero_strength: candidate without the curve equals base with the curve
+PASS all_zero_schedule: candidate equals base on the library with the curve
+PASS all_zero_schedule: candidate without the curve equals base with the curve
+
+28 of 28 checks pass

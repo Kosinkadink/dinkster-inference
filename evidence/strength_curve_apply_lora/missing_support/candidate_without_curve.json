@@ -1,0 +1,234 @@
+{
+ "library": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-int7c-base\\dinkster_inference",
+ "node": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-apply-lora\\packages\\dinkster-nodes-models\\src\\dinkster_models\\lora_file_loaders.py",
+ "strength_curve_found": false,
+ "supports_model_hooks": true,
+ "sigmas": [
+  12.0,
+  10.0,
+  6.0,
+  5.0,
+  6.0,
+  2.0
+ ],
+ "cases": {
+  "empty": {
+   "keyframe_groups": [
+    "HookKeyframeGroup:0"
+   ],
+   "same_patcher_returned": false,
+   "predictions": [
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ]
+   ],
+   "files_read": [
+    "A.safetensors"
+   ]
+  },
+  "ones": {
+   "keyframe_groups": [
+    "HookKeyframeGroup:0"
+   ],
+   "same_patcher_returned": false,
+   "predictions": [
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ]
+   ],
+   "files_read": [
+    "A.safetensors"
+   ]
+  },
+  "ones_from_25": {
+   "keyframe_groups": [
+    "HookKeyframeGroup:0"
+   ],
+   "same_patcher_returned": false,
+   "predictions": [
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ],
+    [
+     "0x0.0p+0",
+     "0x0.0p+0"
+    ]
+   ],
+   "files_read": [
+    "A.safetensors"
+   ]
+  },
+  "two_rows_of_ones": {
+   "keyframe_groups": [
+    "HookKeyframeGroup:0",
+    "HookKeyframeGroup:0"
+   ],
+   "same_patcher_returned": false,
+   "predictions": [
+    [
+     "0x1.0000000000000p-1",
+     "0x1.0000000000000p+0"
+    ],
+    [
+     "0x1.0000000000000p-1",
+     "0x1.0000000000000p+0"
+    ],
+    [
+     "0x1.0000000000000p-1",
+     "0x1.0000000000000p+0"
+    ],
+    [
+     "0x1.0000000000000p-1",
+     "0x1.0000000000000p+0"
+    ],
+    [
+     "0x1.0000000000000p-1",
+     "0x1.0000000000000p+0"
+    ],
+    [
+     "0x1.0000000000000p-1",
+     "0x1.0000000000000p+0"
+    ]
+   ],
+   "files_read": [
+    "A.safetensors",
+    "B.safetensors"
+   ]
+  },
+  "scheduled": {
+   "error": "RuntimeError: Apply LoRA model schedules require dinkster-inference with strength_curve support. Update dinkster-inference, or set every multiplier of the model schedule to 1.",
+   "files_read": []
+  },
+  "ones_then_scheduled": {
+   "error": "RuntimeError: Apply LoRA model schedules require dinkster-inference with strength_curve support. Update dinkster-inference, or set every multiplier of the model schedule to 1.",
+   "files_read": [
+    "A.safetensors"
+   ]
+  },
+  "scheduled_then_ones": {
+   "error": "RuntimeError: Apply LoRA model schedules require dinkster-inference with strength_curve support. Update dinkster-inference, or set every multiplier of the model schedule to 1.",
+   "files_read": []
+  },
+  "scheduled_with_zero_strength": {
+   "keyframe_groups": [],
+   "same_patcher_returned": true,
+   "predictions": [
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ]
+   ],
+   "files_read": []
+  },
+  "all_zero_schedule": {
+   "keyframe_groups": [],
+   "same_patcher_returned": true,
+   "predictions": [
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ],
+    [
+     "0x1.0000000000000p+24",
+     "0x1.0000000000000p+25"
+    ]
+   ],
+   "files_read": []
+  }
+ }
+}
