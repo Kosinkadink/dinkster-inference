@@ -513,6 +513,7 @@ tests tests-unit/memory_reservations_qwen_writable_cuda.py
 tests tests-unit/memory_reservations_test.py
 tests tests-unit/memory_reservations_writable_cuda.py
 tests tests-unit/memory_reservations_writeback_flip_cuda.py
+tests tests-unit/minimax_modulation_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/minimax_sequence_split_test.py
