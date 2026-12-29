@@ -165,9 +165,22 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
     monkeypatch.setattr(llama.DenseGenerate, "init_kv_cache", cpu_cache)
     original_pop = model_prefetch.prefetch_queue_pop
     calls, owners = [], []
+    original_queue = model_prefetch.make_prefetch_queue
+    groups = []
+
+    def observe_queue(modules, *args, **kwargs):
+        groups.append(modules)
+        return original_queue(modules, *args, **kwargs)
+
+    monkeypatch.setattr(model_prefetch, "make_prefetch_queue", observe_queue)
 
     def observe(*args, **kwargs):
         if kwargs.get("graph_key") is not None:
+            # One group covers every real layer. The request owner keeps all
+            # captured KV alive, even if failed completion quarantines it.
+            assert groups[-1] == [list(model.model.layers)]
+            assert len(kwargs["graph_key"]) == len(model.model.layers)
+            assert len(args[2]._decode_inputs[0]) == len(model.model.layers)
             calls.append(kwargs["graph_key"])
             owners.append(weakref.ref(args[2]))
             storage.extend(weakref.ref(value) for value in args[2]._decode_inputs[1])
@@ -232,7 +245,7 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                     assert address <= output_projection[1] < output_projection[1] + output_projection[2] <= address + size
                 # Same token buffers must produce the same key across decode
                 # steps, despite changing positions, values and cache lengths.
-                assert calls[-6:-3] == calls[-3:]
+                assert calls[-2] == calls[-1]
             # Replay eligibility must not choose an attention backend. The
             # explicit native backend stays native even without any replay.
             before, before_native = len(calls), len(native_calls)
@@ -276,11 +289,11 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
             assert clip.generate(tokens(prompt), **options) == expected
             assert all(reference() is None for reference in owners + storage)
             if loaded == "fresh" and native:
-                # Captured kernels skip Python, so a changed norm setting must
-                # invalidate a layer key even while the input addresses stay put.
+                # A change in the last layer must invalidate the whole group,
+                # even while the first layer and all input addresses stay put.
                 changed = False
                 before = len(calls)
-                norm = model.model.layers[0].input_layernorm
+                norm = model.model.layers[-1].input_layernorm
                 original_eps = norm.eps
 
                 def change_norm(ids):
@@ -292,7 +305,7 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                 try:
                     with stream_generated_tokens(change_norm):
                         clip.generate(tokens(prompt), **options)
-                    assert changed and calls[before] != calls[before + 3]
+                    assert changed and calls[before] != calls[before + 1]
                 finally:
                     norm.eps = original_eps
                 calls.clear()

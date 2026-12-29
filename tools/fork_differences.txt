@@ -172,6 +172,7 @@ dinkster_inference/ldm/flux/model.py
 # Dense Qwen generation shares request-local snapshots between ordinary and range execution.
 # Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
 # Explicit native dense Qwen decode uses request-owned fixed KV and keyed replay without changing ordinary attention selection.
+# Eligible ordinary Qwen decode groups real layer roots under one request-owned replay and shared pin accounting.
 dinkster_inference/text_encoders/llama.py
 # Explicit raw Klein generation skips chat templates without changing diffusion encoding defaults.
 dinkster_inference/text_encoders/flux.py

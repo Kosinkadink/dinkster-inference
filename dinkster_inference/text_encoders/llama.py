@@ -1312,9 +1312,46 @@ class Llama2_(nn.Module):
                 intermediate_output = len(self.layers) + intermediate_output
 
         prefetch_modules = [(layer, kv.storage) if kv.storage is not None else layer for layer, kv in zip(self.layers, past_key_values)] if fixed_kv else list(self.layers)
+        if request_graph:
+            # Keep each real block in the group: the shared path pins and
+            # invalidates every root, without inventing one contiguous span.
+            prefetch_modules = [list(self.layers)]
         prefetch_queue = dinkster_inference.model_prefetch.make_prefetch_queue(prefetch_modules, x.device, {"prefetch_dynamic_vbars": request_graph or (self.prefetch_dynamic_vbars and past_key_values is not None)})
         next_key_values = list(past_key_values) if past_key_values is not None else []
-        for i, layer in enumerate(self.layers):
+        if request_graph:
+            layer_keys = []
+            for layer, kv in zip(self.layers, past_key_values):
+                # Positions and visible lengths change in shared GPU tensors;
+                # the positive, single-token branch and storage stay fixed.
+                inputs = (x, freqs_cis, kv.key, kv.value, kv.position, kv.seqlen)
+                attention = layer.self_attn
+                layer_keys.append((
+                    tuple((tensor.device, tensor.dtype, tuple(tensor.shape), tensor.stride(), tensor.data_ptr()) for tensor in inputs),
+                    tuple((id(module), type(module), id(getattr(module.forward, "__func__", module.forward)), module.training,
+                           tuple(getattr(module, name, None) for name in ("eps", "add", "comfy_cast_weights", "comfy_force_forward", "_full_precision_mm", "quant_format")))
+                          for module in layer.modules()),
+                    (attention.num_heads, attention.num_kv_heads, attention.head_dim, attention.inner_size, attention.kv_size, attention.merged_qkv,
+                     layer.mlp.merged_mlp, layer.mlp.merged_input_act, id(layer.mlp.activation), id(comfy_kitchen.flash_attention_decode)),
+                ))
+
+            def core():
+                past_key_values[0].prepare(seq_len)
+                for layer, kv in zip(self.layers, past_key_values):
+                    dinkster_inference.model_management.throw_exception_if_processing_interrupted()
+                    output, _ = layer(x=x, attention_mask=mask, freqs_cis=freqs_cis,
+                                      optimized_attention=optimized_attention, past_key_value=kv)
+                    x.copy_(output)
+
+            dinkster_inference.model_prefetch.prefetch_queue_pop(
+                prefetch_queue, x.device, get_graph_owner(self.layers[0], graph_owners), x.dtype,
+                core=core, enable_graph=True, malloc_scope="block", graph_key=tuple(layer_keys)
+            )
+            # Python does not run on a replay hit. Snapshot lengths advance
+            # once per completed decode, outside the captured tensor work.
+            for kv in next_key_values:
+                kv.advance(seq_len)
+
+        for i, layer in enumerate(() if request_graph else self.layers):
             if all_intermediate is not None:
                 if only_layers is None or (i in only_layers):
                     # Snapshots outlive the current block's allocation scope.
@@ -1348,23 +1385,9 @@ class Llama2_(nn.Module):
                 if next_key_values:
                     next_key_values[i] = current_kv
 
-            graph_key = None
-            if request_graph:
-                # Only the single-token fixed-KV branch is captured. Its index
-                # stays positive; positions and visible lengths live in tensors.
-                inputs = (x, freqs_cis, past_kv.key, past_kv.value, past_kv.position, past_kv.seqlen)
-                attention = layer.self_attn
-                graph_key = (
-                    tuple((tensor.device, tensor.dtype, tuple(tensor.shape), tensor.stride(), tensor.data_ptr()) for tensor in inputs),
-                    tuple((id(module), type(module), id(getattr(module.forward, "__func__", module.forward)), module.training,
-                           tuple(getattr(module, name, None) for name in ("eps", "add", "comfy_cast_weights", "comfy_force_forward", "_full_precision_mm", "quant_format")))
-                          for module in layer.modules()),
-                    (attention.num_heads, attention.num_kv_heads, attention.head_dim, attention.inner_size, attention.kv_size, attention.merged_qkv,
-                     layer.mlp.merged_mlp, layer.mlp.merged_input_act, id(layer.mlp.activation), id(comfy_kitchen.flash_attention_decode)),
-                )
             dinkster_inference.model_prefetch.prefetch_queue_pop(
                 prefetch_queue, x.device, get_graph_owner(layer, graph_owners), x.dtype, core=core, enable_graph=enable_graph,
-                malloc_scope="block", graph_key=graph_key
+                malloc_scope="block"
             )
             if fixed_kv:
                 next_key_values[i].advance(seq_len)
@@ -1380,6 +1403,8 @@ class Llama2_(nn.Module):
             prefetch_queue, x.device, None,
             malloc_scope="block"
         )
+        if request_graph:
+            dinkster_inference.model_management.throw_exception_if_processing_interrupted()
 
         if only_layers is not None and (i + 1) in only_layers:  # explicit layer taps read the raw last layer output
             all_intermediate.append(x.unsqueeze(1).clone())
@@ -1553,11 +1578,10 @@ class BaseGenerate:
             rope = rope_matrix(self.model.compute_freqs_cis(torch.arange(max_cache_len, device=device, dtype=torch.float).unsqueeze(0), device))
         graph_owners = None
         if request_graph:
-            graph_owners = {layer: nn.Module() for layer in self.model.layers}
-            for layer, kv in zip(self.model.layers, past_key_values):
-                # Quarantine retains these owners on an unproven completion.
-                # Captured external storage must survive along with the graphs.
-                graph_owners[layer]._decode_inputs = (kv, decode_buffers)
+            graph_owners = {self.model.layers[0]: nn.Module()}
+            # Quarantine retains the whole group's external storage if
+            # completion cannot be proven, including every layer's KV.
+            graph_owners[self.model.layers[0]]._decode_inputs = (tuple(past_key_values), decode_buffers)
         penalize = penalty_active(repetition_penalty, presence_penalty)
         penalty_mask = None
 
