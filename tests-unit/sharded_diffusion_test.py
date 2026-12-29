@@ -28,9 +28,16 @@ def test_local_shards_match_single_file_and_cached_reload(tmp_path, monkeypatch,
     index = tmp_path / "model.safetensors.index.json"
     save_file(weights, single, metadata=metadata)
     assignment = {}
+    resolved = {}
+    authorized = tmp_path / "resolved"
+    authorized.mkdir()
     for i, keys in enumerate((list(weights)[::2], list(weights)[1::2])):
         name = f"part-{i}.safetensors"
-        save_file({key: weights[key] for key in keys}, tmp_path / name, metadata=metadata)
+        path = authorized / str(i)
+        save_file({key: weights[key] for key in keys}, path, metadata=metadata)
+        # Same-named siblings must never substitute for explicitly resolved files.
+        save_file({key: torch.full_like(weights[key], -13.0) for key in keys}, tmp_path / name, metadata=metadata)
+        resolved[name] = path
         assignment.update({key: name for key in keys})
     index.write_text(json.dumps({"metadata": {"total_size": 123}, "weight_map": assignment}))
     loaded = {}
@@ -54,7 +61,8 @@ def test_local_shards_match_single_file_and_cached_reload(tmp_path, monkeypatch,
     monkeypatch.setattr(sd, "load_diffusion_model_state_dict", check_assembly)
     options = {"dtype": torch.float32}
     reference = sd.load_diffusion_model(str(single), options, disable_dynamic=True)
-    sharded = sd.load_diffusion_model(str(index), options, disable_dynamic=True)
+    assert reference.cached_patcher_init == (sd.load_diffusion_model, (str(single), options))
+    sharded = sd.load_diffusion_model(str(index), options, disable_dynamic=True, resolved_shards=resolved)
     key = "txt_in.input_embedder.weight"
     actual = sharded.model.diffusion_model.txt_in.input_embedder.weight
     torch.testing.assert_close(actual, weights[key], rtol=0, atol=0)
@@ -65,25 +73,35 @@ def test_local_shards_match_single_file_and_cached_reload(tmp_path, monkeypatch,
         rtol=0, atol=0,
     )
     storage = loaded[key].untyped_storage()
-    assert storage._comfy_source_path == str(tmp_path / assignment[key])
+    assert storage._comfy_source_path == str(resolved[assignment[key]])
     if mapped:
         assert storage._comfy_tensor_file_slice is not None
         assert storage._comfy_tensor_mmap_refs
     factory, arguments = sharded.cached_patcher_init
     reloaded = factory(*arguments, disable_dynamic=True)
     torch.testing.assert_close(reloaded.model.diffusion_model.txt_in.input_embedder.weight, weights[key], rtol=0, atol=0)
+    changed_file = resolved[assignment[key]]
+    weights[key] = torch.full_like(weights[key], 2.00390625)
+    save_file({name: value for name, value in weights.items() if assignment[name] == assignment[key]},
+              changed_file, metadata=metadata)
+    # The reload factory retains its own binding snapshot, not the caller's dict.
+    resolved.clear()
+    changed = factory(*arguments, disable_dynamic=True)
+    torch.testing.assert_close(changed.model.diffusion_model.txt_in.input_embedder.weight, weights[key], rtol=0, atol=0)
     assert options == {"dtype": torch.float32}
 
 
 @pytest.mark.parametrize("invalid", [
     "empty", "duplicate", "missing", "parent", "absolute", "backslash", "suffix",
-    "symlink", "wrong_assignment", "extra", "metadata",
+    "wrong_assignment", "extra", "metadata", "bare", "missing_permission", "extra_permission",
+    "missing_file", "swapped_binding",
 ])
 def test_invalid_shard_index_fails_before_model_allocation(tmp_path, monkeypatch, invalid):
     index = tmp_path / "model.safetensors.index.json"
     save_file({"a": torch.tensor([1.00390625])}, tmp_path / "a.safetensors", metadata={"format": "pt"})
     save_file({"b": torch.tensor([-2.0])}, tmp_path / "b.safetensors", metadata={"format": "pt"})
     assignment = {"a": "a.safetensors", "b": "b.safetensors"}
+    resolved = {name: tmp_path / name for name in assignment.values()}
     if invalid == "empty":
         assignment = {}
     elif invalid == "missing":
@@ -91,18 +109,22 @@ def test_invalid_shard_index_fails_before_model_allocation(tmp_path, monkeypatch
     elif invalid in ("parent", "absolute", "backslash", "suffix"):
         assignment["b"] = {"parent": "../b.safetensors", "absolute": str(tmp_path / "b.safetensors"),
                            "backslash": "sub\\b.safetensors", "suffix": "b.pt"}[invalid]
-    elif invalid == "symlink":
-        outside = tmp_path / "outside"
-        outside.mkdir()
-        save_file({"b": torch.ones(1)}, outside / "b.safetensors")
-        (tmp_path / "link.safetensors").symlink_to(outside / "b.safetensors")
-        assignment["b"] = "link.safetensors"
     elif invalid == "wrong_assignment":
         assignment = {"b": "a.safetensors", "a": "b.safetensors"}
     elif invalid == "extra":
         save_file({"b": torch.ones(1), "extra": torch.ones(1)}, tmp_path / "b.safetensors")
     elif invalid == "metadata":
         save_file({"b": torch.ones(1)}, tmp_path / "b.safetensors", metadata={"format": "other"})
+    elif invalid == "bare":
+        resolved = None
+    elif invalid == "missing_permission":
+        resolved.pop("b.safetensors")
+    elif invalid == "extra_permission":
+        resolved["extra.safetensors"] = tmp_path / "b.safetensors"
+    elif invalid == "missing_file":
+        resolved["b.safetensors"] = tmp_path / "missing.safetensors"
+    elif invalid == "swapped_binding":
+        resolved = {"a.safetensors": tmp_path / "b.safetensors", "b.safetensors": tmp_path / "a.safetensors"}
     text = json.dumps({"weight_map": assignment})
     if invalid == "duplicate":
         text = '{"weight_map":{"a":"a.safetensors","a":"b.safetensors"}}'
@@ -112,5 +134,7 @@ def test_invalid_shard_index_fails_before_model_allocation(tmp_path, monkeypatch
         pytest.fail("Invalid index reached model detection/allocation")
 
     monkeypatch.setattr(sd, "load_diffusion_model_state_dict", forbidden)
+    if invalid in ("bare", "missing_permission", "extra_permission", "missing_file"):
+        monkeypatch.setattr(utils, "load_torch_file", forbidden)
     with pytest.raises(ValueError):
-        sd.load_diffusion_model(str(index))
+        sd.load_diffusion_model(str(index), resolved_shards=resolved)

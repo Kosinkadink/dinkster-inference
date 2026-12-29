@@ -1,5 +1,6 @@
 import copy
 import json
+from collections.abc import Mapping
 from contextlib import contextmanager
 import functools
 import numbers
@@ -3039,7 +3040,8 @@ def load_diffusion_model_state_dict(sd, model_options={}, metadata=None, disable
             )
     return model_patcher
 
-def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
+def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False, *, resolved_shards=None):
+    """Load local weights; indexes require caller-resolved filename-to-path bindings."""
     if dinkster_inference.gguf.is_gguf_file(unet_path):
         model_options = model_options.copy()
         model_options["custom_operations"] = dinkster_inference.gguf_ops.GGUFOps()
@@ -3050,6 +3052,10 @@ def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
         metadata = info.metadata
         disable_dynamic = True
     elif os.fspath(unet_path).lower().endswith(".safetensors.index.json"):
+        if not isinstance(resolved_shards, Mapping):
+            raise ValueError("Safetensors index loading requires an explicit resolved_shards mapping")
+        resolved_shards = dict(resolved_shards)
+
         def unique_object(pairs):
             result = {}
             for key, value in pairs:
@@ -3063,22 +3069,22 @@ def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
         weight_map = index.get("weight_map") if isinstance(index, dict) else None
         if not isinstance(weight_map, dict) or not weight_map:
             raise ValueError("Safetensors shard index requires a nonempty weight_map")
-        directory = os.path.dirname(os.path.realpath(unet_path))
         shards = {}
         for key, filename in weight_map.items():
             if (not key or not isinstance(filename, str) or not filename.endswith(".safetensors")
                     or any(c in filename for c in ("/", "\\", ":"))):
-                raise ValueError("Shard-index entries must name sibling safetensors files")
-            path = os.path.realpath(os.path.join(directory, filename))
-            if os.path.dirname(path) != directory:
-                raise ValueError("Shard-index files must remain in the index directory")
-            if not os.path.isfile(path):
-                raise ValueError(f"Missing safetensors shard: {filename}")
+                raise ValueError("Shard-index entries must name safetensors files without directories")
             shards.setdefault(filename, set()).add(key)
+        if resolved_shards.keys() != shards.keys():
+            raise ValueError("Resolved safetensors shards must exactly match the index filenames")
+        for filename, path in resolved_shards.items():
+            resolved_shards[filename] = os.fspath(path)
+            if not os.path.isfile(path):
+                raise ValueError(f"Missing resolved safetensors shard: {filename}")
         sd, metadata = {}, {}
         for filename, expected in shards.items():
             shard, shard_metadata = dinkster_inference.utils.load_torch_file(
-                os.path.join(directory, filename), return_metadata=True,
+                resolved_shards[filename], return_metadata=True,
             )
             if shard.keys() != expected or sd.keys() & shard.keys():
                 raise ValueError(f"Safetensors shard keys do not match index assignment: {filename}")
@@ -3094,7 +3100,10 @@ def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
     if model is None:
         logging.error("ERROR UNSUPPORTED DIFFUSION MODEL {}".format(unet_path))
         raise RuntimeError("ERROR: Could not detect model type of: {}\n{}".format(unet_path, model_detection_error_hint(unet_path, sd)))
-    model.cached_patcher_init = (load_diffusion_model, (unet_path, model_options))
+    factory = load_diffusion_model
+    if resolved_shards is not None:
+        factory = functools.partial(load_diffusion_model, resolved_shards=resolved_shards)
+    model.cached_patcher_init = (factory, (unet_path, model_options))
     return model
 
 
