@@ -1,0 +1,163 @@
+{
+ "library": "~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-local-matrices\\dinkster_inference\\samplers.py",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "arguments": {
+  "out": "~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\gpu-run-hooks-exact\\run69-refiner-sites-ae9c4c17-small",
+  "up_std": 0.004
+ },
+ "shape": [
+  320,
+  512,
+  22
+ ],
+ "steps": 6,
+ "cfg": 2.0,
+ "seed": 2374,
+ "runs": {
+  "base": {
+   "sha256": "7a36af9f39fed5395aaff4be16c0798dd24f1b8a171b3a12d326f957a3ac9b94",
+   "model_calls": 12,
+   "sampled_on_the_dynamic_patcher": true,
+   "token_refiner_runs": [
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 0,
+     "refiner_layers_with_a_dispatch_hook": 0
+    },
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 0,
+     "refiner_layers_with_a_dispatch_hook": 0
+    }
+   ],
+   "hook_adapter_calls_on_refiner_layers": 0,
+   "hook_adapter_calls_on_other_layers": 0,
+   "peak_device_used_mib": 22573.36328125,
+   "peak_torch_allocated_mib": 789.71337890625
+  },
+  "static-bypass-refiner-lora": {
+   "sha256": "3efa936700ad42f64bbec5801418e5b8afb11e64f30e44ca2006746d1da83b4e",
+   "model_calls": 12,
+   "sampled_on_the_dynamic_patcher": true,
+   "token_refiner_runs": [
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 8,
+     "refiner_layers_with_a_dispatch_hook": 0
+    },
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 8,
+     "refiner_layers_with_a_dispatch_hook": 0
+    }
+   ],
+   "hook_adapter_calls_on_refiner_layers": 0,
+   "hook_adapter_calls_on_other_layers": 0,
+   "peak_device_used_mib": 22911.85546875,
+   "peak_torch_allocated_mib": 795.54541015625
+  },
+  "hook-refiner-lora": {
+   "sha256": "7a36af9f39fed5395aaff4be16c0798dd24f1b8a171b3a12d326f957a3ac9b94",
+   "model_calls": 12,
+   "sampled_on_the_dynamic_patcher": true,
+   "token_refiner_runs": [
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 0,
+     "refiner_layers_with_a_dispatch_hook": 0
+    },
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 0,
+     "refiner_layers_with_a_dispatch_hook": 0
+    }
+   ],
+   "hook_adapter_calls_on_refiner_layers": 0,
+   "hook_adapter_calls_on_other_layers": 0,
+   "peak_device_used_mib": 22855.05859375,
+   "peak_torch_allocated_mib": 795.40087890625,
+   "hook_runs_as_adapter_before_sampling": true
+  },
+  "base-again": {
+   "sha256": "7a36af9f39fed5395aaff4be16c0798dd24f1b8a171b3a12d326f957a3ac9b94",
+   "model_calls": 12,
+   "sampled_on_the_dynamic_patcher": true,
+   "token_refiner_runs": [
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 0,
+     "refiner_layers_with_a_dispatch_hook": 8
+    },
+    {
+     "inside_a_model_call": false,
+     "model_calls_before": 0,
+     "refiner_layers_with_a_selected_hook_adapter": 0,
+     "refiner_layers_with_a_static_bypass_forward": 0,
+     "refiner_layers_with_a_dispatch_hook": 8
+    }
+   ],
+   "hook_adapter_calls_on_refiner_layers": 0,
+   "hook_adapter_calls_on_other_layers": 0,
+   "peak_device_used_mib": 22557.03515625,
+   "peak_torch_allocated_mib": 795.40087890625
+  }
+ },
+ "checks": {
+  "static_bypass_differs_from_no_lora": true,
+  "hook_equals_no_lora": true,
+  "hook_equals_static_bypass": false,
+  "base_repeats_at_the_end": true
+ },
+ "refiner_linear_layers": [
+  "token_refiner.blocks.0.attn.qkv_proj",
+  "token_refiner.blocks.0.attn.out_proj",
+  "token_refiner.blocks.0.mlp.fc1",
+  "token_refiner.blocks.0.mlp.fc2",
+  "token_refiner.blocks.1.attn.qkv_proj",
+  "token_refiner.blocks.1.attn.out_proj",
+  "token_refiner.blocks.1.mlp.fc1",
+  "token_refiner.blocks.1.mlp.fc2"
+ ],
+ "refiner_layer_types": [
+  "Linear"
+ ],
+ "static_bypass_against_no_lora": [
+  {
+   "rel": 0.4441247217229367,
+   "max_abs": 3.7172404527664185,
+   "identical": false
+  },
+  {
+   "rel": 0.18495350241026007,
+   "max_abs": 0.6362585723400116,
+   "identical": false
+  }
+ ],
+ "hook_against_static_bypass": [
+  {
+   "rel": 0.44849244429612195,
+   "max_abs": 3.7172404527664185,
+   "identical": false
+  },
+  {
+   "rel": 0.1859018775276483,
+   "max_abs": 0.6362585723400116,
+   "identical": false
+  }
+ ]
+}
