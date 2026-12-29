@@ -170,7 +170,7 @@ dinkster_inference/ldm/flux/model.py
 # Shared RoPE uses FP32 broadcast multiplication so singleton-position CUDA capture avoids matmul dispatch.
 # Dense Qwen generation shares request-local snapshots between ordinary and range execution.
 # Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
-# Ordinary resident Qwen decode uses request-owned fixed KV and keyed replay without changing model defaults.
+# Explicit native dense Qwen decode uses request-owned fixed KV and keyed replay without changing ordinary attention selection.
 dinkster_inference/text_encoders/llama.py
 # Explicit raw Klein generation skips chat templates without changing diffusion encoding defaults.
 dinkster_inference/text_encoders/flux.py

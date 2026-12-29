@@ -44,23 +44,24 @@ def test_range_evidence_matches_independent_full_forward(model):
     assert not result["performance_measured"]
 
 
+@pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("loaded", ["fresh", "constructor", "existing", "clone", "pressure"])
-def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_path, loaded):
-    from dinkster_inference import model_management, model_patcher, model_prefetch, sd, sd1_clip
+def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_path, loaded, native):
+    from dinkster_inference import model_management, model_patcher, model_prefetch, ops, sd, sd1_clip
     from dinkster_inference.model_state import ModelState, SAVED_STATES
     from dinkster_inference.text_encoders import llama
     from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
-    from tools.qwen_checkpoint_probe import qwen_model
 
     # Real dynamic loading and Qwen math; only native VBAR allocation and CUDA
     # graph submission are simulated. Larger projections expose size-sort order.
     torch.set_num_threads(1)
-    model = qwen_model(dict(
-        model_type="qwen3", vocab_size=67, hidden_size=128,
+    model = llama.Qwen3_06B(dict(
+        vocab_size=67, hidden_size=128,
         intermediate_size=192, num_hidden_layers=3,
         num_attention_heads=2, num_key_value_heads=1,
         max_position_embeddings=64, rms_norm_eps=1e-6, rope_theta=1000000.0,
-    ), torch.bfloat16, "cpu")
+        lm_head=True, **({"fixed_kv": True} if native else {}),
+    ), torch.bfloat16, "cpu", ops.disable_weight_init).eval()
     generator = torch.Generator().manual_seed(37)
     with torch.no_grad():
         for name, parameter in model.named_parameters():
@@ -132,8 +133,11 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
     tokens = lambda ids: {"l": [[(token, 1.0) for token in ids]]}
     options = dict(do_sample=False, max_length=6, seed=37)
 
+    native_calls = []
+
     def flash_reference(query, key, value, seqlen):
         length = int(seqlen[0])
+        native_calls.append(length)
         return torch.nn.functional.scaled_dot_product_attention(
             query.transpose(1, 2), key[:, :length].transpose(1, 2),
             value[:, :length].transpose(1, 2), enable_gqa=True,
@@ -186,9 +190,12 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                 supplied = tokens(prompt if not output else [])
                 original = copy.deepcopy(supplied)
                 before = len(calls)
+                before_native = len(native_calls)
                 output += clip.generate(supplied, state=state, **{**options, "max_length": count})
                 assert supplied == original
-                if loaded == "fresh" and count > 1:
+                if count > 1:
+                    assert (len(native_calls) > before_native) is native
+                if loaded == "fresh" and native and count > 1:
                     assert len(calls) > before
                 assert all(reference() is None for reference in owners + storage)
                 assert state.metadata["length"] == len(prompt) + len(output) - 1
@@ -199,7 +206,7 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                 SAVED_STATES.pop(str(path))
                 state = ModelState.open(path, create="never")
                 assert model.model.get_dynamic_vram__units() == ([], [])
-                assert not model.model.fixed_kv and not model.model.graph_dynamic_vbar_blocks
+                assert model.model.fixed_kv is native and not model.model.graph_dynamic_vbar_blocks
                 if loaded == "fresh" and len(output) == 2:
                     spans = [layer._v_block for layer in model.model.layers]
                     allocated = spans[0][0].offset
@@ -208,16 +215,16 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                     # The second request reuses placement without retaining the
                     # first request's KV, buffers or graph owners.
                     assert clip.generate(tokens(prompt), **options) == expected
-                    assert len(calls) > before
+                    assert (len(calls) > before) is native
                     assert [layer._v_block for layer in model.model.layers] == spans
                     assert spans[0][0].offset == allocated
                     assert model.model.get_dynamic_vram__units() == ([], [])
                     assert all(reference() is None for reference in owners + storage)
             assert output == expected
             assert llama.dense_decode_layout(model.model) is (loaded in ("fresh", "pressure"))
-            assert bool(calls) is (loaded == "fresh")
+            assert bool(calls) is (loaded == "fresh" and native)
             assert all(reference() is None for reference in owners)
-            if loaded == "fresh":
+            if loaded == "fresh" and native:
                 for layer in model.model.layers:
                     bar, address, size = layer._v_block
                     output_projection = layer.self_attn.o_proj._v
@@ -226,6 +233,29 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                 # Same token buffers must produce the same key across decode
                 # steps, despite changing positions, values and cache lengths.
                 assert calls[-6:-3] == calls[-3:]
+            # Replay eligibility must not choose an attention backend. The
+            # explicit native backend stays native even without any replay.
+            before, before_native = len(calls), len(native_calls)
+            eager_state = ModelState()
+            with monkeypatch.context() as eager:
+                eager.setattr(model_management.args, "disable_cuda_graphs", True)
+                assert clip.generate(tokens(prompt), state=eager_state, **options) == expected
+            assert len(calls) == before
+            assert (len(native_calls) > before_native) is native
+            for name in state.tensors:
+                torch.testing.assert_close(eager_state.tensors[name], state.tensors[name], rtol=0, atol=0)
+            if native:
+                # An unavailable native kernel keeps the existing portable
+                # fallback, independently of dynamic placement compatibility.
+                before, before_native = len(calls), len(native_calls)
+                with monkeypatch.context() as unavailable:
+                    unavailable.setattr(llama.comfy_kitchen, "flash_attention_decode_is_available", lambda device: False)
+                    selected = model.generate(
+                        embeds=model.get_input_embeddings()(torch.tensor([prompt])),
+                        stop_tokens=[], execution_dtype=torch.bfloat16, **options,
+                    )
+                    assert clip.generate(tokens(prompt), **options) == selected
+                assert len(calls) == before and len(native_calls) == before_native
             preserved = state.copy()
             followup = [41, 7]
             reference = model.generate(
@@ -245,7 +275,7 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                 torch.testing.assert_close(state.tensors[name], preserved.tensors[name], rtol=0, atol=0)
             assert clip.generate(tokens(prompt), **options) == expected
             assert all(reference() is None for reference in owners + storage)
-            if loaded == "fresh":
+            if loaded == "fresh" and native:
                 # Captured kernels skip Python, so a changed norm setting must
                 # invalidate a layer key even while the input addresses stay put.
                 changed = False

@@ -493,6 +493,7 @@ class Qwen3_06BConfig:
     rope_scale = None
     final_norm: bool = True
     lm_head: bool = False
+    fixed_kv: bool = False
     stop_tokens = [151643, 151645]
 
 @dataclass
@@ -1700,9 +1701,10 @@ class DenseGenerate(BaseGenerate):
         self.decode_graph = False
 
     def init_kv_cache(self, batch, max_cache_len, device, execution_dtype):
-        flash = getattr(comfy_kitchen, "flash_attention_decode_is_available", None)
+        caches = super().init_kv_cache(batch, max_cache_len, device, execution_dtype)
         self.decode_graph = (
             _DENSE_GENERATION.get() is self.model and batch == 1
+            and all(type(cache) is FixedKV for cache in caches)
             and execution_dtype in (torch.float16, torch.bfloat16)
             and dinkster_inference.model_management.is_device_cuda(device)
             and not torch.is_grad_enabled()
@@ -1710,11 +1712,9 @@ class DenseGenerate(BaseGenerate):
             and not dinkster_inference.model_management.args.disable_cuda_graphs
             and dinkster_inference.model_management.NUM_STREAMS > 0
             and dinkster_inference.model_prefetch.malloc_graph_enabled(device)
-            and flash is not None and flash(device) and dense_decode_layout(self.model, device=device)
+            and dense_decode_layout(self.model, device=device)
         )
-        if self.decode_graph:
-            return self.model.init_kv_cache(batch, max_cache_len, device, execution_dtype, fixed_kv=True)
-        return super().init_kv_cache(batch, max_cache_len, device, execution_dtype)
+        return caches
 
     def generate(self, *args, **kwargs):
         arguments = inspect.signature(BaseGenerate.generate).bind(self, *args, **kwargs).arguments
