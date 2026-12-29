@@ -977,7 +977,7 @@ def test_asymmetric_device_admission_is_atomic_and_room_only_caps(model, monkeyp
 
 @pytest.mark.parametrize(
     "order",
-    ["capture-first", "trim-first", "capture-begin", "capture-error", "capture-end", "capture-cancel"],
+    ["capture-first", "trim-first", "capture-begin", "capture-error", "capture-end", "capture-cancel", "capture-declined-inside"],
 )
 def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, order):
     from dinkster_inference import memory_reservations as reservations
@@ -992,6 +992,11 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
     failure = (
         asyncio.CancelledError("cancelled capture")
         if order == "capture-cancel"
+        else reservations.CaptureDeclined(
+            "decline after entry is not optional contention",
+            reservations.CAPTURE_DECLINED, device, 0, 0, True,
+        )
+        if order == "capture-declined-inside"
         else RuntimeError("failed capture")
     )
     stats = dict(
@@ -1052,7 +1057,7 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
 
     def view(*args, **kwargs):
         cache.prepare(1)
-        if active and attempt == 0 and order in ("capture-error", "capture-cancel"):
+        if active and attempt == 0 and order in ("capture-error", "capture-cancel", "capture-declined-inside"):
             raise failure
         return (kwargs["embeds"] + 2,)
 
@@ -1125,7 +1130,7 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
         [refusal]
         if order == "trim-first"
         else [failure]
-        if order in ("capture-begin", "capture-error", "capture-end", "capture-cancel")
+        if order in ("capture-begin", "capture-error", "capture-end", "capture-cancel", "capture-declined-inside")
         else []
     )
     assert errors == expected_errors
@@ -1145,6 +1150,98 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
     assert stats["replays"] == stats["captures"]
     assert stats["live_graphs"] == 0
     assert all(graph.resets == 1 for graph in graphs)
+    assert not torch.cuda.is_initialized()
+
+
+def test_optional_capture_contention_preserves_eager_qwen_tokens_and_kv(model, monkeypatch):
+    from dinkster_inference import memory_management, memory_reservations as reservations
+    from dinkster_inference import qwen_placement
+    from dinkster_inference.model_state import ModelState
+    from dinkster_inference.text_encoders import llama
+
+    # Real Qwen math and FixedKV on CPU; only CUDA setup interfaces are doubles.
+    def flash_reference(query, key, value, seqlen):
+        length = int(seqlen[0])
+        return torch.nn.functional.scaled_dot_product_attention(
+            query.transpose(1, 2), key[:, :length].transpose(1, 2),
+            value[:, :length].transpose(1, 2), enable_gqa=True,
+        ).transpose(1, 2)
+
+    monkeypatch.setattr(llama.comfy_kitchen, "flash_attention_decode_is_available", lambda device: True)
+    monkeypatch.setattr(llama.comfy_kitchen, "flash_attention_decode", flash_reference)
+    monkeypatch.setattr(memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(args, "disable_cuda_graphs", False)
+    model.model.to(dtype=torch.bfloat16)
+    model.dtype = torch.bfloat16
+    model.model.fixed_kv = True
+    device, other = torch.device("cuda", 0), torch.device("cuda", 1)
+    graphs = []
+
+    replay_init = qwen_placement._RangeReplay.__init__
+
+    def cpu_replay(self, placement, owner, view):
+        # Keep real placement and tensors on CPU, but exercise capture eligibility.
+        replay_init(self, placement, device, view)
+
+    monkeypatch.setattr(qwen_placement._RangeReplay, "__init__", cpu_replay)
+
+    class Stream:
+        def synchronize(self):
+            pass
+
+        def wait_stream(self, stream):
+            pass
+
+    class Graph:
+        def __init__(self):
+            self.closed = False
+            graphs.append(self)
+
+        def reset(self):
+            self.closed = True
+
+    monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **kwargs: Stream())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: Stream())
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(reservations.MemoryJob, "queues_on", lambda self, *streams: None)
+
+    def evaluate(replay_enabled):
+        state = ModelState()
+        with place_qwen_ranges(model, [A], 8, fixed_kv=True, replay=replay_enabled) as (placed, placement):
+            tokens = placed.generate(
+                embeds=placed.get_input_embeddings()(torch.tensor([[3, 12, 5]])),
+                do_sample=False, max_length=4, stop_tokens=[],
+                execution_dtype=model.dtype, model_state=state,
+            )
+            assert state.metadata["length"] == state.metadata["position"] == 6
+            return tokens, state, placement.describe()["replay"]
+
+    competitor = contextvars.Context()
+    held = contextlib.ExitStack()
+    competitor.run(held.enter_context, reservations.job())
+    try:
+        competitor.run(reservations.use_devices, [other])
+        with reservations.job(), torch.inference_mode():
+            reservations.use_devices([device])
+            expected, expected_cache, _ = evaluate(False)
+            actual, actual_cache, stats = evaluate(True)
+            assert actual == expected
+            assert actual_cache.metadata == expected_cache.metadata
+            assert actual_cache.tensors.keys() == expected_cache.tensors.keys()
+            for name, tensor in actual_cache.tensors.items():
+                torch.testing.assert_close(tensor, expected_cache.tensors[name], rtol=0, atol=0)
+            assert stats["fallbacks"][reservations.CAPTURE_DECLINED] == 1
+            assert stats["setup_forwards"] == 2
+            assert stats["captures"] == stats["replays"] == stats["live_graphs"] == 0
+            assert stats["capture_failures"] == 0
+            assert len(graphs) == 1 and graphs[0].closed
+            # A later request attempts capture again, rather than inheriting failure.
+            evaluate(True)
+            assert len(graphs) == 2 and all(graph.closed for graph in graphs)
+    finally:
+        competitor.run(held.close)
     assert not torch.cuda.is_initialized()
 
 

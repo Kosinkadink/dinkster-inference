@@ -147,7 +147,7 @@ class _RangeReplay:
                 indices = [cache.index for cache in caches]
                 position, seqlen = caches[0].position.clone(), caches[0].seqlen.clone()
                 stream = None
-                capture_started = False
+                setup_finished = False
                 started = time.perf_counter()
 
                 def restore():
@@ -180,8 +180,22 @@ class _RangeReplay:
                     )
                     started = time.perf_counter()
                     self.graph = torch.cuda.CUDAGraph()
-                    with memory_reservations.cuda_graph_capture(self.device):
-                        capture_started = True
+                    setup_finished = True
+                    with contextlib.ExitStack() as capture:
+                        try:
+                            capture.enter_context(
+                                memory_reservations.cuda_graph_capture(self.device)
+                            )
+                        except memory_reservations.CaptureDeclined:
+                            # Only entry-time contention permits eager execution.
+                            # Disable capture for this request, not later requests.
+                            stream.synchronize()
+                            self.failed = True
+                            reasons = placement.replay_stats["fallbacks"]
+                            reason = memory_reservations.CAPTURE_DECLINED
+                            reasons[reason] = reasons.get(reason, 0) + 1
+                            self.close()
+                            return None
                         with torch.cuda.graph(self.graph, stream=stream):
                             # RoPE reads the device-side length BEFORE the existing
                             # forward prepares its shared position/seqlen counters.
@@ -205,7 +219,7 @@ class _RangeReplay:
                     # owner releases every shard graph before propagating it.
                     raise
                 except RuntimeError as error:
-                    if capture_started:
+                    if setup_finished:
                         raise
                     # No replay has run. Roll back setup, release the graph, and
                     # let the unchanged eager forward consume this token once.
