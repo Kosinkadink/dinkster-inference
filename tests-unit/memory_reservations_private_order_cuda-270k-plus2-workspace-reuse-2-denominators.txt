@@ -1,0 +1,48 @@
+{"name": "r-1-no-wait", "kind": "reuse", "cell": "set R, no-wait"}
+{"name": "r-1-no-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 4, "first_differs": true, "written_differ": 0, "output_wrong": 0}
+{"name": "r-1-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-1-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-1-no-product", "kind": "reuse", "cell": "set R, no-product"}
+{"name": "r-1-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-2-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-2-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-2-no-product", "kind": "reuse", "cell": "set R, no-product"}
+{"name": "r-2-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-2-no-wait", "kind": "reuse", "cell": "set R, no-wait"}
+{"name": "r-2-no-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 4, "first_differs": true, "written_differ": 0, "output_wrong": 0}
+{"name": "r-3-no-product", "kind": "reuse", "cell": "set R, no-product"}
+{"name": "r-3-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-3-no-wait", "kind": "reuse", "cell": "set R, no-wait"}
+{"name": "r-3-no-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 4, "first_differs": true, "written_differ": 0, "output_wrong": 0}
+{"name": "r-3-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-3-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-4-no-wait", "kind": "reuse", "cell": "set R, no-wait"}
+{"name": "r-4-no-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 4, "first_differs": true, "written_differ": 0, "output_wrong": 0}
+{"name": "r-4-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-4-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-4-no-product", "kind": "reuse", "cell": "set R, no-product"}
+{"name": "r-4-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-5-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-5-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-5-no-product", "kind": "reuse", "cell": "set R, no-product"}
+{"name": "r-5-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "r-5-no-wait", "kind": "reuse", "cell": "set R, no-wait"}
+{"name": "r-5-no-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 4, "copy_first": 4, "differ": 4, "first_differs": true, "written_differ": 0, "output_wrong": 0}
+{"name": "s-1-wait", "kind": "reuse", "cell": "set S, wait"}
+{"name": "s-1-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 0, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "s-1-no-product", "kind": "reuse", "cell": "set S, no-product"}
+{"name": "s-1-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 0, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "s-2-wait", "kind": "reuse", "cell": "set S, wait"}
+{"name": "s-2-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 0, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "s-2-no-product", "kind": "reuse", "cell": "set S, no-product"}
+{"name": "s-2-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 0, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "s-3-wait", "kind": "reuse", "cell": "set S, wait"}
+{"name": "s-3-wait", "whole": true, "trials": 4, "intended": 4, "at_probe": 0, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "s-3-no-product", "kind": "reuse", "cell": "set S, no-product"}
+{"name": "s-3-no-product", "whole": true, "trials": 4, "intended": 4, "at_probe": 0, "copy_first": 0, "differ": 0, "first_differs": false, "written_differ": 0, "output_wrong": 0}
+{"name": "s-1-no-wait", "kind": "reuse", "cell": "set S, no-wait"}
+{"name": "s-1-no-wait", "stalled": true}
+{"name": "s-2-no-wait", "kind": "reuse", "cell": "set S, no-wait"}
+{"name": "s-2-no-wait", "stalled": true}
+{"name": "s-3-no-wait", "kind": "reuse", "cell": "set S, no-wait"}
+{"name": "s-3-no-wait", "stalled": true}

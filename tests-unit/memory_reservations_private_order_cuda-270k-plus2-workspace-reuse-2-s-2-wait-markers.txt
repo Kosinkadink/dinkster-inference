@@ -1,0 +1,5 @@
+["one thread", 2405621]
+["handed", 0, {"products": [[0.002, 56.5404]], "allocation": [[56.5824, 56.6323]], "wait": [[56.6378, 56.6501]], "copy": [[56.7079, 56.7499]], "reading_behind_copy": [[56.7514, 56.788]], "join": [[56.7957, 56.8003]], "reading_before_compute": [[56.8014, 56.8084]]}, {"block": "0x310010000"}]
+["handed", 1, {"products": [[0.0029, 0.0756]], "allocation": [[0.086, 0.0994]], "wait": [[0.1023, 0.1088]], "copy": [[0.1466, 0.1648]], "reading_behind_copy": [[0.1659, 0.195]], "join": [[0.2007, 0.2043]], "reading_before_compute": [[0.2051, 0.2112]]}, {"block": "0x310010000"}]
+["handed", 2, {"products": [[0.0019, 0.0537]], "allocation": [[0.0623, 0.0698]], "wait": [[0.0714, 0.0762]], "copy": [[0.1061, 0.1171]], "reading_behind_copy": [[0.1183, 0.1359]], "join": [[0.1412, 0.1443]], "reading_before_compute": [[0.145, 0.1509]]}, {"block": "0x310010000"}]
+["handed", 3, {"products": [[0.0019, 0.0514]], "allocation": [[0.0589, 0.0653]], "wait": [[0.067, 0.0715]], "copy": [[0.0965, 0.1052]], "reading_behind_copy": [[0.1059, 0.1187]], "join": [[0.1234, 0.1262]], "reading_before_compute": [[0.1268, 0.1326]]}, {"block": "0x310010000"}]

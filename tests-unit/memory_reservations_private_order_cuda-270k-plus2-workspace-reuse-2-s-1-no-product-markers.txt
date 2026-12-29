@@ -1,0 +1,5 @@
+["one thread", 2405523]
+["handed", 0, {"allocation": [[0.0063, 0.0556]], "copy": [[0.099, 0.1185]], "reading_behind_copy": [[0.1199, 0.1549]], "join": [[0.1624, 0.172]], "reading_before_compute": [[0.1735, 0.1803]]}, {"block": "0x310010000"}]
+["handed", 1, {"allocation": [[0.0046, 0.0136]], "copy": [[0.0385, 0.0474]], "reading_behind_copy": [[0.0484, 0.0622]], "join": [[0.0676, 0.0725]], "reading_before_compute": [[0.0734, 0.0794]]}, {"block": "0x310010000"}]
+["handed", 2, {"allocation": [[0.0046, 0.0155]], "copy": [[0.0401, 0.0491]], "reading_behind_copy": [[0.0502, 0.0633]], "join": [[0.0685, 0.0727]], "reading_before_compute": [[0.0734, 0.0794]]}, {"block": "0x310010000"}]
+["handed", 3, {"allocation": [[0.0039, 0.0157]], "copy": [[0.0392, 0.0487]], "reading_behind_copy": [[0.0498, 0.0627]], "join": [[0.0676, 0.072]], "reading_before_compute": [[0.0727, 0.0785]]}, {"block": "0x310010000"}]

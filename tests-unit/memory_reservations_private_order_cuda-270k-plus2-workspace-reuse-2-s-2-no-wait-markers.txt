@@ -1,0 +1,2 @@
+["one thread", 2406257]
+["handed", 0, {"products": [[0.002, 56.5114]], "allocation": [[56.5552, 56.6055]], "copy": [[56.6687, 56.7122]], "reading_behind_copy": [[56.7139, 56.7568]], "join": [[56.7648, 56.7763]], "reading_before_compute": [[56.7777, 56.785]]}, {"block": "0x310010000"}]

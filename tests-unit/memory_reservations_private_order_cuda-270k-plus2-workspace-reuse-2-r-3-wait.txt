@@ -1,0 +1,441 @@
+0.417 s: warmed, the hold is 28.583 ms
+/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py:1502: UserWarning: Synchronization debug mode is a prototype feature and does not yet detect all synchronizing operations (Triggered internally at /__w/pytorch/pytorch/torch/csrc/cuda/Module.cpp:1081.)
+  torch._C._cuda_set_sync_debug_mode(debug_mode)
+0.492 s: trial 0 is done
+0.558 s: trial 1 is done
+0.625 s: trial 2 is done
+0.691 s: trial 3 is done
+{
+ "way": "one_thread",
+ "condition": "wait",
+ "products": true,
+ "wait": true,
+ "hold": true,
+ "trials_asked": 4,
+ "device": "NVIDIA GeForce RTX 5070 Ti",
+ "capability": [
+  12,
+  0
+ ],
+ "torch": "2.15.0+cu132",
+ "torch_commit": "d0f2af8b66b20da4baa50644c0cd3f887a2eae2e",
+ "allocator": "cudaMallocAsync",
+ "block_bytes": 33554432,
+ "workspace_caching_in_the_environment": null,
+ "streams": {
+  "computes": "0",
+  "copies": "704670192"
+ },
+ "identity": {
+  "script_sha256": "3c7d4ce25800479ac073f304bd0ade15328569a462407021fa29b5df9c4c44de"
+ },
+ "workspace_address": "not observed: this allocator gives no record of what it handed out; the probe's address is what it hands out for the block's size just ahead of the products",
+ "ahead": {
+  "hold_ms": 28.583,
+  "hold_cycles": 70062551,
+  "warm_copy_right": true,
+  "warm_product_right": true,
+  "allocator_check": {
+   "taken": "0x310010000",
+   "taken_next": "0x310010000",
+   "gave_back_what_was_just_given_back": true
+  }
+ },
+ "trials": [
+  {
+   "number": 0,
+   "host_ms": {
+    "hold": [
+     [
+      0.0019,
+      0.0092
+     ]
+    ],
+    "probe": [
+     [
+      0.0165,
+      0.0357
+     ]
+    ],
+    "products": [
+     [
+      0.0372,
+      0.1051
+     ],
+     [
+      0.1108,
+      0.12
+     ]
+    ],
+    "allocation": [
+     [
+      0.1237,
+      0.1267
+     ]
+    ],
+    "wait": [
+     [
+      0.1281,
+      0.1366
+     ]
+    ],
+    "copy": [
+     [
+      0.1761,
+      0.1936
+     ]
+    ],
+    "reading_behind_copy": [
+     [
+      0.1945,
+      0.2234
+     ]
+    ],
+    "join": [
+     [
+      0.2294,
+      0.233
+     ]
+    ],
+    "reading_before_compute": [
+     [
+      0.2338,
+      0.24
+     ]
+    ]
+   },
+   "all_handed_over_ms": 0.2428,
+   "products_had_returned_before_the_allocation_began": true,
+   "hold_done_when_all_was_handed_over": false,
+   "first_product_done_when_all_was_handed_over": false,
+   "synchronizing_calls_warned_of": [],
+   "device_ms": {
+    "hold_done": 28.5866,
+    "first_product_done": 33.0985,
+    "products_done": 37.6041,
+    "copy_begun": 37.607,
+    "written": 38.2378,
+    "before": 38.2419
+   },
+   "copy_written_before_the_hold_was_done": false,
+   "copy_written_before_the_first_product_was_done": false,
+   "addresses": {
+    "probe": "0x310010000",
+    "block": "0x310010000",
+    "block_at_the_probes": true
+   },
+   "values": {
+    "written": {
+     "differ": 0,
+     "of": 4096
+    },
+    "before": {
+     "differ": 0,
+     "of": 4096
+    },
+    "block_bytes": {
+     "differ": 0,
+     "of": 33554432
+    },
+    "products_output_right": true
+   }
+  },
+  {
+   "number": 1,
+   "host_ms": {
+    "hold": [
+     [
+      0.0018,
+      0.008
+     ]
+    ],
+    "probe": [
+     [
+      0.0142,
+      0.0273
+     ]
+    ],
+    "products": [
+     [
+      0.0289,
+      0.0872
+     ],
+     [
+      0.0919,
+      0.1015
+     ]
+    ],
+    "allocation": [
+     [
+      0.1056,
+      0.1084
+     ]
+    ],
+    "wait": [
+     [
+      0.1097,
+      0.1156
+     ]
+    ],
+    "copy": [
+     [
+      0.1493,
+      0.1625
+     ]
+    ],
+    "reading_behind_copy": [
+     [
+      0.1635,
+      0.1838
+     ]
+    ],
+    "join": [
+     [
+      0.1899,
+      0.1933
+     ]
+    ],
+    "reading_before_compute": [
+     [
+      0.1942,
+      0.2008
+     ]
+    ]
+   },
+   "all_handed_over_ms": 0.2039,
+   "products_had_returned_before_the_allocation_began": true,
+   "hold_done_when_all_was_handed_over": false,
+   "first_product_done_when_all_was_handed_over": false,
+   "synchronizing_calls_warned_of": [],
+   "device_ms": {
+    "hold_done": 28.5852,
+    "first_product_done": 33.0889,
+    "products_done": 37.5945,
+    "copy_begun": 37.5964,
+    "written": 38.2364,
+    "before": 38.2405
+   },
+   "copy_written_before_the_hold_was_done": false,
+   "copy_written_before_the_first_product_was_done": false,
+   "addresses": {
+    "probe": "0x310010000",
+    "block": "0x310010000",
+    "block_at_the_probes": true
+   },
+   "values": {
+    "written": {
+     "differ": 0,
+     "of": 4096
+    },
+    "before": {
+     "differ": 0,
+     "of": 4096
+    },
+    "block_bytes": {
+     "differ": 0,
+     "of": 33554432
+    },
+    "products_output_right": true
+   }
+  },
+  {
+   "number": 2,
+   "host_ms": {
+    "hold": [
+     [
+      0.0014,
+      0.0071
+     ]
+    ],
+    "probe": [
+     [
+      0.013,
+      0.0234
+     ]
+    ],
+    "products": [
+     [
+      0.025,
+      0.0779
+     ],
+     [
+      0.0823,
+      0.091
+     ]
+    ],
+    "allocation": [
+     [
+      0.0945,
+      0.0971
+     ]
+    ],
+    "wait": [
+     [
+      0.0982,
+      0.1036
+     ]
+    ],
+    "copy": [
+     [
+      0.1363,
+      0.1486
+     ]
+    ],
+    "reading_behind_copy": [
+     [
+      0.1495,
+      0.1678
+     ]
+    ],
+    "join": [
+     [
+      0.1731,
+      0.1763
+     ]
+    ],
+    "reading_before_compute": [
+     [
+      0.177,
+      0.1837
+     ]
+    ]
+   },
+   "all_handed_over_ms": 0.1867,
+   "products_had_returned_before_the_allocation_began": true,
+   "hold_done_when_all_was_handed_over": false,
+   "first_product_done_when_all_was_handed_over": false,
+   "synchronizing_calls_warned_of": [],
+   "device_ms": {
+    "hold_done": 28.5836,
+    "first_product_done": 33.0976,
+    "products_done": 37.6032,
+    "copy_begun": 37.6051,
+    "written": 38.2492,
+    "before": 38.2532
+   },
+   "copy_written_before_the_hold_was_done": false,
+   "copy_written_before_the_first_product_was_done": false,
+   "addresses": {
+    "probe": "0x310010000",
+    "block": "0x310010000",
+    "block_at_the_probes": true
+   },
+   "values": {
+    "written": {
+     "differ": 0,
+     "of": 4096
+    },
+    "before": {
+     "differ": 0,
+     "of": 4096
+    },
+    "block_bytes": {
+     "differ": 0,
+     "of": 33554432
+    },
+    "products_output_right": true
+   }
+  },
+  {
+   "number": 3,
+   "host_ms": {
+    "hold": [
+     [
+      0.0014,
+      0.0075
+     ]
+    ],
+    "probe": [
+     [
+      0.0136,
+      0.0239
+     ]
+    ],
+    "products": [
+     [
+      0.0253,
+      0.076
+     ],
+     [
+      0.0804,
+      0.0891
+     ]
+    ],
+    "allocation": [
+     [
+      0.0931,
+      0.096
+     ]
+    ],
+    "wait": [
+     [
+      0.0972,
+      0.1028
+     ]
+    ],
+    "copy": [
+     [
+      0.1346,
+      0.1477
+     ]
+    ],
+    "reading_behind_copy": [
+     [
+      0.1486,
+      0.1666
+     ]
+    ],
+    "join": [
+     [
+      0.1723,
+      0.1758
+     ]
+    ],
+    "reading_before_compute": [
+     [
+      0.1768,
+      0.1832
+     ]
+    ]
+   },
+   "all_handed_over_ms": 0.186,
+   "products_had_returned_before_the_allocation_began": true,
+   "hold_done_when_all_was_handed_over": false,
+   "first_product_done_when_all_was_handed_over": false,
+   "synchronizing_calls_warned_of": [],
+   "device_ms": {
+    "hold_done": 28.5841,
+    "first_product_done": 33.094,
+    "products_done": 37.5975,
+    "copy_begun": 37.5994,
+    "written": 38.2373,
+    "before": 38.2414
+   },
+   "copy_written_before_the_hold_was_done": false,
+   "copy_written_before_the_first_product_was_done": false,
+   "addresses": {
+    "probe": "0x310010000",
+    "block": "0x310010000",
+    "block_at_the_probes": true
+   },
+   "values": {
+    "written": {
+     "differ": 0,
+     "of": 4096
+    },
+    "before": {
+     "differ": 0,
+     "of": 4096
+    },
+    "block_bytes": {
+     "differ": 0,
+     "of": 33554432
+    },
+    "products_output_right": true
+   }
+  }
+ ],
+ "workspace_bytes": 33554432,
+ "library_modules_in_the_process": []
+}
+ONE_THREAD_WORKSPACE_REUSE_DONE trials 4, the block differs in []

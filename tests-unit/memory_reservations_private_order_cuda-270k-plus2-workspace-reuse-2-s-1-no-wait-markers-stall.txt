@@ -1,0 +1,5 @@
+["stall", 32.136, 0]
+["handed", 0, {"products": [[0.0027, 57.6252]], "allocation": [[57.6737, 57.7233]], "copy": [[57.7859, 57.8273]], "reading_behind_copy": [[57.829, 57.8746]], "join": [[57.8829, 57.893]], "reading_before_compute": [[57.8941, 57.9019]]}, {"block": "0x310010000"}]
+["reached", {"base": true, "first_product_done": false, "products_done": false, "copy_begun": true, "written": false, "before": false}]
+["at_ms", "base", 0.0]
+["at_ms", "copy_begun", 57.7828]
