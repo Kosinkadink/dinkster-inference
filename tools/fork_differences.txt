@@ -112,6 +112,8 @@ dinkster_inference/utils.py
 # MiniMax row batches preserve rolling and blending while using prepared replicas.
 # The caller packs and transfers bounded batches so workers allocate only on their own device.
 dinkster_inference/ldm/minimax/vae.py
+# A tail returning from the host has every block it is copied into before its copy stream waits for the compute stream.
+dinkster_inference/ldm/seedvr/vae.py
 # Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
 dinkster_inference/hooks.py
 # Ordinary Qwen generation admits explicit weight ranges before whole-model loading.

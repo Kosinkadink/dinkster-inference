@@ -523,6 +523,7 @@ tests tests-unit/qwen_replay_probe_test.py
 tests tests-unit/release_test.py
 tests tests-unit/requirements.txt
 tests tests-unit/sampler_batch_inputs_test.py
+tests tests-unit/seedvr_cache_transfer_test.py
 tests tests-unit/sequence_exchange_test.py
 tests tests-unit/sequence_split_test.py
 tests tests-unit/step_noise_test.py
