@@ -7,6 +7,8 @@ layer-2 experts 0 and 17. The first forward can populate lazy resident pages;
 only then does explicit eviction precede an uninterrupted reload forward.
 Cancellation and reuse run separately afterward. This small-subset test does
 not establish automatic eviction under model pressure.
+--aligned-model qualifies a complete real BF16 layer-2 tile using the pinned
+local MAGI-2 RoutedExperts implementation and synthetic sparse routing.
 No downloads or external code are used.
 Each mode flushes a phases.jsonl journal before assertions; it survives failed
 runs even when outputs and the final summary cannot be written. An empty
@@ -16,8 +18,9 @@ checks the harness with reduced geometry and makes no CUDA/offload claim.
 """
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -103,6 +106,20 @@ def real_weight(options, projection, expert):
     return state
 
 
+def aligned_reference(x, banks):
+    """Independent fixed-routing oracle; no provider or model activation helper."""
+    import torch
+    from torch.nn import functional as F
+
+    result = torch.zeros_like(x, dtype=torch.float32)
+    for expert in (0, 3, 11, 15):
+        gate, up = F.linear(x, banks[0][expert].to(x.device)).float().chunk(2, dim=-1)
+        gate = gate.clamp(max=7)
+        hidden = (gate / (1 + torch.exp(-1.702 * gate)) * (1 + up.clamp(-7, 7))).to(x.dtype)
+        result += F.linear(hidden, banks[1][expert].to(x.device)).float() * (5.16 / 4)
+    return result.to(x.dtype)
+
+
 def worker(options):
     if options.cpu_smoke:
         os.environ["DINKSTER_ACCELERATOR"] = "cpu"
@@ -150,11 +167,22 @@ def worker(options):
         aimdo.set_simple_vram_headroom(headroom)
     from dinkster_inference import memory_management, memory_reservations, model_management as mm
     from dinkster_inference import model_patcher, model_prefetch as prefetch, ops
-    from dinkster_inference.expert_tiles import ExpertTiles
+    from dinkster_inference.expert_tiles import ExpertTiles, ExpertTileSource
     from compare_block_streaming import digest, trace_summary
 
     if not options.cpu_smoke and options.mode == "offloaded":
         memory_management.aimdo_enabled = True
+
+    routed_module = None
+    if options.aligned_model:
+        # The model file is a pinned local checkout, not fetched or evaluated
+        # from checkpoint metadata. Keep this diagnostic out of product loading.
+        if digest(options.aligned_model) != "726cfb9f3e8cc06f593b6d1dc674c1560c4645041e78c2756290c5cf30acebf5":
+            raise ValueError("Expected the qualified aligned-callable MAGI-2 model source")
+        spec = importlib.util.spec_from_file_location("qualified_magi2", options.aligned_model)
+        routed_module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = routed_module
+        spec.loader.exec_module(routed_module)
 
     class Pair(torch.nn.Module):
         def __init__(self):
@@ -163,11 +191,44 @@ def worker(options):
             common = dict(tile_size=options.tile_size, operations=operations, device="cpu")
             self.gate_up = ExpertTiles(options.experts, options.width, 2 * options.hidden, **common)
             self.down = ExpertTiles(options.experts, options.hidden, options.width, **common)
+            if routed_module is not None:
+                dims = routed_module.Dimensions(heads=1, experts=256, routed=512, top_k=4)
+                self.routed = routed_module.RoutedExperts(2, dims, device="cpu", operations=operations)
+                bias = torch.full((256,), -10.0)
+                bias[[0, 3, 11, 15]] = torch.tensor([7.0, 6.0, 8.0, 9.0])
+                self.routed.load_state_dict({"router.weight": torch.zeros(256, 512), "router.expert_bias": bias})
 
         def get_dynamic_vram__units(self):
-            return list(zip(self.gate_up.tiles, self.down.tiles)), []
+            return list(zip(self.gate_up.tiles, self.down.tiles)), [self.routed.router] if routed_module is not None else []
 
         def forward(self, x, cancel=False):
+            if routed_module is not None:
+                source = ExpertTileSource({2: (self.gate_up, self.down)})
+                owner = self
+
+                class CheckedSource:
+                    @contextmanager
+                    def acquire(self, layer, start, stop, **kwargs):
+                        if (layer, start, stop) != (2, 0, 16):
+                            raise AssertionError("Routing escaped the complete real aligned tile")
+                        with source.acquire(layer, start, stop, **kwargs) as (gate, down):
+                            def project(values, local_id):
+                                consumed.append(local_id)
+                                result = down(values, local_id)
+                                if cancel and local_id == 11:
+                                    records.record("cancel-tile-live", tile_index=0,
+                                                   tiles=[tile_state(owner.gate_up.tiles[0]), tile_state(owner.down.tiles[0])])
+                                    raise InterruptedError("cancellation inside live aligned projection lease")
+                                return result
+                            try:
+                                yield gate, project
+                            finally:
+                                expired.extend((gate, down))
+                with prefetch.graph_execution():
+                    result = self.routed(x, CheckedSource())
+                if not options.cpu_smoke and options.mode == "offloaded":
+                    native_peaks.append(aimdo.get_total_vram_usage())
+                return result
             units, _ = self.get_dynamic_vram__units()
             result = torch.empty((options.experts, options.tokens, options.width), device=device, dtype=dtype)
             with prefetch.graph_execution():
@@ -194,12 +255,21 @@ def worker(options):
 
     torch.manual_seed(options.seed)
     model = Pair()
+    reference_banks = []
     generator = torch.Generator(device="cpu").manual_seed(options.seed)
     # Construct one tile at a time. No BF16 or FP32 bank is ever materialized.
     for bank in (model.gate_up, model.down):
+        references = []
         for index, tile in enumerate(bank.tiles):
             if options.real_slices:
-                tile.load_state_dict(real_weight(options, "W_gate_up" if bank is model.gate_up else "W_down", (0, 17)[index]))
+                projection = "W_gate_up" if bank is model.gate_up else "W_down"
+                ids = range(16) if options.aligned_model else ((0, 17)[index],)
+                states = [real_weight(options, projection, expert) for expert in ids]
+                if options.aligned_model:
+                    references = [state["weight"][0].clone() for state in states]
+                    tile.load_state_dict({"weight": torch.cat([state["weight"] for state in states])})
+                else:
+                    tile.load_state_dict(states[0])
                 continue
             shape = (tile.num_experts, tile.out_features, tile.in_features)
             weight = torch.randint(-16, 17, shape, dtype=torch.int8, generator=generator)
@@ -208,11 +278,15 @@ def worker(options):
                 "weight": weight, "weight_scale": scale,
                 "comfy_quant": torch.tensor(list(b'{"format":"int8_tensorwise"}'), dtype=torch.uint8),
             })
+        reference_banks.append(references)
     packed_bytes = sum(memory_management.vram_aligned_size([tile.weight, tile.bias])
                        for bank in (model.gate_up, model.down) for tile in bank.tiles)
     if not options.real_slices and not options.cpu_smoke and options.mode == "offloaded" and packed_bytes <= options.budget_gib * 1024 ** 3:
         raise ValueError("The offload budget must force eviction of the packed bank")
     x = torch.linspace(-0.5, 0.7, options.tokens * options.width, device=device, dtype=dtype).reshape(options.tokens, options.width)
+    expected = aligned_reference(x, reference_banks) if options.aligned_model else None
+    del reference_banks
+    consumed, expired, reference_errors = [], [], []
     native_peaks = []
     patcher = None
     tile_names = {id(tile): f"{name}.tiles.{index}"
@@ -303,6 +377,9 @@ def worker(options):
                 result = measure(f"sweep-{index}", lambda: model(x))
                 if not torch.isfinite(result).all():
                     raise RuntimeError("Nonfinite expert output")
+                if expected is not None:
+                    reference_errors.append(float((result.float() - expected.float()).abs().max()))
+                    torch.testing.assert_close(result, expected, rtol=0.002, atol=0.002)
                 outputs.append(result.float().cpu().numpy())
                 np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
                 records.record("outputs-saved", completed_outputs=len(outputs))
@@ -316,11 +393,24 @@ def worker(options):
             if not options.cpu_smoke:
                 torch.cuda.synchronize()
             records.record("cancel-after")
+            if options.aligned_model:
+                for call in expired:
+                    try:
+                        call(x, 0)
+                    except RuntimeError as error:
+                        if "outside its context" not in str(error):
+                            raise
+                    else:
+                        raise AssertionError("Aligned lease callable survived exit")
+                expired.clear()
             if prefetch.PREFETCH_QUEUES or mm.PREFETCHED_CASTS or mm.PENDING_VBAR_CASTS or mm.SCRATCH_HOLDS:
                 raise RuntimeError("Cancellation left owned casts, queues or scratch")
             result = measure("cancel-reuse", lambda: model(x))
             if not torch.isfinite(result).all():
                 raise RuntimeError("Nonfinite expert output after cancellation")
+            if expected is not None:
+                reference_errors.append(float((result.float() - expected.float()).abs().max()))
+                torch.testing.assert_close(result, expected, rtol=0.002, atol=0.002)
             outputs.append(result.float().cpu().numpy())
             np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
             records.record("outputs-saved", completed_outputs=len(outputs))
@@ -341,7 +431,9 @@ def worker(options):
     reloaded = any(phase.get("outcome") == "verified_eviction"
                    and sweeps.get(phase["name"].replace("evict-", "sweep-").removesuffix("-result"), {}).get("transfer", {}).get("h2d_bytes", 0)
                    for phase in phases)
-    summary = {"scope": "real layer-2 experts 0 and 17" if options.real_slices else "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
+    summary = {"scope": "real complete layer-2 BF16 tile [0,16), synthetic single-head routing" if options.aligned_model else "real layer-2 experts 0 and 17" if options.real_slices else "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
+               "model_source_sha256": digest(options.aligned_model) if options.aligned_model else None,
+               "consumed_tile_local_ids": sorted(set(consumed)), "independent_reference_max_errors": reference_errors,
                "format": options.format if options.real_slices else "int8",
                "math": f"selected-expert decode then {dtype} linear; no native FP4",
                "fixture_sha256": fixture_hashes,
@@ -372,11 +464,23 @@ def main():
     parser.add_argument("--cpu-smoke", action="store_true")
     parser.add_argument("--real-slices", type=Path, help="Existing local released layer-2 fixtures; reads occur only during setup")
     parser.add_argument("--format", choices=("bf16", "int8-row", "nvfp4"), default="bf16")
+    parser.add_argument("--aligned-model", type=Path, help="Pinned local aligned-callable MAGI-2 model.py; qualifies a complete real BF16 tile")
     parser.add_argument("--mode", choices=("resident", "offloaded"), help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.real_slices:
         options.real_slices = options.real_slices.resolve()
         options.experts, options.tile_size, options.width, options.hidden = 2, 1, 512, 2048
+    if options.aligned_model:
+        if not options.real_slices or options.format != "bf16":
+            parser.error("Aligned routing requires the complete real BF16 fixture")
+        options.aligned_model = options.aligned_model.resolve()
+        options.experts, options.tile_size = 16, 16
+        receipt = json.loads((options.real_slices / "aligned-tile-receipt.json").read_text())
+        if receipt["revision"] != "43a3c128df8df62625dde2742306ce401c3cef34" or len(receipt["files"]) != 32:
+            parser.error("Expected all 32 real projection slices from the pinned release")
+        for name, expected_hash in receipt["files"].items():
+            if hashlib.sha256((options.real_slices / name).read_bytes()).hexdigest() != expected_hash:
+                parser.error("Complete aligned fixture digest mismatch")
     if min(options.experts, options.tile_size, options.width, options.hidden, options.tokens, options.repeats) <= 0 or not 0 < options.budget_gib < 23:
         parser.error("Geometry/repeats must be positive; budget must be between 0 and 23 GiB")
     if options.repeats < 2:
