@@ -353,6 +353,75 @@ def test_adapter_matrix_reuse_keeps_scaling_mutation_and_retry_independent(monke
     assert first.weights[0] is up and second.weights[1] is down
 
 
+@pytest.mark.parametrize("failure", [None, RuntimeError, dinkster_inference.model_management.InterruptProcessingException])
+def test_removing_neighbor_selection_preserves_inflight_worker_and_retry(monkeypatch, failure):
+    model = torch.nn.Sequential(network()[0])
+    x = torch.arange(24, dtype=torch.float32).reshape(2, 12) / 16
+    plain = model(x)
+    sources = [lora(20, 12, alpha=alpha) for alpha in (1.5, 4.5)]
+    strengths = (0.75, -0.25)
+    expected = [plain + torch.nn.functional.linear(
+        torch.nn.functional.linear(x, source.weights[1]), source.weights[0]
+    ) * (source.weights[2] / 3 * strength) for source, strength in zip(sources, strengths)]
+    patcher = dynamic_patcher(model, monkeypatch)
+    groups = [hook_group(patcher, {"0.weight": source}, strength, 1.0)[0]
+              for source, strength in zip(sources, strengths)]
+    entered, resume = threading.Event(), threading.Event()
+    parent = threading.get_ident()
+    original_h = LoRAAdapter.h
+    fail_next = failure is not None
+
+    def overlap(adapter, *args):
+        nonlocal fail_next
+        if threading.get_ident() != parent:
+            entered.set()
+            assert resume.wait(10), "neighbor did not finish removal"
+        elif fail_next:
+            fail_next = False
+            raise failure("neighbor adapter failed")
+        return original_h(adapter, *args)
+
+    def worker():
+        torch.testing.assert_close(model(x), expected[0])
+        # The copied selection remains usable after both parent contexts exit.
+        torch.testing.assert_close(model(x), expected[0])
+        patcher.cleanup()
+        torch.testing.assert_close(model(x), plain)
+
+    pool = multigpu.MultiGPUThreadPool([CPU])
+    monkeypatch.setattr(LoRAAdapter, "h", overlap)
+    try:
+        with memory_reservations.job():
+            patcher.pre_run()
+            patcher.apply_hooks(groups[0])
+            pool.submit(CPU, worker)
+            assert entered.wait(10), "copied worker did not enter its adapter"
+            first_weights = model.dynamic_hook_adapters.device_weights
+            patcher.cleanup()
+        assert first_weights
+        with memory_reservations.job():
+            patcher.pre_run()
+            patcher.apply_hooks(groups[1])
+            if failure is not None:
+                with pytest.raises(failure, match="neighbor adapter failed"):
+                    model(x)
+            torch.testing.assert_close(model(x), expected[1])
+            second_weights = model.dynamic_hook_adapters.device_weights
+            patcher.cleanup()
+            torch.testing.assert_close(model(x), plain)
+        assert not second_weights
+        assert first_weights
+        torch.testing.assert_close(model(x), plain)
+        resume.set()
+        _, error = pool.get_result(CPU)
+        assert error is None
+        assert not first_weights
+        torch.testing.assert_close(model(x), plain)
+    finally:
+        resume.set()
+        pool.shutdown()
+
+
 @pytest.mark.parametrize("second_fails", [False, True])
 def test_overlapping_calls_do_not_share_temporary_adapter_weights(monkeypatch, second_fails):
     from concurrent.futures import ThreadPoolExecutor
