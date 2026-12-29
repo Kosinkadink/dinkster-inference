@@ -3,8 +3,10 @@
 Default geometry matches one released MAGI-2 routed bank pair, not its weights
 or routing distribution. This is a synthetic full-sweep transport experiment,
 not model parity or a quality test. --real-slices instead uses existing local
-layer-2 experts 0 and 17, with explicit patcher eviction between sweeps. This
-small-subset test does not establish automatic eviction under model pressure.
+layer-2 experts 0 and 17. The first forward can populate lazy resident pages;
+only then does explicit eviction precede an uninterrupted reload forward.
+Cancellation and reuse run separately afterward. This small-subset test does
+not establish automatic eviction under model pressure.
 No downloads or external code are used.
 Each mode flushes a phases.jsonl journal before assertions; it survives failed
 runs even when outputs and the final summary cannot be written. An empty
@@ -47,22 +49,23 @@ class PhaseRecords:
 
     def evict(self, name, patcher, device):
         before = self.record(name + "-before")
+        resident = before["loaded_bytes"]
         try:
-            freed = patcher.partially_unload(device, memory_to_free=1e30)
+            # An empty unload can lower the native watermark. Leave it alone
+            # when no residency was observed instead of forcing scratch-only.
+            freed = patcher.partially_unload(device, memory_to_free=1e30) if resident > 0 else 0
         except BaseException as error:
             self.record(name + "-error", error_type=type(error).__name__, error=str(error))
             raise
-        after = self.record(name, freed_bytes=freed)
-        resident = before["loaded_bytes"]
+        after = self.record(name, freed_bytes=freed, eviction_attempted=resident > 0)
         if resident == 0 and freed == 0 and after["loaded_bytes"] == 0:
             outcome = "no_resident_bytes"
         elif resident > 0 and freed > 0 and after["loaded_bytes"] < resident:
-            outcome = "verified_eviction"
+            outcome = ("verified_eviction" if before["vbar_resident_pages"] > 0
+                       and after["vbar_loaded_bytes"] < before["vbar_loaded_bytes"] else "non_vbar_eviction")
         else:
             outcome = "failed_to_free_verified_residency" if resident > 0 else "inconsistent_free_count"
         self.record(name + "-result", outcome=outcome)
-        if outcome not in ("no_resident_bytes", "verified_eviction"):
-            raise RuntimeError(f"{name}: {outcome}")
         return outcome
 
 
@@ -294,35 +297,34 @@ def worker(options):
                 measure("load", lambda: model.to(device))
             outputs = []
             for index in range(options.repeats):
-                if patcher is not None and options.real_slices:
+                if index > 0 and patcher is not None and options.real_slices:
                     torch.cuda.synchronize()
                     records.evict(f"evict-{index}", patcher, torch.device("cpu"))
-                if index == 1:
-                    records.record("cancel-before")
-                    try:
-                        model(x, cancel=True)
-                    except InterruptedError:
-                        records.record("cancel-caught")
-                    if not options.cpu_smoke:
-                        torch.cuda.synchronize()
-                    records.record("cancel-after")
-                    if prefetch.PREFETCH_QUEUES or mm.PREFETCHED_CASTS or mm.PENDING_VBAR_CASTS or mm.SCRATCH_HOLDS:
-                        raise RuntimeError("Cancellation left owned casts, queues or scratch")
-                    if patcher is not None and options.real_slices:
-                        torch.cuda.synchronize()
-                        records.evict("evict-after-cancel", patcher, torch.device("cpu"))
                 result = measure(f"sweep-{index}", lambda: model(x))
                 if not torch.isfinite(result).all():
                     raise RuntimeError("Nonfinite expert output")
                 outputs.append(result.float().cpu().numpy())
+                np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
+                records.record("outputs-saved", completed_outputs=len(outputs))
                 del result
-            if not options.cpu_smoke and options.mode == "offloaded":
-                sweeps = [phase for phase in phases if "transfer" in phase and phase["name"].startswith("sweep-")]
-                if len(sweeps) != options.repeats or not all(phase["transfer"]["h2d_bytes"] for phase in sweeps):
-                    raise RuntimeError("The traces did not prove repeated eviction/reload transfers")
-                if options.real_slices and not any(phase.get("outcome") == "verified_eviction"
-                                                   and phase["name"] != "evict-0-result" for phase in phases):
-                    raise RuntimeError("No verified resident eviction; reload proof is incomplete")
+
+            records.record("cancel-before")
+            try:
+                model(x, cancel=True)
+            except InterruptedError:
+                records.record("cancel-caught")
+            if not options.cpu_smoke:
+                torch.cuda.synchronize()
+            records.record("cancel-after")
+            if prefetch.PREFETCH_QUEUES or mm.PREFETCHED_CASTS or mm.PENDING_VBAR_CASTS or mm.SCRATCH_HOLDS:
+                raise RuntimeError("Cancellation left owned casts, queues or scratch")
+            result = measure("cancel-reuse", lambda: model(x))
+            if not torch.isfinite(result).all():
+                raise RuntimeError("Nonfinite expert output after cancellation")
+            outputs.append(result.float().cpu().numpy())
+            np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
+            records.record("outputs-saved", completed_outputs=len(outputs))
+            del result
             records.record("execution-passed")
         except BaseException as error:
             records.record("execution-failed", error_type=type(error).__name__, error=str(error))
@@ -334,7 +336,11 @@ def worker(options):
                 mm.unload_all_models()
             mm.reset_cast_buffers()
             records.record("cleanup-after")
-    np.savez(options.output_dir / f"{options.mode}-outputs.npz", *outputs)
+    sweeps = {phase["name"]: phase for phase in phases if "transfer" in phase and phase["name"].startswith("sweep-")}
+    transport = len(sweeps) == options.repeats and all(phase["transfer"]["h2d_bytes"] for phase in sweeps.values())
+    reloaded = any(phase.get("outcome") == "verified_eviction"
+                   and sweeps.get(phase["name"].replace("evict-", "sweep-").removesuffix("-result"), {}).get("transfer", {}).get("h2d_bytes", 0)
+                   for phase in phases)
     summary = {"scope": "real layer-2 experts 0 and 17" if options.real_slices else "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
                "format": options.format if options.real_slices else "int8",
                "math": f"selected-expert decode then {dtype} linear; no native FP4",
@@ -345,6 +351,9 @@ def worker(options):
                "device_name": "cpu" if options.cpu_smoke else torch.cuda.get_device_name(),
                "power_limits": power, "packed_bytes": packed_bytes, "budget_gib": options.budget_gib,
                "geometry": {key: getattr(options, key) for key in ("experts", "tile_size", "width", "hidden", "tokens", "seed")},
+               "qualification": {"repeated_h2d_transport": bool(transport),
+                                 "verified_resident_eviction_and_reload": bool(reloaded),
+                                 "cancellation_cleanup_and_reuse": True},
                "phases": phases}
     (options.output_dir / f"{options.mode}-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
@@ -387,16 +396,23 @@ def main():
     for mode in ("resident", "offloaded"):
         subprocess.run([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--mode", mode], check=True, timeout=3600)
     with np.load(options.output_dir / "resident-outputs.npz") as left, np.load(options.output_dir / "offloaded-outputs.npz") as right:
-        if left.files != right.files:
-            raise RuntimeError("Paired sweep outputs differ in structure")
+        complete = left.files == right.files and len(left.files) == options.repeats + 1
         errors = []
-        for key in left.files:
-            np.testing.assert_array_equal(left[key], right[key])
+        exact = complete
+        for key in sorted(set(left.files) & set(right.files)):
+            exact = exact and np.array_equal(left[key], right[key])
             errors.append(float(np.max(np.abs(left[key] - right[key]))))
     summary = {"source": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                "dirty": dirty, "cpu_smoke": options.cpu_smoke, "max_errors": errors,
+               "output_comparison": {"complete": complete, "exact": bool(exact)},
                "results": {mode: json.loads((options.output_dir / f"{mode}-summary.json").read_text()) for mode in ("resident", "offloaded")}}
     (options.output_dir / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
+    if not exact:
+        raise RuntimeError("Paired outputs differ; comparison evidence was saved")
+    if not options.cpu_smoke:
+        qualification = summary["results"]["offloaded"]["qualification"]
+        if not qualification["repeated_h2d_transport"] or (options.real_slices and not qualification["verified_resident_eviction_and_reload"]):
+            raise RuntimeError("Transport or resident eviction/reload proof incomplete; comparison evidence was saved")
 
 
 if __name__ == "__main__":
