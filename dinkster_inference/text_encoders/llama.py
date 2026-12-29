@@ -42,24 +42,46 @@ def dense_decode_layout(model, *, resident=False, device=None, graph_owner=None)
     metadata = None if graph_owner is None else graph_owner._graph_metadata
     trees = (metadata.refresh(model.layers) if metadata is not None
              else tuple(tuple(layer.modules()) for layer in model.layers))
-    records = []
-    for layer, modules in zip(model.layers, trees):
+    cached = None if graph_owner is None else getattr(graph_owner, "_decode_layout", None)
+    unchanged = cached is not None and len(trees) == len(cached[1])
+    for index, (layer, modules) in enumerate(zip(model.layers, trees)):
         block = getattr(layer, "_v_block", None)
         if device is not None and any(
             tensor.device != device for module in modules if not hasattr(module, "_v")
             for tensor in (*module.parameters(recurse=False), *module.buffers(recurse=False))
         ):
             return False
-        slots = [tuple(module._v) for module in modules if hasattr(module, "_v")]
-        if block is None or not slots:
-            return False
-        records.append((tuple(block), slots))
-    layout_key = tuple((id(block[0]), block[1:], tuple((id(slot[0]), slot[1:]) for slot in slots))
-                       for block, slots in records)
-    cached = None if graph_owner is None else getattr(graph_owner, "_decode_layout", None)
-    if cached is not None and layout_key == cached[0]:
-        intervals = cached[1]
+        if unchanged:
+            old_layer, old_block, readers = cached[1][index]
+            unchanged = (layer is old_layer and block is old_block
+                         and len(modules) == len(readers))
+            if unchanged:
+                for module, (old_module, old_slot) in zip(modules, readers):
+                    if module is not old_module or getattr(module, "_v", cached[2]) is not old_slot:
+                        unchanged = False
+                        break
+    if unchanged:
+        intervals = cached[0]
     else:
+        # Changed live slots take the full coverage check. Residency is never
+        # cached across recorder startup or either admission boundary.
+        records = []
+        readers = []
+        missing = object()
+        cacheable = True
+        for layer, modules in zip(model.layers, trees):
+            block = getattr(layer, "_v_block", None)
+            fields = tuple((module, getattr(module, "_v", missing)) for module in modules)
+            slots = [tuple(slot) for _, slot in fields if slot is not missing]
+            if block is None or not slots:
+                return False
+            records.append((tuple(block), slots))
+            # Only immutable native placement tuples can be witnessed by
+            # identity. Mutable/custom values retain full coverage validation.
+            cacheable = cacheable and all(type(slot) is tuple and len(slot) == 3
+                                         and type(slot[1]) is int and type(slot[2]) is int
+                                         for slot in (block, *(slot for _, slot in fields if slot is not missing)))
+            readers.append((layer, block, fields))
         intervals = []
         for block, slots in records:
             if any(slot[0] is not block[0] for slot in slots):
@@ -77,7 +99,7 @@ def dense_decode_layout(model, *, resident=False, device=None, graph_owner=None)
                 return False
             intervals.append((block[0], block[1], end))
         if graph_owner is not None:
-            graph_owner._decode_layout = (layout_key, intervals)
+            graph_owner._decode_layout = (intervals, readers, missing) if cacheable else None
     residency = {}
     for bar, start, end in intervals:
         if resident:

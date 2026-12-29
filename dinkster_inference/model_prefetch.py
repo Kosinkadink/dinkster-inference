@@ -811,7 +811,8 @@ class GraphModuleMetadata:
         if self.weight_signature is None:
             return False
         for module, slots, names, fields in self.weight_readers:
-            if (slots != (id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None)))
+            if (slots[0] != id(getattr(module, "_v", None))
+                    or slots[1] != id(getattr(module, "_v_signature", None))
                     or names != self.weight_names(module)):
                 return False
             for name, function_name, expected in fields:
@@ -828,7 +829,11 @@ class GraphModuleMetadata:
                     device, dtype, shape, pointer = expected[3]
                     if value.device != device or value.dtype != dtype or value.shape != shape or value.data_ptr() != pointer:
                         return False
-                if tuple(id(fn) for fn in getattr(module, function_name, ())) != expected[4]:
+                functions = getattr(module, function_name, ())
+                if type(functions) in (tuple, list):
+                    if len(functions) != len(expected[4]) or (functions and any(id(fn) != old for fn, old in zip(functions, expected[4]))):
+                        return False
+                elif tuple(id(fn) for fn in functions) != expected[4]:
                     return False
         return True
 
