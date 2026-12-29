@@ -88,7 +88,8 @@ def step_noise_sampler(model, seed=None):
     A seeded run keeps the values it had when these draws came from torch's global streams, which
     preparing the initial noise used to seed. A non-CPU stream starts at the seed. On CPU the
     draws continue the stream that produced the initial noise: the caller that prepared the noise
-    passes its generator to sampling as noise_generator, and the sampler's model carries it.
+    passes its generator to sampling as noise_generator, an argument that goes with the call to
+    the model this sampler runs on. Nothing shared between calls holds it.
 
     Without that generator the place the initial noise left its stream at is not known, and the
     CPU stream gets a seed offset of its own. Every draw of such a call then differs from the
