@@ -1,9 +1,13 @@
 """Diagnostic only. Load after AIMDO bootstrap and before the H3 warmup.
 
-Call install('baseline' | 'fence' | 'scatter') once per fresh process. Keep
+Call install('baseline' | 'fence' | 'scatter' | 'kitchen') once per fresh process. Keep
 the same case, placement and attention callable; compare all four output
 digests against baseline before comparing synchronized sampling times.
 """
+
+from contextlib import ExitStack
+
+import torch
 
 from dinkster_inference.ldm.modules.sequence_exchange import SequenceRank, _shares
 
@@ -23,7 +27,41 @@ def install(mode):
 
         return original(rank, call, q, k, v, after_gathers)
 
-    SequenceRank._ulysses = {"baseline": original, "fence": fenced, "scatter": scatter}[mode]
+    SequenceRank._ulysses = {"baseline": original, "fence": fenced, "scatter": scatter, "kitchen": kitchen}[mode]
+
+
+def kitchen(rank, call, q, k, v, attend):
+    """One issuer per direction, on the actual producer streams. Never silently fall back."""
+    from dinkster_kitchen.ulysses import heads_to_seq, seq_to_heads
+
+    exchange = rank.exchange
+    if not q.is_cuda or q.dtype != torch.bfloat16 or q.size(1) % exchange.ranks:
+        raise ValueError("The Kitchen probe needs CUDA BF16 with evenly divided heads")
+    stream = torch.cuda.current_stream(q.device)
+    parts = exchange._meet(rank.index, (call, "tokens"), (stream, q, k, v))
+    streams = [p[0] for p in parts]
+    counts = [p[1].size(2) for p in parts]
+    gathered = None
+    if rank.index == 0:
+        if len(set(counts)) != 1 or any(not torch.cuda.can_device_access_peer(a.device, b.device)
+                                       for i, a in enumerate(streams) for j, b in enumerate(streams) if i != j):
+            raise ValueError("The Kitchen probe needs equal token counts and direct peers")
+        with ExitStack() as stack:
+            for producer in streams:
+                stack.enter_context(torch.cuda.stream(producer))
+            gathered = [seq_to_heads([part[at].transpose(1, 2) for part in parts]) for at in (1, 2, 3)]
+    gathered = exchange._meet(rank.index, (call, "gathered"), gathered)[0]
+    del parts, q, k, v
+    out = attend(*(group[rank.index].transpose(1, 2) for group in gathered))
+    del gathered
+    outputs = exchange._meet(rank.index, (call, "heads"), out.transpose(1, 2))
+    result = None
+    if rank.index == 0:
+        with ExitStack() as stack:
+            for producer in streams:
+                stack.enter_context(torch.cuda.stream(producer))
+            result = heads_to_seq(outputs, counts)
+    return exchange._meet(rank.index, (call, "returned"), result)[0][rank.index].transpose(1, 2)
 
 
 def scatter(rank, call, q, k, v, attend):
