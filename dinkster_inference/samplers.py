@@ -20,6 +20,7 @@ import dinkster_inference.patcher_extension
 import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
+import dinkster_inference.regional_conditioning
 import dinkster_inference.utils
 from dinkster_inference.internal_logging import detail
 import scipy.stats
@@ -252,8 +253,10 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
                 hooked_to_run[p.hooks] += [(p, i)]
         default_conds.append(default_c)
 
+    dinkster_inference.regional_conditioning.drop_unweighted(hooked_to_run)
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
+    shared = dinkster_inference.regional_conditioning.share_evaluations(hooked_to_run)
 
     model.current_patcher.prepare_state(timestep, model_options)
 
@@ -333,6 +336,7 @@ def _calc_cond_batch(model: BaseModel, conds: list[list[dict]], x_in: torch.Tens
                 output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
             else:
                 output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
+            output, batch_chunks = shared.expand(uuids, output, mult, area, cond_or_uncond)
 
             for o in range(batch_chunks):
                 cond_index = cond_or_uncond[o]
@@ -647,7 +651,7 @@ class KSamplerX0Inpaint:
             if "denoise_mask_function" in model_options:
                 denoise_mask = model_options["denoise_mask_function"](sigma, denoise_mask, extra_options={"model": self.inner_model, "sigmas": self.sigmas})
             latent_mask = 1. - denoise_mask
-            x = x * denoise_mask + self.inner_model.inner_model.scale_latent_inpaint(x=x, sigma=sigma, noise=self.noise, latent_image=self.latent_image, denoise_mask=denoise_mask) * latent_mask
+            x = x * denoise_mask + self.inner_model.inner_model.scale_latent_inpaint(x=x, sigma=sigma, noise=self.noise, latent_image=self.latent_image, denoise_mask=denoise_mask, latent_shapes=model_options.get("latent_shapes")) * latent_mask
         out = self.inner_model(x, sigma, model_options=model_options, seed=seed)
         if denoise_mask is not None:
             out = out * denoise_mask + self.latent_image * latent_mask
@@ -1049,6 +1053,7 @@ def ksampler(sampler_name, extra_options={}, inpaint_options={}):
 def process_conds(model, noise, conds, device, latent_image=None, denoise_mask=None, seed=None, latent_shapes=None):
     for k in conds:
         conds[k] = conds[k][:]
+        dinkster_inference.regional_conditioning.resolve_masks(model, conds[k], noise, latent_shapes, device)
         resolve_areas_and_cond_masks_multidim(conds[k], noise.shape[2:], device)
 
     for k in conds:
@@ -1244,14 +1249,15 @@ class CFGGuider:
         return sampling_function(self.inner_model, x, timestep, self.conds.get("negative", None), self.conds.get("positive", None), self.cfg, model_options=model_options, seed=seed)
 
     def inner_sample(self, noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=None):
-        self.inner_model.latent_shapes = latent_shapes
+        latent_shapes = tuple(tuple(shape) for shape in latent_shapes) if latent_shapes is not None else None
 
         if latent_image is not None and torch.count_nonzero(latent_image) > 0: #Don't shift the empty latent image.
-            latent_image = self.inner_model.process_latent_in(latent_image)
+            latent_image = self.inner_model.process_latent_in(latent_image, latent_shapes=latent_shapes)
 
         self.conds = process_conds(self.inner_model, noise, self.conds, device, latent_image, denoise_mask, seed, latent_shapes=latent_shapes)
 
         extra_model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
+        extra_model_options["latent_shapes"] = latent_shapes
         extra_model_options.setdefault("transformer_options", {})["sample_sigmas"] = sigmas
         extra_args = {"model_options": extra_model_options, "seed": seed}
 
@@ -1268,7 +1274,7 @@ class CFGGuider:
                     state.load(model, patcher.load_device)
                     dinkster_inference.model_management.register_ephemeral_model(state)
         samples = executor.execute(self, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar)
-        return self.inner_model.process_latent_out(samples.to(torch.float32))
+        return self.inner_model.process_latent_out(samples.to(torch.float32), latent_shapes=latent_shapes)
 
     def outer_sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None, latent_shapes=None):
         self.inner_model, self.conds, self.loaded_models = dinkster_inference.sampler_helpers.prepare_sampling(self.model_patcher, noise.shape, self.conds, self.model_options)
