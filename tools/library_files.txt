@@ -11,6 +11,11 @@ tooling UPSTREAM_SYNC_GUARDED_PATHS
 documentation docs/control-keyframes.md
 documentation docs/clip-execution.md
 library comfy/__init__.py
+library dinkster_inference/expert_tiles.py
+library dinkster_inference/ldm/magi2/conditioning.py
+library dinkster_inference/ldm/magi2/sampling.py
+tests tests-unit/magi2_sampling_test.py
+tests tests-unit/magi2_wrapper_test.py
 library dinkster_inference/anonymous_file.py
 library dinkster_inference/audio.py
 library dinkster_inference/audio_encoders/audio_encoders.py
@@ -175,6 +180,7 @@ library dinkster_inference/ldm/lumina/controlnet.py
 library dinkster_inference/ldm/lumina/model.py
 library dinkster_inference/ldm/mage_flow/model.py
 library dinkster_inference/ldm/mage_flow/vae.py
+library dinkster_inference/ldm/magi2/model.py
 library dinkster_inference/ldm/minimax/audio_vae.py
 library dinkster_inference/ldm/minimax/controlnet.py
 library dinkster_inference/ldm/minimax/latent_upscaler.py
@@ -509,6 +515,7 @@ tests tests-unit/memory_reservations_writable_cuda.py
 tests tests-unit/memory_reservations_writeback_flip_cuda.py
 tests tests-unit/memory_reservations_qwen_writable_cuda.py
 tests tests-unit/memory_reservations_test.py
+tests tests-unit/magi2_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/minimax_sequence_split_test.py
