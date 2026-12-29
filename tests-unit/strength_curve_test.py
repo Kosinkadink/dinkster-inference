@@ -54,6 +54,8 @@ def test_strength_curve_gives_a_model_call_the_multiplier_of_its_sigma_where_key
 def test_bypass_adapters_follow_a_strength_curve_to_a_higher_sigma_on_the_matrices_already_converted(monkeypatch):
     torch.manual_seed(7)
     model = torch.nn.Sequential(ops.manual_cast.Linear(12, 6))
+    # manual_cast skips initialization because it normally loads checkpoint weights.
+    torch.nn.Linear.reset_parameters(model[0])
     model.model_loaded_weight_memory = 0
     monkeypatch.setattr(model_patcher.dinkster_aimdo.host_buffer, "HostBuffer", mock.MagicMock())
     # CPU construction reroutes to ModelPatcher, so build the dynamic patcher directly.
