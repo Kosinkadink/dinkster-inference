@@ -4,6 +4,12 @@ For Kitchen, pass attend=attend_bf16 or int8_attention to Ulysses. For Ring,
 kernel="bf16" or "ck_int8" supplies only the missing partial and update
 callbacks. Without a name, Ring requires partial and can merge in Torch.
 Only the split blocks see these callbacks, never the model's input encoders.
+
+A peer's worker waits for its device after every job. By default a peer runs each block
+as a job, so every rank's device is idle when a block is queued. With the transformer
+option "sequence_group_jobs" a peer runs all blocks of a group as one job on one
+exchange: the ranks meet only in attention, and each queues a block while its device
+still runs the one before.
 """
 
 import threading
@@ -20,11 +26,15 @@ class SplitRefused(RuntimeError):
 
 
 class SequenceRun:
-    def __init__(self, split, clones, pool):
+    def __init__(self, split, clones, pool, group_jobs=False):
         self.split = split
         self.devices = list(clones)
         self.models = [patcher.model.diffusion_model for patcher in clones.values()]
         self.pool = pool
+        # Whether a peer runs all blocks of a group as one job of its worker, and the
+        # groups whose peers have such a job that nobody has waited for yet.
+        self.group_jobs = group_jobs
+        self.open = []
         # A worker whose device setup failed returns errors without entering the
         # submitted function. Find that out before any peer waits in attention.
         for device in self.devices[1:]:
@@ -32,6 +42,18 @@ class SequenceRun:
             _, error = pool.get_result(device)
             if error is not None:
                 raise error
+
+    def close(self):
+        """Ends the groups the forward left before their last block, and waits for their
+        peers. Returns whether there was one."""
+        left = list(self.open)
+        for group in left:
+            try:
+                group.end(SequenceExchangeEnded("the forward left the block group before its last block"))
+            except BaseException:
+                # The caller raises what ended the forward.
+                pass
+        return bool(left)
 
 
 class SequenceSplit:
@@ -85,8 +107,17 @@ class SequenceSplit:
             raise SplitRefused("a sequence split needs a copy of the model on a second device "
                                "(multigpu.create_multigpu_deepclones before split_sequence)")
         options = {key: value for key, value in model_options.items() if key != "multigpu_clones"}
-        options["transformer_options"] = {**model_options.get("transformer_options", {}), self.key: SequenceRun(self, clones, pool)}
-        return executor(model, conds, x_in, timestep, options)
+        transformer_options = model_options.get("transformer_options", {})
+        run = SequenceRun(self, clones, pool, bool(transformer_options.get("sequence_group_jobs")))
+        options["transformer_options"] = {**transformer_options, self.key: run}
+        try:
+            result = executor(model, conds, x_in, timestep, options)
+        except BaseException:
+            run.close()
+            raise
+        if run.close():
+            raise SplitRefused("the forward left a block group before its last block")
+        return result
 
     def block(self, args, extra):
         options = args["transformer_options"]
@@ -112,6 +143,19 @@ def _worker(job):
         errors.append(error)
 
 
+def _group_worker(job):
+    # As _worker, for every block of the group: the rank meets the others only in attention,
+    # and its worker waits for its device once, after the last block.
+    group, rank, exchange, args, errors = job.pop()
+    try:
+        with exchange.rank(rank) as handle, torch.inference_mode(group.inference), torch.set_grad_enabled(group.grad):
+            for index in range(group.last + 1):
+                group._step(rank, handle, index, None, args)
+    except BaseException as error:
+        exchange.abort(error)
+        errors.append(error)
+
+
 class BlockGroup:
     """Keep each rank's rows on its device until the model needs tensors again."""
 
@@ -127,37 +171,101 @@ class BlockGroup:
         self.last = len(blocks[0]) - 1
         self.inference = torch.is_inference_mode_enabled()
         self.grad = torch.is_grad_enabled()
+        # With a job a group for each peer: the one exchange of all its blocks, the first
+        # rank's side of it, the peers' devices and what failed on them.
+        self.exchange = None
+        self.handle = None
+        self.submitted = []
+        self.errors = []
 
     def _rank(self, rank, exchange, index, original, args):
-        device = self.run.devices[rank]
         with exchange.rank(rank) as handle, torch.inference_mode(self.inference), torch.set_grad_enabled(self.grad):
-            if self.inputs[rank] is None:
-                local = self.take(rank, device, args)
-                for name, rows in self.rows.items():
-                    a, b = self.bounds[name][rank]
-                    local[name] = rows.narrow(self.dim, a, b - a).to(device)
-                self.inputs[rank] = local
-                # The outer runner selects the same cast granularity for all ranks.
-                if rank and self.options[rank].get("_block_prefetch", True):
-                    self.queues[rank] = model_prefetch.make_prefetch_queue(list(self.blocks[rank]), device, self.options[rank])
-            options = {**self.options[rank], "block_index": index, "optimized_attention_override": handle}
-            local = self.inputs[rank]
-            if rank:
-                block = self.blocks[rank][index]
-                model_prefetch.prefetch_queue_pop(self.queues[rank], device, block, malloc_scope="block")
-                result = self.peer(block, local, options)
-                if index == self.last:
-                    model_prefetch.prefetch_queue_pop(self.queues[rank], device, None, malloc_scope="block")
-            else:
-                result = original({**args, **local, "transformer_options": options})
-            if not handle.calls:
-                raise SplitRefused("the block bypassed sequence attention")
-            local.update(result)
+            self._step(rank, handle, index, original, args)
+
+    def _step(self, rank, handle, index, original, args):
+        device = self.run.devices[rank]
+        if self.inputs[rank] is None:
+            local = self.take(rank, device, args)
+            for name, rows in self.rows.items():
+                a, b = self.bounds[name][rank]
+                local[name] = rows.narrow(self.dim, a, b - a).to(device)
+            self.inputs[rank] = local
+            # The outer runner selects the same cast granularity for all ranks.
+            if rank and self.options[rank].get("_block_prefetch", True):
+                self.queues[rank] = model_prefetch.make_prefetch_queue(list(self.blocks[rank]), device, self.options[rank])
+        options = {**self.options[rank], "block_index": index, "optimized_attention_override": handle}
+        local = self.inputs[rank]
+        calls = handle.calls
+        if rank:
+            block = self.blocks[rank][index]
+            model_prefetch.prefetch_queue_pop(self.queues[rank], device, block, malloc_scope="block")
+            result = self.peer(block, local, options)
+            if index == self.last:
+                model_prefetch.prefetch_queue_pop(self.queues[rank], device, None, malloc_scope="block")
+        else:
+            result = original({**args, **local, "transformer_options": options})
+        if handle.calls == calls:
+            raise SplitRefused("the block bypassed sequence attention")
+        local.update(result)
+
+    def end(self, error=None):
+        """Waits for the peers of a group that each run it as one job, after ending their
+        exchange when `error` stopped the first rank, and raises what failed."""
+        if self not in self.run.open:
+            return
+        self.run.open.remove(self)
+        if error is not None:
+            self.exchange.abort(error)
+            self.errors.append(error)
+        for device in self.submitted:
+            _, failed = self.run.pool.get_result(device)
+            if failed is not None:
+                self.errors.append(failed)
+        if self.errors:
+            raise next((failed for failed in self.errors if not isinstance(failed, SequenceExchangeEnded)), self.errors[0])
+
+    def _joined(self):
+        for name, rows in self.rows.items():
+            for (a, b), local in zip(self.bounds[name], self.inputs):
+                mine = rows.narrow(self.dim, a, b - a)
+                share = local[name]
+                if share.device != mine.device or share.data_ptr() != mine.data_ptr():
+                    mine.copy_(share.to(rows.device))
+        if self.final_group:
+            counts = tuple(sum(b - a for a, b in spans) for spans in zip(*self.bounds.values()))
+            split = self.run.split
+            split.ran[(split.mode, tuple(map(str, self.run.devices)), counts)] += 1
+        return self.rows
+
+    def _block_of_group(self, index, original, args):
+        """The first rank's block where each peer runs the group as one job: the peers are
+        given the group with its first block and waited for after its last. A rank queues
+        a block while its device still runs the one before, and nothing but attention has
+        the ranks wait for each other."""
+        run = self.run
+        try:
+            if self.exchange is None:
+                split = run.split
+                self.exchange = SequenceExchange(len(run.devices), split.mode, partial=split.partial,
+                                                 update=split.update, attend=split.attend)
+                self.handle = self.exchange.rank(0)
+                run.open.append(self)
+                for rank, device in enumerate(run.devices[1:], 1):
+                    run.pool.submit(device, _group_worker, [(self, rank, self.exchange, args, self.errors)])
+                    self.submitted.append(device)
+            self._step(0, self.handle, index, original, args)
+            if index != self.last:
+                return {name: self for name in self.rows}
+            self.exchange._finish(0, self.handle.calls)
+        except BaseException as error:
+            self.end(error)
+            raise
+        self.end()
+        return self._joined()
 
     def block(self, index, original, args):
         run = self.run
         split = run.split
-        exchange = SequenceExchange(len(run.devices), split.mode, partial=split.partial, update=split.update, attend=split.attend)
         # Peer copies must not target the caller's device-private allocation graph.
         graph = model_prefetch.MALLOC_GRAPHS.get(threading.get_ident())
         if graph is not None and graph._comfy_active:
@@ -166,6 +274,9 @@ class BlockGroup:
         else:
             graph = None
         try:
+            if run.group_jobs:
+                return self._block_of_group(index, original, args)
+            exchange = SequenceExchange(len(run.devices), split.mode, partial=split.partial, update=split.update, attend=split.attend)
             submitted = []
             errors = []
             try:
@@ -184,16 +295,7 @@ class BlockGroup:
                 raise next((error for error in errors if not isinstance(error, SequenceExchangeEnded)), errors[0])
             if index != self.last:
                 return {name: self for name in self.rows}
-            for name, rows in self.rows.items():
-                for (a, b), local in zip(self.bounds[name], self.inputs):
-                    mine = rows.narrow(self.dim, a, b - a)
-                    share = local[name]
-                    if share.device != mine.device or share.data_ptr() != mine.data_ptr():
-                        mine.copy_(share.to(rows.device))
-            if self.final_group:
-                counts = tuple(sum(b - a for a, b in spans) for spans in zip(*self.bounds.values()))
-                split.ran[(split.mode, tuple(map(str, run.devices)), counts)] += 1
-            return self.rows
+            return self._joined()
         finally:
             if graph is not None:
                 graph._comfy_active = True
