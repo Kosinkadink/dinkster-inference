@@ -32,7 +32,9 @@ try {
     "$((Get-Date).ToString('o')) START $Mode $($Extra -join ' ')" | Out-File "$out\chain.log" -Encoding ascii -Append
     # Another script of this directory takes no mode.
     $first = if ($Script -eq 'hooks_exact_gpu.py') { @($Mode) } else { @() }
-    & $python -u "$PSScriptRoot\$Script" @first --out $out @Extra *>> "$out\run.log"
+    # Through cmd, so a line on stderr (the offloader's native log writes there) is logged instead of ending the run.
+    $quoted = (@($python, '-u', "$PSScriptRoot\$Script") + $first + @('--out', $out) + $Extra | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    cmd /c "$quoted >> `"$out\run.log`" 2>&1"
     $code = $LASTEXITCODE
     "$((Get-Date).ToString('o')) END exit $code" | Out-File "$out\chain.log" -Encoding ascii -Append
     nvidia-smi --query-gpu=name,uuid,memory.total,memory.used,utilization.gpu --format=csv | Out-File "$out\gpu-after.txt" -Encoding ascii

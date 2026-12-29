@@ -1,0 +1,1658 @@
+{
+ "library": "~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-e9103b27\\dinkster_inference\\samplers.py",
+ "offloader": "dinkster_aimdo.control",
+ "torch": "2.16.0+cu132",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "arguments": {
+  "out": "~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\gpu-run-hooks-exact\\run73-overlap-two-jobs-shared-e9103b27-small",
+  "up_std": 0.004,
+  "patchers": "shared",
+  "stagger_calls": 0
+ },
+ "shape": [
+  320,
+  512,
+  22
+ ],
+ "steps": 6,
+ "cfg": 2.0,
+ "seed": 2374,
+ "runs": {
+  "base": {
+   "sha256": "7a36af9f39fed5395aaff4be16c0798dd24f1b8a171b3a12d326f957a3ac9b94",
+   "seconds": 47.102408300037496,
+   "model_calls": 12,
+   "job": 2807031566160,
+   "peak_device_used_mib": 22577.23046875,
+   "peak_torch_allocated_mib": 789.71337890625,
+   "copies_left_after_run": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "serialized_selection": 0
+   },
+   "hook_patches_left": false,
+   "process_rss_gib": 3.312122344970703,
+   "commit_fraction": 0.32302024010194214,
+   "calls": [
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308618.5211311,
+     "end": 308623.9655626,
+     "output_sha256": "54ab8fbe9db2da3e441fba8fbcbb0e7e65dc4d0212b2372a1e2ef88bbd0766a7",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 66.95751953125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 1.0,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308623.9666473,
+     "end": 308627.6878036,
+     "output_sha256": "c85d89e283960d55c3b69b8f84b1fcdcbff84c6d22333eec89cc047b473da9a9",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "6771a25e9845ab6291eb46021ca58def221f20987e69da3d23d9f8dbe4f605c9",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308627.6900722,
+     "end": 308631.4313762,
+     "output_sha256": "ef5cd389a8ec4cbd9a81d53079c971ce705b0d8499c18296933a66907c752ac3",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "6771a25e9845ab6291eb46021ca58def221f20987e69da3d23d9f8dbe4f605c9",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308631.4326239,
+     "end": 308635.1672842,
+     "output_sha256": "b74cc0c6fa60cd8a08f88c876c2b4342a105b516391fce92eff215e08716cda0",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "81e9cb14d4ea44bbd1a235af8162e95ea48b54d45cca3c2d77c03b439a08d16b",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308635.1686876,
+     "end": 308638.9031916,
+     "output_sha256": "3b9f29a858ac20412b0b719053a341d28283fe85a89d7911a594f9b65b86e3f2",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "81e9cb14d4ea44bbd1a235af8162e95ea48b54d45cca3c2d77c03b439a08d16b",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308638.9041913,
+     "end": 308642.6427186,
+     "output_sha256": "7847ba560c050a92e2f6b13133c836c10e9eedd039540be987776fce3f91fbde",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "70fe30523fd552b8b1488e0d5b6518894d03d39ae72d86b00deb6b2a407e0cee",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308642.6440438,
+     "end": 308646.3857629,
+     "output_sha256": "8bcb36aaa5a23917b7894caf159fc7a3915996dee1f78229ceffb4f5cf661f5b",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "70fe30523fd552b8b1488e0d5b6518894d03d39ae72d86b00deb6b2a407e0cee",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308646.3867231,
+     "end": 308650.1326776,
+     "output_sha256": "60f4205d03c45a1e7db5852ad9936eb14f28ef79db0707d9f86abe9cd2d381a4",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "02c59f1d32976f685b7ba53b6b14770872b7d61f888cbbad3e6974da959cc772",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308650.1340157,
+     "end": 308653.8792808,
+     "output_sha256": "ffc098fa03cb06e1e25dc2c6354d14e1953d0175ebfa5da9a0e52311dfea3fa6",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "02c59f1d32976f685b7ba53b6b14770872b7d61f888cbbad3e6974da959cc772",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308653.8802487,
+     "end": 308657.624955,
+     "output_sha256": "eb3c00fa77546b5c51d11ba1ac765b31b96bb62064937b490da2a8ce25929686",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "15787a226e5ec5d30cd69e17e145134d8e65ad685cfe22446de06d5d65ffaaa2",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308657.6262831,
+     "end": 308661.3764009,
+     "output_sha256": "b6caeb0a6e52edbc58faf71ef1d95757120fd0e3ef212c969ef2175e8ff87e23",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031566160,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "15787a226e5ec5d30cd69e17e145134d8e65ad685cfe22446de06d5d65ffaaa2",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308661.3773819,
+     "end": 308665.1284335,
+     "output_sha256": "fb5bb3b86aa2faf6224b3cbac41b5ef420564552b26b644ba2102f0d6ea2d5a8",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    }
+   ]
+  },
+  "crossed-alternating": {
+   "sha256": "01c13bf13647de7f94f725a81dafe0736fded87d625f681bcb86aa272b927400",
+   "seconds": 53.342290200002026,
+   "model_calls": 12,
+   "job": 2807042528256,
+   "peak_device_used_mib": 23637.10546875,
+   "peak_torch_allocated_mib": 2014.9970703125,
+   "copies_left_after_run": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "serialized_selection": 0
+   },
+   "hook_patches_left": false,
+   "process_rss_gib": 3.3173141479492188,
+   "commit_fraction": 0.3111419165123368,
+   "calls": [
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308665.6957674,
+     "end": 308671.7454292,
+     "output_sha256": "2e2a4b91f379247f10da9a45de2a7e1caf4c73eef52db9d2ffedf43b4eaae2dd",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 357.9990234375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 1.0,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308671.7644089,
+     "end": 308676.0493036,
+     "output_sha256": "0425aac7949d6d48c593303897d17c4684df95e98aacb13862b0a3584666fa61",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "7aecb50c3021bfe2b18c30e91ed87675773a8bb8284974d346abad8d8dd8ba0a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308676.0691401,
+     "end": 308680.3055457,
+     "output_sha256": "dfc1ab4c8f2806b8b5b487553413b26b887a8a20e9387804249fee072f997a45",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "7aecb50c3021bfe2b18c30e91ed87675773a8bb8284974d346abad8d8dd8ba0a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308680.3130023,
+     "end": 308684.5523968,
+     "output_sha256": "63066394dfab9fbae4be87caf0985e4fd7957b52ca71ea283fa2a3877b1717df",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "cccefad6d67df83aadb3f6b131eab253ed915b9c4da6c87c6b3419e028faa196",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308684.561486,
+     "end": 308688.8011215,
+     "output_sha256": "dfa551f3d7cfcad004c925ccf2f6cd73100af38eb48810263b2193d68b71b022",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "cccefad6d67df83aadb3f6b131eab253ed915b9c4da6c87c6b3419e028faa196",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308688.8156268,
+     "end": 308693.0517287,
+     "output_sha256": "6609c476a8bc6afd16d02dfc61e494f1d3f66385f3ab6309c2a39a563409354c",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "2b5f6a0eb7fbaf6e89091d71bd4692c95026f96af4f4aec978b818aa080e9482",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308693.069045,
+     "end": 308697.3100043,
+     "output_sha256": "64f6835c648c2b1d481b5e0424db912e6e6d4be5f27e30fcc76acffa90e1fa92",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "2b5f6a0eb7fbaf6e89091d71bd4692c95026f96af4f4aec978b818aa080e9482",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308697.3173985,
+     "end": 308701.5591289,
+     "output_sha256": "b41c6d677eb725321799029d2445dafee8818bd550c4313c1f2d2776768d21d5",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "6e4b16b6eaa31687ee14173a40046560fc40e5e94340ed29bc440ac1885bde1a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308701.5671774,
+     "end": 308705.809573,
+     "output_sha256": "e528ea02300c2e190e8806e9ca258df8c68cc7f71b31a9bd9fbbdd8913c78a12",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "6e4b16b6eaa31687ee14173a40046560fc40e5e94340ed29bc440ac1885bde1a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308705.8218129,
+     "end": 308710.0652935,
+     "output_sha256": "43e26ced4c025d5ad056babb2ef21c3aa7a63c3131b9b43e6c3182abc57a2c45",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "eb6101bbb5c555ac5119f61ba683fc1d99fecbcbc525ef17a84a0b6ac4f05896",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308710.0784329,
+     "end": 308714.320994,
+     "output_sha256": "135bf1787bf473cc6cc4de7f23897a13d8511041cc5c0ff1034801a6020f6fbb",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807042528256,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "eb6101bbb5c555ac5119f61ba683fc1d99fecbcbc525ef17a84a0b6ac4f05896",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308714.3286006,
+     "end": 308718.5748568,
+     "output_sha256": "8da7060fe64d2936620063b3290273b9a62e77884a08526deb54ae24db8d068a",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    }
+   ]
+  },
+  "A-two-strengths": {
+   "sha256": "9b420564609fe88b792ea9f5cd6c500a784de1d73b96c50ba0e4b532b4bfae45",
+   "seconds": 53.324961100006476,
+   "model_calls": 12,
+   "job": 2807031703232,
+   "peak_device_used_mib": 23656.86328125,
+   "peak_torch_allocated_mib": 1725.0625,
+   "copies_left_after_run": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "serialized_selection": 0
+   },
+   "hook_patches_left": false,
+   "process_rss_gib": 2.4820785522460938,
+   "commit_fraction": 0.3099785413003018,
+   "calls": [
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308718.959035,
+     "end": 308725.0438266,
+     "output_sha256": "2e2a4b91f379247f10da9a45de2a7e1caf4c73eef52db9d2ffedf43b4eaae2dd",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 357.9990234375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 1.0,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       0.5
+      ]
+     ],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308725.0532809,
+     "end": 308729.299366,
+     "output_sha256": "28d2dbc0dc8e89603641fa1ea1fb79029584bc9d0bff60f992759068424c62e2",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.4189453125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "d92da6ae243cea1cccb4ab0b1bfe56a00ed74d0543ca868cb928911ee7d38a0d",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308729.3072391,
+     "end": 308733.5567775,
+     "output_sha256": "1e5482449e3092567a1062e8673ed6d23a856e6d4c040ed9e19a2e18d470c3ec",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.4189453125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       0.5
+      ]
+     ],
+     "input_sha256": "d92da6ae243cea1cccb4ab0b1bfe56a00ed74d0543ca868cb928911ee7d38a0d",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308733.5632591,
+     "end": 308737.812521,
+     "output_sha256": "1e48ec91b8443d89f9754f71d943b80553ab657e75fbf59291baac5f7f48a7bc",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.8388671875
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "d16d7668f389d191606575f3f2e3bd2e2c6812b9af9bccd8c3e9b5d91eb61781",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308737.8232656,
+     "end": 308742.079343,
+     "output_sha256": "8ea2db0b35c2a200573894de28d50d0141fb804dae231ad79c570514e1d7819e",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.4189453125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       0.5
+      ]
+     ],
+     "input_sha256": "d16d7668f389d191606575f3f2e3bd2e2c6812b9af9bccd8c3e9b5d91eb61781",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308742.0857227,
+     "end": 308746.3343781,
+     "output_sha256": "7c60e18e9ea49c0fc2f07839862db7706de99673651b36b268383472c9a1fca1",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.8388671875
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "ee22a1566becfb2c4ffa236e67b6af308b68b053e6a50d40393e24001a0bec5a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308746.3413711,
+     "end": 308750.5944657,
+     "output_sha256": "ef2ba15804a194e313d149106c9174f7aa97aa949aa0eadd6b5f1f816efbddb1",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.4189453125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       0.5
+      ]
+     ],
+     "input_sha256": "ee22a1566becfb2c4ffa236e67b6af308b68b053e6a50d40393e24001a0bec5a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308750.6011749,
+     "end": 308754.8525424,
+     "output_sha256": "83b0f10228666fd356e4a84bf47b46d0a48aac932ae9ad601cb216b63cf44260",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.8388671875
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "ef83fa709a0461ca1f3db7c868a0f894968bd0daefd121359cbbf3213f06918f",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308754.8593916,
+     "end": 308759.1152242,
+     "output_sha256": "1fa6cf49c24b65225d5904a875c5273a36d881e8f8667d18a70c206df566aa77",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.4189453125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       0.5
+      ]
+     ],
+     "input_sha256": "ef83fa709a0461ca1f3db7c868a0f894968bd0daefd121359cbbf3213f06918f",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308759.1217169,
+     "end": 308763.3724854,
+     "output_sha256": "00912b789186a1234e82bac76db061052e487b87ea2938a8c9fc54082596769e",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.8388671875
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "ea38b16b71e6fcf6d01da76d8638e130e8383456140e04005f1a8eb096fefbff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308763.3793833,
+     "end": 308767.6345707,
+     "output_sha256": "bff9fbc8dc0d59e487cb8b744ad0b1403f37a9dea59c2c7ca06a055e630c5033",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.4189453125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       0.5
+      ]
+     ],
+     "input_sha256": "ea38b16b71e6fcf6d01da76d8638e130e8383456140e04005f1a8eb096fefbff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308767.6410697,
+     "end": 308771.9028362,
+     "output_sha256": "1d4c8628f818c3769062e9e5756d1fbe3c111559f8ee9138481fc4f527773dae",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 358.8388671875
+    }
+   ]
+  },
+  "crossed-alternating-again": {
+   "sha256": "01c13bf13647de7f94f725a81dafe0736fded87d625f681bcb86aa272b927400",
+   "seconds": 53.55417140002828,
+   "model_calls": 12,
+   "job": 2831188868368,
+   "peak_device_used_mib": 23661.28515625,
+   "peak_torch_allocated_mib": 2014.9970703125,
+   "copies_left_after_run": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "serialized_selection": 0
+   },
+   "hook_patches_left": false,
+   "process_rss_gib": 1.9134254455566406,
+   "commit_fraction": 0.3016963260071256,
+   "calls": [
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308825.7972451,
+     "end": 308831.8099002,
+     "output_sha256": "2e2a4b91f379247f10da9a45de2a7e1caf4c73eef52db9d2ffedf43b4eaae2dd",
+     "job_device_copies_mib": 289.85595703125,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 357.9990234375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 1.0,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308831.8243646,
+     "end": 308836.1365085,
+     "output_sha256": "0425aac7949d6d48c593303897d17c4684df95e98aacb13862b0a3584666fa61",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "7aecb50c3021bfe2b18c30e91ed87675773a8bb8284974d346abad8d8dd8ba0a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308836.1566889,
+     "end": 308840.4156114,
+     "output_sha256": "dfc1ab4c8f2806b8b5b487553413b26b887a8a20e9387804249fee072f997a45",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "7aecb50c3021bfe2b18c30e91ed87675773a8bb8284974d346abad8d8dd8ba0a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308840.4231875,
+     "end": 308844.6830333,
+     "output_sha256": "63066394dfab9fbae4be87caf0985e4fd7957b52ca71ea283fa2a3877b1717df",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "cccefad6d67df83aadb3f6b131eab253ed915b9c4da6c87c6b3419e028faa196",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308844.6914872,
+     "end": 308848.9575064,
+     "output_sha256": "dfa551f3d7cfcad004c925ccf2f6cd73100af38eb48810263b2193d68b71b022",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "cccefad6d67df83aadb3f6b131eab253ed915b9c4da6c87c6b3419e028faa196",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308848.9706224,
+     "end": 308853.2300443,
+     "output_sha256": "6609c476a8bc6afd16d02dfc61e494f1d3f66385f3ab6309c2a39a563409354c",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "2b5f6a0eb7fbaf6e89091d71bd4692c95026f96af4f4aec978b818aa080e9482",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308853.243825,
+     "end": 308857.5112369,
+     "output_sha256": "64f6835c648c2b1d481b5e0424db912e6e6d4be5f27e30fcc76acffa90e1fa92",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "2b5f6a0eb7fbaf6e89091d71bd4692c95026f96af4f4aec978b818aa080e9482",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308857.5188606,
+     "end": 308861.7806496,
+     "output_sha256": "b41c6d677eb725321799029d2445dafee8818bd550c4313c1f2d2776768d21d5",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "6e4b16b6eaa31687ee14173a40046560fc40e5e94340ed29bc440ac1885bde1a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308861.7890557,
+     "end": 308866.0531142,
+     "output_sha256": "e528ea02300c2e190e8806e9ca258df8c68cc7f71b31a9bd9fbbdd8913c78a12",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "6e4b16b6eaa31687ee14173a40046560fc40e5e94340ed29bc440ac1885bde1a",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308866.0670215,
+     "end": 308870.330274,
+     "output_sha256": "43e26ced4c025d5ad056babb2ef21c3aa7a63c3131b9b43e6c3182abc57a2c45",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      0
+     ],
+     "loras_selected": [
+      [
+       "B",
+       1.0
+      ]
+     ],
+     "input_sha256": "eb6101bbb5c555ac5119f61ba683fc1d99fecbcbc525ef17a84a0b6ac4f05896",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308870.3440529,
+     "end": 308874.6098386,
+     "output_sha256": "135bf1787bf473cc6cc4de7f23897a13d8511041cc5c0ff1034801a6020f6fbb",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.287109375
+    },
+    {
+     "thread": "MainThread",
+     "job": 2831188868368,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      1
+     ],
+     "loras_selected": [
+      [
+       "A",
+       1.0
+      ]
+     ],
+     "input_sha256": "eb6101bbb5c555ac5119f61ba683fc1d99fecbcbc525ef17a84a0b6ac4f05896",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308874.6173935,
+     "end": 308878.8813853,
+     "output_sha256": "8da7060fe64d2936620063b3290273b9a62e77884a08526deb54ae24db8d068a",
+     "job_device_copies_mib": 579.7119140625,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 648.70703125
+    }
+   ]
+  },
+  "base-again": {
+   "sha256": "7a36af9f39fed5395aaff4be16c0798dd24f1b8a171b3a12d326f957a3ac9b94",
+   "seconds": 45.61669380002422,
+   "model_calls": 12,
+   "job": 2807031703232,
+   "peak_device_used_mib": 23630.65234375,
+   "peak_torch_allocated_mib": 789.71337890625,
+   "copies_left_after_run": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "serialized_selection": 0
+   },
+   "hook_patches_left": false,
+   "process_rss_gib": 1.7126007080078125,
+   "commit_fraction": 0.30185717624566516,
+   "calls": [
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 1.0,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308879.0955366,
+     "end": 308882.8815996,
+     "output_sha256": "54ab8fbe9db2da3e441fba8fbcbb0e7e65dc4d0212b2372a1e2ef88bbd0766a7",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 66.95751953125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 1.0,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308882.8825953,
+     "end": 308886.6649048,
+     "output_sha256": "c85d89e283960d55c3b69b8f84b1fcdcbff84c6d22333eec89cc047b473da9a9",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "6771a25e9845ab6291eb46021ca58def221f20987e69da3d23d9f8dbe4f605c9",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308886.6662513,
+     "end": 308890.4521487,
+     "output_sha256": "ef5cd389a8ec4cbd9a81d53079c971ce705b0d8499c18296933a66907c752ac3",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9836838841438293,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "6771a25e9845ab6291eb46021ca58def221f20987e69da3d23d9f8dbe4f605c9",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308890.4535662,
+     "end": 308894.2371723,
+     "output_sha256": "b74cc0c6fa60cd8a08f88c876c2b4342a105b516391fce92eff215e08716cda0",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "81e9cb14d4ea44bbd1a235af8162e95ea48b54d45cca3c2d77c03b439a08d16b",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308894.2385631,
+     "end": 308898.0158496,
+     "output_sha256": "3b9f29a858ac20412b0b719053a341d28283fe85a89d7911a594f9b65b86e3f2",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9600575566291809,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "81e9cb14d4ea44bbd1a235af8162e95ea48b54d45cca3c2d77c03b439a08d16b",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308898.0168243,
+     "end": 308901.7974859,
+     "output_sha256": "7847ba560c050a92e2f6b13133c836c10e9eedd039540be987776fce3f91fbde",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "70fe30523fd552b8b1488e0d5b6518894d03d39ae72d86b00deb6b2a407e0cee",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308901.7992803,
+     "end": 308905.5837053,
+     "output_sha256": "8bcb36aaa5a23917b7894caf159fc7a3915996dee1f78229ceffb4f5cf661f5b",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.9230769276618958,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "70fe30523fd552b8b1488e0d5b6518894d03d39ae72d86b00deb6b2a407e0cee",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308905.5846857,
+     "end": 308909.3706148,
+     "output_sha256": "60f4205d03c45a1e7db5852ad9936eb14f28ef79db0707d9f86abe9cd2d381a4",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "02c59f1d32976f685b7ba53b6b14770872b7d61f888cbbad3e6974da959cc772",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308909.3719455,
+     "end": 308913.1530068,
+     "output_sha256": "ffc098fa03cb06e1e25dc2c6354d14e1953d0175ebfa5da9a0e52311dfea3fa6",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.8575096726417542,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "02c59f1d32976f685b7ba53b6b14770872b7d61f888cbbad3e6974da959cc772",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308913.153987,
+     "end": 308916.9338961,
+     "output_sha256": "eb3c00fa77546b5c51d11ba1ac765b31b96bb62064937b490da2a8ce25929686",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      0
+     ],
+     "loras_selected": [],
+     "input_sha256": "15787a226e5ec5d30cd69e17e145134d8e65ad685cfe22446de06d5d65ffaaa2",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308916.9353919,
+     "end": 308920.7207564,
+     "output_sha256": "b6caeb0a6e52edbc58faf71ef1d95757120fd0e3ef212c969ef2175e8ff87e23",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.37744140625
+    },
+    {
+     "thread": "MainThread",
+     "job": 2807031703232,
+     "sigma": 0.7063800096511841,
+     "conds": [
+      1
+     ],
+     "loras_selected": [],
+     "input_sha256": "15787a226e5ec5d30cd69e17e145134d8e65ad685cfe22446de06d5d65ffaaa2",
+     "model_calls_in_flight_at_start": 1,
+     "start": 308920.7217365,
+     "end": 308924.5023928,
+     "output_sha256": "fb5bb3b86aa2faf6224b3cbac41b5ef420564552b26b644ba2102f0d6ea2d5a8",
+     "job_device_copies_mib": 0.0,
+     "jobs_with_copies": 1,
+     "torch_allocated_mib": 67.79736328125
+    }
+   ]
+  }
+ },
+ "overlap": {
+  "seconds": 53.41797569999471,
+  "threads_still_running": [],
+  "most_model_calls_in_flight": 1,
+  "second_job_started_seconds_after_the_first": -0.00011920003453269601,
+  "hook_patches_on_the_patchers_after": {
+   "crossed-alternating": 0,
+   "A-two-strengths": 0
+  },
+  "peak_device_used_mib": 23661.04296875,
+  "peak_torch_allocated_mib": 1725.0625,
+  "process_rss_gib": 2.088043212890625,
+  "jobs": {
+   "crossed-alternating": {
+    "model_calls": 0,
+    "error": {
+     "type": "AdmissionRefused",
+     "message": "MiniMaxH3 is run by another job, or by another run of this job, and one model is not run twice at once; it may run when that run is over",
+     "traceback": [
+      "Traceback (most recent call last):\n",
+      "  File \"~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\parity\\hooks_overlap_gpu.py\", line 260, in worker\n    latent, job = sample(label, patchers[label])\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+      "  File \"~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\parity\\hooks_overlap_gpu.py\", line 195, in sample\n    out = guider.sample(noise, empty, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=True, seed=SEED)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+      "  File \"~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-e9103b27\\dinkster_inference\\samplers.py\", line 1358, in sampled\n    with dinkster_inference.memory_reservations.executing(list(dict.fromkeys(models)), places=identities):\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n",
+      "  File \"~\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\Lib\\contextlib.py\", line 137, in __enter__\n    return next(self.gen)\n           ^^^^^^^^^^^^^^\n",
+      "  File \"~\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-e9103b27\\dinkster_inference\\memory_reservations.py\", line 1731, in executing\n    raise AdmissionRefused(\n",
+      "dinkster_inference.memory_reservations.AdmissionRefused: MiniMaxH3 is run by another job, or by another run of this job, and one model is not run twice at once; it may run when that run is over\n"
+     ],
+     "refused": {
+      "reason": "model_in_use",
+      "device": "cuda:0",
+      "requested": 20967535680,
+      "available": 0,
+      "temporary": true
+     }
+    }
+   },
+   "A-two-strengths": {
+    "model_calls": 12,
+    "sha256": "9b420564609fe88b792ea9f5cd6c500a784de1d73b96c50ba0e4b532b4bfae45",
+    "seconds": 53.41693740000483,
+    "job": 2831033049232,
+    "equals_the_run_alone": true,
+    "difference_from_the_run_alone": [
+     {
+      "rel": 0.0,
+      "max_abs": 0.0,
+      "identical": true
+     },
+     {
+      "rel": 0.0,
+      "max_abs": 0.0,
+      "identical": true
+     }
+    ],
+    "every_model_call_equals_the_run_alone": true,
+    "selection_per_call_equals_the_run_alone": true,
+    "first_model_call_that_differs": null
+   }
+  },
+  "calls_in_order": [
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 1.0,
+    "conds": [
+     0
+    ],
+    "loras_selected": [
+     [
+      "A",
+      1.0
+     ]
+    ],
+    "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308772.3838488,
+    "end": 308778.3875399,
+    "output_sha256": "2e2a4b91f379247f10da9a45de2a7e1caf4c73eef52db9d2ffedf43b4eaae2dd",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 357.9990234375
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 1.0,
+    "conds": [
+     1
+    ],
+    "loras_selected": [
+     [
+      "A",
+      0.5
+     ]
+    ],
+    "input_sha256": "2ca011c6041a52e005fb52ab13ca928b16e9315bdc54029b191b5950a3dc58ff",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308778.3959428,
+    "end": 308782.6470872,
+    "output_sha256": "28d2dbc0dc8e89603641fa1ea1fb79029584bc9d0bff60f992759068424c62e2",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.4189453125
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.9836838841438293,
+    "conds": [
+     0
+    ],
+    "loras_selected": [
+     [
+      "A",
+      1.0
+     ]
+    ],
+    "input_sha256": "d92da6ae243cea1cccb4ab0b1bfe56a00ed74d0543ca868cb928911ee7d38a0d",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308782.6540694,
+    "end": 308786.910732,
+    "output_sha256": "1e5482449e3092567a1062e8673ed6d23a856e6d4c040ed9e19a2e18d470c3ec",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.4189453125
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.9836838841438293,
+    "conds": [
+     1
+    ],
+    "loras_selected": [
+     [
+      "A",
+      0.5
+     ]
+    ],
+    "input_sha256": "d92da6ae243cea1cccb4ab0b1bfe56a00ed74d0543ca868cb928911ee7d38a0d",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308786.9171912,
+    "end": 308791.169655,
+    "output_sha256": "1e48ec91b8443d89f9754f71d943b80553ab657e75fbf59291baac5f7f48a7bc",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.8388671875
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.9600575566291809,
+    "conds": [
+     0
+    ],
+    "loras_selected": [
+     [
+      "A",
+      1.0
+     ]
+    ],
+    "input_sha256": "d16d7668f389d191606575f3f2e3bd2e2c6812b9af9bccd8c3e9b5d91eb61781",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308791.1766103,
+    "end": 308795.4331684,
+    "output_sha256": "8ea2db0b35c2a200573894de28d50d0141fb804dae231ad79c570514e1d7819e",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.4189453125
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.9600575566291809,
+    "conds": [
+     1
+    ],
+    "loras_selected": [
+     [
+      "A",
+      0.5
+     ]
+    ],
+    "input_sha256": "d16d7668f389d191606575f3f2e3bd2e2c6812b9af9bccd8c3e9b5d91eb61781",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308795.4394906,
+    "end": 308799.6988865,
+    "output_sha256": "7c60e18e9ea49c0fc2f07839862db7706de99673651b36b268383472c9a1fca1",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.8388671875
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.9230769276618958,
+    "conds": [
+     0
+    ],
+    "loras_selected": [
+     [
+      "A",
+      1.0
+     ]
+    ],
+    "input_sha256": "ee22a1566becfb2c4ffa236e67b6af308b68b053e6a50d40393e24001a0bec5a",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308799.705793,
+    "end": 308803.9701247,
+    "output_sha256": "ef2ba15804a194e313d149106c9174f7aa97aa949aa0eadd6b5f1f816efbddb1",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.4189453125
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.9230769276618958,
+    "conds": [
+     1
+    ],
+    "loras_selected": [
+     [
+      "A",
+      0.5
+     ]
+    ],
+    "input_sha256": "ee22a1566becfb2c4ffa236e67b6af308b68b053e6a50d40393e24001a0bec5a",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308803.9765998,
+    "end": 308808.2371981,
+    "output_sha256": "83b0f10228666fd356e4a84bf47b46d0a48aac932ae9ad601cb216b63cf44260",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.8388671875
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.8575096726417542,
+    "conds": [
+     0
+    ],
+    "loras_selected": [
+     [
+      "A",
+      1.0
+     ]
+    ],
+    "input_sha256": "ef83fa709a0461ca1f3db7c868a0f894968bd0daefd121359cbbf3213f06918f",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308808.2443663,
+    "end": 308812.5089964,
+    "output_sha256": "1fa6cf49c24b65225d5904a875c5273a36d881e8f8667d18a70c206df566aa77",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.4189453125
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.8575096726417542,
+    "conds": [
+     1
+    ],
+    "loras_selected": [
+     [
+      "A",
+      0.5
+     ]
+    ],
+    "input_sha256": "ef83fa709a0461ca1f3db7c868a0f894968bd0daefd121359cbbf3213f06918f",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308812.5177232,
+    "end": 308816.7826721,
+    "output_sha256": "00912b789186a1234e82bac76db061052e487b87ea2938a8c9fc54082596769e",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.8388671875
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.7063800096511841,
+    "conds": [
+     0
+    ],
+    "loras_selected": [
+     [
+      "A",
+      1.0
+     ]
+    ],
+    "input_sha256": "ea38b16b71e6fcf6d01da76d8638e130e8383456140e04005f1a8eb096fefbff",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308816.7896027,
+    "end": 308821.05287,
+    "output_sha256": "bff9fbc8dc0d59e487cb8b744ad0b1403f37a9dea59c2c7ca06a055e630c5033",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.4189453125
+   },
+   {
+    "thread": "A-two-strengths",
+    "job": 2831033049232,
+    "sigma": 0.7063800096511841,
+    "conds": [
+     1
+    ],
+    "loras_selected": [
+     [
+      "A",
+      0.5
+     ]
+    ],
+    "input_sha256": "ea38b16b71e6fcf6d01da76d8638e130e8383456140e04005f1a8eb096fefbff",
+    "model_calls_in_flight_at_start": 1,
+    "start": 308821.0592406,
+    "end": 308825.3236739,
+    "output_sha256": "1d4c8628f818c3769062e9e5756d1fbe3c111559f8ee9138481fc4f527773dae",
+    "job_device_copies_mib": 289.85595703125,
+    "jobs_with_copies": 1,
+    "torch_allocated_mib": 358.8388671875
+   }
+  ],
+  "pairs_of_model_calls_that_overlap_in_time": 0,
+  "copies_left_after_overlap": {
+   "jobs_with_copies": 0,
+   "copies_outside_a_job": 0,
+   "serialized_selection": 0
+  },
+  "hook_patches_left": false
+ },
+ "checks": {
+  "both_jobs_were_admitted": false,
+  "both_jobs_finished": false,
+  "model_calls_of_the_two_jobs_overlapped_in_time": false,
+  "each_finished_job_equals_its_run_alone": true,
+  "each_finished_job_equals_its_run_alone_at_every_model_call": true,
+  "no_copies_left_after_overlap": true,
+  "no_hook_patches_left_after_overlap": true,
+  "hooked_run_alone_repeats_after_overlap": true,
+  "base_repeats_after_overlap": true
+ },
+ "patcher": "ModelPatcherDynamic",
+ "lora_mib": 579.7128677368164
+}

@@ -1,4 +1,4 @@
-# Two memory jobs with scheduled LoRA hooks on one loaded model: refused with clones, unsafe on a shared patcher
+# Two memory jobs with scheduled LoRA hooks on one loaded model: refused with clones; on a shared patcher unsafe at f7d57e75, refused at e9103b27
 
 Diagnostic on the SidePC RTX 3090 with dinkster-inference
 f7d57e7513b48182a93a13e92e473c313993b3d6 (`overlap-removal-cpu-2374`; ae9c4c17 plus one
@@ -16,6 +16,43 @@ numbers of overlapping forwards.
 | run67 | a clone of the patcher per job | together | refused: `AdmissionRefused`, `model_in_use`, temporary, before any model call | finished; equals its run alone at every model call |
 | run68 | a clone per job | second job 10.2 s after the first, once the first had made 2 model calls | finished; equals its run alone at every model call | refused the same way, before any model call |
 | run66 | the one patcher object for both | together | admitted, then raised `KeyError: 'xfer_dest'` while encoding its conditioning, before any model call | admitted and finished with no LoRA at any of its 12 model calls; its result is the unhooked model's (7a36af9f39fe), not its own (9b420564609f) |
+
+## On e9103b27 the shared patcher object is refused too (run73)
+
+dinkster-inference e9103b277f23a8cc755e36b9b4a70ad0a6057f81, the same harness and
+arguments as run66 (`--patchers shared`, both jobs started together), with the
+dinkster-aimdo 0.6.2.post2 that head requires.
+
+| Job | run66 on f7d57e75 | run73 on e9103b27 |
+| --- | --- | --- |
+| crossed-alternating | admitted, then `KeyError: 'xfer_dest'` | refused: `AdmissionRefused`, `model_in_use`, temporary, 0 model calls |
+| A-two-strengths | admitted, finished with no LoRA at any model call (7a36af9f39fe) | finished with its LoRA; equals its run alone at each of its 12 model calls, selection per call included (9b420564609f) |
+
+The refusal is "MiniMaxH3 is run by another job, or by another run of this job, and one
+model is not run twice at once; it may run when that run is over". It is raised by
+`memory_reservations.executing`, entered by `CFGGuider.sample` through `_runs_its_model`
+before the sampling registers hooks or loads anything, so it no longer matters whether
+the two jobs hold one patcher object or clones. The refused job changed nothing: after
+the overlap no job holds device copies, no hook patches are left, and the hooked and
+unhooked runs sampled alone afterwards equal the ones before (01c13bf13647,
+7a36af9f39fe). The refusal was not bypassed and no two model calls were in flight
+together, so this still says nothing about overlapping forwards.
+
+Which job is refused is decided by which enters first; one run. `summary_run73.txt`,
+`run73-overlap-two-jobs-shared-e9103b27-small/`.
+
+Environment of run73: lane environment with torch 2.16.0+cu132, comfy-kitchen 0.2.45 and
+`dinkster_aimdo-0.6.2.post2-cp312-abi3-win_amd64.whl` (sha256
+f77c56b7a3e0a30919449992dbce7c75165ddd58b1031384c6cdbb01de3d5799). That version is on
+neither PyPI nor the releases of Kosinkadink/dinkster-aimdo (both end at 0.5.5.post2); the
+wheel is the `wheels-windows-amd64` artifact of Build Wheels run 52283370956 on
+`dev/combined-candidate-post2-2374` at b8f4512518295596aeba98b7c2c312e53f925716, whose
+head commit is "Version this candidate's wheels 0.6.2.post2". The harness reads
+`dinkster_aimdo.control` when it is installed and `comfy_aimdo.control` otherwise
+(`results.json` records which), and reads the adapter entries of this head, which carry
+an output slice after the source and adapter. The launcher now redirects through `cmd`:
+this offloader writes native log lines to stderr, which ended the PowerShell redirect of
+the first attempts before any overlap (three aborted starts, not kept).
 
 ## With a clone per job the library refuses the second job
 

@@ -41,7 +41,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
 
-    import comfy_aimdo.control
+    from hooks_exact_gpu import aimdo_control
 
     import dinkster_inference.hooks as hooks
     import dinkster_inference.memory_management as memory_management
@@ -54,12 +54,12 @@ def main():
     import dinkster_inference.sd as sd
 
     device = mm.get_torch_device()
-    if not comfy_aimdo.control.init_device(device.index):
+    if not aimdo_control.init_device(device.index):
         raise RuntimeError("comfy-aimdo did not initialize the device")
     model_patcher.CoreModelPatcher = model_patcher.ModelPatcherDynamic
     memory_management.aimdo_enabled = True
 
-    results = {"library": samplers.__file__, "torch": torch.__version__, "gpu": torch.cuda.get_device_name(0),
+    results = {"library": samplers.__file__, "offloader": aimdo_control.__name__, "torch": torch.__version__, "gpu": torch.cuda.get_device_name(0),
                "arguments": vars(args), "shape": [WIDTH, HEIGHT, LENGTH], "steps": STEPS, "cfg": CFG, "seed": SEED, "runs": {}, "overlap": {}, "checks": {}}
 
     def save():
@@ -152,7 +152,8 @@ def main():
         if adapters is not None:
             selection = adapters._selection.get() if job is not None else None
             per_layer = (adapters._serial if job is None else selection[1] if selection is not None and selection[0] is job else {}).values()
-            selected = sorted({(owner(source), round(float(adapter.multiplier), 6)) for layer in per_layer for source, adapter in layer.adapters})
+            # an entry is (source, adapter) and, on later checkouts, an output slice after them
+            selected = sorted({(owner(entry[0]), round(float(entry[1].multiplier), 6)) for layer in per_layer for entry in layer.adapters})
         record = {"thread": threading.current_thread().name, "job": None if job is None else id(job),
                   "sigma": float(t.flatten()[0]), "conds": list(kw.get("transformer_options", {}).get("cond_or_uncond", [])),
                   "loras_selected": [list(pair) for pair in selected], "input_sha256": digest(flat(x))}
