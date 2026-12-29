@@ -86,6 +86,48 @@ the workspace's ComfyUI, workflow_templates, docs or embedded-docs checkouts. No
 SidePC has a 24 GiB RTX 3090 and 61.6 GiB of RAM. Whether the bf16 checkpoint with
 `--fp32-unet` runs there at 1344x768 was not tested.
 
+## Requirements before a full fidelity launch
+
+Read again later from the same receipts and from a name search of `minimax_h3_*.safetensors`
+over the whole C: drive. Nothing was copied, downloaded or run for this.
+
+The prior recipe, from `turbo_rows1024_refiner_beside.json` (2026-12-13, RipperPC):
+
+```
+benches/comfy_server/fidelity.py --comfy-dir <ComfyUI> --models-dir /home/kosin/Dinkster/Models
+  --workflow benches/comfy_server/workflows/minimax_h3.json
+  --reference minimax_h3_fl2va_bf16.safetensors --set sigmas.steps=1
+  --set 'unet.unet_name="minimax_h3_fl2va_int8_convrot.safetensors"'
+  --lora /mnt/data3/models/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
+  --lora-strength 1.0 --reference-server-args=--fp32-unet
+```
+
+Seed 1064 is the script's default. The cost receipts of the same adapter name ComfyUI
+9088485f9e8b7df968a10e4a5d6b80266285e596 and dinkster-runtime
+a9a896be95912c422c5d12751560bccc8b538cd8, and map `loras` to
+`/home/kosin/Dinkster/Models/loras/research-data3` as well.
+
+| Needed | On SidePC | Requirement |
+| --- | --- | --- |
+| Turbo adapter, sha256 2339acdf...b111e, 1.82 GiB of matrices | absent | an approved route from RipperPC `/mnt/data3/models/loras/`; no download address is known |
+| Reference: `minimax_h3_fl2va_bf16.safetensors` with `--fp32-unet` | absent; its size is in no receipt | the file and a way to run it in fp32 on a 24 GiB card, untested; or a saved seed 1064 one-step reference latent, video and audio, exported where the reference already runs |
+| `minimax_h3_fl2va_int8_convrot.safetensors`, the name in the fidelity command | absent | the file, or a ruling that the pruned checkpoint stands in |
+| `minimax_h3_fl2va_pruned_int8_convrot.safetensors`, 19.53 GiB | 9 copies, all in other threads' lanes or lane-like folders, none in this lane | leave to use one in place, or an approved copy route. The copy under `C:\dinkster-win-lane\e2e_2374\Models` has sha256 e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a, the checkpoint hash in the cost receipts |
+| Text encoder and VAEs of the workflow | present, in other lanes | the same leave |
+| Disk | 179.6 GiB free on C: | enough for the adapter and one 19.53 GiB checkpoint; the bf16 file's size is unknown |
+| GPU | no claim held | a SidePC 3090 claim |
+
+This lane holds only `minimax_h3_ref2va_pruned_int8_convrot.safetensors` (19.53 GiB) and a
+saved conditioning.
+
+## The refiner fix
+
+The 8 refiner sites have a fix on the integration line:
+c22625b03a39d0ea2377faed4f1cd8d2ff84641a, "Run H3 text hooks with each conditioning's
+selected strength" (`model_base.py`, tests in `hook_bypass_test.py`), an ancestor of
+7c55e36b1edd7a23e8250287fd014b3f06ed2171. The small refiner-only control of run69 has not
+been repeated on it. It needs nothing this lane lacks except a 3090 claim.
+
 ## Other differences from the earlier scheduled-bypass evidence
 
 - Those runs use the ref2va pruned checkpoint with a reference clip; the bench is fl2va
