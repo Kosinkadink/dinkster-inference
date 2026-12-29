@@ -140,6 +140,7 @@ dinkster_inference/hooks.py
 # Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
 # An outer generation runs its patcher's model before loading or changing options.
 # Native MAGI-2 validates a supplied full state dict before assigning dense weights.
+# Local diffusion shard indexes assemble sibling safetensors through the existing loader.
 dinkster_inference/sd.py
 # Text generation can use a scoped placement without replacing the shared transformer.
 # Default dense Qwen forwards caller state through the shared continuation codec.

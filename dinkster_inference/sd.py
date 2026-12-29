@@ -3049,6 +3049,45 @@ def load_diffusion_model(unet_path, model_options={}, disable_dynamic=False):
         model_options["_gguf_info"] = info
         metadata = info.metadata
         disable_dynamic = True
+    elif os.fspath(unet_path).lower().endswith(".safetensors.index.json"):
+        def unique_object(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(f"Duplicate shard-index key: {key}")
+                result[key] = value
+            return result
+
+        with open(unet_path, encoding="utf-8") as index_file:
+            index = json.load(index_file, object_pairs_hook=unique_object)
+        weight_map = index.get("weight_map") if isinstance(index, dict) else None
+        if not isinstance(weight_map, dict) or not weight_map:
+            raise ValueError("Safetensors shard index requires a nonempty weight_map")
+        directory = os.path.dirname(os.path.realpath(unet_path))
+        shards = {}
+        for key, filename in weight_map.items():
+            if (not key or not isinstance(filename, str) or not filename.endswith(".safetensors")
+                    or any(c in filename for c in ("/", "\\", ":"))):
+                raise ValueError("Shard-index entries must name sibling safetensors files")
+            path = os.path.realpath(os.path.join(directory, filename))
+            if os.path.dirname(path) != directory:
+                raise ValueError("Shard-index files must remain in the index directory")
+            if not os.path.isfile(path):
+                raise ValueError(f"Missing safetensors shard: {filename}")
+            shards.setdefault(filename, set()).add(key)
+        sd, metadata = {}, {}
+        for filename, expected in shards.items():
+            shard, shard_metadata = dinkster_inference.utils.load_torch_file(
+                os.path.join(directory, filename), return_metadata=True,
+            )
+            if shard.keys() != expected or sd.keys() & shard.keys():
+                raise ValueError(f"Safetensors shard keys do not match index assignment: {filename}")
+            for key, value in (shard_metadata or {}).items():
+                if key in metadata and metadata[key] != value:
+                    raise ValueError(f"Conflicting safetensors shard metadata: {key}")
+                metadata[key] = value
+            sd.update(shard)
+        metadata = metadata or None
     else:
         sd, metadata = dinkster_inference.utils.load_torch_file(unet_path, return_metadata=True)
     model = load_diffusion_model_state_dict(sd, model_options=model_options, metadata=metadata, disable_dynamic=disable_dynamic)
