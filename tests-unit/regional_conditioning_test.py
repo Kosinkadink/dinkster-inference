@@ -123,6 +123,35 @@ def test_regions_blend_over_the_base_and_skip_calls_that_change_nothing(regions,
     assert sorted(model.calls) == sorted(calls)
 
 
+@pytest.mark.parametrize("sigma,left,calls", [
+    # the region's own LoRA is at zero: one call with the model's LoRA serves the region and the base
+    (1.0, BASE + 50.0, [BASE + 50.0]),
+    # the region's LoRA is on: it adds to the model's on the region, and the base keeps the model's alone
+    (0.4, BASE + 150.0, [BASE + 50.0, BASE + 150.0]),
+])
+def test_hooks_carried_by_the_model_act_on_the_base_and_on_every_region(sigma, left, calls):
+    class GuiderPatcher:
+        model_options = {}
+
+        def get_attachment(self, key):
+            return lora([(0.0, 0.5)]) if key == "model_hooks" else None
+
+        def is_dynamic(self):
+            return False
+
+    model = make_model(model_base.BaseModel)
+    guider = samplers.CFGGuider(GuiderPatcher())
+    guider.inner_set_conds({"positive": regional_conditioning.regions_over_base(
+        prompt(BASE), [{"mask": halves(1, 0), "hooks": lora([(0.0, 0.0), (0.5, 1.0)])}])})
+    x = torch.zeros(1, 4, 8, 8)
+    processed = samplers.process_conds(model, x, dict(guider.original_conds), "cpu")
+    options = {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.4, 0.0])}}
+    out = samplers.calc_cond_batch(model, [processed["positive"]], x, torch.tensor([sigma]), options)[0]
+    torch.testing.assert_close(out[..., :4], torch.full((1, 4, 8, 4), left))
+    torch.testing.assert_close(out[..., 4:], torch.full((1, 4, 8, 4), BASE + 50.0))
+    assert sorted(model.calls) == calls
+
+
 def test_source_frame_mask_follows_the_family_frame_spans_on_the_picture_stream_only():
     # six video latents span source frames 0, 1-4, 5-8, 9-12, 13-16 and 17
     shapes = ((1, 3, 6, 2, 4), (1, 2, 2, 5))
