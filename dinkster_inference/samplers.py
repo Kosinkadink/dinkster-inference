@@ -1001,6 +1001,9 @@ class KSAMPLER(Sampler):
             model_k.noise = torch.randn(noise.shape, generator=generator, device="cpu").to(noise.dtype).to(noise.device)
         else:
             model_k.noise = noise
+        # The stream the initial noise came from, for samplers that draw noise during the steps.
+        # It is taken out here because a sampler passes the rest of extra_args to every model call.
+        model_k.noise_generator = extra_args.pop("noise_generator", None)
 
         noise = model_wrap.inner_model.model_sampling.noise_scaling(sigmas[0], noise, latent_image, self.max_denoise(model_wrap, sigmas))
 
@@ -1229,7 +1232,7 @@ class CFGGuider:
     def predict_noise(self, x, timestep, model_options={}, seed=None):
         return sampling_function(self.inner_model, x, timestep, self.conds.get("negative", None), self.conds.get("positive", None), self.cfg, model_options=model_options, seed=seed)
 
-    def inner_sample(self, noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=None):
+    def inner_sample(self, noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=None, noise_generator=None):
         self.inner_model.latent_shapes = latent_shapes
 
         if latent_image is not None and torch.count_nonzero(latent_image) > 0: #Don't shift the empty latent image.
@@ -1239,7 +1242,12 @@ class CFGGuider:
 
         extra_model_options = dinkster_inference.model_patcher.create_model_options_clone(self.model_options)
         extra_model_options.setdefault("transformer_options", {})["sample_sigmas"] = sigmas
+        # The seed of this sampling call, for model patches that draw during model calls.
+        extra_model_options["transformer_options"]["sample_seed"] = seed
         extra_args = {"model_options": extra_model_options, "seed": seed}
+        if noise_generator is not None and isinstance(sampler, KSAMPLER):
+            # Only a KSAMPLER takes it out again; any other sampler would pass it to the model.
+            extra_args["noise_generator"] = noise_generator
 
         executor = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
             sampler.sample,
@@ -1256,7 +1264,7 @@ class CFGGuider:
         samples = executor.execute(self, sigmas, extra_args, callback, noise, latent_image, denoise_mask, disable_pbar)
         return self.inner_model.process_latent_out(samples.to(torch.float32))
 
-    def outer_sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None, latent_shapes=None):
+    def outer_sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None, latent_shapes=None, noise_generator=None):
         self.inner_model, self.conds, self.loaded_models = dinkster_inference.sampler_helpers.prepare_sampling(self.model_patcher, noise.shape, self.conds, self.model_options)
         device = self.model_patcher.load_device
 
@@ -1278,7 +1286,8 @@ class CFGGuider:
                 self.model_patcher.pre_run()
                 for multigpu_patcher in multigpu_patchers:
                     multigpu_patcher.pre_run()
-                output = self.inner_sample(noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
+                output = self.inner_sample(noise, latent_image, device, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes,
+                                           **({} if noise_generator is None else {"noise_generator": noise_generator}))
             finally:
                 thread_pool = self.model_options.pop("multigpu_thread_pool", None)
                 if thread_pool is not None:
@@ -1292,7 +1301,7 @@ class CFGGuider:
         del self.loaded_models
         return output
 
-    def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
+    def sample(self, noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
         if sigmas.shape[-1] == 0:
             return latent_image
 
@@ -1337,6 +1346,9 @@ class CFGGuider:
         for k in self.original_conds:
             self.conds[k] = list(map(lambda a: a.copy(), self.original_conds[k]))
         preprocess_conds_hooks(self.conds)
+        # The stream of the initial noise goes on as an argument of this call, and only when the
+        # caller gave one, so wrappers and guiders written without it are called as before.
+        carried = {} if noise_generator is None else {"noise_generator": noise_generator}
 
         try:
             orig_model_options = self.model_options
@@ -1352,7 +1364,7 @@ class CFGGuider:
                 self,
                 dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.OUTER_SAMPLE, self.model_options, is_model_options=True)
             )
-            output = executor.execute(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes)
+            output = executor.execute(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, latent_shapes=latent_shapes, **carried)
         finally:
             cast_to_load_options(self.model_options, device=self.model_patcher.offload_device)
             self.model_options = orig_model_options
@@ -1366,11 +1378,11 @@ class CFGGuider:
         return output
 
 
-def sample(model, noise, positive, negative, cfg, device, sampler, sigmas, model_options={}, latent_image=None, denoise_mask=None, callback=None, disable_pbar=False, seed=None):
+def sample(model, noise, positive, negative, cfg, device, sampler, sigmas, model_options={}, latent_image=None, denoise_mask=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
     cfg_guider = CFGGuider(model)
     cfg_guider.set_conds(positive, negative)
     cfg_guider.set_cfg(cfg)
-    return cfg_guider.sample(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed)
+    return cfg_guider.sample(noise, latent_image, sampler, sigmas, denoise_mask, callback, disable_pbar, seed, noise_generator=noise_generator)
 
 
 SAMPLER_NAMES = KSAMPLER_NAMES + ["ddim", "uni_pc", "uni_pc_bh2"]
@@ -1460,7 +1472,7 @@ class KSampler:
                 sigmas = self.calculate_sigmas(new_steps).to(self.device)
                 self.sigmas = sigmas[-(steps + 1):]
 
-    def sample(self, noise, positive, negative, cfg, latent_image=None, start_step=None, last_step=None, force_full_denoise=False, denoise_mask=None, sigmas=None, callback=None, disable_pbar=False, seed=None):
+    def sample(self, noise, positive, negative, cfg, latent_image=None, start_step=None, last_step=None, force_full_denoise=False, denoise_mask=None, sigmas=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
         if sigmas is None:
             sigmas = self.sigmas
 
@@ -1480,4 +1492,4 @@ class KSampler:
 
         sampler = sampler_object(self.sampler)
 
-        return sample(self.model, noise, positive, negative, cfg, self.device, sampler, sigmas, self.model_options, latent_image=latent_image, denoise_mask=denoise_mask, callback=callback, disable_pbar=disable_pbar, seed=seed)
+        return sample(self.model, noise, positive, negative, cfg, self.device, sampler, sigmas, self.model_options, latent_image=latent_image, denoise_mask=denoise_mask, callback=callback, disable_pbar=disable_pbar, seed=seed, noise_generator=noise_generator)
