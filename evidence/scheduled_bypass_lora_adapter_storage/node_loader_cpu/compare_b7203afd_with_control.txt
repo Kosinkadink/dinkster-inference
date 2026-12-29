@@ -1,0 +1,7 @@
+PASS job 1: bit-identical
+PASS job 2, after the change: bit-identical
+PASS job 2, before the change: bit-identical
+PASS job 3: bit-identical
+PASS no hooks: bit-identical
+PASS own job: bit-identical
+RESULT PASS

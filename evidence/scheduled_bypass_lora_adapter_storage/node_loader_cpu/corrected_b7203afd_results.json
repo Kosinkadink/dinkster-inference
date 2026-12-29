@@ -1,0 +1,274 @@
+{
+ "dinkster_inference_file": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-a22c\\dinkster_inference\\samplers.py",
+ "dinkster_inference_head": "a22c0feb58bdbb3f0e3da4f0e7cc0af9eab0be6d",
+ "dinkster_models_file": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-hook-successor\\packages\\dinkster-nodes-models\\src\\dinkster_models\\__init__.py",
+ "nodes_head": "b7203afd384899efb796d2f6e52f05b05ca07822",
+ "torch": "2.15.0+cpu",
+ "cuda_devices": 0,
+ "strengths": {
+  "A": 0.75,
+  "B": -0.25
+ },
+ "alpha": 1.5,
+ "steps": 12,
+ "source_matrices": 12,
+ "node_execute_has_the_inference_boundary": true,
+ "node": {
+  "hooks": 2,
+  "source_matrices": 12,
+  "source_matrices_that_are_inference_tensors": 0,
+  "source_dtypes": [
+   "torch.float64"
+  ],
+  "second_call_returns_the_same_source_dict": true,
+  "chained_group_keeps_the_first_source_dict": true,
+  "modes_before": {
+   "inference_mode": false,
+   "grad_enabled": true
+  },
+  "modes_after": {
+   "inference_mode": false,
+   "grad_enabled": true
+  },
+  "resident_ram_bytes": {
+   "A": 716,
+   "B": 636
+  }
+ },
+ "no_hooks_max_abs_difference_from_reference": 6.922360298311503e-07,
+ "max_abs_difference_between_hooked_and_unhooked_references": 1.8185897965945337,
+ "change": {
+  "matrix": "A embed lora_up",
+  "is_inference_tensor": false,
+  "version_before": 0,
+  "version_after": 1
+ },
+ "stages": {
+  "own job": {
+   "model_calls": 12,
+   "conversions_per_call": [
+    12,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "conversions": 12,
+   "bytes": 664,
+   "copies_kept_after_each_call": [
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12
+   ],
+   "every_call_in_a_memory_job": true,
+   "max_abs_difference_from_reference": 5.35445516369748e-07,
+   "left": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "adapters_selected": 0,
+    "weights_as_loaded": true
+   }
+  },
+  "job 1": {
+   "model_calls": 12,
+   "conversions_per_call": [
+    12,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "conversions": 12,
+   "bytes": 664,
+   "copies_kept_after_each_call": [
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12
+   ],
+   "every_call_in_a_memory_job": true,
+   "max_abs_difference_from_reference": 5.35445516369748e-07,
+   "left": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "adapters_selected": 0,
+    "weights_as_loaded": true
+   }
+  },
+  "job 2, before the change": {
+   "model_calls": 12,
+   "conversions_per_call": [
+    12,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "conversions": 12,
+   "bytes": 664,
+   "copies_kept_after_each_call": [
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12
+   ],
+   "every_call_in_a_memory_job": true,
+   "max_abs_difference_from_reference": 5.35445516369748e-07
+  },
+  "job 2, after the change": {
+   "model_calls": 12,
+   "conversions_per_call": [
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "conversions": 1,
+   "bytes": 96,
+   "copies_kept_after_each_call": [
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12
+   ],
+   "every_call_in_a_memory_job": true,
+   "max_abs_difference_from_reference": 5.454022464768116e-07,
+   "max_abs_difference_from_the_reference_before_the_change": 0.26799872125072,
+   "left": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "adapters_selected": 0,
+    "weights_as_loaded": true
+   }
+  },
+  "job 3": {
+   "model_calls": 12,
+   "conversions_per_call": [
+    12,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "conversions": 12,
+   "bytes": 664,
+   "copies_kept_after_each_call": [
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12,
+    12
+   ],
+   "every_call_in_a_memory_job": true,
+   "max_abs_difference_from_reference": 5.454022464768116e-07,
+   "left": {
+    "jobs_with_copies": 0,
+    "copies_outside_a_job": 0,
+    "adapters_selected": 0,
+    "weights_as_loaded": true
+   }
+  }
+ },
+ "corrupt": {
+  "raised": "SafetensorError",
+  "modes_after": {
+   "inference_mode": false,
+   "grad_enabled": true
+  },
+  "a_good_file_loads_afterwards": true
+ },
+ "checks": {
+  "node leaves inference mode and grad as it found them": true,
+  "node returns the same source dict for the same file": true,
+  "no hooks: output matches the float64 reference": true,
+  "own job: output matches the float64 reference": true,
+  "own job: nothing left afterwards": true,
+  "job 1: output matches the float64 reference": true,
+  "job 1: nothing left afterwards": true,
+  "job 2, before the change: output matches the float64 reference": true,
+  "job 2, after the change: output matches the float64 reference": true,
+  "job 2, after the change: nothing left afterwards": true,
+  "job 3: output matches the float64 reference": true,
+  "job 3: nothing left afterwards": true,
+  "job 2: the change is seen, not the matrix as first converted": true,
+  "every model call ran in a memory job": true,
+  "corrupt file: the node raises and leaves the modes as it found them": true,
+  "corrupt file: a good file still loads afterwards, from the same source dict": true
+ }
+}

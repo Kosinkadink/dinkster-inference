@@ -51,6 +51,21 @@ ran on `ModelPatcherDynamic`. `hook_loader_cpu.ps1` is the runner.
   every model call of every stage ran inside a memory job. Two samplings in one job opened
   by the caller share the copies.
 
+## The successor pin
+
+98a61562 was followed by `tracked-hook-load-successor-2374` at
+b7203afd384899efb796d2f6e52f05b05ca07822: 808ba27dbeb602cf9cceda61417c2ac1e79528bd on
+f0bddb11 without the pack version change, then a change to `test_hook_lora.py` only. Its
+`hook_lora.py` has no difference from 3ed1332e or 98a61562.
+
+The same run with b7203afd as the corrected node, on a22c0feb: 16 of 16 checks, the same
+counts as the corrected column above (`corrected_b7203afd_summary.txt`), outputs
+bit-identical to the control (`compare_b7203afd_with_control.txt`) and to the 98a61562 run
+(`compare_b7203afd_with_98a61562.txt`).
+
+Its whole test file in the locked environment is recorded one folder up, in
+`nodes_successor_test.txt`: 6 passed, twice.
+
 ## Not covered
 
 - Device copy bytes on a GPU and the AIMDO mapped reader. On CPU the reader is the plain
