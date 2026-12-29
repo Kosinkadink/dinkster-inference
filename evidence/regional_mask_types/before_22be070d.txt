@@ -1,0 +1,12 @@
+one picture torch.float32, frame strengths 0.25: region weights seen [0.0, 0.25]
+one picture torch.float32, no frame strengths: region weights seen [0.0, 1.0]
+source-frame pictures torch.float32: region weights seen [0.0, 0.5, 1.0]
+one picture torch.bool, frame strengths 0.25: region weights seen [0.0, 1.0]
+one picture torch.bool, no frame strengths: raised NotImplementedError: "upsample_bilinear2d_channels_last" not implemented for 'Bool'
+source-frame pictures torch.bool: raised NotImplementedError: "addmm_impl_cpu_" not implemented for 'Bool'
+one picture torch.uint8, frame strengths 0.25: region weights seen [0.0]
+one picture torch.uint8, no frame strengths: region weights seen [0.0, 1.0]
+source-frame pictures torch.uint8: region weights seen [0.0, 1.0]
+one picture torch.int64, frame strengths 0.25: region weights seen [0.0]
+one picture torch.int64, no frame strengths: raised NotImplementedError: "upsample_bilinear2d_channels_last" not implemented for 'Long'
+source-frame pictures torch.int64: region weights seen [0.0, 1.0]
