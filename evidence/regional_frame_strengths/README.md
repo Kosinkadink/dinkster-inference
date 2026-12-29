@@ -1,4 +1,8 @@
-# Per-frame LoRA weights through regional blending (`run37` to `run41`)
+# Per-frame region weights through regional blending (`run37` to `run41`)
+
+A frame weight here is a region's share of the blend in that frame. It is not a LoRA
+strength: a LoRA takes one scalar per model call, and no head has a native per-frame
+LoRA strength.
 
 Candidate 1d9a5a9b2d87aa99357bdd4e55242c933d54290a (branch `regional-conditioning-2374`,
 two commits on efc3c862df28923ec0198ba6a90d90244f73d6db) lets a region carry one weight

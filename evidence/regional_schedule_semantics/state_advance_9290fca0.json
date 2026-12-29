@@ -1,0 +1,90 @@
+{
+ "candidate_head": "9290fca0de850a804b107bbbea90c8d6245f4c54",
+ "mutated": false,
+ "cases": 100,
+ "model_calls": 730,
+ "selection_mismatches": [],
+ "changes_reported_without_a_strength_change": [],
+ "strength_changes_not_reported": [],
+ "keyframe_advanced_without_a_reported_change": 43,
+ "changes_reported_by_candidate": 144,
+ "changes_reported_by_reference": 171,
+ "disagreements_on_changed": 27,
+ "disagreements_on_changed_with_a_strength_change": 0,
+ "per_schedule": {
+  "three_keyframes_guarantee_2": {
+   "calls": 73,
+   "keyframe_advances": 19,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 19,
+   "changes_reported_by_reference": 19
+  },
+  "two_starts_in_one_step": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 18,
+   "changes_reported_by_reference": 18
+  },
+  "no_guarantees": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 18,
+   "changes_reported_by_reference": 18
+  },
+  "start_at_job_start": {
+   "calls": 73,
+   "keyframe_advances": 19,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 19,
+   "changes_reported_by_reference": 19
+  },
+  "start_on_a_step_sigma": {
+   "calls": 73,
+   "keyframe_advances": 19,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 19,
+   "changes_reported_by_reference": 19
+  },
+  "start_a_hair_above_a_step_sigma": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 18,
+   "changes_reported_by_reference": 18
+  },
+  "equal_strengths": {
+   "calls": 73,
+   "keyframe_advances": 27,
+   "advanced_without_a_reported_change": 17,
+   "changes_reported_by_candidate": 10,
+   "changes_reported_by_reference": 19
+  },
+  "long_guarantees": {
+   "calls": 73,
+   "keyframe_advances": 13,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 13,
+   "changes_reported_by_reference": 13
+  },
+  "equal_strength_hold_postpones_a_change": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 8,
+   "changes_reported_by_candidate": 10,
+   "changes_reported_by_reference": 18
+  },
+  "equal_strengths_only": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 18,
+   "changes_reported_by_candidate": 0,
+   "changes_reported_by_reference": 10
+  }
+ },
+ "ok": true,
+ "selection_mismatches_count": 0,
+ "changes_reported_without_a_strength_change_count": 0,
+ "strength_changes_not_reported_count": 0
+}

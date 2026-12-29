@@ -1,0 +1,259 @@
+{
+ "candidate_head": "127df228c96334c8fbf75b36ca84a072f5d77cef",
+ "mutated": true,
+ "cases": 100,
+ "model_calls": 730,
+ "selection_mismatches": [
+  [
+   "euler",
+   "three_keyframes_guarantee_2",
+   4,
+   0.17269262671470642,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "euler",
+   "three_keyframes_guarantee_2",
+   5,
+   0.029999997466802597,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "euler_churn",
+   "three_keyframes_guarantee_2",
+   4,
+   0.24422425031661987,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "euler_churn",
+   "three_keyframes_guarantee_2",
+   5,
+   0.04242640361189842,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "heun",
+   "three_keyframes_guarantee_2",
+   7,
+   0.17269262671470642,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "heun",
+   "three_keyframes_guarantee_2",
+   8,
+   0.17269262671470642,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "heun",
+   "three_keyframes_guarantee_2",
+   9,
+   0.029999997466802597,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "heun",
+   "three_keyframes_guarantee_2",
+   10,
+   0.029999997466802597,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "dpm_2",
+   "three_keyframes_guarantee_2",
+   5,
+   1.2529767751693726,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "dpm_2",
+   "three_keyframes_guarantee_2",
+   6,
+   0.6996279358863831,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "dpm_2",
+   "three_keyframes_guarantee_2",
+   7,
+   0.3475925624370575,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ],
+  [
+   "dpm_2",
+   "three_keyframes_guarantee_2",
+   8,
+   0.17269262671470642,
+   [
+    2,
+    0.25
+   ],
+   [
+    1,
+    0.5
+   ]
+  ]
+ ],
+ "changes_reported_without_a_strength_change": [],
+ "strength_changes_not_reported": [],
+ "keyframe_advanced_without_a_reported_change": 0,
+ "changes_reported_by_candidate": 94,
+ "changes_reported_by_reference": 171,
+ "disagreements_on_changed": 77,
+ "disagreements_on_changed_with_a_strength_change": 50,
+ "per_schedule": {
+  "three_keyframes_guarantee_2": {
+   "calls": 73,
+   "keyframe_advances": 11,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 11,
+   "changes_reported_by_reference": 19
+  },
+  "two_starts_in_one_step": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 18,
+   "changes_reported_by_reference": 18
+  },
+  "no_guarantees": {
+   "calls": 73,
+   "keyframe_advances": 18,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 18,
+   "changes_reported_by_reference": 18
+  },
+  "start_at_job_start": {
+   "calls": 73,
+   "keyframe_advances": 3,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 3,
+   "changes_reported_by_reference": 19
+  },
+  "start_on_a_step_sigma": {
+   "calls": 73,
+   "keyframe_advances": 19,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 19,
+   "changes_reported_by_reference": 19
+  },
+  "start_a_hair_above_a_step_sigma": {
+   "calls": 73,
+   "keyframe_advances": 11,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 11,
+   "changes_reported_by_reference": 18
+  },
+  "equal_strengths": {
+   "calls": 73,
+   "keyframe_advances": 2,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 2,
+   "changes_reported_by_reference": 19
+  },
+  "long_guarantees": {
+   "calls": 73,
+   "keyframe_advances": 10,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 10,
+   "changes_reported_by_reference": 13
+  },
+  "equal_strength_hold_postpones_a_change": {
+   "calls": 73,
+   "keyframe_advances": 2,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 2,
+   "changes_reported_by_reference": 18
+  },
+  "equal_strengths_only": {
+   "calls": 73,
+   "keyframe_advances": 0,
+   "advanced_without_a_reported_change": 0,
+   "changes_reported_by_candidate": 0,
+   "changes_reported_by_reference": 10
+  }
+ },
+ "ok": false,
+ "selection_mismatches_count": 287,
+ "changes_reported_without_a_strength_change_count": 0,
+ "strength_changes_not_reported_count": 0
+}

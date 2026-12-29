@@ -11,6 +11,13 @@ hook code, routing, guards, controls and context windows are as 253d619c has the
 
 CPU only, Windows, device hidden. Not run on a GPU at this head.
 
+The branch has moved on since: it is at 9290fca0de850a804b107bbbea90c8d6245f4c54 (the
+frame space tag, the mask types and a merge of 68b6e490 came after). Which backend gaps
+are still open on cedff0ea and which are fixed only on this integration line is in
+`evidence/scheduled_bypass_lora_exact/APPLY_LORA_MAPPING.md` on
+`scheduled-bypass-lora-2374-evidence`, section "Where each gap stands". The hook schedule
+semantics of both regional heads are in `../regional_schedule_semantics`.
+
 ## What the delta touches
 
 | File | Change against 253d619c |
