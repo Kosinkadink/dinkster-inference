@@ -38,6 +38,7 @@ A rank that raises ends the exchange for all: a rank waiting for its peers raise
 SequenceExchangeEnded instead of waiting. The exchange holds no tensor between calls.
 """
 
+import contextlib
 import math
 import threading
 
@@ -118,18 +119,25 @@ def _written(device):
     return _compute(device).record_event()
 
 
-def _blank(like, rows, device, stream):
-    """Memory on `device` for up to `rows` rows of every batch of `like`, taken on `stream`."""
-    with torch.cuda.stream(stream):
-        return torch.empty(like.shape[0] * rows * like.shape[2] * like.shape[3], dtype=like.dtype, device=device)
-
-
-def _copy(taken, sent, there, here):
-    """Queues one copy of memory from `sent` into `taken`. It runs on `there`, the stream
-    of the device that holds `sent`, behind what `here` has queued by now, and what
-    `here` queues next runs behind it."""
+@contextlib.contextmanager
+def _queueing(there, here):
+    """Makes `there` and `here` the streams the calling thread queues on, each on its device."""
     with torch.cuda.stream(there), torch.cuda.stream(here):
-        taken.copy_(sent, non_blocking=True)
+        yield
+
+
+def _blank(like, rows, device):
+    """Memory on `device` for up to `rows` rows of every batch of `like`, taken on the
+    stream the calling thread queues on there."""
+    return torch.empty(like.shape[0] * rows * like.shape[2] * like.shape[3], dtype=like.dtype, device=device)
+
+
+def _copy(taken, sent):
+    """Queues one copy of memory from `sent` into `taken`. It runs on the stream the
+    calling thread queues on, on the device that holds `sent`, behind what its stream on
+    the device of `taken` has queued by now, and what that stream queues next runs behind
+    it."""
+    taken.copy_(sent, non_blocking=True)
 
 
 def _fetch(rows, written, device, slot, room):
@@ -159,15 +167,18 @@ def _fetch(rows, written, device, slot, room):
         arrived = [tensor.to(device) for tensor in rows]
         return arrived, None, None, _compute(device) if device.type == "cuda" and source != device else None
     there, here = _side(source), _side(device)
-    if not slot:
-        slot.extend(_blank(tensor, room, device, here) for tensor in rows)
-    # The front of a slot, so that rows of any count lie as one contiguous run of memory.
-    arrived = [buffer[:tensor.numel()].view(tensor.shape) for buffer, tensor in zip(slot, rows)]
-    if written is not None:
-        there.wait_event(written)
-    for sent, taken in zip(rows, arrived):
-        if sent.numel():
-            _copy(taken, sent, there, here)
+    # Changing a thread's stream on another device is slow next to a copy's own call, so
+    # the streams are changed once for a slot's memory and every copy into it.
+    with _queueing(there, here):
+        if not slot:
+            slot.extend(_blank(tensor, room, device) for tensor in rows)
+        # The front of a slot, so that rows of any count lie as one contiguous run of memory.
+        arrived = [buffer[:tensor.numel()].view(tensor.shape) for buffer, tensor in zip(slot, rows)]
+        if written is not None:
+            there.wait_event(written)
+        for sent, taken in zip(rows, arrived):
+            if sent.numel():
+                _copy(taken, sent)
     return arrived, here.record_event(), there.record_event(), here
 
 
