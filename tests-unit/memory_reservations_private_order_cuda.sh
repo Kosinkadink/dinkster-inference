@@ -8,7 +8,7 @@
 # memory_reservations_concurrent_cuda.py of the tree this file is in, fresh each time.
 # Run alone on the device.
 #
-#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z P D W H R, default A B C]
+#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z P D W H R S, default A B C]
 #
 # Set B, the library, one job with the scratch of every stream held, so that every layer
 # takes memory of its own on the streams in turn, every layer held back by a sleep
@@ -104,10 +104,23 @@
 #
 # A process of it that stalls is treated as in set Z, and everything stops at the second
 # stall of a condition. A trial whose memory differs from what was copied, or whose
-# products did not give the product, stops nothing.
+# products did not give the product, stops nothing. What a stalled process had handed
+# over, and what the device then said of its marks, is said from its markers files.
 #
-# Six processes at most for A, B and C, twenty each for Z, W and H, fifteen for P and R
-# and ten for D, each once.
+# Set S, the same script with --no-hold: no hold and no probe, one product, and nothing
+# done ahead of the trials, so that the product runs as it is handed over and the first
+# trial's is the first of the process. Three processes of each condition, the two controls
+# first and the processes that do not wait last:
+#
+#   s-1-wait s-1-no-product s-2-wait s-2-no-product s-3-wait s-3-no-product    s-1-no-wait s-2-no-wait s-3-no-wait
+#
+# A control that stalls stops everything. The processes that do not wait are where a
+# stall is expected: each of the three may stall, each stall followed by the checks of
+# the device as in set Z. Set S is not begun where a process of set R that waits, or
+# that hands over no product, stalled before it.
+#
+# Six processes at most for A, B and C, twenty each for Z, W and H, fifteen for P and R,
+# ten for D and nine for S, each once.
 #
 # The model alone, which PyTorch's forwards are compared with, is a forward with every
 # weight resident on the device, read back as the host has it, and left untouched; the
@@ -132,8 +145,8 @@
 # the readings that differ of each kind.
 #
 # EXPECT_TREE, EXPECT_SCRIPT and EXPECT_LIB are this tree's commit and the sha256 of the
-# device script and of the installed native AIMDO library; EXPECT_REUSE, for set R, the
-# sha256 of its script; EXPECT_BASE and EXPECT_WAIT
+# device script and of the installed native AIMDO library; EXPECT_REUSE, for sets R and S, the
+# sha256 of their script; EXPECT_BASE and EXPECT_WAIT
 # the commits of the two trees of the library; EXPECT_TORCH is PyTorch's version and
 # EXPECT_DEVICE the UUID of the one device, which must be the one made visible in
 # CUDA_VISIBLE_DEVICES. Nothing runs where one of them differs, a tree has changes,
@@ -155,7 +168,7 @@
 # Exit 0: every process of the sets was begun, and something was found in the ones named
 # last. 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 5: a
 # process of set Z that waits found something. 6: every process was begun, none found
-# anything, and some of set Z, P, D, W, H or R stalled. 7: out of time. 8: a process stalled,
+# anything, and some of set Z, P, D, W, H, R or S stalled. 7: out of time. 8: a process stalled,
 # and it was not of those sets, the device did not come back, or it was the second of
 # its kind or arm.
 set -u
@@ -168,7 +181,7 @@ START=$(date +%s)
 ALL=570 EACH=60 WATCH=40 ROUNDS=12
 # The milliseconds a sleep holds a layer back: what the lag's products take for a layer on an RTX 5070 Ti.
 SLEEP=9.0
-case $SETS in ''|*[!ABCZPDWHR]*) echo "STOP: the sets are of A, B, C, Z, P, D, W, H and R"; exit 3 ;; esac
+case $SETS in ''|*[!ABCZPDWHRS]*) echo "STOP: the sets are of A, B, C, Z, P, D, W, H, R and S"; exit 3 ;; esac
 BASE_TREE=$(cd "$BASE_TREE" 2>/dev/null && pwd) && WAIT_TREE=$(cd "$WAIT_TREE" 2>/dev/null && pwd) || { echo "STOP: a tree of the library is not there"; exit 3; }
 mkdir -p "$LOGS" && : > "$LOGS/denominators.txt" || exit 3
 unset PYTHONHOME PYTHONPATH PYTORCH_CUDA_ALLOC_CONF PYTORCH_ALLOC_CONF
@@ -186,7 +199,7 @@ for each in "$TREE" "$BASE_TREE" "$WAIT_TREE"; do
     echo "tree $each $(git -C "$each" rev-parse HEAD) changed=[$(git -C "$each" status --short | tr '\n' ' ')]"
 done
 echo "script $SCRIPTSHA"
-echo "script of set R $REUSESHA"
+echo "script of sets R and S $REUSESHA"
 echo "python $PY $("$PY" -c 'import sys, importlib.metadata as m; print(sys.version.split()[0], "dinkster-aimdo", m.version("dinkster-aimdo"))')"
 echo "native $LIB $LIBSHA"
 echo "device $(nvidia-smi --query-gpu=uuid,name,memory.used,memory.total --format=csv,noheader) visible=${CUDA_VISIBLE_DEVICES-unset}"
@@ -201,9 +214,9 @@ fi
 if [ "$SCRIPTSHA" != "${EXPECT_SCRIPT:?}" ] || [ "$LIBSHA" != "${EXPECT_LIB:?}" ]; then
     echo "STOP: the script or the native library is not the one that was to run"; exit 3
 fi
-case $SETS in *R*)
+case $SETS in *[RS]*)
     if [ "$REUSESHA" != "${EXPECT_REUSE:?}" ]; then
-        echo "STOP: the script of set R is not the one that was to run"; exit 3
+        echo "STOP: the script of sets R and S is not the one that was to run"; exit 3
     fi ;;
 esac
 TORCH=$("$PY" -c 'import importlib.metadata as m; print(m.version("torch"))')
@@ -239,6 +252,10 @@ ran() {
         tr -cd '\11\12\15\40-\176' < "$LOGS/$name.txt" | tail -40 | cut -c1-600
         echo "$name: what the device said of its marks: $( [ -e "$LOGS/$name.markers.txt.stall" ] && wc -l < "$LOGS/$name.markers.txt.stall" || echo no ) lines in $LOGS/$name.markers.txt.stall"
         echo "$name: after it was ended the device has $(used) MiB in use ($BASE before) and $(others) process(es) computing on it"
+        if [ "$RUN" = "$REUSE" ]; then
+            echo "$name: what it had handed over: $(grep -c '^\["handed"' "$LOGS/$name.markers.txt" 2>/dev/null) trial(s); the last: $(grep '^\["handed"' "$LOGS/$name.markers.txt" 2>/dev/null | tail -1 | cut -c1-900)"
+            [ -e "$LOGS/$name.markers.txt.stall" ] && cut -c1-900 "$LOGS/$name.markers.txt.stall" | head -24 | sed "s/^/$name: the device said: /"
+        fi
         return 12
     fi
     return 0
@@ -249,8 +266,8 @@ ran() {
 # what the process was asked for: of PyTorch alone, own, drop, wait, read, the reading
 # behind the copy, each 1 or 0, and what each thread does ahead of the barrier (0 nothing, 1 its first product, 2 asks for its
 # handle); of the library, the tree; of the delay alone, where the
-# threads are and how many delays each hands over; of the one thread of set R, its condition, its trials and the sha256
-# of its script. Returns 0 where the
+# threads are and how many delays each hands over; of the one thread of sets R and S, its condition, its trials, the sha256
+# of its script and whether its trials have the hold. Returns 0 where the
 # process ran what was checked and found nothing, 13 where it found something, 4 where
 # all stops.
 looked() {
@@ -275,17 +292,19 @@ except ValueError as error:
     sys.exit(4)
 identity, overlap, trace = report.get("identity", {}), report.get("overlap", {}), report.get("trace")
 if kind == "reuse":
-    condition, asked_trials, own = asked[0], int(asked[1]), asked[2]
+    condition, asked_trials, own, held = asked[0], int(asked[1]), asked[2], asked[3] == "hold"
     products, waits = condition != "no-product", condition == "wait"
     trials, before = report.get("trials"), report.get("ahead")
     ran = (identity.get("script_sha256") == own and report.get("torch") == torch and report.get("allocator") == "cudaMallocAsync" and report.get("way") == "one_thread"
-           and report.get("condition") == condition and report.get("products") is products and report.get("wait") is waits and report.get("library_modules_in_the_process") == [])
-    print(f"{name}: ran what was checked: {ran}; one thread, {report.get('condition')}, products {report.get('products')}, wait {report.get('wait')}; modules of the library in the process: "
+           and report.get("condition") == condition and report.get("products") is products and report.get("wait") is waits and report.get("hold") is held
+           and report.get("library_modules_in_the_process") == [])
+    print(f"{name}: ran what was checked: {ran}; one thread, {report.get('condition')}, products {report.get('products')}, wait {report.get('wait')}, hold {report.get('hold')}; modules of the library in the process: "
           f"{report.get('library_modules_in_the_process')}; torch {report.get('torch')} {report.get('torch_commit')}; allocator {report.get('allocator')}; device {report.get('device')} {report.get('capability')}; "
           f"workspace {report.get('workspace_bytes')} bytes, block {report.get('block_bytes')} bytes, workspace caching in the environment {report.get('workspace_caching_in_the_environment')}; streams {report.get('streams')}")
     print(f"{name}: ahead of the trials: {json.dumps(before)[:400]}")
-    NAMES = ["hold", "probe"] + ["products"] * products + ["allocation"] + ["wait"] * waits + ["copy", "reading_behind_copy", "join", "reading_before_compute"]
-    MARKS = ("hold_done", "products_done", "copy_begun", "written", "before")
+    NAMES = ["hold", "probe"] * held + ["products"] * products + ["allocation"] + ["wait"] * waits + ["copy", "reading_behind_copy", "join", "reading_before_compute"]
+    COMPUTES = ["hold_done"] * held + ["first_product_done"] * products + ["products_done", "before"]
+    MARKS = COMPUTES + ["copy_begun", "written"]
 
     def whole(number, trial):
         if not isinstance(trial, dict) or trial.get("number") != number:
@@ -294,19 +313,28 @@ if kind == "reuse":
         if not all(isinstance(each, dict) for each in (host, device, values, addresses)):
             return False
         readings = [values.get(each) for each in ("written", "before", "block_bytes")]
+        if sorted(device) != sorted(MARKS) or not all(isinstance(device[each], float) for each in MARKS):
+            return False
         return (sorted(host) == sorted(NAMES) and all(isinstance(spans, list) and spans and all(isinstance(span, list) and len(span) == 2 and span[0] <= span[1] for span in spans) for spans in host.values())
-                and len(host.get("products", [])) == (2 if products else 0) and trial.get("products_had_returned_before_the_allocation_began") is (True if products else None)
-                and [isinstance(device.get(each), float) for each in MARKS] == [True] * 5 and device["copy_begun"] <= device["written"] <= device["before"] and device["hold_done"] <= device["products_done"] <= device["before"]
-                and isinstance(trial.get("hold_done_when_all_was_handed_over"), bool) and isinstance(trial.get("synchronizing_calls_warned_of"), list) and isinstance(trial.get("all_handed_over_ms"), float)
-                and trial.get("copy_written_before_the_hold_was_done") is (device["written"] < device["hold_done"])
-                and isinstance(addresses.get("probe"), str) and isinstance(addresses.get("block"), str) and addresses.get("block_at_the_probes") is (addresses["probe"] == addresses["block"])
+                and len(host.get("products", [])) == ((2 if held else 1) if products else 0) and trial.get("products_had_returned_before_the_allocation_began") is (True if products else None)
+                and device["copy_begun"] <= device["written"] <= device["before"] and all(device[one] <= device[other] for one, other in zip(COMPUTES, COMPUTES[1:]))
+                and (isinstance(trial.get("hold_done_when_all_was_handed_over"), bool) if held else trial.get("hold_done_when_all_was_handed_over", 0) is None)
+                and (isinstance(trial.get("first_product_done_when_all_was_handed_over"), bool) if products else trial.get("first_product_done_when_all_was_handed_over", 0) is None)
+                and isinstance(trial.get("synchronizing_calls_warned_of"), list) and isinstance(trial.get("all_handed_over_ms"), float)
+                and trial.get("copy_written_before_the_hold_was_done", 0) is ((device["written"] < device["hold_done"]) if held else None)
+                and trial.get("copy_written_before_the_first_product_was_done", 0) is ((device["written"] < device["first_product_done"]) if products else None)
+                and isinstance(addresses.get("block"), str) and (isinstance(addresses.get("probe"), str) if held else addresses.get("probe", 0) is None)
+                and addresses.get("block_at_the_probes", 0) is ((addresses["probe"] == addresses["block"]) if held else None)
                 and all(isinstance(each, dict) and isinstance(each.get("differ"), int) and each.get("read_as_not_a_number") != each.get("of") for each in readings)
                 and values["written"].get("of") == values["before"].get("of") == 4096 and values["block_bytes"].get("of") == report.get("block_bytes") == 2 * 4096 * 4096
                 and (isinstance(values.get("products_output_right"), bool) if products else values.get("products_output_right") is None))
 
-    done = (isinstance(trials, list) and len(trials) == asked_trials == report.get("trials_asked") and all(whole(number, trial) for number, trial in enumerate(trials))
-            and isinstance(before, dict) and isinstance(before.get("hold_ms"), float) and 10.0 <= before["hold_ms"] <= 200.0 and before.get("warm_copy_right") is True
-            and before.get("warm_product_right") is True and isinstance(before.get("allocator_check"), dict) and isinstance(before["allocator_check"].get("gave_back_what_was_just_given_back"), bool))
+    if held:
+        warmed = (isinstance(before, dict) and isinstance(before.get("hold_ms"), float) and 10.0 <= before["hold_ms"] <= 200.0 and before.get("warm_copy_right") is True
+                  and before.get("warm_product_right") is True and isinstance(before.get("allocator_check"), dict) and isinstance(before["allocator_check"].get("gave_back_what_was_just_given_back"), bool))
+    else:
+        warmed = "ahead" in report and before is None
+    done = isinstance(trials, list) and len(trials) == asked_trials == report.get("trials_asked") and all(whole(number, trial) for number, trial in enumerate(trials)) and warmed
     ended = code == "0" and "error" not in report and lines[last].startswith(ends + "DONE ")
     if not (ran and done and ended):
         print(f"{name}: did what it was asked to and reported it whole: {done}; ended well: {ended}")
@@ -319,15 +347,20 @@ if kind == "reuse":
         device, values, host = trial["device_ms"], trial["values"], trial["host_ms"]
         said = lambda each: f"{each['differ']}" + (f" [{each['first']}-{each['last']}, {each['read_as_zero']} zero, {each['read_as_not_a_number']} not a number]" if each["differ"] else "")
         print(f"{name}: trial {trial['number']}: on the host: " + (f"products {host['products'][0][0]:.3f}-{host['products'][-1][1]:.3f} ms, " if products else "") + f"allocation {host['allocation'][0][0]:.3f}-{host['allocation'][0][1]:.3f} ms, "
-              f"copy handed over {host['copy'][0][0]:.3f} ms, all handed over {trial['all_handed_over_ms']:.3f} ms with the hold done {trial['hold_done_when_all_was_handed_over']}, warned of {trial['synchronizing_calls_warned_of']}; "
-              f"on the device: copy begun {device['copy_begun']:.3f}, written {device['written']:.3f}, hold done {device['hold_done']:.3f}, products done {device['products_done']:.3f}, before {device['before']:.3f} ms; "
+              f"copy handed over {host['copy'][0][0]:.3f} ms, all handed over {trial['all_handed_over_ms']:.3f} ms with the hold done {trial['hold_done_when_all_was_handed_over']} and the first product done "
+              f"{trial['first_product_done_when_all_was_handed_over']}, warned of {trial['synchronizing_calls_warned_of']}; "
+              f"on the device: copy begun {device['copy_begun']:.3f}, written {device['written']:.3f}, " + (f"hold done {device['hold_done']:.3f}, " if held else "") + (f"first product done {device['first_product_done']:.3f}, " if products else "")
+              + f"products done {device['products_done']:.3f}, before {device['before']:.3f} ms; "
               f"probe {trial['addresses']['probe']}, block {trial['addresses']['block']}; differ: written {said(values['written'])}, before {said(values['before'])}, the block's bytes {said(values['block_bytes'])}")
-    intended = [trial for trial in trials if not trial["hold_done_when_all_was_handed_over"] and not trial["synchronizing_calls_warned_of"]]
+    # Handed over whole ahead of the device: the hold not done, or with no hold the first product not done, and nothing warned of.
+    ahead_of = "hold_done_when_all_was_handed_over" if held else "first_product_done_when_all_was_handed_over"
+    intended = [trial for trial in trials if not trial[ahead_of] and not trial["synchronizing_calls_warned_of"]]
     at_probe = [trial for trial in trials if trial["addresses"]["block_at_the_probes"]]
-    copy_first = [trial for trial in trials if trial["copy_written_before_the_hold_was_done"]]
+    copy_first = [trial for trial in trials if trial["copy_written_before_the_hold_was_done" if held else "copy_written_before_the_first_product_was_done"]]
     output_wrong = [trial["number"] for trial in trials if trial["values"]["products_output_right"] is False]
-    print(f"RESULT {name}: {condition}: trials {len(trials)}; handed over whole with the device at the hold and nothing warned of {len(intended)}; the block at the probe's address {len(at_probe)}; "
-          f"the copy written before the hold was done {len(copy_first)}; the block differs in {differ}; the products' output is not the product in {output_wrong}; the hold {before['hold_ms']:.3f} ms; the allocator gave back what was just given back: {before['allocator_check']['gave_back_what_was_just_given_back']}")
+    print(f"RESULT {name}: {condition}: trials {len(trials)}; handed over whole ahead of the device and nothing warned of {len(intended)}; the block at the probe's address {len(at_probe)}; "
+          f"the copy written before the {'hold' if held else 'first product'} was done {len(copy_first)}; the block differs in {differ}; the products' output is not the product in {output_wrong}; "
+          + (f"the hold {before['hold_ms']:.3f} ms; the allocator gave back what was just given back: {before['allocator_check']['gave_back_what_was_just_given_back']}" if held else "no hold and nothing done ahead"))
     with open(tally, "a") as out:
         out.write(json.dumps({"name": name, "whole": True, "trials": len(trials), "intended": len(intended), "at_probe": len(at_probe), "copy_first": len(copy_first), "differ": len(differ),
                               "first_differs": 0 in differ, "written_differ": sum(bool(trial["values"]["written"]["differ"]) for trial in trials), "output_wrong": len(output_wrong)}) + "\n")
@@ -531,8 +564,8 @@ for cell, mine in cells.items():
     head = f"DENOMINATORS {cell}: begun {len(mine)}, whole {len(whole)}, stalled {said([each for each in mine if each.get('stalled')])}, "
     if mine[0]["kind"] == "reuse":
         print(head + f"with a trial whose block differs {said([each for each in whole if each['differ']])}, the first trial among them {said([each for each in whole if each['first_differs']])}; "
-              f"trials {sum(each['trials'] for each in whole)}, handed over whole with the device at the hold and nothing warned of {sum(each['intended'] for each in whole)}, "
-              f"the block at the probe's address {sum(each['at_probe'] for each in whole)}, the copy written before the hold was done {sum(each['copy_first'] for each in whole)}, "
+              f"trials {sum(each['trials'] for each in whole)}, handed over whole ahead of the device and nothing warned of {sum(each['intended'] for each in whole)}, "
+              f"the block at the probe's address {sum(each['at_probe'] for each in whole)}, the copy written before the hold, or with no hold the first product, was done {sum(each['copy_first'] for each in whole)}, "
               f"the block differs {sum(each['differ'] for each in whole)}, the reading behind the copy differs {sum(each['written_differ'] for each in whole)}, the products' output not the product {sum(each['output_wrong'] for each in whole)}")
         continue
     if mine[0]["kind"] == "delays":
@@ -572,7 +605,7 @@ ended() { counted; echo "$1, $RAN processes, $( [ -n "$STALLED" ] && echo "stall
 step() {
     [ $(( ALL - ($(date +%s) - START) )) -lt "$EACH" ] && ended "OUT-OF-TIME before $1" 7
     RAN=$(( RAN + 1 ))
-    local mine=$1 check=() arm second cell=""
+    local mine=$1 check=() arm second cell="" most=2
     shift
     while [ "$1" != -- ]; do check+=("$1"); shift; done
     shift
@@ -590,7 +623,10 @@ step() {
                 cell="set $(echo "${mine:0:1}" | tr a-z A-Z), reading behind the copy $( [ "${check[7]}" = 1 ] && echo made || echo "left out" ), $( [ "${check[5]}" = 1 ] && echo with || echo without ) the wait"
             fi ;;
         delays) arm=${mine:0:1}_$ARM second="the second of the arm $ARM" cell="set $(echo "${mine:0:1}" | tr a-z A-Z), arm $ARM" ;;
-        reuse) arm=r_${check[3]//-/_} second="the second of the condition ${check[3]}" cell="set R, ${check[3]}" ;;
+        reuse)
+            arm=${mine:0:1}_${check[3]//-/_} second="the second of the condition ${check[3]}" cell="set $(echo "${mine:0:1}" | tr a-z A-Z), ${check[3]}"
+            # Set S's processes that do not wait are where a stall is expected: each of the three may stall.
+            if [ "${mine:0:1}" = s ] && [ "${check[3]}" = no-wait ]; then most=4; elif [ "${mine:0:1}" = s ]; then most=1 second="a control of set S"; fi ;;
         *) arm=library second="the second of the library" ;;
     esac
     [ -n "$cell" ] && echo "{\"name\": \"$mine\", \"kind\": \"${check[0]}\", \"cell\": \"$cell\"}" >> "$LOGS/denominators.txt"
@@ -600,7 +636,7 @@ step() {
         STALLED="$STALLED $mine"
         recovered "$mine" || ended "STALLED $mine, and the device did not come back" 8
         eval "STALLS_$arm=\$(( \${STALLS_$arm:-0} + 1 ))"
-        [ "$(eval "echo \$STALLS_$arm")" -ge 2 ] && ended "STALLED $mine, $second" 8
+        [ "$(eval "echo \$STALLS_$arm")" -ge "$most" ] && ended "STALLED $mine, $second" 8
         echo "WENT-ON after $mine stalled: the device came back"
         return 0
     fi
@@ -697,27 +733,46 @@ pairs() {
 }
 case $SETS in *W*) pairs W w first-product 1 --first-product ;; esac
 case $SETS in *H*) pairs H h first-handle 2 --first-handle ;; esac
-# Set R: five rounds of the three conditions of the one-thread script, the first of a round each in turn.
+# A process of the one-thread script: the prefix of its name, its round, its condition, whether its trials have the hold, and the flag for that.
+reused() {
+    local prefix=$1 round=$2 each=$3 held=$4 flag=("${@:5}")
+    case $each in
+        no-wait) step "$prefix-$round-no-wait" reuse 1 products no-wait "$ROUNDS" "$REUSESHA" "$held" -- "${flag[@]}" ;;
+        wait) step "$prefix-$round-wait" reuse 1 products wait "$ROUNDS" "$REUSESHA" "$held" -- "${flag[@]}" --wait ;;
+        *) step "$prefix-$round-no-product" reuse 1 none no-product "$ROUNDS" "$REUSESHA" "$held" -- "${flag[@]}" --no-product ;;
+    esac
+}
+# A set of the one-thread script: its letter, its rounds, whether its trials have the hold, and the flag for that. With the
+# hold a round is the three conditions, the first of a round each in turn; without it the controls of every round come first.
 reuse() {
-    local round order each
+    local letter=$1 rounds=$2 held=$3 prefix round order each flag=("${@:4}")
+    prefix=$(echo "$letter" | tr A-Z a-z)
     if [ "$(journalctl -k -n 1 --no-pager -q 2>/dev/null | wc -l)" = 0 ]; then
-        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set R" 4
+        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set $letter" 4
     fi
     GOES_ON=1 ROUNDS=4 RUN=$REUSE
-    for round in 1 2 3 4 5; do
-        case $(( round % 3 )) in 1) order="no-wait wait no-product" ;; 2) order="wait no-product no-wait" ;; *) order="no-product no-wait wait" ;; esac
-        for each in $order; do
-            case $each in
-                no-wait) step "r-$round-no-wait" reuse 1 products no-wait "$ROUNDS" "$REUSESHA" -- ;;
-                wait) step "r-$round-wait" reuse 1 products wait "$ROUNDS" "$REUSESHA" -- --wait ;;
-                *) step "r-$round-no-product" reuse 1 none no-product "$ROUNDS" "$REUSESHA" -- --no-product ;;
-            esac
+    if [ "$held" = hold ]; then
+        for round in $rounds; do
+            case $(( round % 3 )) in 1) order="no-wait wait no-product" ;; 2) order="wait no-product no-wait" ;; *) order="no-product no-wait wait" ;; esac
+            for each in $order; do reused "$prefix" "$round" "$each" "$held" "${flag[@]}"; done
         done
-    done
+    else
+        for round in $rounds; do
+            for each in wait no-product; do reused "$prefix" "$round" "$each" "$held" "${flag[@]}"; done
+        done
+        for round in $rounds; do reused "$prefix" "$round" no-wait "$held" "${flag[@]}"; done
+    fi
     GOES_ON=0 ROUNDS=12 RUN=$SCRIPT
-    echo "set R: lines of the driver in the kernel log since this began: $(kernel)"
+    echo "set $letter: lines of the driver in the kernel log since this began: $(kernel)"
 }
-case $SETS in *R*) reuse ;; esac
+case $SETS in *R*) reuse R "1 2 3 4 5" hold ;; esac
+case $SETS in *S*)
+    if [ "${STALLS_r_wait:-0}" != 0 ] || [ "${STALLS_r_no_product:-0}" != 0 ]; then
+        echo "set S is not begun: a process of set R that waits, or that hands over no product, stalled"
+    else
+        reuse S "1 2 3" no-hold --no-hold
+    fi ;;
+esac
 case $SETS in *D*) delays D "1 default shared" "2 shared default" "3 default shared" "4 shared default" "5 default shared" ;; esac
 counted
 echo "PRIVATE-ORDER sets $SETS, $RAN processes, $( [ -n "$STALLED" ] && echo "stalled [${STALLED# }]" || echo "none stalled" ), something found in [${FOUND# }], $(( $(date +%s) - START )) s"
