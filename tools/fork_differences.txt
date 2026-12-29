@@ -53,6 +53,7 @@ dinkster_inference/controlnet.py
 # Torch captures exclude device-local pressure waits even outside allocation recording.
 # A cleanup of a staged unit or of the queues does the work of patchers that have gone once, at its end.
 # Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
+# Block iteration can retain allocation and cancellation boundaries without bulk casts.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -155,6 +156,7 @@ dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 # H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
 dinkster_inference/ldm/minimax/model.py
+# Ordinary Flux uses per-operation demand casts; explicit streaming, graphs and split retain bulk casts.
 dinkster_inference/ldm/flux/model.py
 # Shared RoPE uses FP32 broadcast multiplication so singleton-position CUDA capture avoids matmul dispatch.
 # Dense Qwen generation shares request-local snapshots between ordinary and range execution.

@@ -245,6 +245,11 @@ class Flux(nn.Module):
             list(self.double_blocks) + list(self.single_blocks), img.device, transformer_options,
             enabled=control is None,
         )
+        # Ordinary dynamic execution casts per operation, as the upstream loop does.
+        # Keep the opted-in routes, including graph-ineligible eager fallbacks.
+        prefetch = (transformer_options.get("block_streaming") is True
+                    or bool(transformer_options.get("diffusion_graph_group_size", 0))
+                    or "flux_sequence_split" in transformer_options)
 
         def run_double(i, block, graph):
             nonlocal img, txt
@@ -294,6 +299,7 @@ class Flux(nn.Module):
         dinkster_inference.model_prefetch.run_prefetch_blocks(
             self.double_blocks, img.device, img.dtype, transformer_options, run_double, group_size,
             graph_inputs=(img, txt, vec, pe, attn_mask, tuple(extra_kwargs.items())),
+            prefetch=prefetch,
         )
 
         if img.dtype == torch.float16:
@@ -352,6 +358,7 @@ class Flux(nn.Module):
         dinkster_inference.model_prefetch.run_prefetch_blocks(
             self.single_blocks, img.device, img.dtype, transformer_options, run_single, group_size,
             graph_inputs=(img, vec, pe, attn_mask, tuple(extra_kwargs.items())),
+            prefetch=prefetch,
         )
 
         img = img[:, txt.shape[1] :, ...]

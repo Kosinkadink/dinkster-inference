@@ -1080,11 +1080,12 @@ def diffusion_graph_group_size(blocks, device, transformer_options, enabled=True
     return size
 
 
-def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_size=0, graph_inputs=()):
+def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_size=0, graph_inputs=(), *, prefetch=True):
     """Run existing block bodies, grouping only resident VBAR units for replay.
 
     The callback copies results into its input tensors when its third argument is true,
     so replay leaves the same live tensors available to the rest of the forward.
+    Disabling prefetch leaves casts to each operation while retaining block boundaries.
     """
     blocks = list(blocks)
     groups = []
@@ -1107,7 +1108,7 @@ def run_prefetch_blocks(blocks, device, dtype, transformer_options, core, group_
         else:
             groups.append((i, [block], resident))
 
-    queue = make_prefetch_queue([group for _, group, _ in groups], device, transformer_options)
+    queue = make_prefetch_queue([group for _, group, _ in groups], device, transformer_options) if prefetch else None
     enable_graph = bool(group_size and queue is not None)
 
     def signature(value):
