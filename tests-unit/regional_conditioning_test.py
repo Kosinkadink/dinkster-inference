@@ -261,6 +261,23 @@ def test_frame_weights_that_do_not_name_the_frames_of_the_latent_raise(layout, r
     assert model.calls == []
 
 
+@pytest.mark.parametrize("dtype", [torch.bool, torch.uint8, torch.int64])
+def test_a_binary_mask_of_any_type_keeps_fractional_shares(dtype):
+    # a quarter share of the masked half on every frame, not all of it (bool) or none of it (integers)
+    region = {"conditioning": prompt(FIRST), "mask": torch.tensor([[1, 0], [1, 0]]).to(dtype), "frame_strengths": [0.25] * 6}
+    out = predict(make_model(model_base.BaseModel), regional_conditioning.regions_over_base(prompt(BASE), [region]), torch.zeros(1, 1, 6, 2, 2))
+    torch.testing.assert_close(out[..., 0], torch.full((1, 1, 6, 2), 0.25 * FIRST + 0.75 * BASE))
+    torch.testing.assert_close(out[..., 1], torch.full((1, 1, 6, 2), BASE))
+    # source frames given as pictures of that type: a latent frame with half of its frames masked gets half
+    shapes = ((1, 1, 6, 2, 2), (1, 1, 2, 18))
+    source = torch.zeros(18, 2, 2)
+    source[:7] = 1.0
+    conds = [{"mask": source.to(dtype)}, {"mask": source}]
+    regional_conditioning.resolve_masks(make_model(model_base.MiniMaxH3), conds, torch.zeros(1, 1, 24 + 36), shapes, "cpu")
+    assert conds[0]["mask"][0, :24].reshape(6, 4)[:, 0].tolist() == [1.0, 1.0, 0.5, 0.0, 0.0, 0.0]
+    assert torch.equal(conds[0]["mask"], conds[1]["mask"])
+
+
 class LeadingReference(model_base.BaseModel):
     """Three latent frames from three source frames: one that holds none of them, then spans of one and of two."""
 
