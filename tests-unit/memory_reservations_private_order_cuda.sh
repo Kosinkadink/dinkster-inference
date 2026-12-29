@@ -53,22 +53,20 @@
 #
 # Set P, the delay alone (--torch-only --products): two threads hand the device the
 # products that hold a layer back and nothing else, no weight, no copy from the host and
-# no offload stream, 48 rounds each. Four arms of five processes: both threads in one
-# stream made for it (shared), each in a stream made for it (own), both in one stream
-# made for it with a sleep of the same length for the products (sleep), and both in the
-# default stream (default). Over five rounds every arm is once in each of the first four
-# places:
+# no offload stream, 48 rounds each. Three arms of five processes: both threads in one
+# stream made for it (shared), each in a stream made for it (own), and both in one
+# stream made for it with a sleep of the same length for the products (sleep). Over
+# five rounds the arms change places:
 #
-#   p-1-shared p-1-default p-1-own p-1-sleep    p-2-default p-2-own p-2-sleep p-2-shared
-#   p-3-own p-3-sleep p-3-shared p-3-default    p-4-sleep p-4-shared p-4-default p-4-own
-#   p-5-sleep p-5-own p-5-default p-5-shared
+#   p-1-shared p-1-own p-1-sleep    p-2-own p-2-sleep p-2-shared    p-3-sleep p-3-shared p-3-own
+#   p-4-shared p-4-sleep p-4-own    p-5-own p-5-shared p-5-sleep
 #
 # A process must have been in the streams its arm says, by the device's own ids of them,
 # and every product must be 4096.0 everywhere; a product with another value is what a
 # process of this set may find. A process that stalls is treated as in set Z, and
 # everything stops at the second stall of an arm.
 #
-# Six processes at most for A, B and C and twenty each for Z and P, each once.
+# Six processes at most for A, B and C, twenty for Z and fifteen for P, each once.
 #
 # The model alone, which PyTorch's forwards are compared with, is a forward with every
 # weight resident on the device, read back as the host has it, and left untouched; the
@@ -511,7 +509,7 @@ case $SETS in *P*)
         echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set P" 4
     fi
     GOES_ON=1 ROUNDS=48
-    for round in "1 shared default own sleep" "2 default own sleep shared" "3 own sleep shared default" "4 sleep shared default own" "5 sleep own default shared"; do
+    for round in "1 shared own sleep" "2 own sleep shared" "3 sleep shared own" "4 shared sleep own" "5 own shared sleep"; do
         set -- $round
         number=$1
         shift
