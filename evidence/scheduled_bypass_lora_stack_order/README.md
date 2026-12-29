@@ -6,7 +6,9 @@ orders round differently: on the same input about one element in a hundred of a 
 output moves, by at most two last places. The model compounds that over 350 layer runs
 per model call and six steps into a relative difference of 0.03 to 0.36 in the final
 latent. When a layer adds the two paths to each other first and the sum to its output
-once, both orders give the same latent bit for bit.
+once, both orders give the same latent bit for bit. That holds for the two additive
+LoRAs tested, not for arbitrary stacks or for adapters that transform or read the base
+output.
 
 This settles the property recorded as "stack order reaches the result" in
 `../scheduled_bypass_lora_exact/APPLY_LORA_MAPPING.md`, which was read from the code
@@ -86,12 +88,23 @@ bfloat16 last place is 1/256 to 1/128 of the value.
 
 ## What follows for a stack
 
-- Order is a rounding effect, not a property of the LoRAs: neither order is the more
-  correct one, and each is as far from the other as from the one-sum result.
-- A stack that adds its paths before adding them to the layer output is independent of
-  order bit for bit. It is a different result from today's stacked hooks, by about as
+- For these two additive LoRAs, order is a rounding effect, not a property of the
+  LoRAs: neither order is the more correct one, and each is as far from the other as
+  from the one-sum result.
+- Adding these two paths to each other before adding them to the layer output is
+  independent of their order bit for bit. That is all the runs show. It is not a
+  property of stacks in general:
+  - with three or more paths the sum of the paths is itself grouped in list order, and
+    floating-point addition is not associative, so sum-first would still depend on
+    order (not run);
+  - an adapter that transforms or reads the base output, such as a DoRA or any path
+    computed from the layer's output, sees another input after another adapter has
+    acted, so its order is part of the result and not a rounding effect (not run).
+- The sum-first result is a different result from today's stacked hooks, by about as
   much as reordering them. The hook candidate adds one after the other
   (`hook_bypass.py`, `out = out + adapter.h(x, out)`), matching the static hooks.
+- Decided since: static and scheduled bypass keep sequential declared order. Nothing
+  here is a reason to reorder or regroup a stack.
 - In this harness the one-sum run takes the time of the stacked run (58.9 s against
   59.0 s at the full size) and 618 MiB more torch peak memory (3501 against 2883 MiB),
   because both paths are held before they are added. An implementation that
