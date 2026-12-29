@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][string]$Library, [Parameter(Mandatory)][ValidateSet('candidate', 'reference')][string]$Mode, [string[]]$Extra = @(), [string]$Venv = 'venv-inf', [string]$Nodes = '')
+param([Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][string]$Library, [Parameter(Mandatory)][ValidateSet('candidate', 'reference')][string]$Mode, [string[]]$Extra = @(), [string]$Venv = 'venv-inf', [string]$Nodes = '', [string]$Script = 'hooks_exact_gpu.py')
 # Holds the SidePC GPU claim for the whole run so nothing else shares the device.
 $ErrorActionPreference = 'Stop'
 $lane = Split-Path $PSScriptRoot -Parent
@@ -30,7 +30,9 @@ try {
     git -C $libraryPath status --short | Out-File "$out\library-status.txt" -Encoding ascii
     nvidia-smi --query-gpu=name,uuid,memory.total,memory.used,utilization.gpu --format=csv | Out-File "$out\gpu-before.txt" -Encoding ascii
     "$((Get-Date).ToString('o')) START $Mode $($Extra -join ' ')" | Out-File "$out\chain.log" -Encoding ascii -Append
-    & $python -u "$PSScriptRoot\hooks_exact_gpu.py" $Mode --out $out @Extra *>> "$out\run.log"
+    # Another script of this directory takes no mode.
+    $first = if ($Script -eq 'hooks_exact_gpu.py') { @($Mode) } else { @() }
+    & $python -u "$PSScriptRoot\$Script" @first --out $out @Extra *>> "$out\run.log"
     $code = $LASTEXITCODE
     "$((Get-Date).ToString('o')) END exit $code" | Out-File "$out\chain.log" -Encoding ascii -Append
     nvidia-smi --query-gpu=name,uuid,memory.total,memory.used,utilization.gpu --format=csv | Out-File "$out\gpu-after.txt" -Encoding ascii

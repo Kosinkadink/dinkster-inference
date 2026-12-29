@@ -1,0 +1,61 @@
+2026-12-28 16:54:17,065 INFO Found comfy_kitchen backend hip: {'available': False, 'disabled': False, 'unavailable_reason': 'PyTorch ROCm/HIP runtime not available', 'capabilities': []}
+2026-12-28 16:54:17,065 INFO Found comfy_kitchen backend eager: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'channel_scale', 'channel_scale_backward', 'convrot_w4a4_linear', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_embedding', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_mxfp8', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'int8_linear_modulated', 'int8_linear_rms_modulated', 'loha_bypass', 'loha_bypass_backward', 'loha_merge', 'loha_merge_backward', 'lokr_bypass', 'lokr_bypass_backward', 'lokr_merge', 'lokr_merge_backward', 'lora_bypass', 'lora_bypass_backward', 'lora_merge', 'lora_merge_backward', 'na3d', 'oft_apply', 'oft_apply_backward', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_gated_residual', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_mxfp8', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'weight_decompose', 'weight_decompose_backward', 'window_attention']}
+2026-12-28 16:54:17,065 INFO Found comfy_kitchen backend cuda: {'available': True, 'disabled': False, 'unavailable_reason': None, 'capabilities': ['adaln', 'apply_rope', 'apply_rope1', 'apply_rope1_', 'apply_rope_', 'apply_rope_split_half', 'apply_rope_split_half1', 'apply_rope_split_half1_', 'apply_rope_split_half_', 'closest_hit_on_mesh', 'closest_point_on_mesh', 'connected_components', 'convrot_w4a4_linear', 'delaunay3d', 'dequantize_convrot_w4a4_weight', 'dequantize_int8_convrot_weight', 'dequantize_int8_convrot_weight_dtype', 'dequantize_int8_simple', 'dequantize_int8_simple_dtype', 'dequantize_nvfp4', 'dequantize_per_tensor_fp8', 'dequantize_w4a8_int8_weight', 'edge_collapse_checks', 'fp16_conv3d', 'fp16_conv3d_out', 'fp16_linear', 'gemv_awq_w4a16', 'group_norm_silu_pad3d', 'group_norm_silu_pad3d_out', 'group_norm_stats3d', 'int8_linear', 'mesh_bvh', 'min_cut', 'na3d', 'prepare_int4_weight_for_int8_linear', 'quantize_and_rotate_rowwise', 'quantize_convrot_w4a4_weight', 'quantize_int8_convrot_weight', 'quantize_int8_rowwise', 'quantize_int8_tensorwise', 'quantize_mxfp8', 'quantize_nvfp4', 'quantize_per_tensor_fp8', 'quantize_svdquant_w4a4', 'quantize_w4a8_int8_weight', 'rms_adaln', 'rms_rope', 'rms_rope1', 'rms_rope1_', 'rms_rope_', 'rms_rope_split_half', 'rms_rope_split_half1', 'rms_rope_split_half1_', 'rms_rope_split_half_', 'rotate_int8_convrot_weight', 'scaled_mm_nvfp4', 'scaled_mm_svdquant_w4a4', 'sol_attn', 'stochastic_rounding_fp8', 'vsa2_attn', 'w4a8_int8_linear', 'w4a8_packed_linear', 'window_attention']}
+2026-12-28 16:54:17,065 INFO Found comfy_kitchen backend triton: {'available': False, 'disabled': True, 'unavailable_reason': "ImportError: No module named 'triton'", 'capabilities': []}
+2026-12-28 16:54:17,065 INFO Found comfy_kitchen backend ascend: {'available': False, 'disabled': False, 'unavailable_reason': "torch-npu is not installed: No module named 'torch_npu'", 'capabilities': []}
+2026-12-28 16:54:17,065 INFO Found comfy_kitchen backend tilelang: {'available': False, 'disabled': False, 'unavailable_reason': 'TileLang is not installed', 'capabilities': []}
+2026-12-28 16:54:17,093 INFO Checkpoint files will always be loaded safely.
+2026-12-28 16:54:17,170 INFO Total VRAM 24576 MB, total RAM 63093 MB
+2026-12-28 16:54:17,170 INFO pytorch version: 2.16.0+cu132
+2026-12-28 16:54:17,170 INFO Set vram state to: NORMAL_VRAM
+2026-12-28 16:54:17,170 INFO Device: cuda:0 NVIDIA GeForce RTX 3090 : native
+2026-12-28 16:54:17,181 INFO Using async weight offloading with 2 streams
+2026-12-28 16:54:17,181 INFO Enabled pinned memory 25237.0
+2026-12-28 16:54:17,239 INFO Using pytorch attention
+2026-12-28 16:54:18,719 INFO aimdo: src-win/cuda-detour.c:38:INFO:aimdo_setup_hooks: installing 6 hooks
+2026-12-28 16:54:18,721 INFO aimdo: src-win/shmem-detect.c:76:INFO:comfy-aimdo DXCore adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8
+2026-12-28 16:54:18,726 INFO aimdo: src-win/shmem-detect.c:112:INFO:comfy-aimdo WDDM adapter match: NVIDIA GeForce RTX 3090 runtime_luid=00000000:000149d8 dxgi_luid=00000000:000149d8
+2026-12-28 16:54:18,726 INFO aimdo: src/control.c:284:INFO:comfy-aimdo inited for GPU: NVIDIA GeForce RTX 3090 (VRAM: 24575 MB)
+2026-12-28 16:54:18,734 INFO Found quantization metadata version 1
+2026-12-28 16:54:18,734 INFO Detected mixed precision quantization
+2026-12-28 16:54:18,734 INFO Using mixed precision operations
+2026-12-28 16:54:18,734 INFO Native ops: convrot_w4a4, w5a8_int8, asym_w4a8_int8, w6a8_int8, int8_tensorwise, w3a8_int8 , emulated ops: mxfp8, nvfp4, float8_e5m2, float8_e4m3fn
+2026-12-28 16:54:18,742 INFO model weight dtype torch.bfloat16, manual cast: torch.bfloat16
+2026-12-28 16:54:18,744 INFO model_type FLOW_AV
+2026-12-28 16:54:18,745 INFO Model storage policy: fast_disk=True paths=['models\\diffusion_models\\minimax_h3_ref2va_pruned_int8_convrot.safetensors']
+2026-12-28 16:54:20,470 INFO Requested to load MiniMaxH3
+2026-12-28 16:54:20,510 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 16:55:07,573 INFO Comfy model compiler graph breaks: 0, rogues: 0
+16:55:07 base alone: model calls 12 seconds 47.1 device MiB 22548 7a36af9f39fe
+2026-12-28 16:55:07,869 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 16:56:00,546 INFO Comfy model compiler graph breaks: 0, rogues: 0
+16:56:00 crossed-alternating alone: model calls 12 seconds 52.9 device MiB 23874 01c13bf13647
+2026-12-28 16:56:00,681 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 16:56:53,359 INFO Comfy model compiler graph breaks: 0, rogues: 0
+16:56:53 A-two-strengths alone: model calls 12 seconds 52.8 device MiB 23850 9b420564609f
+2026-12-28 16:56:53,502 INFO Requested to load MiniMaxH3
+2026-12-28 16:56:53,560 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 16:57:03,709 INFO Requested to load MiniMaxH3
+2026-12-28 16:57:03,709 INFO Comfy model compiler graph breaks: 0, rogues: 0
+2026-12-28 16:57:46,313 INFO Comfy model compiler graph breaks: 0, rogues: 0
+16:57:46 overlap crossed-alternating {"model_calls": 12, "sha256": "01c13bf13647de7f94f725a81dafe0736fded87d625f681bcb86aa272b927400", "seconds": 52.951495599991176, "job": 1729379386672, "equals_the_run_alone": true, "every_model_call_equals_the_run_alone": true, "selection_per_call_equals_the_run_alone": true, "first_model_call_that_differs": null}
+16:57:46 overlap A-two-strengths {"model_calls": 0, "error": {"type": "AdmissionRefused", "message": "MiniMaxH3 is in use by another job with other patches, and loading it would patch it under that job; it may load when that job ends", "traceback": ["  File \"parity\\hooks_overlap_gpu.py\", line 194, in sample\n    out = guider.sample(noise, empty, sampler, sigmas, denoise_mask=None, callback=None, disable_pbar=True, seed=SEED)\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n", "  File \"~\\AppData\\Roaming\\uv\\python\\cpython-3.12-windows-x86_64-none\\Lib\\contextlib.py\", line 81, in inner\n    return func(*args, **kwds)\n           ^^^^^^^^^^^^^^^^^^^\n", "  File \"inference-loc
+2026-12-28 16:57:46,456 INFO Requested to load MiniMaxH3
+2026-12-28 16:57:46,527 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 16:58:39,177 INFO Comfy model compiler graph breaks: 0, rogues: 0
+16:58:39 crossed-alternating-again alone: model calls 12 seconds 52.9 device MiB 23880 01c13bf13647
+2026-12-28 16:58:39,243 INFO Model MiniMaxH3 prepared for dynamic VRAM loading. 19995MB Staged. 0 patches attached. Force pre-loaded 210 weights: 1175 KB.
+2026-12-28 16:59:24,716 INFO Comfy model compiler graph breaks: 0, rogues: 0
+16:59:24 base-again alone: model calls 12 seconds 45.5 device MiB 23840 7a36af9f39fe
+16:59:24 checks {
+ "both_jobs_were_admitted": false,
+ "both_jobs_finished": false,
+ "model_calls_of_the_two_jobs_overlapped_in_time": false,
+ "each_finished_job_equals_its_run_alone": true,
+ "each_finished_job_equals_its_run_alone_at_every_model_call": true,
+ "no_copies_left_after_overlap": true,
+ "no_hook_patches_left_after_overlap": true,
+ "hooked_run_alone_repeats_after_overlap": true,
+ "base_repeats_after_overlap": true
+}
+16:59:24 done

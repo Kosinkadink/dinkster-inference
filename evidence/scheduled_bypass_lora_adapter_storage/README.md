@@ -284,6 +284,39 @@ selection while another execution runs, and graph capture or replay after remova
 harness never has two calls in flight, so it exercises the registered forward hook only
 with the selection of the one caller.
 
+### The reconciled pin ae9c4c17
+
+The same four runs on ae9c4c17971438e6ebf733b77d3ad0b946861e58 (the later head of
+`execution-local-matrices-2374`; 359bc098 and 6b2324d4 are its parents). Against 6b2324d4
+the library differs in one place: the per-call copy of the adapter object is made after
+the matrices are resolved instead of before.
+
+| Run on ae9c4c17 | Checks | Model calls inside a memory job | Same as, at every model call |
+| --- | --- | --- | --- |
+| run62, small | 12 pass | 0 of 120 | run58 (6b2324d4), run56 (5a9d68b5) |
+| run63, small, memory jobs | 14 pass | 144 of 144 | run59 (6b2324d4), run46 (0cc9d679) |
+| run64, full | 10 pass | 0 of 96 | run60 (6b2324d4), run57 (5a9d68b5) |
+| run65, full, memory jobs | 10 pass | 96 of 96 | run61 (6b2324d4) |
+
+The counters are those of 6b2324d4: 0 of 500 source matrices per LoRA are inference
+tensors, each LoRA converts 500 matrices (289.9 MiB) at its first model call and none
+after, 289.9 MiB of copies per LoRA are held for the run and none after it, torch peak
+equals the reference (2014 or 2304 MiB small, 3131 MiB full), and the step time is within
+0.00 to +0.01 s of the reference. `node_loader_steps_reconciled_pin.txt` has every model
+call. `tests-unit/hook_bypass_test.py` at ae9c4c17 on Windows with the device hidden:
+48 passed.
+
+### The nodes successor b7203afd passes its test file
+
+`tests/first_party_runtime/test_hook_lora.py` at dinkster-nodes
+b7203afd384899efb796d2f6e52f05b05ca07822 (`tracked-hook-load-successor-2374`) in its
+locked environment on Windows CPU: 6 passed (`nodes_successor_test.txt`). It replaces
+the value-changing write of 3ed1332e's test with `matrix.add_(0)`. No GPU run used this
+nodes head; its `hook_lora.py` is identical to 3ed1332e's (empty `git diff`), so the
+runs above used the same node source.
+
+What two jobs on one model do at once is in `../scheduled_bypass_lora_overlap`.
+
 ## How the harness builds the hooks
 
 `hooks_exact_gpu.py --plan evaluations` builds one hook group per conditioning with
@@ -332,6 +365,7 @@ and runs `hooks_exact_gpu.py candidate` with the checkout under test first on
 - run58: as run56, on 6b2324d4
 - run59: `--size small --node-loader --job --pairs on-off,crossed-alternating,A-two-strengths`, on 6b2324d4
 - run60: as run57, on 6b2324d4; run61: the same with `--job`
+- run62 to run65: as run58 to run61, on ae9c4c17
 
 The harness gained `--pairs` (a subset of the hooked pairs), the A-two-strengths pair,
 `--job`, `--loader-path` with the cast counters, and reads the adapters on the model from either revision's `HookAdapters`.

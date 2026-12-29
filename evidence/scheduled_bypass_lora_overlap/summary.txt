@@ -1,0 +1,48 @@
+== run66-overlap-two-jobs-f7d57e75-small: library f7d57e7513b48182a93a13e92e473c313993b3d6, patchers shared, second job starts after 0 model calls of the first, shape [320, 512, 22], cfg 2.0
+   alone | base | latent 7a36af9f39fe | model calls 12 | seconds 47.3 | torch peak 790 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | crossed-alternating | latent 01c13bf13647 | model calls 12 | seconds 53.7 | torch peak 2014 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | A-two-strengths | latent 9b420564609f | model calls 12 | seconds 53.8 | torch peak 1724 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | crossed-alternating-again | latent 01c13bf13647 | model calls 12 | seconds 54.0 | torch peak 2014 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | base-again | latent 7a36af9f39fe | model calls 12 | seconds 46.4 | torch peak 790 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   overlap | seconds 47.8 | second job started not recorded | most model calls in flight 1 | pairs of model calls of the two jobs that overlap in time 0 | torch peak 790 MiB | device peak 23373 MiB | threads still running []
+   overlap | crossed-alternating | raised KeyError: 'xfer_dest' | model calls made 0
+   overlap | crossed-alternating | LoRAs selected per model call: no model call
+   alone   | crossed-alternating | LoRAs selected per model call: A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+   overlap | A-two-strengths | finished | latent 7a36af9f39fe | equals the run alone False | every model call equals the run alone False | selection per call equals the run alone False | first model call that differs 0 | seconds 47.8
+   overlap | A-two-strengths | LoRAs selected per model call: none none none none none none none none none none none none
+   alone   | A-two-strengths | LoRAs selected per model call: A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
+   after the overlap: copies {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0} | hook patches left False
+   checks: {"both_jobs_were_admitted": true, "both_jobs_finished": false, "model_calls_of_the_two_jobs_overlapped_in_time": false, "each_finished_job_equals_its_run_alone": false, "each_finished_job_equals_its_run_alone_at_every_model_call": false, "no_copies_left_after_overlap": true, "no_hook_patches_left_after_overlap": true, "hooked_run_alone_repeats_after_overlap": true, "base_repeats_after_overlap": true}
+
+== run67-overlap-two-jobs-clones-f7d57e75-small: library f7d57e7513b48182a93a13e92e473c313993b3d6, patchers clones, second job starts after 0 model calls of the first, shape [320, 512, 22], cfg 2.0
+   alone | base | latent 7a36af9f39fe | model calls 12 | seconds 47.3 | torch peak 790 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | crossed-alternating | latent 01c13bf13647 | model calls 12 | seconds 53.8 | torch peak 2014 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | A-two-strengths | latent 9b420564609f | model calls 12 | seconds 53.8 | torch peak 1724 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | crossed-alternating-again | latent 01c13bf13647 | model calls 12 | seconds 54.0 | torch peak 2014 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | base-again | latent 7a36af9f39fe | model calls 12 | seconds 46.4 | torch peak 790 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   overlap | seconds 53.9 | second job started -0.0 s after the first | most model calls in flight 1 | pairs of model calls of the two jobs that overlap in time 0 | torch peak 1724 MiB | device peak 23397 MiB | threads still running []
+   overlap | crossed-alternating | raised AdmissionRefused: MiniMaxH3 is in use by another job with other patches, and loading it would patch it under that job; it may load when that job ends | refusal {'reason': 'model_in_use', 'device': 'cuda:0', 'requested': 20967535680, 'available': 0, 'temporary': True} | model calls made 0
+   overlap | crossed-alternating | LoRAs selected per model call: no model call
+   alone   | crossed-alternating | LoRAs selected per model call: A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+   overlap | A-two-strengths | finished | latent 9b420564609f | equals the run alone True | every model call equals the run alone True | selection per call equals the run alone True | first model call that differs None | seconds 53.9
+   overlap | A-two-strengths | LoRAs selected per model call: A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
+   alone   | A-two-strengths | LoRAs selected per model call: A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
+   after the overlap: copies {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0} | hook patches left False
+   checks: {"both_jobs_were_admitted": false, "both_jobs_finished": false, "model_calls_of_the_two_jobs_overlapped_in_time": false, "each_finished_job_equals_its_run_alone": true, "each_finished_job_equals_its_run_alone_at_every_model_call": true, "no_copies_left_after_overlap": true, "no_hook_patches_left_after_overlap": true, "hooked_run_alone_repeats_after_overlap": true, "base_repeats_after_overlap": true}
+
+== run68-overlap-two-jobs-clones-staggered-f7d57e75-small: library f7d57e7513b48182a93a13e92e473c313993b3d6, patchers clones, second job starts after 2 model calls of the first, shape [320, 512, 22], cfg 2.0
+   alone | base | latent 7a36af9f39fe | model calls 12 | seconds 47.1 | torch peak 790 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | crossed-alternating | latent 01c13bf13647 | model calls 12 | seconds 52.9 | torch peak 2014 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | A-two-strengths | latent 9b420564609f | model calls 12 | seconds 52.8 | torch peak 1724 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | crossed-alternating-again | latent 01c13bf13647 | model calls 12 | seconds 52.9 | torch peak 2014 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   alone | base-again | latent 7a36af9f39fe | model calls 12 | seconds 45.5 | torch peak 790 MiB | copies left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0}
+   overlap | seconds 53.0 | second job started +10.2 s after the first | most model calls in flight 1 | pairs of model calls of the two jobs that overlap in time 0 | torch peak 2014 MiB | device peak 23900 MiB | threads still running []
+   overlap | crossed-alternating | finished | latent 01c13bf13647 | equals the run alone True | every model call equals the run alone True | selection per call equals the run alone True | first model call that differs None | seconds 53.0
+   overlap | crossed-alternating | LoRAs selected per model call: A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+   alone   | crossed-alternating | LoRAs selected per model call: A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1 A@1 B@1 B@1 A@1
+   overlap | A-two-strengths | raised AdmissionRefused: MiniMaxH3 is in use by another job with other patches, and loading it would patch it under that job; it may load when that job ends | refusal {'reason': 'model_in_use', 'device': 'cuda:0', 'requested': 20967535680, 'available': 0, 'temporary': True} | model calls made 0
+   overlap | A-two-strengths | LoRAs selected per model call: no model call
+   alone   | A-two-strengths | LoRAs selected per model call: A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5 A@1 A@0.5
+   after the overlap: copies {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'serialized_selection': 0} | hook patches left False
+   checks: {"both_jobs_were_admitted": false, "both_jobs_finished": false, "model_calls_of_the_two_jobs_overlapped_in_time": false, "each_finished_job_equals_its_run_alone": true, "each_finished_job_equals_its_run_alone_at_every_model_call": true, "no_copies_left_after_overlap": true, "no_hook_patches_left_after_overlap": true, "hooked_run_alone_repeats_after_overlap": true, "base_repeats_after_overlap": true}
+

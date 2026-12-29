@@ -1,0 +1,169 @@
+== run62-node-pin-local-ae9c4c17-small: library ae9c4c17971438e6ebf733b77d3ad0b946861e58, nodes 3ed1332eef27b4ad729f52262a5692f33f3f79a6, sampler euler, cfg 2.0, size small
+   checks: 12 pass, 0 fail 
+   hook LoRA node calls: 8
+   LoRA A: 5 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   LoRA B: 3 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   base: latent 7a36af9f39fe, torch peak 790 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 3.29 GiB, seconds per step after the first 7.47
+   static-A-1: latent 7b83090e8179, torch peak 1724 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 3.30 GiB, seconds per step after the first 8.47
+   reference-nothing: latent 7a36af9f39fe, torch peak 1079 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 2.76 GiB, seconds per step after the first 7.54
+   reference-A-1: latent 7b83090e8179, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.69 GiB, seconds per step after the first 8.51
+   reference-B-1: latent 9cf1e4e2c105, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.59 GiB, seconds per step after the first 8.52
+   reference-crossed-alternating: latent 01c13bf13647, torch peak 2304 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.42 GiB, seconds per step after the first 8.51
+   hook-crossed-alternating: latent 01c13bf13647, torch peak 2304 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.71 GiB, seconds per step after the first 8.52
+     against its reference: latent equal True, seconds per step after the first +0.01, torch peak -1 MiB, conversions in the run 1000, MiB converted in the run 580
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 647 | 1742 | A@1
+     1 | 500 | 289.9 | 579.7 | 937 | 1760 | B@1
+     2 | 0 | 0.0 | 579.7 | 937 | 1754 | B@1
+     3 | 0 | 0.0 | 579.7 | 937 | 1774 | A@1
+     4 | 0 | 0.0 | 579.7 | 937 | 1756 | A@1
+     5 | 0 | 0.0 | 579.7 | 937 | 1776 | B@1
+     6 | 0 | 0.0 | 579.7 | 937 | 1757 | B@1
+     7 | 0 | 0.0 | 579.7 | 937 | 1782 | A@1
+     8 | 0 | 0.0 | 579.7 | 937 | 1756 | A@1
+     9 | 0 | 0.0 | 579.7 | 937 | 1781 | B@1
+     10 | 0 | 0.0 | 579.7 | 937 | 1756 | B@1
+     11 | 0 | 0.0 | 579.7 | 937 | 1761 | A@1
+   reference-A-two-strengths: latent 9b420564609f, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.70 GiB, seconds per step after the first 8.52
+   hook-A-two-strengths: latent 9b420564609f, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.22 GiB, seconds per step after the first 8.51
+     against its reference: latent equal True, seconds per step after the first -0.00, torch peak -1 MiB, conversions in the run 500, MiB converted in the run 290
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 647 | 1723 | A@1
+     1 | 0 | 0.0 | 289.9 | 647 | 1752 | A@0.5
+     2 | 0 | 0.0 | 289.9 | 647 | 1742 | A@1
+     3 | 0 | 0.0 | 289.9 | 648 | 1667 | A@0.5
+     4 | 0 | 0.0 | 289.9 | 647 | 1588 | A@1
+     5 | 0 | 0.0 | 289.9 | 648 | 1550 | A@0.5
+     6 | 0 | 0.0 | 289.9 | 647 | 1476 | A@1
+     7 | 0 | 0.0 | 289.9 | 648 | 1414 | A@0.5
+     8 | 0 | 0.0 | 289.9 | 647 | 1344 | A@1
+     9 | 0 | 0.0 | 289.9 | 648 | 1302 | A@0.5
+     10 | 0 | 0.0 | 289.9 | 647 | 1253 | A@1
+     11 | 0 | 0.0 | 289.9 | 648 | 1268 | A@0.5
+   base-again: latent 7a36af9f39fe, torch peak 1079 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.20 GiB, seconds per step after the first 7.55
+
+== run63-node-pin-local-ae9c4c17-job-small: library ae9c4c17971438e6ebf733b77d3ad0b946861e58, nodes 3ed1332eef27b4ad729f52262a5692f33f3f79a6, sampler euler, cfg 2.0, size small
+   checks: 14 pass, 0 fail 
+   hook LoRA node calls: 10
+   LoRA A: 7 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   LoRA B: 3 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   base: latent 7a36af9f39fe, torch peak 790 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 3.29 GiB, seconds per step after the first 7.53
+   static-A-1: latent 7b83090e8179, torch peak 1724 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 3.30 GiB, seconds per step after the first 8.51
+   reference-nothing: latent 7a36af9f39fe, torch peak 1079 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 2.74 GiB, seconds per step after the first 7.55
+   reference-A-1: latent 7b83090e8179, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.65 GiB, seconds per step after the first 8.52
+   reference-B-1: latent 9cf1e4e2c105, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.58 GiB, seconds per step after the first 8.52
+   reference-on-off: latent 24d6799f0dea, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.42 GiB, seconds per step after the first 7.94
+   hook-on-off: latent 24d6799f0dea, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.73 GiB, seconds per step after the first 7.94
+     against its reference: latent equal True, seconds per step after the first +0.00, torch peak -1 MiB, conversions in the run 500, MiB converted in the run 290
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 647 | 1740 | A@1
+     1 | 0 | 0.0 | 289.9 | 647 | 1770 | A@1
+     2 | 0 | 0.0 | 289.9 | 647 | 1752 | A@1
+     3 | 0 | 0.0 | 289.9 | 648 | 1772 | A@1
+     4 | 0 | 0.0 | 289.9 | 647 | 1754 | A@1
+     5 | 0 | 0.0 | 289.9 | 648 | 1773 | A@1
+     6 | 0 | 0.0 | 289.9 | 647 | 1755 | none
+     7 | 0 | 0.0 | 289.9 | 648 | 1780 | none
+     8 | 0 | 0.0 | 289.9 | 647 | 1755 | none
+     9 | 0 | 0.0 | 289.9 | 648 | 1780 | none
+     10 | 0 | 0.0 | 289.9 | 647 | 1754 | none
+     11 | 0 | 0.0 | 289.9 | 648 | 1779 | none
+   reference-crossed-alternating: latent 01c13bf13647, torch peak 2304 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.70 GiB, seconds per step after the first 8.52
+   hook-crossed-alternating: latent 01c13bf13647, torch peak 2304 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.69 GiB, seconds per step after the first 8.52
+     against its reference: latent equal True, seconds per step after the first +0.00, torch peak -1 MiB, conversions in the run 1000, MiB converted in the run 580
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 647 | 1722 | A@1
+     1 | 500 | 289.9 | 579.7 | 937 | 1728 | B@1
+     2 | 0 | 0.0 | 579.7 | 937 | 1740 | B@1
+     3 | 0 | 0.0 | 579.7 | 937 | 1754 | A@1
+     4 | 0 | 0.0 | 579.7 | 937 | 1743 | A@1
+     5 | 0 | 0.0 | 579.7 | 937 | 1756 | B@1
+     6 | 0 | 0.0 | 579.7 | 937 | 1744 | B@1
+     7 | 0 | 0.0 | 579.7 | 937 | 1758 | A@1
+     8 | 0 | 0.0 | 579.7 | 937 | 1746 | A@1
+     9 | 0 | 0.0 | 579.7 | 937 | 1749 | B@1
+     10 | 0 | 0.0 | 579.7 | 937 | 1733 | B@1
+     11 | 0 | 0.0 | 579.7 | 937 | 1752 | A@1
+   reference-A-two-strengths: latent 9b420564609f, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.65 GiB, seconds per step after the first 8.52
+   hook-A-two-strengths: latent 9b420564609f, torch peak 2014 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.23 GiB, seconds per step after the first 8.52
+     against its reference: latent equal True, seconds per step after the first +0.00, torch peak -1 MiB, conversions in the run 500, MiB converted in the run 290
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 647 | 1727 | A@1
+     1 | 0 | 0.0 | 289.9 | 647 | 1727 | A@0.5
+     2 | 0 | 0.0 | 289.9 | 647 | 1733 | A@1
+     3 | 0 | 0.0 | 289.9 | 648 | 1727 | A@0.5
+     4 | 0 | 0.0 | 289.9 | 647 | 1716 | A@1
+     5 | 0 | 0.0 | 289.9 | 648 | 1625 | A@0.5
+     6 | 0 | 0.0 | 289.9 | 647 | 1567 | A@1
+     7 | 0 | 0.0 | 289.9 | 648 | 1498 | A@0.5
+     8 | 0 | 0.0 | 289.9 | 647 | 1444 | A@1
+     9 | 0 | 0.0 | 289.9 | 648 | 1365 | A@0.5
+     10 | 0 | 0.0 | 289.9 | 647 | 1316 | A@1
+     11 | 0 | 0.0 | 289.9 | 648 | 1256 | A@0.5
+   base-again: latent 7a36af9f39fe, torch peak 1079 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.11 GiB, seconds per step after the first 7.55
+
+== run64-node-pin-local-ae9c4c17: library ae9c4c17971438e6ebf733b77d3ad0b946861e58, nodes 3ed1332eef27b4ad729f52262a5692f33f3f79a6, sampler euler, cfg 2.0, size full
+   checks: 10 pass, 0 fail 
+   hook LoRA node calls: 6
+   LoRA A: 3 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   LoRA B: 3 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   base: latent 806c21594f1e, torch peak 1233 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 3.35 GiB, seconds per step after the first 15.31
+   static-A-1: latent 4b8b500e95e6, torch peak 2549 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 2.04 GiB, seconds per step after the first 16.80
+   reference-nothing: latent 806c21594f1e, torch peak 1522 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.34 GiB, seconds per step after the first 15.33
+   reference-A-1: latent 4b8b500e95e6, torch peak 2840 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.29 GiB, seconds per step after the first 16.79
+   reference-B-1: latent 689dbd68729d, torch peak 2840 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.42 GiB, seconds per step after the first 16.79
+   reference-crossed-alternating: latent 0a0da2c2202e, torch peak 3131 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.97 GiB, seconds per step after the first 16.79
+   hook-crossed-alternating: latent 0a0da2c2202e, torch peak 3131 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.86 GiB, seconds per step after the first 16.80
+     against its reference: latent equal True, seconds per step after the first +0.00, torch peak +0 MiB, conversions in the run 1000, MiB converted in the run 580
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 658 | 2112 | A@1
+     1 | 500 | 289.9 | 579.7 | 951 | 2118 | B@1
+     2 | 0 | 0.0 | 579.7 | 951 | 1994 | B@1
+     3 | 0 | 0.0 | 579.7 | 953 | 2028 | A@1
+     4 | 0 | 0.0 | 579.7 | 951 | 1949 | A@1
+     5 | 0 | 0.0 | 579.7 | 953 | 1872 | B@1
+     6 | 0 | 0.0 | 579.7 | 951 | 1884 | B@1
+     7 | 0 | 0.0 | 579.7 | 953 | 1871 | A@1
+     8 | 0 | 0.0 | 579.7 | 951 | 1896 | A@1
+     9 | 0 | 0.0 | 579.7 | 953 | 1871 | B@1
+     10 | 0 | 0.0 | 579.7 | 951 | 1903 | B@1
+     11 | 0 | 0.0 | 579.7 | 953 | 1902 | A@1
+   base-again: latent 806c21594f1e, torch peak 1522 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.37 GiB, seconds per step after the first 15.33
+
+== run65-node-pin-local-ae9c4c17-job: library ae9c4c17971438e6ebf733b77d3ad0b946861e58, nodes 3ed1332eef27b4ad729f52262a5692f33f3f79a6, sampler euler, cfg 2.0, size full
+   checks: 10 pass, 0 fail 
+   hook LoRA node calls: 6
+   LoRA A: 3 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   LoRA B: 3 node calls, source dicts 1, matrices that are inference tensors [0] of 500, inference mode after the call [False], grad after the call [True], resident RAM the node reports 579.7 MiB, AIMDO reader True, matrices on the file mapping 500
+   base: latent 806c21594f1e, torch peak 1233 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 3.35 GiB, seconds per step after the first 15.31
+   static-A-1: latent 4b8b500e95e6, torch peak 2549 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.94 GiB, seconds per step after the first 16.80
+   reference-nothing: latent 806c21594f1e, torch peak 1522 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.30 GiB, seconds per step after the first 15.33
+   reference-A-1: latent 4b8b500e95e6, torch peak 2840 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.33 GiB, seconds per step after the first 16.79
+   reference-B-1: latent 689dbd68729d, torch peak 2840 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.42 GiB, seconds per step after the first 16.79
+   reference-crossed-alternating: latent 0a0da2c2202e, torch peak 3131 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.91 GiB, seconds per step after the first 16.79
+   hook-crossed-alternating: latent 0a0da2c2202e, torch peak 3131 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.84 GiB, seconds per step after the first 16.80
+     against its reference: latent equal True, seconds per step after the first +0.00, torch peak +0 MiB, conversions in the run 1000, MiB converted in the run 580
+     model call | conversions | MiB converted | device copies held MiB | torch allocated MiB | process RSS MiB | LoRAs on the model
+     0 | 500 | 289.9 | 289.9 | 658 | 2051 | A@1
+     1 | 500 | 289.9 | 579.7 | 951 | 2020 | B@1
+     2 | 0 | 0.0 | 579.7 | 951 | 2009 | B@1
+     3 | 0 | 0.0 | 579.7 | 953 | 1989 | A@1
+     4 | 0 | 0.0 | 579.7 | 951 | 1836 | A@1
+     5 | 0 | 0.0 | 579.7 | 953 | 1857 | B@1
+     6 | 0 | 0.0 | 579.7 | 951 | 1870 | B@1
+     7 | 0 | 0.0 | 579.7 | 953 | 1856 | A@1
+     8 | 0 | 0.0 | 579.7 | 951 | 1882 | A@1
+     9 | 0 | 0.0 | 579.7 | 953 | 1857 | B@1
+     10 | 0 | 0.0 | 579.7 | 951 | 1889 | B@1
+     11 | 0 | 0.0 | 579.7 | 953 | 1888 | A@1
+   base-again: latent 806c21594f1e, torch peak 1522 MiB, copies left after the run {'jobs_with_copies': 0, 'copies_outside_a_job': 0}, process RSS after the run 1.33 GiB, seconds per step after the first 15.32
+
+
+Results across runs:
+run62 ae9c4c17 against run58 6b2324d4, 10 runs in both: final latents equal True; input and output of every model call equal True
+run62 ae9c4c17 against run56 5a9d68b5, 10 runs in both: final latents equal True; input and output of every model call equal True
+run63 ae9c4c17 against run59 6b2324d4, 12 runs in both: final latents equal True; input and output of every model call equal True
+run46 0cc9d679 against run63 ae9c4c17, 12 runs in both: final latents equal True; input and output of every model call equal True
+run64 ae9c4c17 against run60 6b2324d4, 8 runs in both: final latents equal True; input and output of every model call equal True
+run64 ae9c4c17 against run57 5a9d68b5, 8 runs in both: final latents equal True; input and output of every model call equal True
+run65 ae9c4c17 against run61 6b2324d4, 8 runs in both: final latents equal True; input and output of every model call equal True

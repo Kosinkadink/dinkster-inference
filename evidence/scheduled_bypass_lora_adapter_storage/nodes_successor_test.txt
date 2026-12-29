@@ -1,0 +1,12 @@
+tests/first_party_runtime/test_hook_lora.py of dinkster-nodes b7203afd384899efb796d2f6e52f05b05ca07822
+(`tracked-hook-load-successor-2374`, head verified on the remote) on Windows, CPU.
+
+Environment: `uv sync --locked --all-packages` in the checkout (dinkster, dinkster-engine and dinkster-api 0.0.25,
+dinkster-inference 0.1.19.dev6412, dinkster-models 0.0.44, dinkster-pack-helpers 0.0.49, torch 2.15.0+cpu),
+CUDA_VISIBLE_DEVICES=-1, DINKSTER_ACCELERATOR=cpu, no PYTHONPATH; `dinkster_models.hook_lora` imports from the checkout.
+
+Whole file, twice (once with -v): 6 passed in 16.74s; 6 passed in 16.71s.
+
+The file differs from its parent 808ba27dbeb602cf9cceda61417c2ac1e79528bd in the first test only: `matrix.add_(0)` in
+place of `matrix.add_(0.125)`, and an added exact comparison of the matrix with the expected values after it.
+At 3ed1332eef27b4ad729f52262a5692f33f3f79a6 the same file failed 1 of 6 in the same kind of environment (`nodes_pin_test.txt`).

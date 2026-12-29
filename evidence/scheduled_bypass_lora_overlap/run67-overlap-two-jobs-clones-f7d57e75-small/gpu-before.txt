@@ -1,0 +1,2 @@
+name, uuid, memory.total [MiB], memory.used [MiB], utilization.gpu [%]
+NVIDIA GeForce RTX 3090, GPU-720010eb-edb5-6aa2-0c88-7b4db07d47b7, 24576 MiB, 605 MiB, 8 %
