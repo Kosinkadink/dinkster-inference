@@ -9,7 +9,9 @@ A peer's worker waits for its device after every job. By default a peer runs eac
 as a job, so every rank's device is idle when a block is queued. With the transformer
 option "sequence_group_jobs" a peer runs all blocks of a group as one job on one
 exchange: the ranks meet only in attention, and each queues a block while its device
-still runs the one before.
+still runs the one before. That holds only while every block of every rank is on its
+device. A rank that still sends its card weights would send them beside the exchange's
+copies, both slower for sharing the card's link, so such a group runs a job a block.
 """
 
 import threading
@@ -23,6 +25,27 @@ from dinkster_inference.ldm.modules.sequence_exchange import SequenceExchange, S
 
 class SplitRefused(RuntimeError):
     """The forward cannot run split; nothing ran in its place."""
+
+
+def _on_device(blocks):
+    """Whether a loaded patcher has every weight of these blocks on its device: none under
+    a VBAR, or every VBAR page of a block resident."""
+    page = 32 << 20
+    residency = {}
+    for block in blocks:
+        if not hasattr(block, "_v_block"):
+            return False
+        if block._v_block is None:
+            continue
+        vbar, address, length = block._v_block
+        if vbar not in residency:
+            residency[vbar] = vbar.get_residency()
+        first = (address - vbar.base_addr) // page
+        stop = (address - vbar.base_addr + length + page - 1) // page
+        pages = residency[vbar][first:stop]
+        if len(pages) != stop - first or not all(flag & 1 for flag in pages):
+            return False
+    return True
 
 
 class SequenceRun:
@@ -171,6 +194,7 @@ class BlockGroup:
         self.last = len(blocks[0]) - 1
         self.inference = torch.is_inference_mode_enabled()
         self.grad = torch.is_grad_enabled()
+        self.group_jobs = run.group_jobs and all(_on_device(rank) for rank in blocks)
         # With a job a group for each peer: the one exchange of all its blocks, the first
         # rank's side of it, the peers' devices and what failed on them.
         self.exchange = None
@@ -274,7 +298,7 @@ class BlockGroup:
         else:
             graph = None
         try:
-            if run.group_jobs:
+            if self.group_jobs:
                 return self._block_of_group(index, original, args)
             exchange = SequenceExchange(len(run.devices), split.mode, partial=split.partial, update=split.update, attend=split.attend)
             submitted = []
