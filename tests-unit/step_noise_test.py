@@ -155,6 +155,21 @@ def test_step_noise_of_interleaved_calls_stays_separate():
         assert all(torch.equal(a, b) for a, b in zip(serial[seed], interleaved[seed]))
 
 
+def test_a_sampler_that_passes_its_arguments_to_the_model_is_not_handed_the_noise_stream():
+    class OneCall(samplers.Sampler):
+        def sample(self, model_wrap, sigmas, extra_args, callback, noise, latent_image=None, denoise_mask=None, disable_pbar=False):
+            return model_wrap(noise, sigmas[:1].expand(noise.shape[0]), **extra_args)
+
+    latent = torch.zeros(2, 4, 8, 8)
+    generator = sampling_seed.generator(123)
+    noise = sample.prepare_noise(latent, 123, generator=generator)
+    patcher = ModelPatcher(Model(), torch.device("cpu"), torch.device("cpu"))
+    conditioning = [[torch.zeros(1, 1, 1), {}]]
+    out = sample.sample_custom(patcher, noise, 1.0, OneCall(), SIGMAS, conditioning, conditioning, latent,
+                               disable_pbar=True, seed=123, noise_generator=generator)
+    torch.testing.assert_close(out, noise * 0.5)
+
+
 def test_model_calls_see_the_seed_of_their_sampling_call_beside_its_sigmas():
     latent = torch.zeros(2, 4, 8, 8)
     for seed in (0, 2 ** 64 - 1):
