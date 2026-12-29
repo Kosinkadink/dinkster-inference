@@ -44,7 +44,7 @@ def test_range_evidence_matches_independent_full_forward(model):
     assert not result["performance_measured"]
 
 
-@pytest.mark.parametrize("loaded", ["fresh", "existing", "clone", "pressure"])
+@pytest.mark.parametrize("loaded", ["fresh", "constructor", "existing", "clone", "pressure"])
 def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_path, loaded):
     from dinkster_inference import model_management, model_patcher, model_prefetch, sd, sd1_clip
     from dinkster_inference.model_state import ModelState, SAVED_STATES
@@ -118,8 +118,16 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
         params=dict(clip_model=sd1_clip.SDClipModel, model_class=lambda *args: model,
                     textmodel_json_config={}, special_tokens={"pad": -1}, freeze=False),
     )
-    # Keep constructor loading separate, as on CUDA with CPU-offloaded weights.
-    clip = sd.CLIP(target, model_options={"dtype": torch.bfloat16, "initial_device": torch.device("meta")})
+    model_options = {"dtype": torch.bfloat16}
+    if loaded != "constructor":
+        # CUDA AIMDO starts on its distinct offload device. CPU's equal
+        # load/offload devices exercise constructor preloading separately.
+        model_options["initial_device"] = torch.device("meta")
+    clip = sd.CLIP(target, model_options=model_options)
+    if loaded == "constructor":
+        assert clip.patcher in model_management.loaded_models()
+        assert any(hasattr(module, "_v") for module in model.model.modules())
+        assert not llama.dense_decode_layout(model.model)
     prompt = [3, 11, 5, 23]
     tokens = lambda ids: {"l": [[(token, 1.0) for token in ids]]}
     options = dict(do_sample=False, max_length=6, seed=37)
@@ -139,11 +147,16 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
     monkeypatch.setattr(model_prefetch, "malloc_graph_end", lambda: None)
     monkeypatch.setattr(model_management, "NUM_STREAMS", 1)
     original_init = llama.DenseGenerate.init_kv_cache
+    storage = []
 
     def cpu_cache(self, *args):
         with pytest.MonkeyPatch.context() as hardware:
             hardware.setattr(model_management, "is_device_cuda", lambda device: True)
-            return original_init(self, *args)
+            caches = original_init(self, *args)
+        for cache in caches:
+            if isinstance(cache, llama.FixedKV):
+                storage.extend(weakref.ref(value) for value in (cache, cache.key, cache.value, cache.position, cache.seqlen))
+        return caches
 
     monkeypatch.setattr(llama.DenseGenerate, "init_kv_cache", cpu_cache)
     original_pop = model_prefetch.prefetch_queue_pop
@@ -153,6 +166,7 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
         if kwargs.get("graph_key") is not None:
             calls.append(kwargs["graph_key"])
             owners.append(weakref.ref(args[2]))
+            storage.extend(weakref.ref(value) for value in args[2]._decode_inputs[1])
         return original_pop(*args, **kwargs)
 
     monkeypatch.setattr(model_prefetch, "prefetch_queue_pop", observe)
@@ -171,8 +185,12 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
             for count in (2, 1, 3):
                 supplied = tokens(prompt if not output else [])
                 original = copy.deepcopy(supplied)
+                before = len(calls)
                 output += clip.generate(supplied, state=state, **{**options, "max_length": count})
                 assert supplied == original
+                if loaded == "fresh" and count > 1:
+                    assert len(calls) > before
+                assert all(reference() is None for reference in owners + storage)
                 assert state.metadata["length"] == len(prompt) + len(output) - 1
                 assert state.metadata["pending"] == output[-1:]
                 assert all(tensor.device.type == "cpu" for tensor in state.tensors.values())
@@ -182,6 +200,19 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
                 state = ModelState.open(path, create="never")
                 assert model.model.get_dynamic_vram__units() == ([], [])
                 assert not model.model.fixed_kv and not model.model.graph_dynamic_vbar_blocks
+                if loaded == "fresh" and len(output) == 2:
+                    spans = [layer._v_block for layer in model.model.layers]
+                    allocated = spans[0][0].offset
+                    before = len(calls)
+                    # The first request has ended and its context selector is gone.
+                    # The second request reuses placement without retaining the
+                    # first request's KV, buffers or graph owners.
+                    assert clip.generate(tokens(prompt), **options) == expected
+                    assert len(calls) > before
+                    assert [layer._v_block for layer in model.model.layers] == spans
+                    assert spans[0][0].offset == allocated
+                    assert model.model.get_dynamic_vram__units() == ([], [])
+                    assert all(reference() is None for reference in owners + storage)
             assert output == expected
             assert llama.dense_decode_layout(model.model) is (loaded in ("fresh", "pressure"))
             assert bool(calls) is (loaded == "fresh")
@@ -213,7 +244,7 @@ def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_p
             for name in state.tensors:
                 torch.testing.assert_close(state.tensors[name], preserved.tensors[name], rtol=0, atol=0)
             assert clip.generate(tokens(prompt), **options) == expected
-            assert all(reference() is None for reference in owners)
+            assert all(reference() is None for reference in owners + storage)
             if loaded == "fresh":
                 # Captured kernels skip Python, so a changed norm setting must
                 # invalidate a layer key even while the input addresses stay put.
