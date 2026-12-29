@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import json
 import weakref
 from types import SimpleNamespace
 
@@ -22,6 +23,68 @@ class _CudaRows(torch.Tensor):
     @property
     def device(self):
         return torch.device("cuda", 0)
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_peer_checkpoint_load_tracks_weights_without_replacing_loader_storage(tmp_path, quantized):
+    from safetensors.torch import save_file
+
+    from dinkster_inference.sd import load_diffusion_model
+
+    source = model.MiniMaxH3Model(
+        hidden_size=8, num_layers=1, token_refiner_num_layers=0,
+        num_attention_heads=2, attention_head_dim=4, ffn_hidden_size=12,
+        latents_dim=2, audio_latents_dim=2, text_dim=6, timestep_input_dim=4,
+        time_embed_hidden_size=8, time_embed_dim=8, rope_inv_freq_len=1,
+        dtype=torch.float32, device="cpu", operations=torch.nn)
+    with torch.no_grad():
+        for index, value in enumerate(source.state_dict().values()):
+            value.fill_(0.125 + index / 128)
+    checkpoint = source.state_dict()
+    prefix = "blocks.0.attn.qkv_proj."
+    if quantized:
+        checkpoint[prefix + "weight"] = checkpoint[prefix + "weight"].to(torch.float8_e4m3fn)
+        checkpoint[prefix + "weight_scale"] = torch.tensor(0.75)
+        checkpoint[prefix + "input_scale"] = torch.tensor(0.25)
+        checkpoint[prefix + "comfy_quant"] = torch.tensor(
+            list(json.dumps({"format": "float8_e4m3fn"}).encode()), dtype=torch.uint8)
+    path = str(tmp_path / "h3.safetensors")
+    save_file(checkpoint, path)
+    primary = load_diffusion_model(path, {"dtype": torch.float32})
+    factory, arguments = primary.cached_patcher_init
+    loaded = []
+
+    def observed_factory(*args):
+        patcher = factory(*args)
+        loaded.append((patcher.model, tuple(id(p) for p in patcher.model.parameters())))
+        return patcher
+
+    primary.cached_patcher_init = (observed_factory, arguments)
+    with torch.inference_mode():
+        peer = primary.deepclone_multigpu(torch.device("cpu"))
+        assert torch.is_inference_mode_enabled()
+    assert peer.model is loaded[0][0]
+    assert tuple(id(p) for p in peer.model.parameters()) == loaded[0][1]
+    for name, expected in checkpoint.items():
+        actual = peer.model.diffusion_model.state_dict()[name]
+        assert actual.dtype == expected.dtype
+        assert torch.equal(actual.reshape(-1).view(torch.uint8), expected.reshape(-1).view(torch.uint8))
+    block = peer.model.diffusion_model.blocks[0]
+    key = model_prefetch._graph_weights([block], require_versions=True)
+    assert key is not None and key == model_prefetch._graph_weights([block], require_versions=True)
+    tensors = [block.attn.qkv_proj.weight]
+    if quantized:
+        weight = tensors[0]
+        names, _ = weight.__tensor_flatten__()
+        tensors.extend(getattr(weight, name) for name in names)
+    for tensor in tensors:
+        assert not tensor.is_inference()
+    with torch.inference_mode():
+        if quantized:
+            block.attn.qkv_proj.weight._params.scale.add_(0.25)
+        else:
+            block.attn.qkv_proj.weight.add_(0.25)
+    assert key != model_prefetch._graph_weights([block], require_versions=True)
 
 
 @pytest.mark.parametrize("failure", [None, "capture", "replay"])
@@ -152,6 +215,26 @@ def test_post_exchange_refreshes_live_inputs_and_retires_changed_graphs(monkeypa
                 assert len(captures) == 5
                 assert sum(graph.replays for graph in captures) == replays
             options["wrappers"] = owned_wrappers
+            # Versionless weights can change without a version or placement change.
+            original = block.attn.qkv_proj.weight
+            with torch.inference_mode():
+                block.attn.qkv_proj.weight = torch.nn.Parameter(original.clone())
+            eager_attention = []
+
+            def counted_attention(*args, **kwargs):
+                eager_attention.append(1)
+                return attend(*args, **kwargs)
+
+            monkeypatch.setattr(model, "optimized_attention", counted_attention)
+            run(rows=7)
+            with torch.inference_mode():
+                block.attn.qkv_proj.weight.add_(0.3)
+            run(rows=7)
+            assert eager_attention == [1, 1, 1, 1]
+            assert len(captures) == 5
+            assert sum(graph.replays for graph in captures) == replays
+            monkeypatch.setattr(model, "optimized_attention", attend)
+            block.attn.qkv_proj.weight = original
             second = model.DiTBlock(8, 2, 4, 12, 8, 1e-6, 1e-6,
                                     dtype=torch.float32, device="cpu", operations=torch.nn)
             second._v_block = "other resident block"

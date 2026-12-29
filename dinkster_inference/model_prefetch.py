@@ -834,7 +834,7 @@ class GraphModuleMetadata:
         return True
 
 
-def _graph_weights(roots, *, recurse=True, copied_only=False, metadata=None):
+def _graph_weights(roots, *, recurse=True, copied_only=False, metadata=None, require_versions=False):
     # VBAR placement signatures do not describe in-place weight updates or a
     # changed cast/patch function. Keep only identity/version metadata, not tensors.
     if not recurse or copied_only:
@@ -863,8 +863,8 @@ def _graph_weights(roots, *, recurse=True, copied_only=False, metadata=None):
                     try:
                         version = tensor._version if isinstance(tensor, torch.Tensor) else None
                     except RuntimeError:
-                        # Versionless copied bytes cannot be established unchanged.
-                        if copied_only:
+                        # Versionless bytes cannot be established unchanged.
+                        if copied_only or require_versions:
                             return None
                         version = object()
                         cacheable = False

@@ -63,6 +63,10 @@ def _post_exchange(block, x, t_emb, segments, rope, options):
            or (hasattr(module, "_v") and getattr(module, "_v_signature", None) is None)
            for module in modules):
         return None
+    # Stable placement cannot prove that versionless weights are unchanged.
+    # Refuse before attention so fallback never repeats the Ring exchange.
+    if model_prefetch._graph_weights([block], require_versions=True) is None:
+        return None
     model_management.throw_exception_if_processing_interrupted()
     model_prefetch.ensure_device_available(x.device)
     stream = model_management.current_stream(x.device)
