@@ -2925,9 +2925,12 @@ def soft_empty_cache(force=False):
     elif is_mlu():
         torch.mlu.empty_cache()
     elif torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-        torch.cuda.ipc_collect()
+        devices = [torch.device("cuda", index) for index in range(torch.cuda.device_count())]
+        with dinkster_inference.memory_reservations.emptying_caches(devices) as admitted:
+            if admitted:
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
 
 @dinkster_inference.memory_reservations.serialized
 def unload_all_models():

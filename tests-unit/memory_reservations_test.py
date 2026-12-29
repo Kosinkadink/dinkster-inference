@@ -6019,3 +6019,91 @@ def test_outer_encoder_operation_refuses_a_competing_clone_before_preparation(mo
         assert refused.value.temporary
     finally:
         competitor.run(held.close)
+
+
+@pytest.fixture
+def cache_cleanup(monkeypatch):
+    """`soft_empty_cache` on a host with two CUDA devices: what it asks of them, in order."""
+    asked = []
+    monkeypatch.setattr(mm, "cpu_state", mm.CPUState.GPU)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    for name in ("synchronize", "empty_cache", "ipc_collect"):
+        monkeypatch.setattr(torch.cuda, name, lambda *args, name=name: asked.append(name))
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    return asked
+
+
+@pytest.mark.parametrize("busy", ["capture", "replay", "another job", "nobody says who", "unproven"])
+@pytest.mark.parametrize("device", [DEVICE, OTHER])
+def test_emptying_the_cache_waits_for_no_device_that_is_busy(cache_cleanup, monkeypatch, busy, device):
+    # The allocator's cleanup waits for every device of the process and gives back what
+    # is kept on each, whichever one the caller is on.
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    elsewhere, held = contextvars.Context(), contextlib.ExitStack()
+    if busy in ("capture", "replay"):
+        scope = memory_reservations.cuda_graph_capture if busy == "capture" else memory_reservations.cuda_graph_replay
+        elsewhere.run(held.enter_context, scope(device))
+    elif busy == "another job":
+        elsewhere.run(held.enter_context, memory_reservations.job())
+        elsewhere.run(memory_reservations.use_devices, [device])
+    elif busy == "nobody says who":
+        monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+        held.callback(monkeypatch.setattr, memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", True)
+    else:
+        memory_reservations.quarantine([device], RuntimeError("never shown to have run"))
+        held.callback(memory_reservations._QUARANTINED.clear)
+    try:
+        mm.soft_empty_cache()
+        assert not cache_cleanup
+    finally:
+        elsewhere.run(held.close)
+    mm.soft_empty_cache(True)
+    assert cache_cleanup == ["synchronize", "empty_cache", "ipc_collect"]
+
+
+@pytest.mark.parametrize("aimdo", [False, True])
+def test_emptying_the_cache_is_as_it_was_for_a_job_alone_and_where_aimdo_places_nothing(cache_cleanup, monkeypatch, aimdo):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", aimdo)
+    user = Job()
+    try:
+        user.run(memory_reservations.use_devices, [DEVICE, OTHER])
+        # With AIMDO the job that uses the devices empties its own cache; without it, any caller does.
+        (user.run if aimdo else contextvars.Context().run)(mm.soft_empty_cache)
+    finally:
+        user.end()
+    assert cache_cleanup == ["synchronize", "empty_cache", "ipc_collect"]
+
+
+@pytest.mark.parametrize("submission", ["capture", "replay"])
+def test_a_graph_begun_while_the_cache_is_emptied_waits_for_it(cache_cleanup, monkeypatch, submission):
+    scope = memory_reservations.cuda_graph_capture if submission == "capture" else memory_reservations.cuda_graph_replay
+    emptying, go_on, begun = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+
+    def empty():
+        emptying.set()
+        assert go_on.wait(5)
+        cache_cleanup.append("emptied")
+
+    def submit():
+        try:
+            with scope(OTHER):
+                cache_cleanup.append(submission)
+                begun.set()
+        except BaseException as error:
+            errors.append(error)
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty)
+    cleanup = threading.Thread(target=mm.soft_empty_cache)
+    graph = threading.Thread(target=submit)
+    cleanup.start()
+    try:
+        assert emptying.wait(5)
+        graph.start()
+        assert not begun.wait(0.2)
+    finally:
+        go_on.set()
+        cleanup.join(5)
+        graph.join(5)
+    assert not errors and cache_cleanup == ["synchronize", "emptied", "ipc_collect", submission]
