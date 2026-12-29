@@ -13,6 +13,7 @@ and DK_RING_UPDATE_LIB name (`tools/build_ring_kernels.py` builds them); without
 those tests are skipped.
 """
 
+import contextlib
 import gc
 import math
 import os
@@ -453,8 +454,9 @@ class RecordedGpus:
         self.copies = [[] for _ in shares]   # per rank: (owner of the rows read, whose keys, address written, use)
         self.parts = [[] for _ in shares]    # per rank: (whose keys, what the computing stream ran behind)
         self.slots = [0] * len(shares)
+        self.changes = [0] * len(shares)     # per rank: the times it changed the streams it queues on
         self.freed = 0
-        for name in ("_device", "_compute", "_side", "_blank", "_copy", "_settle"):
+        for name in ("_device", "_compute", "_side", "_queueing", "_blank", "_copy", "_settle"):
             monkeypatch.setattr(exchange_module, name, getattr(self, name[1:]))
 
     def stream(self, *name):
@@ -528,18 +530,30 @@ class RecordedGpus:
     def side(self, device):
         return self.stream("side", self.thread.rank, device.index)
 
-    def blank(self, like, rows, device, stream):
+    @contextlib.contextmanager
+    def queueing(self, there, here):
+        self.changes[self.thread.rank] += 1
+        self.thread.queueing = (there, here)
+        try:
+            yield
+        finally:
+            self.thread.queueing = None
+
+    def blank(self, like, rows, device):
         with self.lock:
+            stream = self.thread.queueing[1]
             assert device.index == self.thread.rank and stream is self.side(device)
             buffer = torch.empty(like.shape[0] * rows * like.shape[2] * like.shape[3], dtype=like.dtype)
             self.held(buffer, device.index, stream)
             self.slots[device.index] += 1
             return buffer
 
-    def copy(self, taken, sent, there, here):
+    def copy(self, taken, sent):
         with self.lock:
+            there, here = self.thread.queueing
             assert taken.is_contiguous() and sent.is_contiguous(), "a hop is not one copy of memory"
             owner = self.known(sent)[0]
+            assert there is self.side(RecordedGpus.Device(owner)) and here is self.side(RecordedGpus.Device(self.thread.rank))
             there.wait_event(RecordedGpus.Event(dict(here.behind)))
             self.use(there, sent, "read")
             wrote = self.use(there, taken, "write")
@@ -610,6 +624,8 @@ def test_ring_keys_reach_every_rank_through_the_rank_before_it_in_two_slots(monk
                 assert same == ((landed[source] - landed[sources[earlier]]) % 2 == 0)
         # Two slots of keys and values in each call, however many ranks.
         assert gpus.slots[rank] == 2 * 2 * min(ranks - 1, 2)
+        # The streams a rank queues on change once a hop, not for each copy or slot.
+        assert gpus.changes[rank] == 2 * (ranks - 1)
         # A rank with queries attends over its own keys, then those of each rank before it,
         # and no part waits for the copy that was started beside it.
         attended = [(rank - step) % ranks for step in range(ranks) if counts[rank] and counts[(rank - step) % ranks]]
