@@ -41,6 +41,7 @@ dinkster_inference/controlnet.py
 # Graph block pins belong to each invocation, including repeated use of shared roots.
 # Recorder compute streams join job completion even without a working-memory claim.
 # CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
+# Dense replay hits compare live metadata to the captured snapshot without rebuilding it.
 # Active forward adapters bypass capture and replay across every descendant.
 # Calls without explicit input identity run eagerly rather than replay captured inputs.
 # Diffusion block callers opt in to shared resident-group replay.

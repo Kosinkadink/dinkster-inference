@@ -762,14 +762,55 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     if first_error is not None:
         raise first_error
 
-def _graph_weights(roots, *, recurse=True, copied_only=False):
+def _graph_weights(roots, *, recurse=True, copied_only=False, expected=None):
+    """Return metadata, or the supplied snapshot if live fields still match it.
+
+    A mismatch returns None. Reuse describes metadata allocation only: module
+    membership, tensor storage/version and runtime functions remain live checks.
+    """
     # VBAR placement signatures do not describe in-place weight updates or a
     # changed cast/patch function. Keep only identity/version metadata, not tensors.
     weights = []
+    previous = iter(expected) if expected is not None else None
     for root in roots:
         for module in root.modules() if recurse else (root,):
-            weights.append((id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None))))
+            if previous is not None:
+                saved = next(previous, None)
+                if saved is None or id(getattr(module, "_v", None)) != saved[0] or id(getattr(module, "_v_signature", None)) != saved[1]:
+                    return None
+                if not copied_only and (module._parameters.keys() != saved[3] or module._buffers.keys() != saved[4]):
+                    return None
+                names, values = saved[2], saved[5]
+                # Quantized components and unusual function iterables retain
+                # the generic signature path, including versionless rejection.
+                if len(names) == len(values):
+                    for name, (_, identity, version, placement, functions) in zip(names, values):
+                        tensor = getattr(module, name, None)
+                        current_functions = getattr(module, name + "_function", ())
+                        if isinstance(tensor, QuantizedTensor) or not isinstance(current_functions, (list, tuple)):
+                            break
+                        if id(tensor) != identity:
+                            return None
+                        if isinstance(tensor, torch.Tensor):
+                            try:
+                                if tensor._version != version:
+                                    return None
+                            except RuntimeError:
+                                return None
+                            if placement is None or tensor.device != placement[0] or tensor.dtype != placement[1] or tensor.shape != placement[2] or tensor.data_ptr() != placement[3]:
+                                return None
+                        elif version is not None or placement is not None:
+                            return None
+                        if len(current_functions) != len(functions) or (functions and any(id(fn) != old for fn, old in zip(current_functions, functions))):
+                            return None
+                    else:
+                        continue
+                current = _graph_weights((module,), recurse=False, copied_only=copied_only)
+                if current is None or current[0] != saved:
+                    return None
+                continue
             names = ("bias", "weight") if copied_only else sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys())
+            values = []
             for name in names:
                 value = getattr(module, name, None)
                 components = [(name, value)]
@@ -787,7 +828,11 @@ def _graph_weights(roots, *, recurse=True, copied_only=False):
                             return None
                         version = object()
                     placement = (tensor.device, tensor.dtype, tuple(tensor.shape), tensor.data_ptr()) if isinstance(tensor, torch.Tensor) else None
-                    weights.append((component, id(tensor), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
+                    values.append((component, id(tensor), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
+            weights.append((id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None)), tuple(names),
+                            None if copied_only else frozenset(module._parameters), None if copied_only else frozenset(module._buffers), tuple(values)))
+    if previous is not None:
+        return expected if next(previous, None) is None else None
     return tuple(weights)
 
 def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None):
@@ -899,7 +944,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         # A temporary wrapper makes this call eager without destroying a graph
         # that can become eligible again when the wrapper is removed.
         graph = None
-    if graph is not None and "weights" in graph and graph["weights"] != _graph_weights(prefetch_modules):
+    if graph is not None and "weights" in graph and _graph_weights(prefetch_modules, expected=graph["weights"]) is None:
         _drop_graph(module)
         graph = None
     # Page identity and callable identity do not establish effective weights.
