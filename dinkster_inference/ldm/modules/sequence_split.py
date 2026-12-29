@@ -27,24 +27,29 @@ class SplitRefused(RuntimeError):
     """The forward cannot run split; nothing ran in its place."""
 
 
-def _on_device(blocks):
-    """Whether a loaded patcher has every weight of these blocks on its device: none under
-    a VBAR, or every VBAR page of a block resident."""
+def _on_device(blocks, device):
+    """Whether every weight of these blocks is on `device`: the parameters and buffers of a
+    module without a VBAR slot, and every VBAR page of a module with one."""
     page = 32 << 20
     residency = {}
     for block in blocks:
-        if not hasattr(block, "_v_block"):
-            return False
-        if block._v_block is None:
-            continue
-        vbar, address, length = block._v_block
-        if vbar not in residency:
-            residency[vbar] = vbar.get_residency()
-        first = (address - vbar.base_addr) // page
-        stop = (address - vbar.base_addr + length + page - 1) // page
-        pages = residency[vbar][first:stop]
-        if len(pages) != stop - first or not all(flag & 1 for flag in pages):
-            return False
+        for module in block.modules():
+            slot = getattr(module, "_v", None)
+            if slot is None:
+                for tensors in (module._parameters, module._buffers):
+                    for tensor in tensors.values():
+                        if tensor is not None and tensor.device != device and (
+                                tensor.device.type != "cpu" or device.type != "cpu"):
+                            return False
+                continue
+            vbar, address, length = slot
+            if vbar not in residency:
+                residency[vbar] = vbar.get_residency()
+            first = (address - vbar.base_addr) // page
+            stop = (address - vbar.base_addr + length + page - 1) // page
+            pages = residency[vbar][first:stop]
+            if len(pages) != stop - first or not all(flag & 1 for flag in pages):
+                return False
     return True
 
 
@@ -194,7 +199,7 @@ class BlockGroup:
         self.last = len(blocks[0]) - 1
         self.inference = torch.is_inference_mode_enabled()
         self.grad = torch.is_grad_enabled()
-        self.group_jobs = run.group_jobs and all(_on_device(rank) for rank in blocks)
+        self.group_jobs = run.group_jobs and all(_on_device(rank, device) for rank, device in zip(blocks, run.devices))
         # With a job a group for each peer: the one exchange of all its blocks, the first
         # rank's side of it, the peers' devices and what failed on them.
         self.exchange = None
