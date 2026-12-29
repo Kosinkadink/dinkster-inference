@@ -393,12 +393,16 @@ class SequenceRank:
         if last > first:
             # All tokens, in token order, for this rank's heads.
             mine = [torch.cat([part[at][:, first:last].to(device) for part in parts], dim=2) for at in range(3)]
-            del parts, q, k, v
+        else:
+            out = q.new_empty((q.shape[0], 0, sum(counts), q.shape[3]))
+        del parts, q, k, v
+        # A peer's last pull can queue on this rank's compute stream. Have all
+        # ranks issue their pulls before any launches attention, without waiting
+        # for the devices to finish them.
+        exchange._meet(self.index, (call, "issued"), None)
+        if last > first:
             out = attend(*mine)
             del mine
-        else:
-            del parts
-            out = q.new_empty((q.shape[0], 0, sum(counts), q.shape[3]))
         outs = exchange._meet(self.index, (call, "heads"), out)
         del out
         start = sum(counts[:self.index])
