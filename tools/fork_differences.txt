@@ -152,6 +152,7 @@ dinkster_inference/weight_adapter/bypass.py
 dinkster_inference/model_patcher.py
 # Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
 # H3 and Flux expose shared resident-block CUDA replay units.
+# H3 text-targeting hooks defer projection and refinement to conditioning-local forwards.
 dinkster_inference/model_base.py
 # Configuration and supported forward-adapter hooks keep capable dynamic patchers.
 # Unsupported scheduled bypass fails before static delegation changes its semantics.

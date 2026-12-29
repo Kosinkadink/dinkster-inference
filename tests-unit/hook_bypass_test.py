@@ -389,6 +389,147 @@ def test_model_carried_qwen_output_slices_preserve_other_rows_and_cleanup(monkey
     assert not model.dynamic_hook_adapters.device_weights
 
 
+@pytest.mark.parametrize("model_carried", [False, True])
+@pytest.mark.parametrize("route", ["single", "multi", "ulysses", "ring"])
+def test_h3_refiner_hooks_follow_each_conditioning_and_current_strength(monkeypatch, model_carried, route):
+    from dinkster_inference import model_base, utils
+    from dinkster_inference.ldm.minimax import sequence_split
+    from dinkster_inference.ldm.minimax.model import MiniMaxH3Model
+    from dinkster_inference.weight_adapter.bypass import BypassInjectionManager
+
+    torch.manual_seed(2374)
+    model = model_base.MiniMaxH3.__new__(model_base.MiniMaxH3)
+    torch.nn.Module.__init__(model)
+    model.diffusion_model = MiniMaxH3Model(
+        hidden_size=32, num_layers=2, token_refiner_num_layers=2,
+        num_attention_heads=2, attention_head_dim=16, ffn_hidden_size=48,
+        latents_dim=2, audio_latents_dim=3, text_dim=5, rope_inv_freq_len=2,
+        timestep_input_dim=8, time_embed_hidden_size=16, time_embed_dim=16,
+        dtype=torch.float32, device=CPU, operations=dinkster_inference.ops.manual_cast,
+    )
+    for name, parameter in model.named_parameters():
+        if "norm" in name:
+            torch.nn.init.ones_(parameter)
+        else:
+            torch.nn.init.normal_(parameter, std=0.1)
+    model.requires_grad_(False)
+    model.diffusion_model.rope.inv_freq.copy_(torch.tensor([1.0, 0.01]))
+    model.concat_keys = ()
+    model.current_patcher = None
+    model.manual_cast_dtype = None
+    model.memory_usage_factor = 1.0
+    model.memory_usage_factor_conds = ()
+    model.model_sampling = SimpleNamespace(
+        percent_to_sigma=lambda percent: 1.0 - percent,
+        calculate_input=lambda sigma, x: x,
+        timestep=lambda sigma: sigma * 1000,
+        calculate_denoised=lambda sigma, output, x: output,
+    )
+    noise, shapes = utils.pack_latents([torch.randn(1, 2, 1, 4, 6), torch.randn(1, 3, 2, 2)])
+    model.latent_shapes = shapes
+    raw = torch.randn(1, 3, 5)
+    reference = copy.deepcopy(model)
+    patches = {name + ".weight": lora(layer.out_features, layer.in_features)
+               for name, layer in model.named_modules()
+               if name.startswith("diffusion_model.token_refiner.") and isinstance(layer, torch.nn.Linear)}
+    assert len(patches) == 8
+    patcher = dynamic_patcher(model, monkeypatch)
+    groups = []
+    for strength in (0.7, -0.4):
+        group, hook = hook_group(patcher, patches, strength, 0.0)
+        for start, gain in ((0.25, 1.0), (0.5, 0.0), (0.75, -0.5)):
+            hook.hook_keyframe.add(hooks.HookKeyframe(gain, start, guarantee_steps=0))
+        groups.append(group)
+
+    # The reference injects statically before preparing text, not through scheduled selection.
+    def static_output(sigma, strengths):
+        static_model = copy.deepcopy(reference)
+        injections = []
+        owner = dinkster_inference.model_patcher.ModelPatcher(static_model, CPU, CPU)
+        for strength in strengths:
+            if strength:
+                manager = BypassInjectionManager()
+                for key, adapter in patches.items():
+                    manager.add_adapter(key, copy.deepcopy(adapter), strength)
+                for injection in manager.create_injections(static_model):
+                    injection.inject(owner)
+                    injections.append(injection)
+        try:
+            conds = static_model.extra_conds(cross_attn=raw, device=CPU, latent_shapes=shapes)
+            return static_model.apply_model(noise, sigma, **{k: c.cond for k, c in conds.items()})
+        finally:
+            for injection in reversed(injections):
+                injection.eject(owner)
+
+    pool = None
+    options = patcher.model_options
+    if route in ("ulysses", "ring"):
+        def attention(q, k, v, scale=None):
+            scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
+            output = scores.softmax(-1) @ v
+            return output if route == "ulysses" else (output, scores.logsumexp(-1))
+
+        patcher, _ = sequence_split.split_sequence(
+            patcher, route, **({"attend": attention} if route == "ulysses" else {"partial": attention}))
+        options = patcher.model_options
+    if model_carried:
+        patcher.set_attachments("model_hooks", groups[0])
+    guider = samplers.CFGGuider(patcher)
+    guider.set_conds([[raw, {} if model_carried else {"hooks": groups[0]}]], [[raw, {"hooks": groups[1]}]])
+    assert guider.model_patcher is patcher
+    conds = {role: [dict(entry) for entry in entries] for role, entries in guider.original_conds.items()}
+    sampler_helpers.prepare_model_patcher(patcher, conds, options)
+    if route != "single":
+        devices = [CPU, torch.device("cpu:0")]
+        pool = multigpu.MultiGPUThreadPool(devices)
+        peer = dynamic_patcher(copy.deepcopy(reference), monkeypatch)
+        peer.register_load_device(devices[1])
+        peer.load_device = devices[1]
+        peer.hook_patches = dinkster_inference.model_patcher.create_hook_patches_clone(patcher.hook_patches)
+        options.update(multigpu_clones={CPU: patcher, devices[1]: peer}, multigpu_thread_pool=pool)
+    options["transformer_options"]["sample_sigmas"] = torch.tensor([1.0, 0.7, 0.4, 0.1, 0.0])
+    try:
+        with memory_reservations.job():
+            patcher.pre_run()
+            if pool is not None:
+                peer.pre_run()
+            conds = samplers.process_conds(model, noise, conds, CPU, seed=2374, latent_shapes=shapes)
+            for sigma, gain in ((1.0, 0.0), (0.7, 1.0), (0.4, 0.0), (0.1, -0.5)):
+                timestep = torch.tensor([sigma])
+                expected = [static_output(timestep, [0.7 * gain]), static_output(
+                    timestep, [0.7 * gain, -0.4 * gain] if model_carried else [-0.4 * gain])]
+                actual = samplers.calc_cond_batch(model, [conds["positive"], conds["negative"]], noise, timestep, options)
+                for output, control in zip(actual, expected):
+                    torch.testing.assert_close(output, control, rtol=2e-5, atol=2e-6)
+                if gain:
+                    assert not torch.allclose(expected[0], static_output(timestep, []), rtol=1e-4, atol=1e-5)
+            patcher.cleanup()
+            # Unaffected conditioning keeps precomputation; already-refined affected input must refuse.
+            refined = model.extra_conds(cross_attn=raw, device=CPU)["c_crossattn"].cond
+            assert refined.shape == (1, 3, 32)
+            patcher.pre_run()
+            for invalid in (None, refined, raw[0], raw.repeat(2, 1, 1), raw[..., :4]):
+                with pytest.raises(ValueError, match="raw text"):
+                    model.extra_conds(cross_attn=invalid, hooks=groups[0], device=CPU)
+            block = model.diffusion_model.blocks[0].attn.qkv_proj
+            block_group, _ = hook_group(patcher, {"diffusion_model.blocks.0.attn.qkv_proj.weight":
+                                                 lora(block.out_features, block.in_features)}, 0.5, 1.0)
+            unaffected = model.extra_conds(cross_attn=raw, hooks=block_group, device=CPU)["c_crossattn"].cond
+            torch.testing.assert_close(unaffected, refined)
+            # Projection hooks need the same deferral even without any refiner targets.
+            patches = {"diffusion_model.condition_proj.weight": lora(32, 5)}
+            projection_group, _ = hook_group(patcher, patches, 0.3, 1.0)
+            projection_conds = model.extra_conds(cross_attn=raw, hooks=projection_group, device=CPU, latent_shapes=shapes)
+            patcher.apply_hooks(projection_group)
+            projected = model.apply_model(noise, timestep, **{k: c.cond for k, c in projection_conds.items()})
+            torch.testing.assert_close(projected, static_output(timestep, [0.3]), rtol=2e-5, atol=2e-6)
+    finally:
+        if pool is not None:
+            pool.shutdown()
+            peer.cleanup()
+        patcher.cleanup()
+
+
 def test_hooks_match_patched_weights_and_leave_the_model_as_it_was(monkeypatch):
     model = network()
     patches = {"0.weight": lora(20, 12), "2.weight": lora(6, 20, rank=2, alpha=0.5)}
