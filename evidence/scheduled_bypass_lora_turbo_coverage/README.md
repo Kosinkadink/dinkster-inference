@@ -112,7 +112,7 @@ a9a896be95912c422c5d12751560bccc8b538cd8, and map `loras` to
 | Turbo adapter, sha256 2339acdf...b111e, 1.82 GiB of matrices | absent | an approved route from RipperPC `/mnt/data3/models/loras/`; no download address is known |
 | Reference: `minimax_h3_fl2va_bf16.safetensors` with `--fp32-unet` | absent; its size is in no receipt | the file and a way to run it in fp32 on a 24 GiB card, untested; or a saved seed 1064 one-step reference latent, video and audio, exported where the reference already runs |
 | `minimax_h3_fl2va_int8_convrot.safetensors`, the name in the fidelity command | absent | the file, or a ruling that the pruned checkpoint stands in |
-| `minimax_h3_fl2va_pruned_int8_convrot.safetensors`, 19.53 GiB | 9 copies, all in other threads' lanes or lane-like folders, none in this lane | leave to use one in place, or an approved copy route. The copy under `C:\dinkster-win-lane\e2e_2374\Models` has sha256 e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a, the checkpoint hash in the cost receipts |
+| `minimax_h3_fl2va_pruned_int8_convrot.safetensors`, 19.53 GiB | 10 paths, all in other threads' lanes or lane-like folders, none in this lane | leave to use one in place, or an approved copy route. The copy under `C:\dinkster-win-lane\e2e_2374\Models` has sha256 e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a, the checkpoint hash in the cost receipts |
 | Text encoder and VAEs of the workflow | present, in other lanes | the same leave |
 | Disk | 179.6 GiB free on C: | enough for the adapter and one 19.53 GiB checkpoint; the bf16 file's size is unknown |
 | GPU | no claim held | a SidePC 3090 claim |
