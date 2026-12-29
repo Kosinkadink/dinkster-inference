@@ -64,6 +64,7 @@ dinkster_inference/model_prefetch.py
 # Private transfer and conversion buffers admit their uncovered live bytes before allocation.
 # Planned transfers consume their retained source without registering or packing replacements.
 # The largest AIMDO cast hint preserves identity without retaining model storage.
+# Selected NVFP4 experts multiply both scales in FP32 before compute-dtype rounding.
 dinkster_inference/ops.py
 # Speculative admission inspects host pins without registering unused storage.
 # Live staged sources cannot be stolen while their invocation owns a transfer.
