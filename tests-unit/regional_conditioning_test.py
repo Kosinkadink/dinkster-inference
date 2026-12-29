@@ -111,6 +111,9 @@ def windows(index_lists, dim=2):
     # the same region once its LoRA is on
     (lambda: [{"mask": halves(1, 0), "hooks": lora([(0.0, 0.0), (0.5, 1.0)])}, {"conditioning": prompt(SECOND), "mask": halves(0, 0.5)}],
      0.4, BASE + 100.0, 0.5 * SECOND + 0.5 * BASE, [BASE + 100.0, SECOND, BASE]),
+    # a curve whose first point comes later holds that point's value from the start, not full strength
+    (lambda: [{"mask": halves(1, 0), "hooks": lora([(0.5, 0.25)])}],
+     1.0, BASE + 25.0, BASE, [BASE + 25.0, BASE]),
     # a region with its own prompt is evaluated whatever the strength of its LoRA
     (lambda: [{"conditioning": prompt(FIRST), "mask": halves(1, 0), "hooks": lora([(0.0, 0.0)])}],
      1.0, FIRST, BASE, [FIRST, BASE]),
@@ -247,7 +250,7 @@ def test_frame_weights_that_do_not_name_the_frames_of_the_latent_raise(layout, r
     assert model.calls == []
 
 
-def test_curve_holds_from_each_point_with_one_before_the_first_and_no_guaranteed_step():
+def test_curve_holds_from_each_point_and_before_the_first_with_no_guaranteed_step():
     model = make_model(model_base.BaseModel)
     options = {"sample_sigmas": torch.tensor([1.0, 0.0])}
 
@@ -257,8 +260,13 @@ def test_curve_holds_from_each_point_with_one_before_the_first_and_no_guaranteed
         keyframes.prepare_current_keyframe(torch.tensor(sigma), options)
         return keyframes.strength
 
-    assert strength_at([(0.5, 0.25)], 0.75) == 1.0
+    # the first point's value holds before it; nothing is 1 unless a point says so
+    assert strength_at([(0.5, 0.25)], 0.75) == 0.25
     assert strength_at([(0.5, 0.25)], 0.5) == 0.25
     assert strength_at([(0.5, 0.25)], 0.25) == 0.25
+    assert [strength_at([(0.75, 2.0), (0.5, 0.25)], sigma) for sigma in (0.75, 0.5, 0.375, 0.25, 0.125)] == [0.25, 0.25, 0.25, 2.0, 2.0]
+    # a curve that starts off says so with a point of zero at the start
+    assert [strength_at([(0.0, 0.0), (0.5, 0.25)], sigma) for sigma in (0.75, 0.5)] == [0.0, 0.25]
+    assert strength_at([], 0.75) == 1.0
     # the first model call is already past the second point: the first point gets no step of its own
     assert strength_at([(0.0, 1.0), (0.125, 0.0)], 0.75) == 0.0
