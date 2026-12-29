@@ -859,7 +859,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         consumer_stream = getattr(queue, "consumer_stream", None)
         offload_stream, prefetch_state = consumed
         prefetched_module, consumed_modules = prefetch_state
-        deferred = (isinstance(queue, _PrefetchQueue) and queue.staged is None
+        deferred = (isinstance(queue, _PrefetchQueue)
                     and not enable_graph and malloc_graph is None and prefetch is not None
                     and dinkster_inference.model_management.NUM_STREAMS > 1
                     and callable(getattr(consumer_stream, "record_event", None))
@@ -867,15 +867,24 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                     and all(root is not prefetched_module for root in prefetch_modules)
                     and not any(s in consumed_modules for s in comfy_modules))
         if deferred:
-            # Leave at most one retired use per other offload stream. Waiting
-            # for an older event still allows this copy to overlap the last use.
-            _reap_retired_prefetches(wait=True, keep=dinkster_inference.model_management.NUM_STREAMS - 2)
+            if queue.staged is None:
+                # Keep ordinary demand retirement unchanged. A staged successor
+                # already owns the other slot and must not wait for an older use.
+                _reap_retired_prefetches(wait=True, keep=dinkster_inference.model_management.NUM_STREAMS - 2)
             completion = dinkster_inference.model_management.record_cast_completion(device, consumer_stream)
             state.retired_prefetches.append((completion, consumer_stream, offload_stream, prefetched_module, consumed_modules))
             for child in consumed_modules:
                 record = state.prefetches.get(child)
                 if record is not None:
                     record["retired_prefetch"] = True
+            if queue.staged is not None:
+                # Return only the scratch generation, after its writer has been
+                # ordered behind these consumers. Native pins, prepared views,
+                # private charges and model readers stay owned by the event.
+                for child in consumed_modules:
+                    record = state.prefetches.get(child)
+                    if record is not None:
+                        dinkster_inference.model_management.release_scratch(record.get("scratch"), child, consumer_stream=consumer_stream)
         else:
             if consumer_stream is not None:
                 consumer_stream.synchronize()

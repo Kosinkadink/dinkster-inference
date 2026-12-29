@@ -1239,3 +1239,230 @@ def test_planned_staging_requires_retained_packed_sources_and_recovers(monkeypat
         assert patcher.unregister_inactive_pins(size, subsets=["weights"]) == size
         assert patcher.partially_unload_ram(size, subsets=["weights"]) == size
         assert truncated
+
+
+@pytest.mark.parametrize("boundary", [None, "completed", "consumer_switch", "private", "cancel", "mutation", "wait_failed", "wait_unproven"])
+def test_staged_handoff_reuses_two_slots_without_releasing_live_readers(monkeypatch, boundary):
+    device = torch.device("cuda:0")
+    copies, reads, waits, outcomes, pins = [], [], [], [], []
+    submitted = set()
+    injected = False
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(reservations, "_LEFT", [])
+    monkeypatch.setattr(ops.dinkster_inference.graph_memory, "_QUARANTINED", [])
+
+    class Event:
+        def __init__(self, stream):
+            self.stream, self.end = stream, len(stream.work)
+
+        def query(self):
+            return self.stream.done >= self.end
+
+        def synchronize(self):
+            waits.append("event")
+            self.stream.run(self.end)
+
+    class Stream:
+        def __init__(self, name):
+            self.device, self.name = device, name
+            self.work, self.done = [], 0
+
+        def run(self, end):
+            while self.done < end:
+                self.work[self.done]()
+                self.done += 1
+
+        def wait_stream(self, other):
+            nonlocal injected
+            if (boundary in ("wait_failed", "wait_unproven") and not injected
+                    and self is streams[0] and other is compute
+                    and prefetch._graph_state().retired_prefetches):
+                injected = True
+                raise RuntimeError("scratch handoff wait failed")
+            end = len(other.work)
+            self.work.append(lambda: other.run(end))
+
+        def record_event(self):
+            return Event(self)
+
+        def synchronize(self):
+            waits.append(self.name)
+            if boundary == "wait_unproven" and injected:
+                raise RuntimeError("stream completion unproven")
+            self.run(len(self.work))
+
+        def as_context(self, stream):
+            return nullcontext()
+
+    compute = Stream("compute")
+    switched = Stream("switched")
+    active = [compute]
+    streams = [Stream("slot0"), Stream("slot1")]
+
+    class Scratch:
+        def __init__(self):
+            self.bytes = torch.empty(4096, dtype=torch.uint8)
+
+        def size(self):
+            return self.bytes.numel()
+
+        def get(self, size, offset):
+            return self.bytes[offset:offset + size]
+
+    class VBar:
+        base_addr = 0
+
+        def get_watermark(self):
+            return 1
+
+        def get_residency(self):
+            return [1]
+
+    vbar = VBar()
+    modules = [torch.nn.Linear(n, 1, bias=False) for n in (3, 7, 5, 9)]
+    storage = {}
+    for index, module in enumerate(modules):
+        module.weight.data.copy_(torch.arange(module.weight.numel()).reshape_as(module.weight) + 11 * index)
+        module.weight._model_dtype = torch.float64
+        module._v = (vbar, index * 1024, 1024)
+        module._v_signature = bytearray(b"old")
+        module._pin_state = {"fast_disk": False}
+        module._combined_linear = None
+        storage[module._v] = torch.empty(1024, dtype=torch.uint8)
+
+    def fault(allocation):
+        pins.append(allocation)
+        return bytearray(b"new")
+
+    def unpin(allocation):
+        index = next(i for i, module in enumerate(modules) if module._v == allocation)
+        assert index not in submitted or index in reads, "native source released before its consumer"
+        pins.remove(allocation)
+
+    real_gather = mm.cast_to_gathered
+
+    def gather(sources, destination, **kwargs):
+        index = next(i for i, module in enumerate(modules) if sources[0] is module.weight)
+        copies.append(index)
+        # The DMA remains pending until its producer runs, including its source
+        # references. Actual byte copies and consumer reads use the two buffers.
+        kwargs["stream"].work.append(lambda: real_gather(sources, destination, **kwargs))
+
+    real_stage = prefetch._stage_next
+
+    def stage(queue, target):
+        result = real_stage(queue, target)
+        outcomes.append(result)
+        return result
+
+    def device_completion(device):
+        if boundary == "wait_unproven" and injected:
+            raise RuntimeError("device completion unproven")
+        compute.run(len(compute.work))
+        switched.run(len(switched.work))
+        for stream in streams:
+            stream.run(len(stream.work))
+
+    monkeypatch.setattr(mm, "NUM_STREAMS", 2)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm, "is_device_cuda", lambda device: True)
+    monkeypatch.setattr(mm, "device_supports_non_blocking", lambda device: True)
+    monkeypatch.setattr(mm, "current_stream", lambda device: active[0])
+    demand_streams = iter(streams * 5)
+    monkeypatch.setattr(mm, "get_offload_stream", lambda device: next(demand_streams))
+    monkeypatch.setattr(mm, "sync_stream", lambda device, stream: active[0].wait_stream(stream))
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: nullcontext())
+    monkeypatch.setattr(mm, "ensure_pin_registerable", lambda size: None)
+    monkeypatch.setattr(mm, "cast_to_gathered", gather)
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: Scratch() for stream in streams})
+    monkeypatch.setattr(mm, "LARGEST_AIMDO_CASTED_WEIGHT", (None, 0))
+    monkeypatch.setattr(prefetch, "_stage_next", stage)
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_fault", fault)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_unpin", unpin)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: a == b)
+    monkeypatch.setattr(prefetch.dinkster_aimdo.torch, "aimdo_to_tensor", lambda allocation, device: allocation if isinstance(allocation, torch.Tensor) else storage[allocation])
+    monkeypatch.setattr(torch.cuda, "synchronize", device_completion)
+    pointers = [buffer.bytes.data_ptr() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values()]
+    private = []
+    finalized = []
+
+    expected_error = (asyncio.CancelledError if boundary == "cancel" else
+                      RuntimeError if boundary in ("wait_failed", "wait_unproven") else None)
+    with pytest.raises(expected_error) if expected_error else nullcontext():
+        with prefetch.graph_execution():
+            state = prefetch._graph_state()
+            queue = prefetch.make_prefetch_queue(modules, device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
+            for index, module in enumerate(modules):
+                def core(index=index, module=module):
+                    record = mm.PREFETCHED_CASTS[module]
+                    assert record["scratch"].current()
+                    assert not record.get("private_allocations")
+                    value = prefetch.dinkster_inference.memory_management.interpret_gathered_like([module.weight], record["xfer_dest"])[0]
+                    assert value.untyped_storage().data_ptr() in pointers
+                    expected = module.weight.detach().clone()
+                    source_state = record.get("staging_pin_state")
+                    if boundary == "private" and index == 0:
+                        private.append(mm.allocate_private_cast(64, torch.device("cpu"), record))
+                        private.append(record["private_allocations"][0])
+
+                    def consume():
+                        assert torch.equal(value, expected), "slot overwritten before its last consumer"
+                        assert module._v in pins
+                        if private:
+                            assert not private[1].retired
+                        if source_state is not None:
+                            assert source_state["staging_readers"] > 0
+                        reads.append(index)
+
+                    active[0].work.append(consume)
+                    submitted.add(index)
+                    if boundary == "cancel" and index == 2:
+                        raise asyncio.CancelledError()
+
+                prefetch.prefetch_queue_pop(queue, device, module, core=core)
+                if index == 1 and boundary == "mutation":
+                    modules[2].weight = torch.nn.Parameter(modules[2].weight.detach().clone() + 17)
+                    modules[2].weight._model_dtype = torch.float64
+                if index == 0 and boundary == "consumer_switch":
+                    active[0] = switched
+                if index == 1 and boundary == "completed":
+                    completion = state.retired_prefetches[0][0]
+                    compute.run(completion.end)
+                if index == 2 and boundary == "consumer_switch":
+                    switched.run(len(switched.work))
+                    assert sorted(reads) == [0, 1, 2]
+                    assert reads.index(0) < reads.index(2)
+                if index == 2 and boundary == "completed":
+                    assert modules[0] not in state.prefetches
+            if boundary is None:
+                assert outcomes == ["staged", "staged", "staged", "end_of_queue"]
+                assert copies == [0, 1, 2, 3]
+                assert not waits, "host wait moved into handoff or scratch acquisition"
+                assert not reads, "the test must leave all compute pending until cleanup"
+                assert len(state.retired_prefetches) == 3
+                assert len(mm.STREAM_AIMDO_CAST_BUFFERS) == 2
+                assert [buffer.bytes.data_ptr() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values()] == pointers
+                modules[1].dynamic_pins = {device: modules[1]._pin_state}
+
+                def finalize():
+                    assert 1 in reads and modules[1]._v not in pins
+                    finalized.append(True)
+
+                reservations.leaving(SimpleNamespace(model=modules[1], load_device=device), finalize)
+                assert not finalized, "model source finalized while a retired reader was live"
+    if boundary == "wait_unproven":
+        assert state.resources.completion_error is not None
+        assert pins and mm.SCRATCH_HOLDS
+        assert state.retired_prefetches and state.prefetches
+        assert reservations.quarantined(device) is not None
+        assert not reads
+    else:
+        assert sorted(reads) == ([0] if boundary == "wait_failed" else [0, 1, 2] if boundary == "cancel" else [0, 1, 2, 3])
+        assert not pins and not mm.SCRATCH_HOLDS and not mm.PREFETCHED_CASTS
+        assert all(not module._pin_state.get("staging_readers", 0) for module in modules)
+        if private:
+            assert private[1].retired
+        if boundary is None:
+            assert finalized == [True]

@@ -1627,13 +1627,14 @@ def claim_scratch(offload_stream, device, reader):
         return hold
 
 
-def release_scratch(hold, reader, ordered=False):
+def release_scratch(hold, reader, ordered=False, *, consumer_stream=None):
     """Gives back `reader`'s use of a hold, from the thread that queued that use. None, a
     reader the hold does not have and a second release do nothing. While other readers
     remain the scratch stays held. With the last reader the stream is made to wait for
-    the work the calling thread has queued, outside the lock, and is then free; where
-    nothing was submitted, or the caller has just made the stream wait or shown its work
-    complete (`ordered`), it is free at once. A wait that fails frees the scratch only
+    the work the consumer stream (or calling thread) has queued, outside the lock,
+    and is then free; where nothing was submitted, or the caller has just made the
+    stream wait or shown its work complete (`ordered`), it is free at once.
+    A wait that fails frees the scratch only
     when completion_fallback shows the work complete; otherwise the owner is quarantined
     and the hold is kept. The wait's error is raised either way."""
     if hold is None:
@@ -1656,7 +1657,7 @@ def release_scratch(hold, reader, ordered=False):
         hold.retiring = True
     try:
         with cuda_device_context(hold.device):
-            current = current_stream(hold.device)
+            current = consumer_stream if consumer_stream is not None else current_stream(hold.device)
             if current is not None:
                 hold.stream.wait_stream(current)
             completion = record_cast_completion(hold.device, hold.stream, owner=hold.owner)
