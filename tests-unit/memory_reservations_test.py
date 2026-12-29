@@ -5942,11 +5942,13 @@ def test_graph_reclaim_and_submission_exclude_each_other_without_blocking_other_
             # Both managed and unrelated contexts can progress on a different device.
             for context in (contextvars.copy_context(), contextvars.Context()):
                 with contextlib.ExitStack() as stack:
-                    if submission == "capture" and first == "trim":
-                        # A trim waits for its device, and a capture that is not thread-local
-                        # forbids other threads that on whichever device.
-                        with pytest.raises(memory_reservations.AdmissionRefused):
+                    if submission == "capture":
+                        # A capture that is not thread-local forbids other threads a wait for a
+                        # device, whichever one. A trim on another device is such a wait, and the
+                        # capture is declined. Under another's open capture it is refused.
+                        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
                             context.run(stack.enter_context, scope(DEVICE))
+                        assert isinstance(refused.value, memory_reservations.CaptureDeclined) == (first == "trim")
                         context.run(stack.enter_context, memory_reservations.cuda_graph_capture(DEVICE, thread_local=True))
                     else:
                         context.run(stack.enter_context, scope(DEVICE))
@@ -6251,9 +6253,13 @@ def test_a_capture_that_is_not_thread_local_has_every_device_to_itself(monkeypat
     try:
         a.run(memory_reservations.use_devices, [DEVICE])
         b.run(memory_reservations.use_devices, [there])
-        # The other job waits for its device whenever it likes, on whichever device it is.
-        refused_use(a.run, held.enter_context, memory_reservations.cuda_graph_capture(DEVICE))
+        # The other job waits for its device whenever it likes, on whichever device it is. The
+        # capture is declined, and nothing else: the job goes on with what it was admitted for.
+        with pytest.raises(memory_reservations.CaptureDeclined) as declined:
+            a.run(held.enter_context, memory_reservations.cuda_graph_capture(DEVICE))
+        assert (declined.value.reason, declined.value.device, declined.value.temporary) == (memory_reservations.CAPTURE_DECLINED, DEVICE, True)
         assert not memory_reservations._CAPTURING and not memory_reservations._CAPTURING_ALONE
+        a.run(memory_reservations.use_devices, [DEVICE])
         # A capture that leaves other threads alone is begun beside it, and takes nothing from it.
         with contextlib.ExitStack() as local:
             a.run(local.enter_context, memory_reservations.cuda_graph_capture(DEVICE, thread_local=True))
@@ -6278,3 +6284,65 @@ def test_a_capture_that_is_not_thread_local_has_every_device_to_itself(monkeypat
         a.end()
         b.end()
         scope.close()
+
+
+@pytest.mark.parametrize("against", ["unproven", "trim", "managed context", "another capture", "cleanup under a lock"])
+def test_what_is_against_the_device_refuses_a_capture_and_does_not_decline_it(cache_cleanup, monkeypatch, against):
+    # A declined capture lets its caller go on without capturing. These forbid that too.
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    a, other = Job(), contextvars.Context()
+    held, go_on, emptying = contextlib.ExitStack(), threading.Event(), threading.Event()
+    cleanup = None
+    try:
+        a.run(memory_reservations.use_devices, [DEVICE])
+        reason = memory_reservations.DEVICE_IN_USE
+        if against == "unproven":
+            memory_reservations.quarantine([DEVICE], RuntimeError("never shown to have run"))
+            reason = memory_reservations.DEVICE_UNPROVEN
+        elif against == "trim":
+            monkeypatch.setattr(memory_reservations, "_TRIMMING", {DEVICE})
+        elif against == "managed context":
+            other.run(held.enter_context, memory_reservations.managed_cuda_context([OTHER]))
+            a.end()
+            a = Job()  # with no device yet, so the context could open; it captures where the context is
+        elif against == "another capture":
+            # Under it the caller's own waits would be the unsafe ones. It is open only
+            # where the caller is not yet on record on a device.
+            a.end()
+            other.run(held.enter_context, memory_reservations.cuda_graph_capture(OTHER))
+            a = Job()
+        else:
+            def empty():
+                emptying.set()
+                assert go_on.wait(5)
+
+            monkeypatch.setattr(torch.cuda, "empty_cache", empty)
+            cleanup = threading.Thread(target=a.run(contextvars.copy_context).run, args=(mm.soft_empty_cache,))
+            cleanup.start()
+            assert emptying.wait(5)
+            held.enter_context(memory_reservations.LOCK)
+        device = OTHER if against == "managed context" else DEVICE
+        with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+            with a.run(memory_reservations.cuda_graph_capture, device):
+                pytest.fail("the capture began")
+        assert not isinstance(refused.value, memory_reservations.CaptureDeclined)
+        assert refused.value.reason == reason and refused.value.temporary == (against != "unproven")
+        assert not memory_reservations._CAPTURING_ALONE or against == "another capture"
+    finally:
+        go_on.set()
+        other.run(held.close)
+        if cleanup is not None:
+            cleanup.join(5)
+        memory_reservations._QUARANTINED.clear()
+        a.end()
+
+
+def test_a_trim_on_another_device_declines_an_exclusive_capture(monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(memory_reservations, "_TRIMMING", {OTHER})
+    with pytest.raises(memory_reservations.CaptureDeclined):
+        with memory_reservations.cuda_graph_capture(DEVICE):
+            pytest.fail("the capture began")
+    with memory_reservations.cuda_graph_capture(DEVICE, thread_local=True):
+        pass

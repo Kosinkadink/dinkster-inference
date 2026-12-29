@@ -140,6 +140,7 @@ MODEL_IN_USE = "model_in_use"  # another job holds the model, or a finalizer is 
 DEVICE_IN_USE = "device_in_use"  # another job uses the device, and AIMDO's state of a device is not safe for two threads
 EXHAUSTED = "exhausted"  # the device ran out of memory while a model was loaded, after the load unloaded what it could
 DEVICE_UNPROVEN = "device_unproven"  # work queued on the device was never shown to have run
+CAPTURE_DECLINED = "capture_declined"  # another job could wait for a device under the capture: the caller goes on without capturing
 
 # comfy-aimdo keeps the state of a device (the pins, residency and watermark of each VBAR, and
 # the list of VBARs) without a lock. A call into a VBAR on one thread and an allocation on the
@@ -244,7 +245,8 @@ def _on(loaded):
 class AdmissionRefused(RuntimeError):
     """A load or a placement was refused, and nothing of it was loaded or reserved.
 
-    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE`, `DEVICE_IN_USE`, `EXHAUSTED` or `DEVICE_UNPROVEN`. `requested` and
+    `reason` is `WORKING_MEMORY`, `PLACEMENT`, `MODEL_IN_USE`, `DEVICE_IN_USE`, `EXHAUSTED`, `DEVICE_UNPROVEN` or
+    `CAPTURE_DECLINED`. `requested` and
     `available` are bytes on `device`. `temporary` tells contention from a request that
     cannot fit: it is true where other jobs have claims on the device and the request is
     within the device's size, so the same request may be admitted when they end. Where
@@ -259,6 +261,17 @@ class AdmissionRefused(RuntimeError):
         self.requested = int(requested)
         self.available = int(max(0, available))
         self.temporary = temporary
+
+
+class CaptureDeclined(AdmissionRefused):
+    """An exclusive graph capture was not begun, with reason `CAPTURE_DECLINED`, because
+    another job's work could wait for a device while it was open (`cuda_graph_capture`).
+
+    It says nothing against the caller's device or its admission. Nothing was entered,
+    recorded or changed, and the work the caller was admitted for goes on without the
+    capture, which is an optimization of it. It is temporary: the capture may be begun
+    when the other job has ended. Every other refusal of a capture is an
+    `AdmissionRefused` that is not of this class, and forbids that work as well."""
 
 
 class DeviceExhausted(AdmissionRefused, torch.OutOfMemoryError):
@@ -2020,13 +2033,21 @@ def cuda_graph_capture(device, thread_local=False):
     another, forbids every other thread of the process calls that may be unsafe under
     it, a wait for a device among them, on whichever device that thread works. Owning
     the captured device does not cover that. So a capture is exclusive unless
-    `thread_local` says it was begun in a mode that leaves other threads alone. Where
-    AIMDO places memory, an exclusive capture is refused, `DEVICE_IN_USE` and temporary,
-    while another job uses any device or a pressure trim is under way on one. Until it
-    ends no other job is given the use of a device, and no trim, managed submission
-    context or cache cleanup is admitted anywhere. The other threads of the capturing
-    job and callers with no job are not held off: their owner keeps them from the
-    devices while it captures.
+    `thread_local` says it was begun in a mode that leaves other threads alone.
+
+    An exclusive capture that only contends with other work is declined with
+    `CaptureDeclined`: while another job uses any device, where AIMDO places memory,
+    or a pressure trim is under way on another device. The caller then does without
+    the capture what it was admitted for. Anything against the capturing device itself
+    is an `AdmissionRefused` of another kind, as for every capture and replay, and
+    forbids that work too: the device unproven, a trim or another's managed submission
+    context on it, and an exclusive capture of another job that is open, under which
+    the caller's own waits would be the unsafe ones.
+
+    Until an exclusive capture ends no other job is given the use of a device, and no
+    trim, managed submission context or cache cleanup is admitted anywhere. The other
+    threads of the capturing job and callers with no job are not held off: their owner
+    keeps them from the devices while it captures.
     """
     with _cuda_graph_submission(device, _CAPTURING, alone=not thread_local):
         yield
@@ -2060,11 +2081,17 @@ def _cuda_graph_submission(device, active, alone=False):
         _ensure_proven(device, 0)
         _ensure_not_trimming(device)
         if alone:
-            if _TRIMMING or any(other.devices for other in _JOBS if other is not me):
+            if any(owner is None or owner is not me for owner in _CAPTURING_ALONE):
                 raise AdmissionRefused(
-                    f"a graph capture on {device} forbids every other thread a wait for its device, and "
-                    "another job uses one or a trim is under way; it may be captured when they are done",
+                    f"another job captures a graph, which forbids every other thread a wait for its device; {device} "
+                    "may be used when the capture ends",
                     DEVICE_IN_USE, device, 0, 0, True)
+            if _TRIMMING or any(other.devices for other in _JOBS if other is not me):
+                # Nothing is wrong on this device. Only the capture is left out.
+                raise CaptureDeclined(
+                    f"a graph capture on {device} forbids every other thread a wait for its device, and "
+                    "another job uses one or a trim is under way on one; it may be captured when they are done",
+                    CAPTURE_DECLINED, device, 0, 0, True)
             _CAPTURING_ALONE.append(me)
         active[device] = active.get(device, 0) + 1
     try:
