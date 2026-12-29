@@ -1,0 +1,31 @@
+cursor reading: C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\curve-hold-above-start\f6b6145d\node_cases_cursor (c2a2d4a696608cfb47c51af80da7f0d4fef86738)
+curve reading: C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\curve-hold-above-start\f6b6145d\node_cases (3f3ad42218a4803d1b70c12f0ff1699af4027849)
+PASS dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, all-zero schedule: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, zero first point: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | dpm_2_ancestral, 8 Karras steps, 64 points: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | dpmpp_2s_ancestral, 8 Karras steps, 64 points: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | euler, 8 steps, a point in every step interval: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | exp_heun_2_x0, 8 Karras steps, 64 points: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | heunpp2, 8 steps, a point in every step interval: calls where the readings differ 6; outputs differ, max abs 0.0161669
+PASS dynamic | heunpp2, all-zero schedule: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | heunpp2, constant B then scheduled A: calls where the readings differ 6; outputs differ, max abs 0.0165792
+PASS dynamic | heunpp2, empty schedule: calls where the readings differ 0; outputs bit-identical
+PASS dynamic | heunpp2, first point after position 0: calls where the readings differ 1; outputs differ, max abs 0.0714519
+PASS dynamic | heunpp2, scheduled A then constant B: calls where the readings differ 6; outputs differ, max abs 0.0165792
+PASS dynamic | heunpp2, signed strength -0.8: calls where the readings differ 6; outputs differ, max abs 0.0249456
+PASS dynamic | heunpp2, zero first point: calls where the readings differ 3; outputs differ, max abs 0.0763772
+PASS ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, all-zero schedule: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, zero first point: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | dpm_2_ancestral, 8 Karras steps, 64 points: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | dpmpp_2s_ancestral, 8 Karras steps, 64 points: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | euler, 8 steps, a point in every step interval: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | exp_heun_2_x0, 8 Karras steps, 64 points: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | heunpp2, 8 steps, a point in every step interval: calls where the readings differ 6; outputs differ, max abs 0.0161667
+PASS ordinary | heunpp2, all-zero schedule: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | heunpp2, constant B then scheduled A: calls where the readings differ 6; outputs differ, max abs 0.0165787
+PASS ordinary | heunpp2, empty schedule: calls where the readings differ 0; outputs bit-identical
+PASS ordinary | heunpp2, first point after position 0: calls where the readings differ 1; outputs differ, max abs 0.0714521
+PASS ordinary | heunpp2, scheduled A then constant B: calls where the readings differ 6; outputs differ, max abs 0.0165787
+PASS ordinary | heunpp2, signed strength -0.8: calls where the readings differ 6; outputs differ, max abs 0.0249454
+PASS ordinary | heunpp2, zero first point: calls where the readings differ 3; outputs differ, max abs 0.0763772
+RESULT PASS

@@ -42,6 +42,10 @@ For a row with signed model strength `s` and step points `(position, multiplier)
 
 Imported hook keyframes are untouched: they keep their cursor and guaranteed steps.
 
+This is the curve at a9abec2b. f6b6145d4788453caa45bcd85ae05bb955085880 changes the row
+above the sigma of position 0 to the first point's multiplier; see
+`../strength_curve_hold_above_start`.
+
 ## The three cases asked for
 
 - **Zero first point.** The LoRA is off from position 0, start included, until the next

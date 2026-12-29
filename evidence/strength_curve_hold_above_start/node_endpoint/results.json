@@ -1,0 +1,2302 @@
+{
+ "expect": "curve",
+ "dinkster_inference_file": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\inference-curve-hold\\dinkster_inference\\samplers.py",
+ "dinkster_inference_version": "0.1.2",
+ "dinkster_inference_head": "f6b6145d4788453caa45bcd85ae05bb955085880",
+ "dinkster_inference_wheel": null,
+ "dinkster_inference_wheel_sha256": null,
+ "dinkster_models_file": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-apply-lora\\packages\\dinkster-nodes-models\\src\\dinkster_models\\__init__.py",
+ "dinkster_models_version": "0.0.43",
+ "dinkster_models_wheel": null,
+ "dinkster_models_wheel_sha256": null,
+ "nodes_head": "3f3ad42218a4803d1b70c12f0ff1699af4027849",
+ "pythonpath": "",
+ "torch": "2.15.0+cpu",
+ "cuda_devices": 0,
+ "cfg": 2.0,
+ "cases": {
+  "euler, delayed zero first point": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.3,
+       0.0
+      ],
+      [
+       0.55,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, delayed zero first point": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.3,
+       0.0
+      ],
+      [
+       0.55,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  "euler, delayed non-unit first point": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.3,
+       0.5
+      ],
+      [
+       0.8,
+       2.0
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, delayed non-unit first point": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.3,
+       0.5
+      ],
+      [
+       0.8,
+       2.0
+      ]
+     ]
+    }
+   ]
+  },
+  "euler, empty curve": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": []
+    }
+   ]
+  },
+  "heunpp2, empty curve": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": []
+    }
+   ]
+  },
+  "euler, the node's default curve of ones": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       1.0
+      ],
+      [
+       1.0,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  "euler, delayed zero A then delayed non-unit B": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.3,
+       0.0
+      ],
+      [
+       0.55,
+       1.0
+      ]
+     ]
+    },
+    {
+     "lora": "B",
+     "strength_model": -0.6,
+     "points": [
+      [
+       0.3,
+       0.5
+      ],
+      [
+       0.8,
+       2.0
+      ]
+     ]
+    }
+   ]
+  },
+  "euler, empty A then delayed zero B": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": []
+    },
+    {
+     "lora": "B",
+     "strength_model": -0.6,
+     "points": [
+      [
+       0.3,
+       0.0
+      ],
+      [
+       0.55,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  "above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, delayed zero first point": {
+   "sampler": "euler",
+   "sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.3,
+       0.0
+      ],
+      [
+       0.55,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  "above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, signed -0.8 with a delayed non-unit first point": {
+   "sampler": "euler",
+   "sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": -0.8,
+     "points": [
+      [
+       0.3,
+       0.5
+      ],
+      [
+       0.8,
+       2.0
+      ]
+     ]
+    }
+   ]
+  },
+  "above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, empty curve": {
+   "sampler": "euler",
+   "sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": []
+    }
+   ]
+  }
+ },
+ "rows": [
+  {
+   "case": "ordinary | euler, delayed zero first point",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 5,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.423869819942695e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, delayed zero first point",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 1,
+   "calls_with_lora_A_off": 12,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.875,
+    0.75,
+    0.625,
+    0.75,
+    0.625,
+    0.5,
+    0.625,
+    0.5,
+    0.375,
+    0.5,
+    0.375,
+    0.25,
+    0.375,
+    0.25,
+    0.125,
+    0.25,
+    0.125,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 6.010245305887452e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.1046100087546804,
+   "pass": true
+  },
+  {
+   "case": "ordinary | euler, delayed non-unit first point",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 6.643815075868531e-08,
+   "max_abs_weight_left_unexplained": 4.8275318520474286e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.056065739417193e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, delayed non-unit first point",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 1,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.875,
+    0.75,
+    0.625,
+    0.75,
+    0.625,
+    0.5,
+    0.625,
+    0.5,
+    0.375,
+    0.5,
+    0.375,
+    0.25,
+    0.375,
+    0.25,
+    0.125,
+    0.25,
+    0.125,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 6.643815075868531e-08,
+   "max_abs_weight_left_unexplained": 4.8275318520474286e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.275886418854014e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.21802671961281783,
+   "pass": true
+  },
+  {
+   "case": "ordinary | euler, empty curve",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.078551716472759e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, empty curve",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.875,
+    0.75,
+    0.625,
+    0.75,
+    0.625,
+    0.5,
+    0.625,
+    0.5,
+    0.375,
+    0.5,
+    0.375,
+    0.25,
+    0.375,
+    0.25,
+    0.125,
+    0.25,
+    0.125,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.664589530305022e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | euler, the node's default curve of ones",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.078551716472759e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | euler, delayed zero A then delayed non-unit B",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 5,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.8,
+     -0.3
+    ],
+    [
+     0.8,
+     -0.3
+    ],
+    [
+     0.8,
+     -1.2
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 4.442266376969428e-08,
+   "max_abs_weight_left_unexplained": 8.117500155391255e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.648724132889527e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | euler, empty A then delayed zero B",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     -0.6
+    ],
+    [
+     0.8,
+     -0.6
+    ],
+    [
+     0.8,
+     -0.6
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 4.490319538419385e-08,
+   "max_abs_weight_left_unexplained": 6.727742352108379e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 7.162519826131586e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, delayed zero first point",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 4,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.7072005986662475e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, signed -0.8 with a delayed non-unit first point",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    -0.4,
+    -0.4,
+    -0.4,
+    -0.4,
+    -0.4
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3
+   ],
+   "expected_strengths_per_call": [
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 1.7502521487688938e-08,
+   "max_abs_weight_left_unexplained": 2.1937884517667094e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.851810573418106e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, empty curve",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "call_sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.36713377951736e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, delayed zero first point",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 5,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.423869819942695e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, delayed zero first point",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 1,
+   "calls_with_lora_A_off": 12,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.875,
+    0.75,
+    0.625,
+    0.75,
+    0.625,
+    0.5,
+    0.625,
+    0.5,
+    0.375,
+    0.5,
+    0.375,
+    0.25,
+    0.375,
+    0.25,
+    0.125,
+    0.25,
+    0.125,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 6.010245305887452e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.1046100087546804,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, delayed non-unit first point",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 6.58613853676826e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, delayed non-unit first point",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 1,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.875,
+    0.75,
+    0.625,
+    0.75,
+    0.625,
+    0.5,
+    0.625,
+    0.5,
+    0.375,
+    0.5,
+    0.375,
+    0.25,
+    0.375,
+    0.25,
+    0.125,
+    0.25,
+    0.125,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ],
+    [
+     0.4,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ],
+    [
+     1.6,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.75547427716927e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.21802671961281783,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, empty curve",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.078551716472759e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, empty curve",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.875,
+    0.75,
+    0.625,
+    0.75,
+    0.625,
+    0.5,
+    0.625,
+    0.5,
+    0.375,
+    0.5,
+    0.375,
+    0.25,
+    0.375,
+    0.25,
+    0.125,
+    0.25,
+    0.125,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 6.243945094297487e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, the node's default curve of ones",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.078551716472759e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, delayed zero A then delayed non-unit B",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 5,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.0,
+     -0.3
+    ],
+    [
+     0.8,
+     -0.3
+    ],
+    [
+     0.8,
+     -0.3
+    ],
+    [
+     0.8,
+     -1.2
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.648724132889527e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, empty A then delayed zero B",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     -0.6
+    ],
+    [
+     0.8,
+     -0.6
+    ],
+    [
+     0.8,
+     -0.6
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.147400727878448e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, delayed zero first point",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 4,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.7072005986662475e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, signed -0.8 with a delayed non-unit first point",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    -0.4,
+    -0.4,
+    -0.4,
+    -0.4,
+    -0.4
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3
+   ],
+   "expected_strengths_per_call": [
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ],
+    [
+     -0.4,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.0530511003470355e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, empty curve",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "call_sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3
+   ],
+   "expected_strengths_per_call": [
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ],
+    [
+     0.8,
+     0.0
+    ]
+   ],
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.2119735934845721e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  }
+ ]
+}

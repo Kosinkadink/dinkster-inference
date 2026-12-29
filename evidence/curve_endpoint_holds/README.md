@@ -95,6 +95,9 @@ replaces the installed library whole. `curve_endpoint_holds.ps1` is the runner.
 
 Both are measured, on b197e754 (`strength_curve/summary.txt` from `strength_curve_cpu.py`,
 40 of 40, and the node runs above). Neither comes from the first point's hold.
+f6b6145d4788453caa45bcd85ae05bb955085880 removes the first difference: a model row then
+keeps the first point's multiplier above the sigma of position 0 as a region does; see
+`../strength_curve_hold_above_start`.
 
 | Model call | Model row (`StrengthCurve`) | Region (`curve_keyframes`, a cursor) |
 | --- | --- | --- |
