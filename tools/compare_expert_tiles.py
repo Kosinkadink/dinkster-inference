@@ -9,6 +9,9 @@ Cancellation and reuse run separately afterward. This small-subset test does
 not establish automatic eviction under model pressure.
 --aligned-model qualifies a complete real BF16 layer-2 tile using the pinned
 local MAGI-2 RoutedExperts implementation and synthetic sparse routing.
+--automatic-pressure compares that tile without pressure and with one bounded
+ordinary allocation. It uses shared admission, releases pressure before the
+next forward, and neither unloads tiles nor changes their watermarks.
 No downloads or external code are used.
 Each mode flushes a phases.jsonl journal before assertions; it survives failed
 runs even when outputs and the final summary cannot be written. An empty
@@ -120,7 +123,24 @@ def aligned_reference(x, banks):
     return result.to(x.dtype)
 
 
+def pressure_size(free, resident):
+    """Target half the observed residency against AIMDO's measured 256 MiB floor.
+
+    This is an allocation request, not a budget/watermark change. Page rounding,
+    other cached allocations and polling can change the actual eviction result.
+    Keep at least 128 MiB of the observed driver-free memory unrequested.
+    """
+    mib = 1 << 20
+    target = min(64 * mib, resident // 2)
+    requested = min(free - 128 * mib, free - 256 * mib + target)
+    return max(0, requested // (2 * mib) * (2 * mib)), target
+
+
 def worker(options):
+    if options.pressure_case:
+        # Exercise the supported shared async-pool pressure admission path on
+        # both sides, without a process-wide empty-cache operation.
+        os.environ.setdefault("PYTORCH_ALLOC_CONF", "backend:cudaMallocAsync")
     if options.cpu_smoke:
         os.environ["DINKSTER_ACCELERATOR"] = "cpu"
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
@@ -157,6 +177,8 @@ def worker(options):
     args.force_non_blocking = True
     dtype = torch.bfloat16 if options.real_slices or not options.cpu_smoke else torch.float32
     device = torch.device("cpu" if options.cpu_smoke else "cuda:0")
+    if options.pressure_case and not options.cpu_smoke and torch.cuda.get_allocator_backend() != "cudaMallocAsync":
+        raise RuntimeError("The pressure comparison requires the shared cudaMallocAsync path")
     if not options.cpu_smoke and options.mode == "offloaded":
         import dinkster_aimdo.control as aimdo
 
@@ -308,6 +330,11 @@ def worker(options):
         residency = list(vbar.get_residency()) if vbar is not None else None
         holds = list(mm.SCRATCH_HOLDS.values())
         return {
+            "driver_free_bytes": torch.cuda.mem_get_info(device)[0] if not options.cpu_smoke else None,
+            "torch_allocated_bytes": torch.cuda.memory_allocated(device) if not options.cpu_smoke else None,
+            "torch_reserved_bytes": torch.cuda.memory_reserved(device) if not options.cpu_smoke else None,
+            "native_usage_bytes": aimdo.get_total_vram_usage() if not options.cpu_smoke and options.mode == "offloaded" else None,
+            "job_working_bytes": memory_reservations.current().working.get(device, 0) if memory_reservations.current() else 0,
             "loaded_bytes": patcher.loaded_size() if patcher is not None else None,
             "vbar_loaded_bytes": vbar.loaded_size() if vbar is not None else None,
             "vbar_watermark_pages": vbar.get_watermark() if vbar is not None else None,
@@ -362,6 +389,43 @@ def worker(options):
         records.record(**data)
         return result
 
+    def pressure_cycle():
+        before = records.record("pressure-before", case=options.pressure_case)
+        if options.pressure_case != "bounded" or options.mode != "offloaded":
+            records.record("pressure-control", requested_bytes=0)
+            return
+        requested, target = ((8 << 20, 0) if options.cpu_smoke else
+                             pressure_size(before["driver_free_bytes"], before["vbar_loaded_bytes"]))
+        records.record("pressure-plan", requested_bytes=requested, target_eviction_bytes=target,
+                       cpu_scope="bounded CPU allocation, not GPU pressure" if options.cpu_smoke else None)
+        pressure = None
+        try:
+            # The ordinary shared entry points admit demand without selecting
+            # a tile or calling its unload method. The native allocation hook
+            # decides whether and which pages give way.
+            memory_reservations.ensure_room(device, requested)
+            mm.free_memory(requested, device, for_dynamic=True)
+            records.record("pressure-admitted", requested_bytes=requested)
+            pressure = torch.empty(requested, device=device, dtype=torch.uint8)
+            if requested:
+                pressure[0] = 17
+                pressure[-1] = 29
+            if not options.cpu_smoke:
+                torch.cuda.synchronize()
+            records.record("pressure-held", requested_bytes=requested)
+        except (memory_reservations.AdmissionRefused, torch.OutOfMemoryError) as error:
+            records.record("pressure-refused", error_type=type(error).__name__, error=str(error))
+        finally:
+            del pressure
+            if not options.cpu_smoke:
+                torch.cuda.synchronize()
+            records.record("pressure-released")
+        # Admission for the following forward may reclaim free async-pool
+        # cache. It does not reload/prioritize this model or set a watermark.
+        working = memory_reservations.current().working.get(device, 0)
+        mm.free_memory(working + (128 << 20), device, for_dynamic=True)
+        records.record("post-pressure-admitted")
+
     with torch.no_grad(), memory_reservations.job():
         try:
             if not options.cpu_smoke and options.mode == "offloaded":
@@ -371,7 +435,9 @@ def worker(options):
                 measure("load", lambda: model.to(device))
             outputs = []
             for index in range(options.repeats):
-                if index > 0 and patcher is not None and options.real_slices:
+                if index == 1 and options.pressure_case:
+                    measure("pressure-cycle", pressure_cycle)
+                elif index > 0 and patcher is not None and options.real_slices and not options.pressure_case:
                     torch.cuda.synchronize()
                     records.evict(f"evict-{index}", patcher, torch.device("cpu"))
                 result = measure(f"sweep-{index}", lambda: model(x))
@@ -431,8 +497,16 @@ def worker(options):
     reloaded = any(phase.get("outcome") == "verified_eviction"
                    and sweeps.get(phase["name"].replace("evict-", "sweep-").removesuffix("-result"), {}).get("transfer", {}).get("h2d_bytes", 0)
                    for phase in phases)
+    by_name = {phase["name"]: phase for phase in phases}
+    before = by_name.get("pressure-before", {}).get("vbar_loaded_bytes")
+    held = by_name.get("pressure-held", {}).get("vbar_loaded_bytes")
+    pressure_outcome = ("refused" if "pressure-refused" in by_name else "not_applied" if held is None else
+                        "partial_eviction" if 0 < held < before else "full_eviction" if before > held == 0 else "no_eviction")
     summary = {"scope": "real complete layer-2 BF16 tile [0,16), synthetic single-head routing" if options.aligned_model else "real layer-2 experts 0 and 17" if options.real_slices else "reduced CPU harness smoke" if options.cpu_smoke else "synthetic INT8 expert full sweep",
                "model_source_sha256": digest(options.aligned_model) if options.aligned_model else None,
+               "pressure_case": options.pressure_case,
+               "pressure_outcome": pressure_outcome,
+               "allocator_backend": torch.cuda.get_allocator_backend() if not options.cpu_smoke else None,
                "consumed_tile_local_ids": sorted(set(consumed)), "independent_reference_max_errors": reference_errors,
                "format": options.format if options.real_slices else "int8",
                "math": f"selected-expert decode then {dtype} linear; no native FP4",
@@ -465,6 +539,8 @@ def main():
     parser.add_argument("--real-slices", type=Path, help="Existing local released layer-2 fixtures; reads occur only during setup")
     parser.add_argument("--format", choices=("bf16", "int8-row", "nvfp4"), default="bf16")
     parser.add_argument("--aligned-model", type=Path, help="Pinned local aligned-callable MAGI-2 model.py; qualifies a complete real BF16 tile")
+    parser.add_argument("--automatic-pressure", action="store_true", help="Compare no-pressure control with ordinary allocation pressure, without explicit unload")
+    parser.add_argument("--pressure-case", choices=("control", "bounded"), help=argparse.SUPPRESS)
     parser.add_argument("--mode", choices=("resident", "offloaded"), help=argparse.SUPPRESS)
     options = parser.parse_args()
     if options.real_slices:
@@ -489,6 +565,30 @@ def main():
         parser.error("Pass reduced geometry (each dimension <= 128) for CPU smoke")
     options.output_dir = options.output_dir.resolve()
     options.output_dir.mkdir(parents=True, exist_ok=True)
+    if (options.automatic_pressure or options.pressure_case) and not options.aligned_model:
+        parser.error("Automatic pressure qualification requires the complete aligned BF16 tile")
+    if options.automatic_pressure:
+        if options.pressure_case or options.mode:
+            parser.error("Automatic pressure is a top-level comparison")
+        arguments = sys.argv[1:]
+        arguments = [arg for arg in arguments if arg != "--automatic-pressure"]
+        output_index = arguments.index("--output-dir") + 1
+        results = {}
+        for case in ("control", "bounded"):
+            arguments[output_index] = str(options.output_dir / case)
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), *arguments,
+                            "--pressure-case", case], check=True, timeout=3600)
+            results[case] = json.loads((options.output_dir / case / "comparison.json").read_text())
+        import numpy as np
+
+        with np.load(options.output_dir / "control" / "offloaded-outputs.npz") as control, np.load(
+                options.output_dir / "bounded" / "offloaded-outputs.npz") as bounded:
+            exact = control.files == bounded.files and all(np.array_equal(control[k], bounded[k]) for k in control.files)
+        (options.output_dir / "pressure-comparison.json").write_text(json.dumps(
+            {"control_vs_pressure_exact": bool(exact), "results": results}, indent=2) + "\n")
+        if not exact:
+            raise RuntimeError("Pressure changed the routed outputs")
+        return
     if options.mode:
         worker(options)
         return
@@ -513,7 +613,7 @@ def main():
     (options.output_dir / "comparison.json").write_text(json.dumps(summary, indent=2) + "\n")
     if not exact:
         raise RuntimeError("Paired outputs differ; comparison evidence was saved")
-    if not options.cpu_smoke:
+    if not options.cpu_smoke and not options.pressure_case:
         qualification = summary["results"]["offloaded"]["qualification"]
         if not qualification["repeated_h2d_transport"] or (options.real_slices and not qualification["verified_resident_eviction_and_reload"]):
             raise RuntimeError("Transport or resident eviction/reload proof incomplete; comparison evidence was saved")
