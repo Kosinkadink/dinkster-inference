@@ -514,6 +514,7 @@ tests tests-unit/memory_reservations_test.py
 tests tests-unit/minimax_reference_pruning_runtime_rows.json
 tests tests-unit/minimax_reference_pruning_test.py
 tests tests-unit/minimax_sequence_split_test.py
+tests tests-unit/model_patcher_hook_cache_test.py
 tests tests-unit/multigpu_context_test.py
 tests tests-unit/qwen_checkpoint_probe_test.py
 tests tests-unit/next_block_prefetch_test.py
