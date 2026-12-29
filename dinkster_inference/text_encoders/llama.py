@@ -37,41 +37,57 @@ def dense_generation_units(model):
         _DENSE_GENERATION.reset(token)
 
 
-def dense_decode_layout(model, *, resident=False, device=None):
+def dense_decode_layout(model, *, resident=False, device=None, graph_owner=None):
     """Existing slots must exactly cover disjoint layer blocks, without regrouping."""
-    intervals = []
-    residency = {}
-    for layer in model.layers:
+    metadata = None if graph_owner is None else graph_owner._graph_metadata
+    trees = (metadata.refresh(model.layers) if metadata is not None
+             else tuple(tuple(layer.modules()) for layer in model.layers))
+    records = []
+    for layer, modules in zip(model.layers, trees):
         block = getattr(layer, "_v_block", None)
         if device is not None and any(
-            tensor.device != device for module in layer.modules() if not hasattr(module, "_v")
+            tensor.device != device for module in modules if not hasattr(module, "_v")
             for tensor in (*module.parameters(recurse=False), *module.buffers(recurse=False))
         ):
             return False
-        slots = [module._v for module in layer.modules() if hasattr(module, "_v")]
-        if block is None or not slots or any(slot[0] is not block[0] for slot in slots):
+        slots = [tuple(module._v) for module in modules if hasattr(module, "_v")]
+        if block is None or not slots:
             return False
-        if intervals and block[0] is not intervals[0][0]:
-            return False
-        end = block[1]
-        for _, address, size in sorted(slots, key=lambda slot: slot[1]):
-            if address != end:
+        records.append((tuple(block), slots))
+    layout_key = tuple((id(block[0]), block[1:], tuple((id(slot[0]), slot[1:]) for slot in slots))
+                       for block, slots in records)
+    cached = None if graph_owner is None else getattr(graph_owner, "_decode_layout", None)
+    if cached is not None and layout_key == cached[0]:
+        intervals = cached[1]
+    else:
+        intervals = []
+        for block, slots in records:
+            if any(slot[0] is not block[0] for slot in slots):
                 return False
-            end += size
-        if end != block[1] + block[2]:
-            return False
-        if any(bar is block[0] and block[1] < stop and start < end for bar, start, stop in intervals):
-            return False
+            if intervals and block[0] is not intervals[0][0]:
+                return False
+            end = block[1]
+            for _, address, size in sorted(slots, key=lambda slot: slot[1]):
+                if address != end:
+                    return False
+                end += size
+            if end != block[1] + block[2]:
+                return False
+            if any(bar is block[0] and block[1] < stop and start < end for bar, start, stop in intervals):
+                return False
+            intervals.append((block[0], block[1], end))
+        if graph_owner is not None:
+            graph_owner._decode_layout = (layout_key, intervals)
+    residency = {}
+    for bar, start, end in intervals:
         if resident:
-            bar = block[0]
             if bar not in residency:
                 residency[bar] = bar.get_residency()
-            first = (block[1] - bar.base_addr) // (32 << 20)
+            first = (start - bar.base_addr) // (32 << 20)
             stop = (end - bar.base_addr + (32 << 20) - 1) // (32 << 20)
             pages = residency[bar][first:stop]
             if len(pages) != stop - first or not all(page & 1 for page in pages):
                 return False
-        intervals.append((block[0], block[1], end))
     return bool(intervals)
 
 
@@ -1277,10 +1293,14 @@ class Llama2_(nn.Module):
 
         optimized_attention = optimized_attention_for_device(x.device, mask=mask is not None, small_input=True)
 
-        request_graph = (graph_owners is not None and _DENSE_GENERATION.get() is self
+        graph_owner = None if graph_owners is None else graph_owners.get(self)
+        if graph_owner is not None:
+            graph_owner._v_block = getattr(self.layers[0], "_v_block", None)
+        request_graph = (graph_owner is not None and _DENSE_GENERATION.get() is self
                          and fixed_kv_decode and decode_buffers is not None
+                         and len(self.layers) == len(past_key_values)
                          and intermediate_output is None and deepstack_embeds is None
-                         and dense_decode_layout(self, resident=True, device=x.device)
+                         and dense_decode_layout(self, resident=True, device=x.device, graph_owner=graph_owner)
                          and all(type(kv) is FixedKV and kv.storage is None
                                  and kv.position is past_key_values[0].position and kv.seqlen is past_key_values[0].seqlen
                                  and 0 < kv.index < kv.key.shape[1] for kv in past_key_values)
@@ -1319,17 +1339,23 @@ class Llama2_(nn.Module):
         prefetch_queue = dinkster_inference.model_prefetch.make_prefetch_queue(prefetch_modules, x.device, {"prefetch_dynamic_vbars": request_graph or (self.prefetch_dynamic_vbars and past_key_values is not None)})
         next_key_values = list(past_key_values) if past_key_values is not None else []
         if request_graph:
+            metadata = graph_owner._graph_metadata
+            trees = metadata.refresh(self.layers)
+            # Shared input descriptors are read once per forward, not once per
+            # layer. Storage and model metadata still change the live key.
+            common = tuple((tensor.device, tensor.dtype, tuple(tensor.shape), tensor.stride(), tensor.data_ptr())
+                           for tensor in (x, freqs_cis, past_key_values[0].position, past_key_values[0].seqlen))
             layer_keys = []
-            for layer, kv in zip(self.layers, past_key_values):
+            for layer, kv, modules in zip(self.layers, past_key_values, trees):
                 # Positions and visible lengths change in shared GPU tensors;
                 # the positive, single-token branch and storage stay fixed.
-                inputs = (x, freqs_cis, kv.key, kv.value, kv.position, kv.seqlen)
+                inputs = (kv.key, kv.value)
                 attention = layer.self_attn
                 layer_keys.append((
-                    tuple((tensor.device, tensor.dtype, tuple(tensor.shape), tensor.stride(), tensor.data_ptr()) for tensor in inputs),
-                    tuple((id(module), type(module), id(getattr(module.forward, "__func__", module.forward)), module.training,
+                    common[:2] + tuple((tensor.device, tensor.dtype, tuple(tensor.shape), tensor.stride(), tensor.data_ptr()) for tensor in inputs) + common[2:],
+                    tuple((*metadata.identities[module], id(getattr(module.forward, "__func__", module.forward)), module.training,
                            tuple(getattr(module, name, None) for name in ("eps", "add", "comfy_cast_weights", "comfy_force_forward", "_full_precision_mm", "quant_format")))
-                          for module in layer.modules()),
+                          for module in modules),
                     (attention.num_heads, attention.num_kv_heads, attention.head_dim, attention.inner_size, attention.kv_size, attention.merged_qkv,
                      layer.mlp.merged_mlp, layer.mlp.merged_input_act, id(layer.mlp.activation), id(comfy_kitchen.flash_attention_decode)),
                 ))
@@ -1343,8 +1369,8 @@ class Llama2_(nn.Module):
                     x.copy_(output)
 
             dinkster_inference.model_prefetch.prefetch_queue_pop(
-                prefetch_queue, x.device, get_graph_owner(self.layers[0], graph_owners), x.dtype,
-                core=core, enable_graph=True, malloc_scope="block", graph_key=tuple(layer_keys)
+                prefetch_queue, x.device, graph_owner, x.dtype,
+                core=core, enable_graph=True, malloc_scope="block", graph_key=tuple(layer_keys), graph_metadata=metadata
             )
             # Python does not run on a replay hit. Snapshot lengths advance
             # once per completed decode, outside the captured tensor work.
@@ -1578,10 +1604,11 @@ class BaseGenerate:
             rope = rope_matrix(self.model.compute_freqs_cis(torch.arange(max_cache_len, device=device, dtype=torch.float).unsqueeze(0), device))
         graph_owners = None
         if request_graph:
-            graph_owners = {self.model.layers[0]: nn.Module()}
+            graph_owners = {self.model: nn.Module()}
+            graph_owners[self.model]._graph_metadata = dinkster_inference.model_prefetch.GraphModuleMetadata()
             # Quarantine retains the whole group's external storage if
             # completion cannot be proven, including every layer's KV.
-            graph_owners[self.model.layers[0]]._decode_inputs = (tuple(past_key_values), decode_buffers)
+            graph_owners[self.model]._decode_inputs = (tuple(past_key_values), decode_buffers)
         penalize = penalty_active(repetition_penalty, presence_penalty)
         penalty_mask = None
 
@@ -1603,7 +1630,7 @@ class BaseGenerate:
                     # Embedding lookup can evict body pages. A nonresident body
                     # retains ordinary per-operation casts, without a recorder
                     # or the layer-wide faults needed for graph capture.
-                    if request_graph and dense_decode_layout(self.model, resident=True, device=device):
+                    if request_graph and dense_decode_layout(self.model, resident=True, device=device, graph_owner=graph_owners[self.model]):
                         dinkster_inference.model_prefetch.malloc_graph_begin(device)
                         record_step = True
 
