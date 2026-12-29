@@ -2,8 +2,10 @@
 
 import asyncio
 import contextlib
+import gc
 import threading
 from types import SimpleNamespace
+import weakref
 
 import pytest
 import torch
@@ -19,6 +21,63 @@ from dinkster_inference import ops
 from dinkster_inference import graph_memory, hook_bypass, memory_reservations
 from dinkster_inference.model_patcher import LowVramPatch
 from dinkster_inference.weight_adapter.lora import LoRAAdapter
+
+
+def test_demand_cast_hint_keeps_live_identity_without_owning_weights(monkeypatch):
+    device = torch.device("cpu")
+    streams = [SimpleNamespace(device=device), SimpleNamespace(device=device)]
+    choices = iter(())
+    monkeypatch.setattr(management, "LARGEST_AIMDO_CASTED_WEIGHT", (None, 0))
+    monkeypatch.setattr(management, "get_offload_stream", lambda device: next(choices))
+    monkeypatch.setattr(management, "allocate_private_cast", lambda size, *a: torch.empty(size, dtype=torch.uint8))
+    monkeypatch.setattr(management, "cast_to_gathered", lambda *a, **kw: None)
+    monkeypatch.setattr(management, "record_cast_completion", lambda *a, **kw: None)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_fault", lambda allocation: "signature")
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda *a: False)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_unpin", lambda *a: None)
+    monkeypatch.setattr(ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda *a: torch.empty(8192, dtype=torch.uint8))
+    monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "get_pin", lambda *a, **kw: None)
+    monkeypatch.setattr(ops.dinkster_inference.pinned_memory, "pin_memory", lambda *a, **kw: None)
+
+    class Bar:
+        pass
+
+    def layer(width, height):
+        result = ops.manual_cast.Linear(width, height, bias=False, dtype=torch.float16, device=device)
+        result.weight._model_dtype = torch.float32
+        result._v = (Bar(), 0, 8192)
+        result._v_signature = None
+        result._pin_state = {"fast_disk": False}
+        return result
+
+    def cast(module):
+        nonlocal choices
+        choices = iter(streams)
+        with memory_reservations.job(), prefetch.graph_execution():
+            stream = ops.cast_modules_with_vbar([module], torch.float32, device, torch.float32, True, scratch=False)
+            management.cleanup_cast_module(module)
+            assert not management.PREFETCHED_CASTS
+        return stream
+
+    large, peer, small = layer(37, 19), layer(37, 19), layer(3, 2)
+    model = torch.nn.Sequential(large)
+    model_ref, layer_ref, bar_ref = weakref.ref(model), weakref.ref(large), weakref.ref(large._v[0])
+    assert cast(large) is streams[0]
+    assert cast(large) is streams[1]
+    assert cast(peer) is streams[0]  # Equal geometry is not the same owner.
+    assert cast(small) is streams[0]
+    assert cast(large) is streams[1]  # A smaller live peer does not replace it.
+    assert bar_ref() is not None
+    del model, large, peer
+    gc.collect()
+    assert model_ref() is layer_ref() is bar_ref() is None
+    # A dead large hint must not prevent a smaller live weight from becoming the hint.
+    assert cast(small) is streams[0]
+    assert cast(small) is streams[1]
+    small_ref, small_bar = weakref.ref(small), weakref.ref(small._v[0])
+    del small
+    gc.collect()
+    assert small_ref() is small_bar() is None
 
 
 @pytest.mark.parametrize("kind", ["linear", "group", "writable", "patched", "hooked"])

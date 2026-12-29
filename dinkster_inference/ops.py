@@ -21,6 +21,7 @@ import logging
 import contextlib
 import dataclasses
 import inspect
+import weakref
 import dinkster_inference.model_management
 import dinkster_inference.graph_memory
 from dinkster_inference.cli_args import args, PerformanceFeature
@@ -196,11 +197,13 @@ def cast_modules_with_vbar(comfy_modules, dtype, device, bias_dtype, non_blockin
             return
 
         current_size = 0 if cast_buffer is None else cast_buffer.size()
-        if current_size < required_size and module is dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT[0]:
+        largest_ref, largest_size = dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT
+        largest = largest_ref() if largest_ref is not None else None
+        if current_size < required_size and module is largest:
             offload_stream = dinkster_inference.model_management.get_offload_stream(device)
             cast_buffer = None
-        if required_size > dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT[1]:
-            dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT = (module, required_size)
+        if largest is None or required_size > largest_size:
+            dinkster_inference.model_management.LARGEST_AIMDO_CASTED_WEIGHT = (weakref.ref(module), required_size)
 
     def get_cast_buffer(buffer_size):
         nonlocal offload_stream
