@@ -11,6 +11,15 @@ location are recorded.
 
 Sampler Custom Advanced is also run twice from one Random Noise value and one guider, as
 when one noise source feeds two sampler nodes: the second sampling has to equal the first.
+It is run again as two samplings from one Random Noise value in parallel threads whose model
+calls interleave, each on a model and guider of its own: each has to equal one sampling alone.
+
+Sampler Custom Advanced is last run from noise sources that give noise and offer no
+generator: Disable Noise, VOID Warped Noise Source and a class of another pack. For every
+Sampler Custom Advanced case the guider records whether a generator arrived with the call.
+Disable Noise and VOID Warped Noise Source carry seed 0 whatever the case seed is, so noise
+drawn during the steps is the same for both case seeds; with Disable Noise nothing else
+depends on the seed and the output does not change with it.
 
 Usage: step_noise_nodes.py --out <directory> --tag <name>
        step_noise_nodes.py --compare <directory> <main tag> <tag>
@@ -56,8 +65,12 @@ if args.compare:
                 key = ("ERROR " + row["error"], "")
             else:
                 held = ", ".join(short if row[key] else f"NOT {short}" for key, short in FLAGS)
-                if "second_sampling_equals_first" in row:
-                    held += ", second sampling equals first" if row["second_sampling_equals_first"] else ", NOT second sampling equals first"
+                for key, short in (("second_sampling_equals_first", "second sampling equals first"),
+                                   ("each_sampling_equals_one_alone", "each sampling equals one alone")):
+                    if key in row:
+                        held += f", {short}" if row[key] else f", NOT {short}"
+                if "generator_handed_on" in row:
+                    held += f"; generator handed to the guider: {row['generator_handed_on']}"
                 verdict = ""
                 if reference is not None:
                     ours, theirs = tensors[label], reference.get(label)
@@ -78,6 +91,7 @@ from dinkster_api.v1 import initialize_inference_process
 
 initialize_inference_process()
 from dinkster_sampling import advanced_samplers, custom_sampling, noise as noise_nodes, standard_sampling
+from dinkster_void import void_conditioning
 
 import dinkster_inference.model_sampling as model_sampling
 import dinkster_inference.samplers as samplers
@@ -185,27 +199,108 @@ def sampler_custom(make):
     return run
 
 
-def sampler_custom_advanced(make):
+HANDED_ON = []
+
+
+class RecordingGuider(samplers.CFGGuider):
+    """Records whether a generator arrived with the sampling call, and samples as its base does."""
+
+    def sample(self, *a, **k):
+        HANDED_ON.append("noise_generator" in k)
+        return super().sample(*a, **k)
+
+
+def guider_for(patcher):
+    guider = RecordingGuider(patcher)
+    guider.set_conds(CONDITIONING, CONDITIONING)
+    guider.set_cfg(1.0)
+    return guider
+
+
+def random_noise(source, seed):
+    return noise_nodes.RandomNoise.execute(noise_seed=seed)["NOISE"]
+
+
+def disable_noise(source, seed):
+    return noise_nodes.DisableNoise.execute()["NOISE"]
+
+
+def void_noise(source, seed):
+    # The warped noise is a latent of the sampled shape; the source returns it as it is.
+    samples = source["samples"]
+    warped = torch.randn(samples.shape, generator=torch.Generator().manual_seed(seed)).to(samples.dtype)
+    return void_conditioning.VOIDWarpedNoiseSource.execute(warped_noise={"samples": warped})["NOISE"]
+
+
+class NoiseAlone:
+    """A noise source of another pack: Random Noise's tensor, its seed, and no generator."""
+
+    def __init__(self, seed):
+        self.seed = seed
+
+    def generate_noise(self, latent):
+        return noise_nodes.RandomNoise.execute(noise_seed=self.seed)["NOISE"].generate_noise(latent)
+
+
+def noise_alone(source, seed):
+    return NoiseAlone(seed)
+
+
+def sampler_custom_advanced(make, noise_source=random_noise):
     def run(patcher, source, seed):
-        guider = samplers.CFGGuider(patcher)
-        guider.set_conds(CONDITIONING, CONDITIONING)
-        guider.set_cfg(1.0)
         return custom_sampling.SamplerCustomAdvanced.execute(
-            noise=noise_nodes.RandomNoise.execute(noise_seed=seed)["NOISE"], guider=guider, sampler=make(),
+            noise=noise_source(source, seed), guider=guider_for(patcher), sampler=make(),
             sigmas=sigmas_for(patcher), latent_image=source)["output"]["samples"]
+    run.advanced = True
     return run
 
 
-def sampler_custom_advanced_shared(make):
+def sampler_custom_advanced_shared(make, alone):
     def run(patcher, source, seed):
-        guider = samplers.CFGGuider(patcher)
-        guider.set_conds(CONDITIONING, CONDITIONING)
-        guider.set_cfg(1.0)
+        guider = guider_for(patcher)
         shared = noise_nodes.RandomNoise.execute(noise_seed=seed)["NOISE"]
         return torch.cat([custom_sampling.SamplerCustomAdvanced.execute(
             noise=shared, guider=guider, sampler=make(), sigmas=sigmas_for(patcher),
             latent_image=source)["output"]["samples"] for _ in range(2)])
+    run.advanced = True
     run.twice = True
+    run.alone = alone
+    return run
+
+
+def sampler_custom_advanced_interleaved(make, alone):
+    def run(patcher, source, seed):
+        shared = noise_nodes.RandomNoise.execute(noise_seed=seed)["NOISE"]
+        barrier = threading.Barrier(2, timeout=30)
+        waited = threading.local()
+
+        def gate():
+            if not getattr(waited, "done", False):
+                waited.done = True
+                barrier.wait()
+
+        outputs, errors = [None, None], []
+
+        def work(slot):
+            try:
+                own = ModelPatcher(TinyModel(gate, patcher.model.global_draws), torch.device("cpu"), torch.device("cpu"))
+                outputs[slot] = custom_sampling.SamplerCustomAdvanced.execute(
+                    noise=shared, guider=guider_for(own), sampler=make(), sigmas=sigmas_for(own),
+                    latent_image=source)["output"]["samples"]
+            except Exception as error:  # reported with the case
+                errors.append(f"{type(error).__name__}: {error}")
+
+        threads = [threading.Thread(target=work, args=(slot,)) for slot in (0, 1)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if errors:
+            raise RuntimeError("; ".join(errors))
+        return torch.cat(outputs)
+    run.advanced = True
+    run.twice = True
+    run.alone = alone
     return run
 
 
@@ -301,7 +396,13 @@ for sampler_label, make in (STEP_NOISE[0], STEP_NOISE[5]):
     for noise_label, batch_index, batch in (NOISE[0], NOISE[2]):
         for kept in (torch.float16, torch.bfloat16):
             CASES.append((f"Sampler Custom Advanced with Random Noise | {sampler_label} | {noise_label} | {str(kept).removeprefix('torch.')}", sampler_custom_advanced(make), batch, kept, batch_index))
-        CASES.append((f"Sampler Custom Advanced twice from one Random Noise | {sampler_label} | {noise_label} | float32", sampler_custom_advanced_shared(make), batch, torch.float32, batch_index))
+        alone = f"Sampler Custom Advanced with Random Noise | {sampler_label} | {noise_label} | float32"
+        CASES.append((f"Sampler Custom Advanced twice from one Random Noise | {sampler_label} | {noise_label} | float32", sampler_custom_advanced_shared(make, alone), batch, torch.float32, batch_index))
+        CASES.append((f"Sampler Custom Advanced, two interleaved samplings from one Random Noise | {sampler_label} | {noise_label} | float32", sampler_custom_advanced_interleaved(make, alone), batch, torch.float32, batch_index))
+for source_label, noise_source in (("Disable Noise", disable_noise), ("VOID Warped Noise Source", void_noise), ("a source of noise alone", noise_alone)):
+    for sampler_label, make in (STEP_NOISE[0], STEP_NOISE[5]):
+        for noise_label, batch_index, batch in (NOISE[0], NOISE[2]):
+            CASES.append((f"Sampler Custom Advanced with {source_label} | {sampler_label} | {noise_label} | float32", sampler_custom_advanced(make, noise_source), batch, torch.float32, batch_index))
 
 
 def head(path):
@@ -326,7 +427,9 @@ tensors = {}
 for label, run, batch, kept, batch_index in CASES:
     row = {"label": label}
     try:
+        HANDED_ON.clear()
         serial, untouched = call(run, batch, kept, batch_index)
+        handed = list(HANDED_ON)
         again, _ = call(run, batch, kept, batch_index)
         other, _ = call(run, batch, kept, batch_index, seed=OTHER_SEED)
         other_prior, _ = call(run, batch, kept, batch_index, prior=2)
@@ -343,6 +446,10 @@ for label, run, batch, kept, batch_index in CASES:
                    parallel_equals_serial=bool(torch.equal(both[SEED], serial) and torch.equal(both[OTHER_SEED], other)))
         if getattr(run, "twice", False):
             row["second_sampling_equals_first"] = bool(torch.equal(*serial.chunk(2)))
+            one = tensors[run.alone]["serial"]
+            row["each_sampling_equals_one_alone"] = bool(all(torch.equal(half, one) for half in serial.chunk(2)))
+        if getattr(run, "advanced", False):
+            row["generator_handed_on"] = "yes" if handed and all(handed) else "no" if not any(handed) else "some calls"
     except Exception as error:
         row["error"] = f"{type(error).__name__}: {str(error)[:200]}"
     results["cases"].append(row)

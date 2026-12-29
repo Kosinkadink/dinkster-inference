@@ -1,6 +1,6 @@
 {
  "library": "installed 0.1.2 from wheel dinkster_inference-0.1.2-py3-none-any.whl sha256 c42d9f8ad5e1365abc1322061ef66c5f04c0933c8d40ea9577c15823e24be286",
- "sampling_pack_head": "b719d23b0ed9642ce865d4a98038bf55f7670fc3",
+ "sampling_pack_head": "f982d0bad5365bd2b2d37f676c55aad2db494c6f",
  "torch": "2.15.0+cpu",
  "cuda_devices": 0,
  "steps": 8,
@@ -591,7 +591,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [0, 1] | float32",
@@ -603,7 +604,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | float32",
@@ -615,7 +617,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [5] | float32",
@@ -627,7 +630,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heun s_churn=3 | ordinary | float32",
@@ -639,7 +643,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [0, 1] | float32",
@@ -651,7 +656,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [3, 5] | float32",
@@ -663,7 +669,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [5] | float32",
@@ -675,7 +682,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | ordinary | float32",
@@ -687,7 +695,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [0, 1] | float32",
@@ -699,7 +708,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [3, 5] | float32",
@@ -711,7 +721,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [5] | float32",
@@ -723,7 +734,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | ordinary | float32",
@@ -735,7 +747,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [0, 1] | float32",
@@ -747,7 +760,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [3, 5] | float32",
@@ -759,7 +773,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [5] | float32",
@@ -771,7 +786,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | ordinary | float32",
@@ -783,7 +799,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] | float32",
@@ -795,7 +812,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] | float32",
@@ -807,7 +825,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] | float32",
@@ -819,7 +838,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | float32",
@@ -831,7 +851,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [0, 1] | float32",
@@ -843,7 +864,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32",
@@ -855,7 +877,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [5] | float32",
@@ -867,7 +890,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | ordinary | float32",
@@ -879,7 +903,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [0, 1] | float32",
@@ -891,7 +916,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [3, 5] | float32",
@@ -903,7 +929,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [5] | float32",
@@ -915,7 +942,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | float16",
@@ -927,7 +955,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | bfloat16",
@@ -939,7 +968,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced twice from one Random Noise | euler s_churn=3 | ordinary | float32",
@@ -952,7 +982,24 @@
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
    "parallel_equals_serial": true,
-   "second_sampling_equals_first": true
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
+  },
+  {
+   "label": "Sampler Custom Advanced, two interleaved samplings from one Random Noise | euler s_churn=3 | ordinary | float32",
+   "sha256": "8a574ae226b84ca75464f698e9215f4f455d595fcc38ec586bc2752125d593a3",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | float16",
@@ -964,7 +1011,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | bfloat16",
@@ -976,7 +1024,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced twice from one Random Noise | euler s_churn=3 | indexed [3, 5] | float32",
@@ -989,7 +1038,24 @@
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
    "parallel_equals_serial": true,
-   "second_sampling_equals_first": true
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
+  },
+  {
+   "label": "Sampler Custom Advanced, two interleaved samplings from one Random Noise | euler s_churn=3 | indexed [3, 5] | float32",
+   "sha256": "1bbf02af004c7d6b059469a07942e30f5d854653865140ee4b4e0878d5671834",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | float16",
@@ -1001,7 +1067,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | bfloat16",
@@ -1013,7 +1080,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced twice from one Random Noise | LCM Upscale scale 1.0 | ordinary | float32",
@@ -1026,7 +1094,24 @@
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
    "parallel_equals_serial": true,
-   "second_sampling_equals_first": true
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
+  },
+  {
+   "label": "Sampler Custom Advanced, two interleaved samplings from one Random Noise | LCM Upscale scale 1.0 | ordinary | float32",
+   "sha256": "56350ed59f4e00eb7723f4a6f03509ac3df908fcf116e4655a198d5433587a9c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float16",
@@ -1038,7 +1123,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | bfloat16",
@@ -1050,7 +1136,8 @@
    "same_with_global_draws_before": true,
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
-   "parallel_equals_serial": true
+   "parallel_equals_serial": true,
+   "generator_handed_on": "yes"
   },
   {
    "label": "Sampler Custom Advanced twice from one Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32",
@@ -1063,7 +1150,180 @@
    "same_with_global_draws_in_model_calls": true,
    "leaves_global_stream": true,
    "parallel_equals_serial": true,
-   "second_sampling_equals_first": true
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
+  },
+  {
+   "label": "Sampler Custom Advanced, two interleaved samplings from one Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32",
+   "sha256": "242e063329ba971bfc4be3142c1ad7f76b52dd61bb7a1fb8e0b0de8ef592cd3f",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "second_sampling_equals_first": true,
+   "each_sampling_equals_one_alone": true,
+   "generator_handed_on": "yes"
+  },
+  {
+   "label": "Sampler Custom Advanced with Disable Noise | euler s_churn=3 | ordinary | float32",
+   "sha256": "364d22425538f70492a93d68d5455fbc5cd77aa39e2ae41b5b59512c29cc829c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": false,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with Disable Noise | euler s_churn=3 | indexed [3, 5] | float32",
+   "sha256": "364d22425538f70492a93d68d5455fbc5cd77aa39e2ae41b5b59512c29cc829c",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": false,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with Disable Noise | LCM Upscale scale 1.0 | ordinary | float32",
+   "sha256": "72901388eb3ef6c7b9ecbcda6bd9046517986d0858c0627f39f08ac923410980",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": false,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with Disable Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32",
+   "sha256": "72901388eb3ef6c7b9ecbcda6bd9046517986d0858c0627f39f08ac923410980",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": false,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with VOID Warped Noise Source | euler s_churn=3 | ordinary | float32",
+   "sha256": "8dc21191b60acdc42d43eb8784f2b149db7d7eff4060e6e84f8c09afbcf88ae6",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with VOID Warped Noise Source | euler s_churn=3 | indexed [3, 5] | float32",
+   "sha256": "8dc21191b60acdc42d43eb8784f2b149db7d7eff4060e6e84f8c09afbcf88ae6",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with VOID Warped Noise Source | LCM Upscale scale 1.0 | ordinary | float32",
+   "sha256": "b6754dc1ca8d526757b18bcc9483f9cabbea87246ed506014893da6344b9c361",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with VOID Warped Noise Source | LCM Upscale scale 1.0 | indexed [3, 5] | float32",
+   "sha256": "b6754dc1ca8d526757b18bcc9483f9cabbea87246ed506014893da6344b9c361",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with a source of noise alone | euler s_churn=3 | ordinary | float32",
+   "sha256": "784411dae4798e3370f62e4dbda1ed584f4f2eac15b2066d478fc638be796176",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with a source of noise alone | euler s_churn=3 | indexed [3, 5] | float32",
+   "sha256": "44cb2614e39a338b055c39ec22103cdf51ddc052f9c185821bf32abe528db35e",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with a source of noise alone | LCM Upscale scale 1.0 | ordinary | float32",
+   "sha256": "d75a4988417f60d494d05e4f0ddb516ece8f4f62f510d74fcfe553d628c76007",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
+  },
+  {
+   "label": "Sampler Custom Advanced with a source of noise alone | LCM Upscale scale 1.0 | indexed [3, 5] | float32",
+   "sha256": "72d416ebfbfacf684643d59332d469c766a05428ef1936bf16d3386a384f8dea",
+   "finite": true,
+   "repeatable": true,
+   "differs_for_other_seed": true,
+   "same_for_other_prior_state": true,
+   "same_with_global_draws_before": true,
+   "same_with_global_draws_in_model_calls": true,
+   "leaves_global_stream": true,
+   "parallel_equals_serial": true,
+   "generator_handed_on": "no"
   }
  ]
 }

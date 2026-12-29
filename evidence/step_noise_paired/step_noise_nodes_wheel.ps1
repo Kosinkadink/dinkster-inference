@@ -12,7 +12,7 @@ $env:CUDA_VISIBLE_DEVICES = '-1'
 $env:DINKSTER_ACCELERATOR = 'cpu'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $nodes = "$lane\nodes-main\packages"
-$env:PYTHONPATH = "$lane\inference-main;$nodes\dinkster-nodes-sampling\src;$nodes\dinkster-pack-helpers\src"
+$env:PYTHONPATH = "$lane\inference-main;$nodes\dinkster-nodes-sampling\src;$nodes\dinkster-nodes-void\src;$nodes\dinkster-pack-helpers\src"
 & $python "$PSScriptRoot\step_noise_nodes.py" --out $out --tag main *> "$out\nodes_main.log"
 "$((Get-Date).ToString('o')) nodes main exit $LASTEXITCODE" | Out-File "$out\chain.log" -Encoding ascii -Append
 Remove-Item Env:\PYTHONPATH
