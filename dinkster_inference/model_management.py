@@ -52,6 +52,11 @@ def capture_worker_call(fn):
     return fn
 
 
+def managed_weight_placement():
+    """The execution host can supply a context for managed weight placement."""
+    return nullcontext()
+
+
 class VRAMState(Enum):
     DISABLED = 0    #No vram present: no need to move models to vram
     NO_VRAM = 1     #Very low vram: enable all the options to save vram
@@ -864,7 +869,8 @@ class LoadedModel:
         return True
 
     def model_use_more_vram(self, extra_memory, force_patch_weights=False):
-        return self.model.partially_load(self.device, extra_memory, force_patch_weights=force_patch_weights)
+        with managed_weight_placement():
+            return self.model.partially_load(self.device, extra_memory, force_patch_weights=force_patch_weights)
 
     def __eq__(self, other):
         return self.model is other.model
