@@ -8,7 +8,7 @@
 # memory_reservations_concurrent_cuda.py of the tree this file is in, fresh each time.
 # Run alone on the device.
 #
-#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z P D W, default A B C]
+#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z P D W H, default A B C]
 #
 # Set B, the library, one job with the scratch of every stream held, so that every layer
 # takes memory of its own on the streams in turn, every layer held back by a sleep
@@ -80,12 +80,19 @@
 #
 #   w-01-unchanged w-01-first-product    w-02-first-product w-02-unchanged    ...
 #
-# A process that stalls is treated as in set Z, and everything stops at the second
-# stall of the unchanged processes, or of the others. A process that finds something
-# stops nothing.
+# Set H, ten pairs of the same process: unchanged, and with each thread asking for its
+# cuBLAS handle and waiting for the device before that barrier (--first-handle), so
+# that the handle is taken or created ahead and the thread's first product stays in the
+# rounds. Unchanged is first in the odd pairs:
 #
-# Six processes at most for A, B and C, twenty each for Z and W, fifteen for P and ten
-# for D, each once.
+#   h-01-unchanged h-01-first-handle    h-02-first-handle h-02-unchanged    ...
+#
+# In sets W and H a process that stalls is treated as in set Z, and everything stops at
+# the second stall of the unchanged processes, or of the others. A process that finds
+# something stops nothing.
+#
+# Six processes at most for A, B and C, twenty each for Z, W and H, fifteen for P and
+# ten for D, each once.
 #
 # The model alone, which PyTorch's forwards are compared with, is a forward with every
 # weight resident on the device, read back as the host has it, and left untouched; the
@@ -132,7 +139,7 @@
 # Exit 0: every process of the sets was begun, and something was found in the ones named
 # last. 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 5: a
 # process of set Z that waits found something. 6: every process was begun, none found
-# anything, and some of set Z, P, D or W stalled. 7: out of time. 8: a process stalled,
+# anything, and some of set Z, P, D, W or H stalled. 7: out of time. 8: a process stalled,
 # and it was not of those sets, the device did not come back, or it was the second of
 # its kind or arm.
 set -u
@@ -144,7 +151,7 @@ START=$(date +%s)
 ALL=570 EACH=60 WATCH=40 ROUNDS=12
 # The milliseconds a sleep holds a layer back: what the lag's products take for a layer on an RTX 5070 Ti.
 SLEEP=9.0
-case $SETS in ''|*[!ABCZPDW]*) echo "STOP: the sets are of A, B, C, Z, P, D and W"; exit 3 ;; esac
+case $SETS in ''|*[!ABCZPDWH]*) echo "STOP: the sets are of A, B, C, Z, P, D, W and H"; exit 3 ;; esac
 BASE_TREE=$(cd "$BASE_TREE" 2>/dev/null && pwd) && WAIT_TREE=$(cd "$WAIT_TREE" 2>/dev/null && pwd) || { echo "STOP: a tree of the library is not there"; exit 3; }
 mkdir -p "$LOGS" && : > "$LOGS/denominators.txt" || exit 3
 unset PYTHONHOME PYTHONPATH PYTORCH_CUDA_ALLOC_CONF PYTORCH_ALLOC_CONF
@@ -216,7 +223,8 @@ ran() {
 # What the log of the process just run says. The arguments are the kind (torch, library
 # or delays), the threads or jobs, what holds the layers back (sleep or products), and
 # what the process was asked for: of PyTorch alone, own, drop, wait, read, the reading
-# behind the copy and the first products made ahead, each 1 or 0; of the library, the tree; of the delay alone, where the
+# behind the copy, each 1 or 0, and what each thread does ahead of the barrier (0 nothing, 1 its first product, 2 asks for its
+# handle); of the library, the tree; of the delay alone, where the
 # threads are and how many delays each hands over. Returns 0 where the
 # process ran what was checked and found nothing, 13 where it found something, 4 where
 # all stops.
@@ -300,13 +308,14 @@ differing = overlap.get("forwards_that_differ_from_the_model_alone")
 held, again, ahead, rounds = trace.get("lag"), trace.get("given_again"), trace.get("ahead"), trace.get("rounds_ms")
 same = identity.get("script_sha256") == script and report.get("torch") == torch and report.get("allocator") == "cudaMallocAsync"
 if kind == "torch":
-    own, drop, wait, read, behind, first = (each == "1" for each in asked)
+    own, drop, wait, read, behind = (each == "1" for each in asked[:5])
+    first, handle = asked[5] == "1", asked[5] == "2"
     WHOSE, who = ("first", "second")[:count], "thread"
     ran = (same and report.get("way") == "torch_only" and report.get("threads") == count and identity.get("library_modules_outside_this_tree") == []
            and identity.get("native_libraries") == {} and report.get("library_modules_in_the_process") == []
-           and [report.get(each) for each in ("own_memory", "drop", "wait", "read_back", "read_behind_copy", "first_products_ahead")] == [own, drop, wait, read, behind, first])
+           and [report.get(each) for each in ("own_memory", "drop", "wait", "read_back", "read_behind_copy", "first_products_ahead", "first_handles_ahead")] == [own, drop, wait, read, behind, first, handle])
     print(f"{name}: ran what was checked: {ran}; threads {report.get('threads')}; own memory {report.get('own_memory')}, drop {report.get('drop')}, wait {report.get('wait')}, "
-          f"read back {report.get('read_back')}, behind the copy {report.get('read_behind_copy')}, first products ahead {report.get('first_products_ahead')}; modules of the library in the process: {report.get('library_modules_in_the_process')}; "
+          f"read back {report.get('read_back')}, behind the copy {report.get('read_behind_copy')}, first products ahead {report.get('first_products_ahead')}, first handles ahead {report.get('first_handles_ahead')}; modules of the library in the process: {report.get('library_modules_in_the_process')}; "
           f"native AIMDO libraries: {identity.get('native_libraries')}; torch {report.get('torch')}; allocator {report.get('allocator')}; device {report.get('device')}")
     took, errors = overlap.get("layers_that_took_memory_of_their_own"), overlap.get("errors_the_threads_ended_by")
     back, copies, reference = trace.get("rows_read_back"), trace.get("copies"), report.get("reference")
@@ -332,6 +341,16 @@ if kind == "torch":
             and all(isinstance(each.get("begun_ms"), float) and isinstance(each.get("done_ms"), float) and each["begun_ms"] < each["done_ms"] < min(delays_begun) for each in made_ahead)
             and firsts.get("the_delays_output_is_the_product_at_the_end") in ((True,) if by == "products" else (None,)))
     print(f"{name}: each thread's first product: {json.dumps(firsts)[:800]}")
+    # Each thread's handle asked for ahead of the barrier where asked: one each, not one for both, in the stream that computes, before the first delay of any round.
+    handles = report.get("first_handles", {}).get("asked_for_ahead") if isinstance(report.get("first_handles"), dict) else None
+    computes = back.get("stream_ids", {}).get("computes") if isinstance(back, dict) and isinstance(back.get("stream_ids"), dict) else None
+    done = (done and isinstance(handles, list) and isinstance(delays_begun, list) and all(isinstance(each, float) for each in delays_begun)
+            and [each.get("thread") if isinstance(each, dict) else None for each in handles] == (list(("first", "second")[:count]) if handle else [])
+            and all(isinstance(each.get("begun_ms"), float) and isinstance(each.get("done_ms"), float) and each["begun_ms"] < each["done_ms"] < min(delays_begun)
+                    and isinstance(each.get("host_ms"), float) and each["host_ms"] >= 0 and isinstance(each.get("handle"), str) and each["handle"].startswith("0x")
+                    and int(each["handle"], 16) != 0 and each.get("device") == 0 and [each.get("stream")] == computes for each in handles)
+            and len({each["handle"] for each in handles}) == len(handles))
+    print(f"{name}: each thread's handle asked for ahead: {json.dumps(report.get('first_handles'))[:800]}")
     lagged = isinstance(held, dict) and held.get("way") == "all" and held.get("by") == by and held.get("layers") == every and isinstance(held.get("ms"), dict)
     print(f"{name}: forwards each thread gave {overlap.get('forwards_each_thread_gave')}; layers left {overlap.get('layers_left')}; layers that took memory of their own {took}; "
           f"the device's order: {json.dumps(trace.get('order'))[:1500]}")
@@ -474,6 +493,9 @@ step() {
             if [ "${mine:0:1}" = w ]; then
                 arm=first_${check[8]} second="the second $( [ "${check[8]}" = 1 ] && echo "with the first products made ahead" || echo unchanged )"
                 cell="set W, $( [ "${check[8]}" = 1 ] && echo "first products made ahead" || echo unchanged )"
+            elif [ "${mine:0:1}" = h ]; then
+                arm=handle_${check[8]} second="the second $( [ "${check[8]}" = 2 ] && echo "with the handles asked for ahead" || echo unchanged )"
+                cell="set H, $( [ "${check[8]}" = 2 ] && echo "handles asked for ahead" || echo unchanged )"
             else
                 arm=wait_${check[5]} second="the second that $( [ "${check[5]}" = 1 ] && echo waits || echo "does not wait" )"
                 cell="set $(echo "${mine:0:1}" | tr a-z A-Z), reading behind the copy $( [ "${check[7]}" = 1 ] && echo made || echo "left out" ), $( [ "${check[5]}" = 1 ] && echo with || echo without ) the wait"
@@ -561,24 +583,30 @@ delays() {
     echo "set $letter: lines of the driver in the kernel log since this began: $(kernel)"
 }
 case $SETS in *P*) delays P "1 shared own sleep" "2 own sleep shared" "3 sleep shared own" "4 shared sleep own" "5 own shared sleep" ;; esac
-case $SETS in *W*)
+# Ten pairs of set C's process that does not wait, unchanged against the same with each
+# thread doing something ahead of the barrier: the set's letter, the prefix of its names,
+# the name of the other arm, what the checker is told the threads do ahead, and the flag.
+pairs() {
+    local letter=$1 prefix=$2 other=$3 does=$4 flag=$5 pair order changed
     if [ "$(journalctl -k -n 1 --no-pager -q 2>/dev/null | wc -l)" = 0 ]; then
-        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set W" 4
+        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set $letter" 4
     fi
     GOES_ON=1
     for pair in 01 02 03 04 05 06 07 08 09 10; do
         if [ $(( 10#$pair % 2 )) = 1 ]; then order="0 1"; else order="1 0"; fi
-        for first in $order; do
-            if [ "$first" = 1 ]; then
-                step "w-$pair-first-product" torch 2 products 0 0 0 1 1 1 -- --torch-only --read-back --first-product
+        for changed in $order; do
+            if [ "$changed" = 1 ]; then
+                step "$prefix-$pair-$other" torch 2 products 0 0 0 1 1 "$does" -- --torch-only --read-back "$flag"
             else
-                step "w-$pair-unchanged" torch 2 products 0 0 0 1 1 0 -- --torch-only --read-back
+                step "$prefix-$pair-unchanged" torch 2 products 0 0 0 1 1 0 -- --torch-only --read-back
             fi
         done
     done
     GOES_ON=0
-    echo "set W: lines of the driver in the kernel log since this began: $(kernel)" ;;
-esac
+    echo "set $letter: lines of the driver in the kernel log since this began: $(kernel)"
+}
+case $SETS in *W*) pairs W w first-product 1 --first-product ;; esac
+case $SETS in *H*) pairs H h first-handle 2 --first-handle ;; esac
 case $SETS in *D*) delays D "1 default shared" "2 shared default" "3 default shared" "4 shared default" "5 default shared" ;; esac
 counted
 echo "PRIVATE-ORDER sets $SETS, $RAN processes, $( [ -n "$STALLED" ] && echo "stalled [${STALLED# }]" || echo "none stalled" ), something found in [${FOUND# }], $(( $(date +%s) - START )) s"

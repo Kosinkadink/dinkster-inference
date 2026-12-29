@@ -6,7 +6,7 @@ Run alone on a device nothing else is using, with the dinkster-aimdo this branch
                                                              [--trace [--lag private|all [--lag-by products|sleep] [--lag-ms N]] [--markers FILE]]
                                                              [--watchdog SECONDS] [--library TREE]
     python tests-unit/memory_reservations_concurrent_cuda.py --torch-only [--one-thread] [--allocator native] [--device N] [--rounds N]
-                                                             [--own-memory] [--drop] [--wait] [--read-back [--no-written]] [--first-product]
+                                                             [--own-memory] [--drop] [--wait] [--read-back [--no-written]] [--first-product | --first-handle]
                                                              [--products shared|own|default]
                                                              [--lag-by products|sleep] [--lag-ms N] [--markers FILE] [--watchdog SECONDS]
 
@@ -160,6 +160,10 @@ report also says what the process ran (`identity`).
              waits for the device before it comes to the barrier the threads start
              their rounds from, so that no thread makes its first product of the
              process beside the other's layers.
+             With --first-handle each thread there asks for its cuBLAS handle
+             (torch.cuda.current_blas_handle) in place of the product, and waits for
+             the device: the handle is taken or created ahead, and the thread's first
+             product, with its workspace, stays in the rounds.
              With --products the two threads hand the device the delay and nothing
              else (`delays_alone`): no weight, no copy from the host, no offload
              stream. Both threads are in one stream made for it (shared), each in a
@@ -219,7 +223,8 @@ ALLOCATOR = sys.argv[sys.argv.index("--allocator") + 1] if "--allocator" in sys.
 MARKERS = sys.argv[sys.argv.index("--markers") + 1] if "--markers" in sys.argv else None
 ONE_JOB = "--one-job" in sys.argv
 SCRATCH_HELD = "--scratch-held" in sys.argv
-OWN_MEMORY, DROP, WAIT, READ_BACK, NO_WRITTEN, FIRST_PRODUCT = ("--" + name in sys.argv for name in ("own-memory", "drop", "wait", "read-back", "no-written", "first-product"))
+OWN_MEMORY, DROP, WAIT, READ_BACK, NO_WRITTEN, FIRST_PRODUCT, FIRST_HANDLE = (
+    "--" + name in sys.argv for name in ("own-memory", "drop", "wait", "read-back", "no-written", "first-product", "first-handle"))
 LIBRARY = sys.argv[sys.argv.index("--library") + 1] if "--library" in sys.argv else None
 PRODUCTS = sys.argv[sys.argv.index("--products") + 1] if "--products" in sys.argv else None
 WATCHDOG = int(sys.argv[sys.argv.index("--watchdog") + 1]) if "--watchdog" in sys.argv else 600
@@ -1402,7 +1407,7 @@ def examined(bench, models, threads, since, ended, reference):
     return told
 
 
-def apart(bench, rounds, report, count=2, first_product=False):
+def apart(bench, rounds, report, count=2, first_product=False, first_handle=None):
     """Runs each of two models of `bench` through scratch (`TorchOnly.alone`), then both at
     once on a thread each, or the first on its thread where `count` is one, `rounds`
     forwards each, and then each model alone with its weights resident
@@ -1414,7 +1419,9 @@ def apart(bench, rounds, report, count=2, first_product=False):
 
     With `first_product`, each thread makes one product of the delay and waits for the
     device once it is told to go and before it comes to the barrier, which is where it is
-    without: the threads start their rounds from it together either way."""
+    without: the threads start their rounds from it together either way. With
+    `first_handle`, each thread calls it there in place of the product, and what it gives
+    is told of the thread with the times around the call."""
     trace, clock = bench.trace, bench.trace.clock
     models, alone = [bench.model(1), bench.model(2)], []
     come_to("the models are made")
@@ -1432,6 +1439,7 @@ def apart(bench, rounds, report, count=2, first_product=False):
         come_to("its forward alone is done")
     assert not torch.equal(alone[0], alone[1]), "two models give one output, so outputs would tell nothing"
     go, start, gave, firsts = threading.Event(), threading.Barrier(count), [([], None)] * count, [None] * count
+    handles = [None] * count
 
     def job(index, model):
         outputs = []
@@ -1441,6 +1449,11 @@ def apart(bench, rounds, report, count=2, first_product=False):
                 ahead = trace.mark(None)
                 trace.lag.work(1)
                 firsts[index] = (ahead, trace.mark(None))
+                bench.settle()
+            elif first_handle is not None:
+                ahead, called = trace.mark(None), time.perf_counter()
+                given = first_handle()
+                handles[index] = (ahead, trace.mark(None), (time.perf_counter() - called) * 1000, given)
                 bench.settle()
             start.wait(LIMIT)
             for _ in range(rounds):
@@ -1487,6 +1500,11 @@ def apart(bench, rounds, report, count=2, first_product=False):
         "made_ahead": [{"thread": ("first", "second")[index], "begun_ms": clock.at(marks[0]), "done_ms": clock.at(marks[1])} for index, marks in enumerate(firsts) if marks is not None],
         "first_delay_of_the_rounds_begun_ms": [layers[0]["lagged"] if layers else None for layers in held],
         "the_delays_output_is_the_product_at_the_end": bool((trace.lag.into == trace.lag.one.shape[0]).all()) if trace.lag.cycles is None else None}
+    # The handle each thread asked for ahead of the barrier, where that was asked for: the
+    # device's time around the call, and how long the call took on the host.
+    report["first_handles"] = {
+        "asked_for_ahead": [{"thread": ("first", "second")[index], "begun_ms": clock.at(asked[0]), "done_ms": clock.at(asked[1]), "host_ms": round(asked[2], 4), **asked[3]}
+                            for index, asked in enumerate(handles) if asked is not None]}
     report["trace"] = {
         "records": len(trace.records), "marks": len(trace.marks), "errors": trace.errors,
         "lag": {"way": trace.lag.way, "by": trace.lag.by, "cycles": trace.lag.cycles, "asked_ms": trace.lag.milliseconds, "one_ms": round(trace.lag.unit, 4),
@@ -1972,12 +1990,19 @@ def torch_only():
 
     assert not library(), f"--torch-only is to run with nothing of the library in the process, and has {library()[:4]}"
     assert READ_BACK or not NO_WRITTEN, "--no-written leaves a reading of --read-back out, and needs it"
+    assert not (FIRST_PRODUCT and FIRST_HANDLE), "--first-handle is in place of --first-product"
     assert torch.cuda.get_allocator_backend() == ALLOCATOR, f"the allocator is {torch.cuda.get_allocator_backend()}, and {ALLOCATOR} was asked for"
     device = torch.device("cuda", INDEX)
     assert torch.cuda.mem_get_info(device)[0] > 3 * 2 ** 30, "this needs a device with 3 GiB free"
     rounds = int(sys.argv[sys.argv.index("--rounds") + 1]) if "--rounds" in sys.argv else 12
     clock = Clock(device)
     trace = Trace(clock, Lag(clock, "all", LAG_BY, LAG_MS), open(MARKERS, "w", buffering=1) if MARKERS else None)
+
+    def handle():
+        """The calling thread's cuBLAS handle for the device and stream it computes in, with what those are."""
+        given = torch.cuda.current_blas_handle()
+        return {"handle": hex(given), "device": torch.cuda.current_device(), "stream": str(torch.cuda.current_stream(device).cuda_stream)}
+
     bench = TorchOnly(device, trace, [torch.cuda.Stream(device=device, priority=0) for _ in range(2)],
                       lambda: torch.cuda.current_stream(device), lambda: torch.cuda.synchronize(device),
                       own=OWN_MEMORY, drop=DROP, wait=WAIT, read_back=READ_BACK, readings=2 * rounds * LAYERS, written=not NO_WRITTEN)
@@ -1985,10 +2010,10 @@ def torch_only():
     asks_before_the_watchdog(trace)
     report = {"way": "torch_only", "threads": 1 if ONE_THREAD else 2, "device": torch.cuda.get_device_name(device), "torch": torch.__version__,
               "allocator": torch.cuda.get_allocator_backend(), "own_memory": OWN_MEMORY, "drop": DROP, "wait": WAIT, "read_back": READ_BACK,
-              "read_behind_copy": READ_BACK and not NO_WRITTEN, "first_products_ahead": FIRST_PRODUCT, "identity": identity()}
+              "read_behind_copy": READ_BACK and not NO_WRITTEN, "first_products_ahead": FIRST_PRODUCT, "first_handles_ahead": FIRST_HANDLE, "identity": identity()}
     try:
         try:
-            apart(bench, rounds, report, 1 if ONE_THREAD else 2, FIRST_PRODUCT)
+            apart(bench, rounds, report, 1 if ONE_THREAD else 2, FIRST_PRODUCT, handle if FIRST_HANDLE else None)
         finally:
             # Said however the threads ended: what they did, they did with these modules.
             report["library_modules_in_the_process"] = library()
@@ -2007,7 +2032,7 @@ def torch_only():
 def products():
     assert TORCH_ONLY, "--products is PyTorch alone, and needs --torch-only"
     assert not {"--one-thread", "--own-memory", "--drop", "--wait", "--read-back", "--no-written"} & set(sys.argv), "--products hands the device delays, and takes none of the layers' flags"
-    assert not FIRST_PRODUCT, "--first-product is of the layers' way, not of --products"
+    assert not (FIRST_PRODUCT or FIRST_HANDLE), "--first-product and --first-handle are of the layers' way, not of --products"
 
     def library():
         return sorted(name for name in sys.modules if name.split(".")[0] in ("dinkster_inference", "dinkster_aimdo", "comfy_aimdo"))
@@ -2047,8 +2072,8 @@ def main():
     assert LAG is None or TRACE, "--lag holds the device back for a trace, and needs --trace"
     assert MARKERS is None or TRACE, "--markers are a trace's, and need --trace"
     assert LAG is not None or not {"--lag-by", "--lag-ms"} & set(sys.argv), "--lag-by and --lag-ms say what --lag does, and need --lag"
-    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back", "--no-written", "--products", "--first-product"} & set(sys.argv), \
-        "--one-thread, --allocator, --own-memory, --drop, --wait, --read-back, --no-written, --products and --first-product are of --torch-only"
+    assert not {"--one-thread", "--allocator", "--own-memory", "--drop", "--wait", "--read-back", "--no-written", "--products", "--first-product", "--first-handle"} & set(sys.argv), \
+        "--one-thread, --allocator, --own-memory, --drop, --wait, --read-back, --no-written, --products, --first-product and --first-handle are of --torch-only"
     assert not ONE_JOB or STREAMING, "--one-job is one job of the streaming way, and needs --streaming"
     assert not SCRATCH_HELD or ONE_JOB, "--scratch-held is of the one job, and needs --one-job"
     memory_management.aimdo_enabled = True

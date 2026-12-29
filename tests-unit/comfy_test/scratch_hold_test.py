@@ -2031,10 +2031,10 @@ def test_the_device_scripts_delays_alone_tells_what_was_not_as_asked(monkeypatch
         assert report["overlap"]["errors_the_threads_ended_by"] == ["RuntimeError: CUDA error: unspecified launch failure"]
 
 
-@pytest.mark.parametrize("ahead", [False, True], ids=["unchanged", "a product each before the barrier"])
-def test_the_device_scripts_torch_only_way_has_each_thread_make_its_first_product_before_the_barrier(monkeypatch, ahead):
+@pytest.mark.parametrize("ahead", [None, "product", "handle"], ids=["unchanged", "a product each before the barrier", "a handle each before the barrier"])
+def test_the_device_scripts_torch_only_way_has_each_thread_make_its_first_product_or_ask_for_its_handle_before_the_barrier(monkeypatch, ahead):
     script = device_script()
-    clock, compute, works, settled, asked, lock = Ordered(), Stream(DEVICE), [], [], {}, threading.Lock()
+    clock, compute, works, settled, asked, handed, lock = Ordered(), Stream(DEVICE), [], [], {}, {}, threading.Lock()
     trace = script.Trace(clock, script.Lag(clock, "all", milliseconds=2, size=4))
     work, wait = script.Lag.work, threading.Barrier.wait
 
@@ -2047,10 +2047,18 @@ def test_the_device_scripts_torch_only_way_has_each_thread_make_its_first_produc
             asked.setdefault(threading.current_thread(), float(clock.mark(None)))
         work(self, repeats, into)
 
+    # A handle of the calling thread's own, with when it was asked for and how many forwards had begun by then.
+    def handle():
+        with lock:
+            mine = threading.current_thread()
+            handed.setdefault(mine, []).append((float(clock.mark(None)), len(trace.forwards)))
+            return {"handle": hex(4096 + len(handed)), "device": 0, "stream": "0"}
+
     # A thread that comes to the barrier says what it had asked for and waited for by then.
     def came(self, timeout=None):
         with lock:
-            settled.append((threading.current_thread(), [made for made in works if made[0] is threading.current_thread()], sum(each is threading.current_thread() for each in settles)))
+            mine = threading.current_thread()
+            settled.append((mine, [made for made in works if made[0] is mine], len(handed.get(mine, [])), sum(each is mine for each in settles)))
         return wait(self, timeout)
 
     settles = []
@@ -2058,22 +2066,30 @@ def test_the_device_scripts_torch_only_way_has_each_thread_make_its_first_produc
     monkeypatch.setattr(threading.Barrier, "wait", came)
     bench = script.TorchOnly(DEVICE, trace, [Stream(DEVICE), Stream(DEVICE)], lambda: compute, lambda: settles.append(threading.current_thread()), width=8, layers=4, dtype=torch.float32)
     assert trace.lag.repeats > 1
-    report = script.apart(bench, 3, {}, 2, first_product=ahead)
+    report = script.apart(bench, 3, {}, 2, first_product=ahead == "product", first_handle=handle if ahead == "handle" else None)
 
     assert json.loads(json.dumps(report)) == report and report["trace"]["errors"] == []
-    jobs = [thread for thread, _, _ in settled]
+    jobs = [thread for thread, _, _, _ in settled]
     assert len(set(jobs)) == 2 and threading.main_thread() not in jobs
-    # At the barrier each thread has made one product and waited for the device once, or nothing; never a layer's delay.
-    assert [(made, waited) for _, made, waited in settled] == [([(thread, 1, 2)], 1) if ahead else ([], 0) for thread in jobs]
-    # The rounds are what they were: a delay of every product for each layer, behind the barrier.
+    # At the barrier each thread has made one product, or asked for its handle once, and waited for the device once; or nothing. Never a layer's delay.
+    assert [(made, handles, waited) for _, made, handles, waited in settled] == [
+        {None: ([], 0, 0), "product": ([(thread, 1, 2)], 0, 1), "handle": ([], 1, 1)}[ahead] for thread in jobs]
+    # The rounds are what they were: a delay of every product for each layer, behind the barrier, and no handle asked for in them.
     rounds = [made for made in works if made[0] in jobs and made[2] > 2]
     assert len(rounds) == 2 * 3 * 4 and {repeats for _, repeats, _ in rounds} == {trace.lag.repeats}
-    assert sum(made[0] in jobs for made in works) == len(rounds) + (2 if ahead else 0)
-    told = report["first_products"]
-    assert [each["thread"] for each in told["made_ahead"]] == (["first", "second"] if ahead else [])
-    assert all(each["begun_ms"] < each["done_ms"] < min(told["first_delay_of_the_rounds_begun_ms"]) for each in told["made_ahead"])
+    assert sum(made[0] in jobs for made in works) == len(rounds) + (2 if ahead == "product" else 0)
+    assert sorted(handed, key=jobs.index) == (jobs if ahead == "handle" else []) and all(calls == [(calls[0][0], 2)] for calls in handed.values())
+    told, handles = report["first_products"], report["first_handles"]["asked_for_ahead"]
+    assert [each["thread"] for each in told["made_ahead"]] == (["first", "second"] if ahead == "product" else [])
+    assert [each["thread"] for each in handles] == (["first", "second"] if ahead == "handle" else [])
+    assert all(each["begun_ms"] < each["done_ms"] < min(told["first_delay_of_the_rounds_begun_ms"]) for each in told["made_ahead"] + handles)
     # The two times it tells of each are around the product: one thread's is asked for between the first's, the other's between the second's.
     spans = [(each["begun_ms"], each["done_ms"]) for each in told["made_ahead"]]
     assert any(all(begun < asked[thread] < done for thread, (begun, done) in zip(order, spans)) for order in (jobs, jobs[::-1]))
+    # And around the handle, with what the call gave and how long it took: each thread's own.
+    assert any(all(each["begun_ms"] < handed[thread][0][0] < each["done_ms"] for thread, each in zip(order, handles)) for order in (jobs, jobs[::-1]))
+    assert all(set(each) == {"thread", "begun_ms", "done_ms", "host_ms", "handle", "device", "stream"} and isinstance(each["host_ms"], float) and 0 <= each["host_ms"] < 1000
+               and (each["device"], each["stream"]) == (0, "0") for each in handles)
+    assert sorted(each["handle"] for each in handles) == ([hex(4097), hex(4098)] if ahead == "handle" else [])
     assert len(told["first_delay_of_the_rounds_begun_ms"]) == 2 and told["the_delays_output_is_the_product_at_the_end"] is True
     assert report["overlap"]["forwards_each_thread_gave"] == [3, 3] and report["overlap"]["forwards_that_differ_from_the_model_alone"] == [[], []]
