@@ -1,0 +1,93 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag ad30350a723932f43e58e08857a4a4a91dda6c23 changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-private-base 91744fbb69cdfe27b6b8b9e8145f560a07d82524 changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-private-wait 7b805336a7ad33ff560cdbe48251e9b8074b4c99 changed=[]
+script 4ec0ed2faf376dfc26a38dfc73e4ca5ca24da0efef17e74874a50a98ca46602e
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+sets D
+d-1-default: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-1-default.txt 1630 bytes sha256 5c583b9765e6cec6c50eebb38f0335335669de69cfd7c824a1a7f7520f020a1c, device has 60 MiB in use (60 before)
+d-1-default: markers 2401 lines, utilization 30 samples, most 100 percent
+d-1-default: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-1-default: ran what was checked: True; the delay alone, threads 2, default, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-1-default: streams: the default one 0, made [], each thread was in [['0'], ['0']]; as default asks: True
+d-1-default: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5083, "repeats": 2, "ms": [{"least": 7.6298828125, "median": 7.7138671875, "most": 13.519927978515625}, {"least": 7.6328125, "median": 7.71484375, "most": 18.485275268554688}]}
+d-1-default: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-1-default: threads in [['0'], ['0']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.714 and 7.715 ms; 6.268 s
+d-1-shared: exit 0, 8 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-1-shared.txt 1678 bytes sha256 362ee403a724874927aa512d40fc3dbdde4871c7e5b4333a8082c03bd7160605, device has 60 MiB in use (60 before)
+d-1-shared: markers 2401 lines, utilization 30 samples, most 100 percent
+d-1-shared: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-1-shared: ran what was checked: True; the delay alone, threads 2, shared, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-1-shared: streams: the default one 0, made ['680051520'], each thread was in [['680051520'], ['680051520']]; as shared asks: True
+d-1-shared: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5096, "repeats": 2, "ms": [{"least": 7.631591796875, "median": 7.73828125, "most": 20.391525268554688}, {"least": 7.6339111328125, "median": 7.73828125, "most": 16.182754516601562}]}
+d-1-shared: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-1-shared: threads in [['680051520'], ['680051520']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.738 and 7.738 ms; 6.285 s
+d-2-shared: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-2-shared.txt 1670 bytes sha256 b00939c881cc469a582a6c942ec130d561b6520f0cf6c94e52c91a0967f8168f, device has 60 MiB in use (60 before)
+d-2-shared: markers 2401 lines, utilization 30 samples, most 100 percent
+d-2-shared: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-2-shared: ran what was checked: True; the delay alone, threads 2, shared, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-2-shared: streams: the default one 0, made ['707695776'], each thread was in [['707695776'], ['707695776']]; as shared asks: True
+d-2-shared: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5088, "repeats": 2, "ms": [{"least": 7.6328125, "median": 7.73828125, "most": 18.02587890625}, {"least": 7.634033203125, "median": 7.7392578125, "most": 27.479034423828125}]}
+d-2-shared: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-2-shared: threads in [['707695776'], ['707695776']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.738 and 7.739 ms; 6.270 s
+d-2-default: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-2-default.txt 1644 bytes sha256 4df6794931ec06840abefcaa95a70964e96c2a5f0a8d8463a0f40f2c4438b0af, device has 60 MiB in use (60 before)
+d-2-default: markers 2401 lines, utilization 30 samples, most 100 percent
+d-2-default: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-2-default: ran what was checked: True; the delay alone, threads 2, default, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-2-default: streams: the default one 0, made [], each thread was in [['0'], ['0']]; as default asks: True
+d-2-default: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5103, "repeats": 2, "ms": [{"least": 7.63592529296875, "median": 7.73974609375, "most": 10.927742004394531}, {"least": 7.63275146484375, "median": 7.7412109375, "most": 27.663299560546875}]}
+d-2-default: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-2-default: threads in [['0'], ['0']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.740 and 7.741 ms; 6.279 s
+d-3-default: exit 0, 8 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-3-default.txt 1642 bytes sha256 7d062aa918c16dc6e6f102ed08bb37fbe29f6d454d8593c034bbecd6627854fa, device has 60 MiB in use (60 before)
+d-3-default: markers 2401 lines, utilization 30 samples, most 100 percent
+d-3-default: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-3-default: ran what was checked: True; the delay alone, threads 2, default, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-3-default: streams: the default one 0, made [], each thread was in [['0'], ['0']]; as default asks: True
+d-3-default: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5086, "repeats": 2, "ms": [{"least": 7.64111328125, "median": 7.740478515625, "most": 13.516830444335938}, {"least": 7.638916015625, "median": 7.741455078125, "most": 18.668899536132812}]}
+d-3-default: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-3-default: threads in [['0'], ['0']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.740 and 7.741 ms; 6.291 s
+d-3-shared: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-3-shared.txt 1684 bytes sha256 d2107366ec96729c1470be729add056df938f23d00dde89f88ee1085d65689df, device has 60 MiB in use (60 before)
+d-3-shared: markers 2401 lines, utilization 30 samples, most 100 percent
+d-3-shared: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-3-shared: ran what was checked: True; the delay alone, threads 2, shared, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-3-shared: streams: the default one 0, made ['802098208'], each thread was in [['802098208'], ['802098208']]; as shared asks: True
+d-3-shared: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5081, "repeats": 2, "ms": [{"least": 7.64617919921875, "median": 7.7392578125, "most": 27.476959228515625}, {"least": 7.6348876953125, "median": 7.7392578125, "most": 13.513824462890625}]}
+d-3-shared: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-3-shared: threads in [['802098208'], ['802098208']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.739 and 7.739 ms; 6.274 s
+d-4-shared: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-4-shared.txt 1683 bytes sha256 267aad07c650d7a6467ba2943c951a5a77a53fd4a5b389a9e1e1267a754bef5e, device has 60 MiB in use (60 before)
+d-4-shared: markers 2401 lines, utilization 30 samples, most 100 percent
+d-4-shared: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-4-shared: ran what was checked: True; the delay alone, threads 2, shared, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-4-shared: streams: the default one 0, made ['399170672'], each thread was in [['399170672'], ['399170672']]; as shared asks: True
+d-4-shared: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5091, "repeats": 2, "ms": [{"least": 7.6358642578125, "median": 7.7412109375, "most": 19.684066772460938}, {"least": 7.636962890625, "median": 7.7413330078125, "most": 13.5157470703125}]}
+d-4-shared: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-4-shared: threads in [['399170672'], ['399170672']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.741 and 7.741 ms; 6.284 s
+d-4-default: exit 0, 8 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-4-default.txt 1639 bytes sha256 403d1fea7c237d1e8e22f4dd72c98f3a80354ffdd092c07e7705f79a6b808ea2, device has 60 MiB in use (60 before)
+d-4-default: markers 2401 lines, utilization 30 samples, most 100 percent
+d-4-default: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-4-default: ran what was checked: True; the delay alone, threads 2, default, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-4-default: streams: the default one 0, made [], each thread was in [['0'], ['0']]; as default asks: True
+d-4-default: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5099, "repeats": 2, "ms": [{"least": 7.659423828125, "median": 7.741455078125, "most": 13.510299682617188}, {"least": 7.636962890625, "median": 7.74169921875, "most": 28.007080078125}]}
+d-4-default: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-4-default: threads in [['0'], ['0']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.741 and 7.742 ms; 6.288 s
+d-5-default: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-5-default.txt 1642 bytes sha256 fa063e9ecc888ca7007fa9737e164fc0d79804456d8ad590f74dd0c1d14d61f0, device has 60 MiB in use (60 before)
+d-5-default: markers 2401 lines, utilization 30 samples, most 100 percent
+d-5-default: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-5-default: ran what was checked: True; the delay alone, threads 2, default, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-5-default: streams: the default one 0, made [], each thread was in [['0'], ['0']]; as default asks: True
+d-5-default: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5084, "repeats": 2, "ms": [{"least": 7.64208984375, "median": 7.741455078125, "most": 13.515655517578125}, {"least": 7.64105224609375, "median": 7.74169921875, "most": 19.52367401123047}]}
+d-5-default: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-5-default: threads in [['0'], ['0']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.741 and 7.742 ms; 6.290 s
+d-5-shared: exit 0, 9 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/two-jobs-default/d-5-shared.txt 1682 bytes sha256 bd798bbbe25a20b26e9ba6e41a99e3874de51a16c2e634d38bc3072bcafc7775, device has 60 MiB in use (60 before)
+d-5-shared: markers 2401 lines, utilization 30 samples, most 100 percent
+d-5-shared: TWO_THREADS_ONE_DEVICE_PRODUCTS_PASS
+d-5-shared: ran what was checked: True; the delay alone, threads 2, shared, by products; modules of the library in the process: []; native AIMDO libraries: {}; torch 2.15.0+cu132; allocator cudaMallocAsync; device NVIDIA GeForce RTX 5070 Ti
+d-5-shared: streams: the default one 0, made ['331339568'], each thread was in [['331339568'], ['331339568']]; as shared asks: True
+d-5-shared: delays each thread handed over [384, 384]; errors the threads ended by []; trace errors []; the delays: {"by": "products", "cycles": null, "asked_ms": 10.0, "one_ms": 4.5079, "repeats": 2, "ms": [{"least": 7.63897705078125, "median": 7.741455078125, "most": 36.75537109375}, {"least": 7.636962890625, "median": 7.74169921875, "most": 13.511764526367188}]}
+d-5-shared: products: {"want": 4096.0, "checked": [768, 768], "with_another_value": [0, 0], "the_first_of_them": [[], []], "outputs_right_at_the_end": [true, true]}
+RESULT d-5-shared: threads in [['331339568'], ['331339568']]; delays handed over [384, 384]; products with another value [0, 0]; median delay 7.741 and 7.742 ms; 6.295 s
+set D: lines of the driver in the kernel log since this began: 0
+DENOMINATORS set D, arm default: begun 5, whole 5, stalled 0 [], with a product of another value 0 []; 3840 delays handed over, median delay 7.714 7.740 7.741 7.742 7.742 ms
+DENOMINATORS set D, arm shared: begun 5, whole 5, stalled 0 [], with a product of another value 0 []; 3840 delays handed over, median delay 7.738 7.739 7.739 7.741 7.742 ms
+PRIVATE-ORDER sets D, 10 processes, none stalled, something found in [], 87 s

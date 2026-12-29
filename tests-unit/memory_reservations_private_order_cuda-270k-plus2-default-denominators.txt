@@ -1,0 +1,20 @@
+{"name": "d-1-default", "kind": "delays", "cell": "set D, arm default"}
+{"name": "d-1-default", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.71435546875}
+{"name": "d-1-shared", "kind": "delays", "cell": "set D, arm shared"}
+{"name": "d-1-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.73828125}
+{"name": "d-2-shared", "kind": "delays", "cell": "set D, arm shared"}
+{"name": "d-2-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.73876953125}
+{"name": "d-2-default", "kind": "delays", "cell": "set D, arm default"}
+{"name": "d-2-default", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.740478515625}
+{"name": "d-3-default", "kind": "delays", "cell": "set D, arm default"}
+{"name": "d-3-default", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.740966796875}
+{"name": "d-3-shared", "kind": "delays", "cell": "set D, arm shared"}
+{"name": "d-3-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.7392578125}
+{"name": "d-4-shared", "kind": "delays", "cell": "set D, arm shared"}
+{"name": "d-4-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.74127197265625}
+{"name": "d-4-default", "kind": "delays", "cell": "set D, arm default"}
+{"name": "d-4-default", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.7415771484375}
+{"name": "d-5-default", "kind": "delays", "cell": "set D, arm default"}
+{"name": "d-5-default", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.7415771484375}
+{"name": "d-5-shared", "kind": "delays", "cell": "set D, arm shared"}
+{"name": "d-5-shared", "whole": true, "wrong": 0, "delays": 768, "median_ms": 7.7415771484375}
