@@ -145,6 +145,7 @@ dinkster_inference/weight_adapter/bypass.py
 # Failed injection callbacks roll back completed injections and preserve the exception.
 # Clones inherit injection definitions without claiming their source's activation.
 # Pin eviction preserves the registered host ranges of live staged transfers.
+# An empty hook restoration whitelist preserves all cached patched weights.
 dinkster_inference/model_patcher.py
 # Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
 # H3 and Flux expose shared resident-block CUDA replay units.
