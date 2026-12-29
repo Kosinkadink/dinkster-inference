@@ -1,0 +1,50 @@
+Derived from the reports of the twenty processes (first_products, first_handles and trace.rows_read_back.lines): where each thread's first product of the process began, by the device's time, against the rows read back, and the handle each thread was given ahead. A thread's first product is the first delay of its rounds in both arms of this set.
+process | first thread's first product begun ms | second's | first block a layer took: thread round layer | address | copy begun ms | written ms | before ms | before
+h-01-first-handle | 1339.20 | 1317.11 | second 0 2 | 0x3121a6000 | 1328.49 | 1348.88 | 1357.90 | ok
+h-01-unchanged | 1317.10 | 1327.91 | second 1 1 | 0x3121c8000 | 1477.88 | 1497.48 | 1506.50 | ok
+h-02-first-handle | 1331.06 | 1352.78 | first 0 2 | 0x3121a8000 | 1341.60 | 1362.54 | 1381.23 | ok
+h-02-unchanged | 1326.50 | 1336.58 | second 0 4 | 0x3161ac000 | 1386.70 | 1405.41 | 1423.44 | ok
+h-03-first-handle | 1313.57 | 1322.73 | first 0 1 | 0x3121a6000 | 1314.66 | 1317.88 | 1340.77 | ok
+h-03-unchanged | 1310.65 | 1323.63 | second 0 7 | 0x3121ba000 | 1429.58 | 1447.72 | 1456.73 | ok
+h-04-first-handle | 1316.48 | 1335.84 | first 0 2 | 0x3121a6000 | 1326.18 | 1345.62 | 1363.70 | ok
+h-04-unchanged | 1317.36 | 1326.61 | first 2 1 | 0x3141e2000 | 1639.98 | 1659.98 | 1669.00 | ok
+h-05-first-handle | 1363.47 | 1341.80 | second 0 2 | 0x3161a4000 | 1352.92 | 1374.37 | 1383.39 | ok
+h-05-unchanged | 1332.88 | 1345.30 | first 0 2 | 0x3141a8000 | 1345.30 | 1364.64 | 1382.67 | ok
+h-06-first-handle | 1323.26 | 1346.28 | first 0 2 | 0x3121a6000 | 1332.33 | 1335.37 | 1359.81 | 1024:0-1023:1024
+h-06-unchanged | 1338.58 | 1326.76 | second 0 7 | 0x3141b8000 | 1434.25 | 1452.36 | 1463.84 | ok
+h-07-first-handle | 1332.88 | 1314.75 | second 0 1 | 0x3121a6000 | 1315.71 | 1318.96 | 1332.83 | ok
+h-07-unchanged | 1343.69 | 1333.88 | second 0 7 | 0x3141ac000 | 1439.98 | 1459.34 | 1477.41 | ok
+h-08-first-handle | 1328.76 | 1318.09 | second 0 2 | 0x3121a8000 | 1328.11 | 1350.63 | 1359.65 | ok
+h-08-unchanged | 1336.18 | 1356.53 | first 0 2 | 0x3161a4000 | 1345.87 | 1367.12 | 1376.14 | ok
+h-09-first-handle | 1327.00 | 1315.80 | second 0 3 | 0x3121aa000 | 1365.16 | 1365.78 | 1383.86 | ok
+h-09-unchanged | 1323.13 | 1323.13 | first 0 1 | 0x3141a6000 | 1324.53 | 1346.75 | 1360.62 | ok
+h-10-first-handle | 1331.52 | 1313.42 | second 0 1 | 0x3121a6000 | 1313.42 | 1317.62 | 1331.52 | ok
+h-10-unchanged | 1322.14 | 1310.79 | second 0 2 | 0x3121a8000 | 1322.14 | 1342.96 | 1351.98 | ok
+process | thread | handle asked for ahead | device | stream | begun ms | done ms | the call on the host ms
+h-01-first-handle | first | 0x733bbc01c800 | 0 | 0 | 1310.09 | 1310.30 | 0.2563
+h-01-first-handle | second | 0x733b8000aaa0 | 0 | 0 | 1309.84 | 1311.46 | 1.0212
+h-02-first-handle | first | 0x760bd401b860 | 0 | 0 | 1323.56 | 1324.92 | 1.0368
+h-02-first-handle | second | 0x760bf801c800 | 0 | 0 | 1323.31 | 1323.89 | 0.2870
+h-03-first-handle | first | 0x789f2001b210 | 0 | 0 | 1307.27 | 1308.37 | 0.6395
+h-03-first-handle | second | 0x789f3c01c800 | 0 | 0 | 1307.47 | 1307.80 | 0.3094
+h-04-first-handle | first | 0x7c1df0010dd0 | 0 | 0 | 1309.91 | 1311.03 | 1.0158
+h-04-first-handle | second | 0x7c1df401c800 | 0 | 0 | 1309.70 | 1310.89 | 0.9988
+h-05-first-handle | first | 0x77c33801c800 | 0 | 0 | 1334.24 | 1335.47 | 1.1620
+h-05-first-handle | second | 0x77c2c8009ed0 | 0 | 0 | 1333.96 | 1335.55 | 1.1870
+h-06-first-handle | first | 0x7a630401c800 | 0 | 0 | 1318.13 | 1318.50 | 0.3865
+h-06-first-handle | second | 0x7a62e400a920 | 0 | 0 | 1318.37 | 1319.34 | 0.9073
+h-07-first-handle | first | 0x7c04bc00a920 | 0 | 0 | 1310.10 | 1311.01 | 0.8836
+h-07-first-handle | second | 0x7c04d401c800 | 0 | 0 | 1309.70 | 1309.74 | 0.0307
+h-08-first-handle | first | 0x728e8801c800 | 0 | 0 | 1314.20 | 1314.47 | 0.2422
+h-08-first-handle | second | 0x728e4c00aaa0 | 0 | 0 | 1314.38 | 1314.74 | 0.2657
+h-09-first-handle | first | 0x7f073c0196d0 | 0 | 0 | 1308.96 | 1309.89 | 0.8150
+h-09-first-handle | second | 0x7f076401c800 | 0 | 0 | 1308.65 | 1309.98 | 1.1003
+h-10-first-handle | first | 0x75759001c800 | 0 | 0 | 1306.93 | 1308.01 | 1.0755
+h-10-first-handle | second | 0x75757400a920 | 0 | 0 | 1306.67 | 1307.96 | 0.7975
+rows with the timing, or that differ before the compute:
+h-03-first-handle first 0 1 0x3121a6000 copies there before 0: written 1317.88, the other thread's first product begun 1322.73, before 1340.77 -> ok
+h-06-first-handle first 0 2 0x3121a6000 copies there before 0: written 1335.37, the other thread's first product begun 1346.28, before 1359.81 -> 1024:0-1023:1024
+first-handle: the other thread's first product begun between written and before: False; the row before the compute differs: False; rows 196
+first-handle: the other thread's first product begun between written and before: True; the row before the compute differs: False; rows 1
+first-handle: the other thread's first product begun between written and before: True; the row before the compute differs: True; rows 1
+unchanged: the other thread's first product begun between written and before: False; the row before the compute differs: False; rows 186
