@@ -3,7 +3,9 @@
 Ranks run on the devices named in DINKSTER_EXCHANGE_DEVICES, a comma-separated list such
 as "cuda:1,cuda:2", used in turn when a test has more ranks than the list has devices.
 Unset, the tests of arithmetic and of failures run on the CPU and the tests of GPU
-kernels run with every rank on cuda:0, or are skipped without CUDA.
+kernels run with every rank on cuda:0, or are skipped without CUDA. The order in which
+a Ring queues its copies between GPUs is tested on the CPU as well, against streams and
+events that only record what waits for what (`RecordedGpus`).
 
 Ring with INT8 attention runs dinkster-runtime's part and update kernels through
 `tools/torch_ck.py` and `tools/torch_ring.py`, which load the libraries DK_CK_PARTIAL_LIB
@@ -30,6 +32,7 @@ if not torch.cuda.is_available():
 import comfy_kitchen
 from dinkster_inference.ldm.minimax.model import Attention
 from dinkster_inference.ldm.modules import attention as library_attention
+from dinkster_inference.ldm.modules import sequence_exchange as exchange_module
 from dinkster_inference.ldm.modules.sequence_exchange import (
     SequenceExchange,
     SequenceExchangeEnded,
@@ -382,6 +385,265 @@ def test_a_rank_stops_waiting_after_the_time_it_was_given():
     exchange = SequenceExchange(2, "ulysses", timeout=0.2)
     with pytest.raises(SequenceExchangeEnded, match="waited 0.2 s for rank 1"):
         exchange.rank(0).attention(*tokens(2, 8, 4, torch.float32), double_attention)
+
+
+class RecordedGpus:
+    """Stands in for the GPUs of a Ring, one to a rank, with tensors on the CPU.
+
+    Every copy is made when it is queued, so the values a rank computes are right only
+    if the ranks queue in the right order. What could go wrong on a GPU after that is
+    one stream running ahead of another, so streams and events here keep what each has
+    been made to wait for, and every use of memory is checked against the uses queued
+    before it: a write runs behind every earlier read and write of that memory, a read
+    behind every earlier write, and memory is given back only on a stream that waits for
+    all of them, or by a rank that failed and waited for everything queued.
+    """
+
+    class Device:
+        type = "cuda"
+
+        def __init__(self, index):
+            self.index = index
+
+        def __eq__(self, other):
+            return isinstance(other, RecordedGpus.Device) and other.index == self.index
+
+        def __hash__(self):
+            return hash(self.index)
+
+    class Event:
+        def __init__(self, behind):
+            self.behind = behind
+
+        def synchronize(self):
+            pass
+
+    class Stream:
+        def __init__(self, gpus, name):
+            self.gpus, self.name, self.queued, self.behind = gpus, name, 0, {}
+
+        def queue(self):
+            self.queued += 1
+            self.behind[self.name] = self.queued
+            return self.name, self.queued
+
+        def wait_event(self, event):
+            with self.gpus.lock:
+                for name, queued in event.behind.items():
+                    self.behind[name] = max(self.behind.get(name, 0), queued)
+
+        def record_event(self):
+            with self.gpus.lock:
+                self.queue()
+                return RecordedGpus.Event(dict(self.behind))
+
+        def runs_behind(self, use):
+            return self.behind.get(use[0], 0) >= use[1]
+
+    def __init__(self, monkeypatch, shares):
+        # shares: each rank's keys and values [B, H, S, D], by which rows are told apart.
+        self.lock = threading.RLock()
+        self.thread = threading.local()
+        self.shares = shares
+        self.streams = {}
+        self.memory = {}    # address -> [owner, the stream it is given back on, uses]
+        self.order = 0
+        self.settled = {}   # rank -> the order at which it waited for everything queued
+        self.wrong = []
+        self.copies = [[] for _ in shares]   # per rank: (owner of the rows read, whose keys, address written, use)
+        self.parts = [[] for _ in shares]    # per rank: (whose keys, what the computing stream ran behind)
+        self.slots = [0] * len(shares)
+        self.freed = 0
+        for name in ("_device", "_compute", "_side", "_blank", "_copy", "_settle"):
+            monkeypatch.setattr(exchange_module, name, getattr(self, name[1:]))
+
+    def stream(self, *name):
+        with self.lock:
+            if name not in self.streams:
+                self.streams[name] = RecordedGpus.Stream(self, name)
+            return self.streams[name]
+
+    def whose(self, tensor):
+        """The rank whose keys or values these rows are, in either layout, or None."""
+        for rank, share in enumerate(self.shares):
+            for own in share:
+                if tensor.numel() and (tensor.shape == own.shape and torch.equal(tensor, own)
+                                       or tensor.shape == own.transpose(1, 2).shape and torch.equal(tensor, own.transpose(1, 2))):
+                    return rank
+        return None
+
+    def held(self, tensor, owner, stream):
+        """Notes memory a rank holds, and checks its uses when the tensor that holds it goes."""
+        address = tensor.untyped_storage().data_ptr()
+        self.memory[address] = [owner, stream, []]
+        weakref.finalize(tensor, self.given_back, address, self.memory[address])
+
+    def given_back(self, address, entry):
+        with self.lock:
+            owner, stream, uses = entry
+            for kind, use, by, order in uses:
+                if not (stream.runs_behind(use) or order < self.settled.get(owner, 0) or order < self.settled.get(by, 0)):
+                    self.wrong.append(f"rank {owner} gave back memory before the {kind} by rank {by} had to have run")
+            if self.memory.get(address) is entry:
+                del self.memory[address]
+            self.freed += 1
+
+    def use(self, stream, tensor, kind):
+        """Queues a read or a write of `tensor` on `stream`."""
+        with self.lock:
+            now = stream.queue()
+            self.order += 1
+            entry = self.known(tensor)
+            if entry is None:
+                return now
+            for earlier, use, by, _ in entry[2]:
+                if "write" in (kind, earlier) and not stream.runs_behind(use):
+                    self.wrong.append(f"a {kind} by rank {self.thread.rank} may run before the {earlier} by rank {by} queued ahead of it")
+            entry[2].append((kind, now, self.thread.rank, self.order))
+            return now
+
+    def known(self, tensor):
+        """What is noted of the memory of `tensor`, or None for a rank's tensors of its own.
+        A rank's packed copy of its keys is noted when another rank first sees it."""
+        if not tensor.numel():
+            return None
+        entry = self.memory.get(tensor.untyped_storage().data_ptr())
+        if entry is None:
+            owner = self.whose(tensor)
+            if owner is None or owner == self.thread.rank:
+                return None
+            self.held(tensor, owner, self.stream("compute", owner))
+            entry = self.memory[tensor.untyped_storage().data_ptr()]
+        return entry
+
+    def device(self, tensor):
+        with self.lock:
+            entry = self.known(tensor)
+            return RecordedGpus.Device(self.thread.rank if entry is None else entry[0])
+
+    def compute(self, device):
+        assert device.index == self.thread.rank
+        return self.stream("compute", device.index)
+
+    def side(self, device):
+        return self.stream("side", self.thread.rank, device.index)
+
+    def blank(self, like, rows, device, stream):
+        with self.lock:
+            assert device.index == self.thread.rank and stream is self.side(device)
+            buffer = torch.empty(like.shape[0] * rows * like.shape[2] * like.shape[3], dtype=like.dtype)
+            self.held(buffer, device.index, stream)
+            self.slots[device.index] += 1
+            return buffer
+
+    def copy(self, taken, sent, there, here):
+        with self.lock:
+            assert taken.is_contiguous() and sent.is_contiguous(), "a hop is not one copy of memory"
+            owner = self.known(sent)[0]
+            there.wait_event(RecordedGpus.Event(dict(here.behind)))
+            self.use(there, sent, "read")
+            wrote = self.use(there, taken, "write")
+            here.wait_event(RecordedGpus.Event(dict(there.behind)))
+            taken.copy_(sent)
+            self.copies[self.thread.rank].append((owner, self.whose(sent), taken.untyped_storage().data_ptr(), wrote))
+
+    def settle(self, device=None):
+        with self.lock:
+            assert device is not None and device.index == self.thread.rank
+            self.order += 1
+            self.settled[self.thread.rank] = self.order
+
+    def part(self, q, k, v, scale=None):
+        """A part kernel that reads its keys as the rank's computing stream would."""
+        with self.lock:
+            computing = self.stream("compute", self.thread.rank)
+            self.use(computing, k, "read")
+            self.use(computing, v, "read")
+            self.parts[self.thread.rank].append((self.whose(k), dict(computing.behind)))
+        return double_part(q, k, v, scale)
+
+    def ring(self, counts, q, k, v, calls=1, **options):
+        """Runs `calls` Ring attention calls of the shares and returns the last outputs and the errors."""
+        bounds = [sum(counts[:rank]) for rank in range(len(counts) + 1)]
+        exchange = SequenceExchange(len(counts), "ring", partial=self.part, **options)
+
+        def work(rank, handle):
+            self.thread.rank = rank
+            for _ in range(calls):
+                out = handle.attention(*(t[:, :, bounds[rank]:bounds[rank + 1]] for t in (q, k, v)))
+            return out
+
+        outs, errors = run_ranks(exchange, work)
+        del exchange
+        gc.collect()
+        return outs, errors
+
+
+def recorded(monkeypatch, counts, heads=2, width=8):
+    q, k, v = tokens(heads, width, sum(counts), torch.float32)
+    bounds = [sum(counts[:rank]) for rank in range(len(counts) + 1)]
+    shares = [[t[:, :, bounds[rank]:bounds[rank + 1]] for t in (k, v)] for rank in range(len(counts))]
+    return RecordedGpus(monkeypatch, shares), q, k, v
+
+
+@pytest.mark.parametrize("counts", [[6, 6], [5, 4, 3], [4, 4, 3, 1], [3, 0, 5, 2, 4], [2, 3, 2, 3, 2, 3, 2, 3]])
+@pytest.mark.parametrize("update", [None, torch_update])
+def test_ring_keys_reach_every_rank_through_the_rank_before_it_in_two_slots(monkeypatch, counts, update):
+    ranks = len(counts)
+    gpus, q, k, v = recorded(monkeypatch, counts)
+    outs, errors = gpus.ring(counts, q, k, v, calls=2, update=update)
+    assert errors == [None] * ranks
+    assert apart(torch.cat(outs, dim=2), exact(q, k, v)) < 1e-6
+    assert gpus.wrong == []
+    for rank in range(ranks):
+        # In each call the keys and the values of every other rank that holds tokens, from
+        # the memory of the rank before, the nearest rank's first.
+        sources = [(rank - 1 - step) % ranks for step in range(ranks - 1) if counts[(rank - 1 - step) % ranks]]
+        assert len(gpus.copies[rank]) == 2 * 2 * len(sources)
+        copies = gpus.copies[rank][-2 * len(sources):]
+        assert [(owner, whose) for owner, whose, _, _ in copies] == [((rank - 1) % ranks, source) for source in sources for _ in "kv"]
+        # They land where the keys of two steps before landed.
+        landed = {(rank - 1 - step) % ranks: step for step in range(ranks - 1)}
+        for at, source in enumerate(sources):
+            for earlier in range(at):
+                same = [copy[2] for copy in copies[2 * at:2 * at + 2]] == [copy[2] for copy in copies[2 * earlier:2 * earlier + 2]]
+                assert same == ((landed[source] - landed[sources[earlier]]) % 2 == 0)
+        # Two slots of keys and values in each call, however many ranks.
+        assert gpus.slots[rank] == 2 * 2 * min(ranks - 1, 2)
+        # A rank with queries attends over its own keys, then those of each rank before it,
+        # and no part waits for the copy that was started beside it.
+        attended = [(rank - step) % ranks for step in range(ranks) if counts[rank] and counts[(rank - step) % ranks]]
+        parts = gpus.parts[rank][-len(attended):] if attended else []
+        assert [whose for whose, _ in parts] == attended
+        steps = [step for step in range(ranks) if counts[rank] and counts[(rank - step) % ranks]]
+        for step, (_, behind) in zip(steps, parts):
+            if step + 1 < ranks and counts[(rank - 1 - step) % ranks]:
+                stream, queued = copies[2 * sources.index((rank - 1 - step) % ranks)][3]
+                assert behind.get(stream, 0) < queued, "a part waited for the keys of the next step"
+    # Nothing is held after the calls, and nothing was given back ahead of a use of it.
+    assert gpus.memory == {} and gpus.freed > 0
+
+
+@pytest.mark.parametrize("failing", [0, 2])
+def test_a_ring_rank_that_fails_waits_for_every_copy_before_it_lets_go(monkeypatch, failing):
+    counts = [4, 4, 3, 5]
+    gpus, q, k, v = recorded(monkeypatch, counts)
+    part = gpus.part
+
+    def refusing(q, k, v, scale=None):
+        # The second part of one rank: keys are on their way to and from it.
+        if gpus.thread.rank == failing and len(gpus.parts[failing]) == 1:
+            raise MemoryError("CUDA out of memory")
+        return part(q, k, v, scale)
+
+    gpus.part = refusing
+    _, errors = gpus.ring(counts, q, k, v)
+    assert isinstance(errors[failing], MemoryError)
+    assert all(isinstance(error, SequenceExchangeEnded) for rank, error in enumerate(errors) if rank != failing)
+    assert sorted(gpus.settled) == [0, 1, 2, 3]
+    del errors
+    gc.collect()
+    assert gpus.wrong == [] and gpus.memory == {} and gpus.freed > 0
 
 
 def library(function):
