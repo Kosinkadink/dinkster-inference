@@ -80,7 +80,8 @@ def test_named_ring_requires_only_missing_callbacks(monkeypatch):
 @pytest.mark.parametrize("mode", ["ulysses", "ring"])
 @pytest.mark.parametrize("failure", ["first rank", "peer", "attention"])
 @pytest.mark.parametrize("execution_route", ["ordinary", "streaming", "graph_fallback"])
-def test_forward_after_worker_failure(adapter, mode, failure, execution_route, monkeypatch):
+@pytest.mark.parametrize("jobs", ["block", "group"])
+def test_forward_after_worker_failure(adapter, mode, failure, execution_route, jobs, monkeypatch):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
     pool = MultiGPUThreadPool(devices)
     errors = []
@@ -140,6 +141,8 @@ def test_forward_after_worker_failure(adapter, mode, failure, execution_route, m
             options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
             options["transformer_options"]["wrappers"] = patched.wrappers
             options["transformer_options"]["prefetch_dynamic_vbars"] = True
+            if jobs == "group":
+                options["transformer_options"]["sequence_group_jobs"] = True
             if execution_route == "streaming":
                 options["transformer_options"]["block_streaming"] = True
             elif execution_route == "graph_fallback":
@@ -196,3 +199,64 @@ def test_forward_after_worker_failure(adapter, mode, failure, execution_route, m
     pool.shutdown()
     if errors:
         raise errors[0]
+
+
+def test_group_jobs_end_when_the_caller_fails_between_blocks(monkeypatch):
+    devices = [torch.device("cpu"), torch.device("cpu:0")]
+    pool = MultiGPUThreadPool(devices)
+    outcome = []
+
+    @torch.inference_mode()
+    def run():
+        try:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(2374)
+                model, inputs = fixture(h3)
+            model.requires_grad_(False)
+            expected = model(**inputs, transformer_options={})
+            clones = {}
+            for device in devices:
+                root = nn.Module()
+                root.diffusion_model = model if not clones else copy.deepcopy(model)
+                clones[device] = ModelPatcher(root, device, device)
+
+            def kernel(q, k, v, scale=None):
+                scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
+                return scores.softmax(-1) @ v, scores.logsumexp(-1)
+
+            patched, split = h3.split_sequence(clones[devices[0]], "ring", partial=kernel)
+            options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
+            options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True,
+                                                  sequence_group_jobs=True)
+            wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
+
+            def forward(model, conds, x, t, opts):
+                return model(**inputs, transformer_options=opts["transformer_options"])
+
+            caller = threading.get_ident()
+            pop = model_prefetch.prefetch_queue_pop
+            failing = [True]
+
+            def between(queue, device, module, *args, **kwargs):
+                # The caller's own queue, after its first block and before its second.
+                if failing[0] and threading.get_ident() == caller and module is model.blocks[1]:
+                    raise MemoryError("failed between blocks")
+                return pop(queue, device, module, *args, **kwargs)
+
+            monkeypatch.setattr(model_prefetch, "prefetch_queue_pop", between)
+            with pytest.raises(MemoryError, match="between blocks"):
+                wrapper(forward, model, None, None, None, options)
+            assert not split.ran
+            failing[0] = False
+            torch.testing.assert_close(wrapper(forward, model, None, None, None, options), expected, rtol=1e-5, atol=2e-6)
+            assert split.ran == {("ring", ("cpu", "cpu:0"), (7, 6)): 1}
+        except BaseException as error:
+            outcome.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the caller's failure stranded a peer in its group"
+    pool.shutdown()
+    if outcome:
+        raise outcome[0]
