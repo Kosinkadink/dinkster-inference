@@ -19,8 +19,8 @@ from collections import Counter
 
 import torch
 
-from dinkster_inference import model_prefetch, patcher_extension
-from dinkster_inference.ldm.modules.sequence_exchange import SequenceExchange, SequenceExchangeEnded
+from dinkster_inference import model_management, model_prefetch, patcher_extension
+from dinkster_inference.ldm.modules.sequence_exchange import SequenceExchange, SequenceExchangeEnded, _written
 
 
 class SplitRefused(RuntimeError):
@@ -201,6 +201,9 @@ class BlockGroup:
         self.handle = None
         self.submitted = []
         self.errors = []
+        # For each peer that runs the group as one job, an event that passes once its
+        # copies of the forward's inputs have run.
+        self.read = [None] * len(run.devices)
 
     def _rank(self, rank, exchange, index, original, args):
         with exchange.rank(rank) as handle, torch.inference_mode(self.inference), torch.set_grad_enabled(self.grad):
@@ -217,6 +220,8 @@ class BlockGroup:
             # The outer runner selects the same cast granularity for all ranks.
             if rank and self.options[rank].get("_block_prefetch", True):
                 self.queues[rank] = model_prefetch.make_prefetch_queue(list(self.blocks[rank]), device, self.options[rank])
+            if rank and self.group_jobs:
+                self.read[rank] = _written(device)
         options = {**self.options[rank], "block_index": index, "optimized_attention_override": handle}
         local = self.inputs[rank]
         calls = handle.calls
@@ -278,6 +283,17 @@ class BlockGroup:
                     run.pool.submit(device, _group_worker, [(self, rank, self.exchange, args, self.errors)])
                     self.submitted.append(device)
             self._step(0, self.handle, index, original, args)
+            if self.read is not None:
+                # The peers read the forward's inputs from this rank's device, and their
+                # copies may still be queued. Outside its blocks the first rank's allocation
+                # graph is active again and holds those inputs: a forward that fails there
+                # lets them go before anything waits for the peers. Every peer has taken
+                # its inputs by now, since this rank has met it in attention.
+                for device, event in zip(run.devices, self.read):
+                    if event is not None:
+                        with model_management.cuda_device_context(device):
+                            event.synchronize()
+                self.read = None
             if index != self.last:
                 return {name: self for name in self.rows}
             self.exchange._finish(0, self.handle.calls)

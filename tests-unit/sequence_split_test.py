@@ -210,7 +210,9 @@ def test_forward_after_worker_failure(adapter, mode, failure, execution_route, j
         raise errors[0]
 
 
-def test_group_jobs_end_when_the_caller_fails_between_blocks(monkeypatch):
+@pytest.mark.parametrize("leaving", ["caller fails between blocks", "caller returns between blocks",
+                                     "peer fails after its last attention"])
+def test_group_jobs_end_with_the_forward(leaving, monkeypatch):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
     pool = MultiGPUThreadPool(devices)
     outcome = []
@@ -240,25 +242,51 @@ def test_group_jobs_end_when_the_caller_fails_between_blocks(monkeypatch):
             for patcher in clones.values():
                 on_device(patcher.model.diffusion_model)
             wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
+            caller = threading.get_ident()
+            failing = [True]
 
             def forward(model, conds, x, t, opts):
-                return model(**inputs, transformer_options=opts["transformer_options"])
+                try:
+                    return model(**inputs, transformer_options=opts["transformer_options"])
+                except MemoryError:
+                    if leaving != "caller returns between blocks":
+                        raise
+                    return expected
 
-            caller = threading.get_ident()
+            # What a peer has read of the forward's inputs, and who waited for it.
+            waited = []
+
+            class Read:
+                def synchronize(self):
+                    waited.append(threading.get_ident())
+
+            monkeypatch.setattr(h3.sequence_split, "_written", lambda device: Read())
             pop = model_prefetch.prefetch_queue_pop
-            failing = [True]
 
             def between(queue, device, module, *args, **kwargs):
                 # The caller's own queue, after its first block and before its second.
-                if failing[0] and threading.get_ident() == caller and module is model.blocks[1]:
-                    raise MemoryError("failed between blocks")
+                if threading.get_ident() == caller and module is model.blocks[1]:
+                    assert waited == [caller], "the caller left its first block before the peer had read its inputs"
+                    if failing[0] and leaving != "peer fails after its last attention":
+                        raise MemoryError("failed between blocks")
                 return pop(queue, device, module, *args, **kwargs)
 
+            def late(*args):
+                raise MemoryError("failed after attention")
+
             monkeypatch.setattr(model_prefetch, "prefetch_queue_pop", between)
-            with pytest.raises(MemoryError, match="between blocks"):
+            if leaving == "peer fails after its last attention":
+                hook = clones[devices[1]].model.diffusion_model.blocks[-1].register_forward_hook(late)
+            error, match = {"caller fails between blocks": (MemoryError, "between blocks"),
+                            "caller returns between blocks": (h3.SplitRefused, "left a block group"),
+                            "peer fails after its last attention": (MemoryError, "after attention")}[leaving]
+            with pytest.raises(error, match=match):
                 wrapper(forward, model, None, None, None, options)
             assert not split.ran
             failing[0] = False
+            waited.clear()
+            if leaving == "peer fails after its last attention":
+                hook.remove()
             torch.testing.assert_close(wrapper(forward, model, None, None, None, options), expected, rtol=1e-5, atol=2e-6)
             assert split.ran == {("ring", ("cpu", "cpu:0"), (7, 6)): 1}
         except BaseException as error:
@@ -267,7 +295,7 @@ def test_group_jobs_end_when_the_caller_fails_between_blocks(monkeypatch):
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     thread.join(30)
-    assert not thread.is_alive(), "the caller's failure stranded a peer in its group"
+    assert not thread.is_alive(), "the forward's end stranded a peer in its group"
     pool.shutdown()
     if outcome:
         raise outcome[0]
