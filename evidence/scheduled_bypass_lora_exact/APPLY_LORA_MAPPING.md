@@ -4,7 +4,9 @@ The candidate (165990acda9c74d2cfc79ecc271c2e014531134d, draft pull request 472)
 runs both forms the Apply LoRA design needs, bit for bit against a reference without
 hook code: LoRAs scheduled on the whole model, and regional LoRAs whose separate
 predictions the sampler blends once per model evaluation. Neither form needs a hook
-node in the graph. Seven backend contracts are missing before a node can rely on them.
+node in the graph. Seven backend contracts were missing on that candidate before a node
+could rely on them. Some are still gaps on the composed head cedff0ea, some are fixed on
+other branches: "Where each gap stands" below says which, per head.
 
 The design is the [Shared strength schedules proposal](https://ampcode.com/artifacts/shared-strength-schedules-e11aa390-bd41-43e2-b2ee-096775bf0071?version=6)
 of comfy-vibe-station issue 2720, as carried into section 5 of the Python inference
@@ -32,6 +34,8 @@ weights are normalized, and two full regions contribute equally. The mask weight
 prediction only; the adapter gain stays a scalar per model call.
 
 ## Missing backend contracts
+
+As found on 165990ac. Their state on later heads is in the next section.
 
 1. **A model cannot carry a schedule.** Hooks reach sampling only through
    `cond['hooks']` (`sampler_helpers.prepare_model_patcher`, `_calc_cond_batch`). A
@@ -80,6 +84,44 @@ prediction only; the adapter gain stays a scalar per model call.
    cursor lives on the hook's keyframe group, which every clone of the hook shares. The
    patcher owner's cedff0ea8eee1adec29b8ff5692db2ac647b9c65 clones it per sampling job
    and evaluates through `strength_schedule.evaluate_schedule` (read, not run here).
+
+## Where each gap stands
+
+A gap on cedff0ea8eee1adec29b8ff5692db2ac647b9c65 and a fix on another branch are
+different facts, and the heads below do not contain one another's fixes.
+
+| Head | What it is |
+| --- | --- |
+| cedff0ea | the composed head: 165990ac, the configuration hook routing d972afb0 and the shared evaluator a21dd15a |
+| 127df228c96334c8fbf75b36ca84a072f5d77cef | `regional-conditioning-2374`, draft pull request 488: cedff0ea, the head of pull request 480 (72bab2ee) and the regional commits. None of the integration head's fixes |
+| 253d619c50ac14501a8d5e5080f51b68cadc8381 | the integration head another owner composed: contains cedff0ea, 901054bb, 5a9d68b5, 0cc9d679, b8dcad3e, e9103b27. Not the regional commits |
+| 9290fca0de850a804b107bbbea90c8d6245f4c54 | `regional-conditioning-integration-2374`: 253d619c, the regional delta and 68b6e490 |
+
+"Read" means the code was read at that head on the day of this table; "run" names the
+run. Ancestry was checked with `git merge-base --is-ancestor`.
+
+| Gap | cedff0ea | Fixed on | 127df228 | 9290fca0 |
+| --- | --- | --- | --- | --- |
+| 1. A model cannot carry a schedule | **gap**: nothing reads hooks from the model (read) | 253d619c: the guider reads the `model_hooks` attachment and combines it with each conditioning's hooks (read) | gap | fixed: `test_hooks_carried_by_the_model_act_on_the_base_and_on_every_region` (CPU) |
+| 2. No mask coordinates on packed latents | **gap**: no `regional_conditioning.py` | the regional branch, for conditioning masks: picture and frame coordinates, strict counts, `frame_space` (GPU `run19` to `run21`, `run37` to `run41` on earlier heads of that branch; CPU tests at head) | fixed | fixed |
+| 2, control side: effect masks on packed latents | gap | none; the ControlNet owner's | gap | gap |
+| 3. Blend rule needs the base as default | **gap**: the sampler has the rule, nothing emits the base as default | the regional branch: `regions_over_base` | fixed | fixed |
+| 4. Unsupported LoRA kinds fall back for the whole run | **gap**: `hook_runs_as_adapter` false sends the guider to the static delegate (read) | 253d619c: `sampler_helpers` raises `Unsupported scheduled bypass: <reason>` (read, not run here) | gap | fixed (read) |
+| 5. The static bypass loader does not stack | **gap**: `set_injections("bypass_lora", ...)` replaces the list (read; run at 165990ac, `static-bypass-A-then-B`) | 901054bb, pull request 481, in 253d619c: the loader appends to the list (read, not rerun here). Follow-ups 3a265204 and 7f98b924 are on other branches and in neither integration head | gap | fixed (read) |
+| 6a. A region with zero weight, or with its LoRA at zero, costs a model call | **gap** | the regional branch: unweighted evaluations are dropped and equal ones share a call (GPU `run19` to `run21`, CPU tests) | fixed | fixed |
+| 6b. Calls with different hook groups are never batched | gap as found on 165990ac (`run14`); not rechecked on cedff0ea | none known to this note | not rechecked | not rechecked |
+| 6c. Device copies per hook object until the run ends | **gap** | 5a9d68b5 and b8dcad3e, in 253d619c: copies are owned by the job and shared per source matrix (`../scheduled_bypass_lora_adapter_storage`, `run43` to `run65`, on 5a9d68b5, 6b2324d4 and ae9c4c17) | gap | fixed by ancestry; not rerun at this head |
+| 7. Schedule cursor shared by reference | **not a gap**: found on 165990ac; cedff0ea gives each sampling job keyframe groups of its own (read) | cedff0ea | not a gap | not a gap |
+| A transition between equal strengths rebuilds hook weights | **not a gap**: a21dd15a is in cedff0ea. d972afb0, before it, reported 2 changes where 1 is real (`../scheduled_bypass_lora_batched`) | a21dd15a | not a gap: 1 reported (CPU run) | not a gap: 1 reported (CPU run) |
+| Node-loaded LoRA matrices are inference tensors, so no device copy is reused | not measured on cedff0ea; measured on 5a9d68b5 with nodes 7c89f12b (`run55`) | dinkster-nodes `hook-lora-tracked-load-2374` 3ed1332e, test fix b7203afd (`run54`, `run56`, `run57`) | not measured | not measured |
+| Two jobs on one patcher object | not measured on cedff0ea; on f7d57e75 one job raised `KeyError: 'xfer_dest'` and the other lost its LoRA silently (`run66`) | e9103b27, in 253d619c: the second sampling is refused and the admitted job equals its run alone (`run73`) | not measured | fixed by ancestry; not rerun at this head |
+| Turbo token-refiner sites are inert under a scheduled hook | not measured on cedff0ea; measured on ae9c4c17 (`run69`, `../scheduled_bypass_lora_turbo_coverage`) | none on any head here | not measured | not measured |
+| A new curve is 1 before its first point | no curve builder on cedff0ea or 253d619c | the regional branch: `curve_keyframes` holds the first value (2a7afec9) | fixed | fixed |
+| A stateless curve mode for a LoRA (policy `control`) | not written | not written on any branch | not written | not written |
+
+Rows 1, 4 and 5 are the ones most easily misread: they are gaps on cedff0ea and on pull
+request 488, and they are fixed only on the integration line. Pull request 488 is therefore
+not a place to measure them.
 
 Two properties a later contract has to keep:
 
@@ -141,7 +183,8 @@ existing start and end inputs keep their behavior:
   gain, base to the layer exponent times curve times layer weight.
 - A LoRA takes one scalar: no per-frame adapter gain and no effect mask. Frame and
   region limits for a LoRA go through regional conditioning, which blends separate
-  predictions. A control effect mask multiplies one control's residual. Checkpoint
+  predictions. A region's per-frame weight is its share of that blend, between 0 and
+  1; it is not a per-frame LoRA strength and must not be shown as one. A control effect mask multiplies one control's residual. Checkpoint
   source masks are a third thing. The three share coordinates only through an explicit
   mapping, never by tensor shape.
 
