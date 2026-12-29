@@ -565,7 +565,10 @@ class ModelPatcher:
         # Produce a freshly-loaded patcher from the loader factory so the multigpu
         # clone owns its own untainted model weights (rather than relying on
         # copy.deepcopy of an already-patched/already-loaded module).
-        temp_model_patcher: ModelPatcher | list[ModelPatcher] = self.cached_patcher_init[0](*self.cached_patcher_init[1])
+        # Sampling can request a peer inside inference mode. Construct tracked
+        # checkpoint tensors at the loader boundary, without copying their storage.
+        with torch.inference_mode(False), torch.no_grad():
+            temp_model_patcher: ModelPatcher | list[ModelPatcher] = self.cached_patcher_init[0](*self.cached_patcher_init[1])
         if len(self.cached_patcher_init) > 2:
             temp_model_patcher = temp_model_patcher[self.cached_patcher_init[2]]
         # Override clone()'s normal "share self.model + share backup containers" with

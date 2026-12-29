@@ -1,15 +1,58 @@
+import json
 from types import SimpleNamespace
 
 import pytest
 import torch
+from safetensors.torch import save_file
 
 from dinkster_inference.cli_args import args
 
 args.cpu = True
 
-from dinkster_inference import lora, model_base, ops, sd
+from dinkster_inference import lora, model_base, ops, sd, utils
 from dinkster_inference.model_patcher import ModelPatcher
 from dinkster_inference.weight_adapter.bypass import BypassForwardHook
+
+
+@pytest.mark.parametrize("component", ["weight", "bias", "packed", "scale"])
+def test_checkpoint_peer_keeps_tracked_loader_storage_under_inference_mode(tmp_path, component):
+    cpu = torch.device("cpu")
+    checkpoint = {"weight": torch.arange(1, 9, dtype=torch.float32).reshape(2, 4),
+                  "bias": torch.tensor([0.5, -1.25])}
+    if component in ("packed", "scale"):
+        checkpoint.update(
+            weight=checkpoint["weight"].to(torch.float8_e4m3fn), weight_scale=torch.tensor(0.75),
+            comfy_quant=torch.tensor(list(json.dumps({"format": "float8_e4m3fn"}).encode()), dtype=torch.uint8))
+    path = str(tmp_path / "weights.safetensors")
+    save_file(checkpoint, path)
+    loaded = []
+
+    def factory():
+        layer = ops.mixed_precision_ops({}, compute_dtype=torch.float32).Linear(4, 2, dtype=torch.float32, device=cpu)
+        layer.load_state_dict(utils.load_torch_file(path))
+        loaded.append((layer, tuple(id(p) for p in layer.parameters())))
+        return ModelPatcher(layer, cpu, cpu)
+
+    primary = factory()
+    primary.cached_patcher_init = (factory, ())
+    with torch.inference_mode():
+        peer = primary.deepclone_multigpu(cpu)
+        assert torch.is_inference_mode_enabled()
+        assert peer.model is loaded[-1][0]
+        assert tuple(id(p) for p in peer.model.parameters()) == loaded[-1][1]
+        for patcher in (primary, peer):
+            for name, expected in checkpoint.items():
+                actual = patcher.model.state_dict()[name]
+                assert actual.dtype == expected.dtype
+                assert torch.equal(actual.reshape(-1).view(torch.uint8), expected.reshape(-1).view(torch.uint8))
+            weight = patcher.model.weight
+            tensor = (weight._qdata if component == "packed" else weight._params.scale if component == "scale"
+                      else getattr(patcher.model, component))
+            pointer, version = tensor.data_ptr(), tensor._version
+            assert not tensor.is_inference()
+            assert (tensor.data_ptr(), tensor._version) == (pointer, version)
+            tensor.copy_(torch.zeros_like(tensor))
+            assert tensor.data_ptr() == pointer and tensor._version > version
 
 
 @pytest.mark.parametrize("activation", ["direct", "normal", "context", "exit_only"])
