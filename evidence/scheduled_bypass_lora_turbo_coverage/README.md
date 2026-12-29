@@ -78,7 +78,7 @@ Searched by name over the whole C: drive.
 | `minimax_h3_fl2va_pruned_int8_convrot.safetensors` | present in other threads' lanes only |
 | Qwen text encoders (int8, nvfp4_awq), video and audio VAEs | present |
 
-Where the adapter is, by reading only: dinkster-runtime`benches/comfy_server/lora_merge_modes_test.py` defaults to
+Where the adapter is, by reading only: dinkster-runtime `benches/comfy_server/lora_merge_modes_test.py` defaults to
 `/mnt/data3/models/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` on RipperPC, and the
 receipts ran with `--models-dir /home/kosin/Dinkster/Models` there. No download address for it is in
 the workspace's ComfyUI, workflow_templates, docs or embedded-docs checkouts. Nothing on RipperPC was read.
