@@ -1962,6 +1962,8 @@ def cuda_graph_replay(device):
 def _cuda_graph_submission(device, active):
     device = _resolved(device)
     with LOCK:
+        while _EMPTYING:
+            _EMPTIED.wait()
         _ensure_proven(device, 0)
         _ensure_not_trimming(device)
         active[device] = active.get(device, 0) + 1
@@ -1989,6 +1991,50 @@ def pool_trim(device):
     finally:
         if admitted:
             _TRIMMING.remove(device)
+
+
+# How many cleanups of the allocator's cache are under way (`emptying_caches`).
+_EMPTYING = 0
+_EMPTIED = threading.Condition(LOCK)
+
+
+@contextlib.contextmanager
+def emptying_caches(devices):
+    """Admits a cleanup that waits for every one of `devices` and gives back what the
+    allocator keeps for reuse there. `torch.cuda.empty_cache` on the cudaMallocAsync
+    backend is one: it waits for and trims every device the process uses, whichever one
+    the caller is on, so `devices` are all of them.
+
+    Yields whether the cleanup may run. It may not while a graph is captured or replayed
+    on one of the devices, on any thread, since a device is not waited for under a
+    capture; nor during a pressure trim, beside a managed submission context that is not
+    the caller's, or on a device whose queued work was never shown to have run. Where
+    AIMDO places memory it may not on a device another job uses, whose working memory
+    is what the allocator keeps there, nor where nobody records who uses a device
+    (`ONE_JOB_PER_AIMDO_DEVICE` off). The caller then goes on without the cleanup.
+
+    No lock is held while it runs, and nothing is refused for it: a capture or replay
+    that begins meanwhile waits until it is over."""
+    global _EMPTYING
+    me = _CURRENT.get()
+    aimdo = dinkster_inference.memory_management.aimdo_enabled
+    with LOCK:
+        admitted = not any(
+            _trimming(device)
+            or any(_may_be(device, target) and not managed_cuda_device(target) for target in _MANAGED_CUDA_DEVICES)
+            or any(_may_be(device, closed) for closed in _QUARANTINED)
+            or any(_may_be(device, busy) for busy in (*_CAPTURING, *_REPLAYING))
+            or (aimdo and (not ONE_JOB_PER_AIMDO_DEVICE or _used_by_another(me, device)))
+            for device in devices)
+        if admitted:
+            _EMPTYING += 1
+    try:
+        yield admitted
+    finally:
+        if admitted:
+            with LOCK:
+                _EMPTYING -= 1
+                _EMPTIED.notify_all()
 
 
 def _use(me, devices):
