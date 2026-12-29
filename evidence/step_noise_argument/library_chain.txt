@@ -1,0 +1,11 @@
+2026-12-28T19:00:24.0198806-08:00 cpu outputs main exit 0
+2026-12-28T19:00:28.5037282-08:00 cpu steps main exit 0
+2026-12-28T19:00:35.7155682-08:00 cpu outputs fixed_uncarried exit 0
+2026-12-28T19:00:41.1494225-08:00 cpu steps fixed_uncarried exit 0
+2026-12-28T19:00:48.9338727-08:00 cpu outputs fixed_carried exit 0
+2026-12-28T19:00:53.7095689-08:00 cpu steps fixed_carried exit 0
+2026-12-28T19:01:01.0077194-08:00 cpu outputs fixed_carried_shared_lcm exit 0
+2026-12-28T19:01:05.8503258-08:00 cpu steps fixed_carried_shared_lcm exit 0
+2026-12-28T19:01:09.4604206-08:00 cpu no churn 65e50087 exit 0
+2026-12-28T19:01:13.9569356-08:00 cpu no churn 5de3ffc5 exit 0
+2026-12-28T19:01:17.8281060-08:00 cpu no churn a6ac42a7 exit 0
