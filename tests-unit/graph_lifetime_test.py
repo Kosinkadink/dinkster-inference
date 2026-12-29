@@ -698,6 +698,7 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
     module.weight.requires_grad_(False)
     module.register_buffer("scale", torch.ones(1))
     module._v_block = "weights"
+    metadata = prefetch.GraphModuleMetadata()
     executed = []
 
     fail = False
@@ -711,7 +712,7 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
         with prefetch.malloc_graph_scope(device):
             queue = [None, module, None]
             prefetch.PREFETCH_QUEUES.append(queue)
-            prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=())
+            prefetch.prefetch_queue_pop(queue, device, module, core=core, enable_graph=True, graph_key=(), graph_metadata=metadata)
             prefetch.prefetch_queue_pop(queue, device, None)
 
     with prefetch.graph_execution():
@@ -737,12 +738,21 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
         module.weight.data = module.weight.clone()
         run()
         assert captured[3].resets == 1 and len(captured) == 5
+        # Registration changes and equal-size child replacement cannot leave
+        # a request's access plan pointing at an obsolete module or field set.
+        module.child = torch.nn.Linear(1, 1)
+        run()
+        assert captured[4].resets == 1 and len(captured) == 6
+        module.child = torch.nn.Linear(1, 1)
+        module.child.register_buffer("offset", torch.full((1,), 7.0))
+        run()
+        assert captured[5].resets == 1 and len(captured) == 7
     assert all(graph.resets == 1 for graph in captured)
     assert not hasattr(module, "_comfy_graph")
     assert not prefetch.GRAPH_CAPTURE_STREAMS
     with prefetch.graph_execution():
         run()
-        assert len(captured) == 5  # a new job warms up instead of replaying
+        assert len(captured) == 7  # a new job warms up instead of replaying
     assert len(recorders) == 3
     with pytest.raises(RuntimeError, match="capture failed"):
         with prefetch.graph_execution():
@@ -872,6 +882,7 @@ def test_selected_adapter_without_vbar_slot_never_enters_replay(graph_backend, m
     out = torch.empty(1, 2)
     addresses = (x.data_ptr(), model[0].weight.data_ptr(), model[0].bias.data_ptr())
     manager = hook_bypass.HookAdapters()
+    metadata = prefetch.GraphModuleMetadata()
     adapter = LoRAAdapter(set(), (
         torch.tensor([[1.0], [-2.0]]), torch.tensor([[2.0, -1.0, 0.5]]),
         1.0, None, None, None,
@@ -912,7 +923,7 @@ def test_selected_adapter_without_vbar_slot_never_enters_replay(graph_backend, m
             else:
                 queue = [None, model, None]
                 prefetch.prefetch_queue_pop(queue, backend.device, model, core=core, enable_graph=True,
-                                           graph_key=addresses if route == "keyed" else None)
+                                           graph_key=addresses if route == "keyed" else None, graph_metadata=metadata)
                 prefetch.prefetch_queue_pop(queue, backend.device, None)
         torch.testing.assert_close(out, torch.tensor([expected]), rtol=0, atol=0)
 

@@ -56,6 +56,7 @@ dinkster_inference/controlnet.py
 # A cleanup of a staged unit or of the queues does the work of patchers that have gone once, at its end.
 # Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
 # Block runners retain native cast granularity and share feature selection with split ranks.
+# Grouped decode metadata plans revalidate ordered module registrations and current weight fields at use.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
@@ -172,6 +173,8 @@ dinkster_inference/ldm/flux/model.py
 # Dense Qwen generation shares request-local snapshots between ordinary and range execution.
 # Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
 # Explicit native dense Qwen decode uses request-owned fixed KV and keyed replay without changing ordinary attention selection.
+# Eligible ordinary Qwen decode groups real layer roots under one request-owned replay and shared pin accounting.
+# Request-owned discovery reuses validated slot geometry while reading residency and semantic keys live.
 dinkster_inference/text_encoders/llama.py
 # Explicit raw Klein generation skips chat templates without changing diffusion encoding defaults.
 dinkster_inference/text_encoders/flux.py
