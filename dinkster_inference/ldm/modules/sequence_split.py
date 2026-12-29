@@ -137,7 +137,8 @@ class BlockGroup:
                     a, b = self.bounds[name][rank]
                     local[name] = rows.narrow(self.dim, a, b - a).to(device)
                 self.inputs[rank] = local
-                if rank:
+                # The outer runner selects the same cast granularity for all ranks.
+                if rank and self.options[rank].get("_block_prefetch", True):
                     self.queues[rank] = model_prefetch.make_prefetch_queue(list(self.blocks[rank]), device, self.options[rank])
             options = {**self.options[rank], "block_index": index, "optimized_attention_override": handle}
             local = self.inputs[rank]

@@ -1,6 +1,7 @@
 """Exercise both real model forwards with two CPU ranks on the sampler's pool."""
 
 import copy
+from collections import Counter
 import sys
 import threading
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from dinkster_inference.cli_args import args
 if not torch.cuda.is_available():
     args.cpu = True
 
-from dinkster_inference import patcher_extension
+from dinkster_inference import model_prefetch, patcher_extension
 from dinkster_inference.ldm.flux import sequence_split as flux
 from dinkster_inference.ldm.flux.model import Flux
 from dinkster_inference.ldm.minimax import sequence_split as h3
@@ -78,10 +79,19 @@ def test_named_ring_requires_only_missing_callbacks(monkeypatch):
 @pytest.mark.parametrize("adapter", [h3, flux], ids=["h3", "flux"])
 @pytest.mark.parametrize("mode", ["ulysses", "ring"])
 @pytest.mark.parametrize("failure", ["first rank", "peer", "attention"])
-def test_forward_after_worker_failure(adapter, mode, failure, monkeypatch):
+@pytest.mark.parametrize("execution_route", ["ordinary", "streaming", "graph_fallback"])
+def test_forward_after_worker_failure(adapter, mode, failure, execution_route, monkeypatch):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
     pool = MultiGPUThreadPool(devices)
     errors = []
+    queued = []
+    make_queue = model_prefetch.make_prefetch_queue
+
+    def transport(blocks, device, options):
+        queued.append(str(device))
+        return make_queue(blocks, device, options)
+
+    monkeypatch.setattr(model_prefetch, "make_prefetch_queue", transport)
 
     @torch.inference_mode()
     def run():
@@ -129,6 +139,11 @@ def test_forward_after_worker_failure(adapter, mode, failure, monkeypatch):
             patched, split = adapter.split_sequence(clones[devices[0]], mode, **route)
             options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
             options["transformer_options"]["wrappers"] = patched.wrappers
+            options["transformer_options"]["prefetch_dynamic_vbars"] = True
+            if execution_route == "streaming":
+                options["transformer_options"]["block_streaming"] = True
+            elif execution_route == "graph_fallback":
+                options["transformer_options"]["diffusion_graph_group_size"] = 3
             wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
 
             refiner = []
@@ -160,8 +175,12 @@ def test_forward_after_worker_failure(adapter, mode, failure, monkeypatch):
             calls.clear()
             refiner.clear()
             updates.clear()
+            queued.clear()
             actual = wrapper(forward, model, None, None, None, options)
             torch.testing.assert_close(actual, expected, rtol=1e-5, atol=2e-6)
+            count = (1 if adapter is h3 else 2) if adapter is h3 or execution_route == "streaming" else 0
+            assert Counter(queued) == (Counter({str(device): count for device in devices}) if count else Counter())
+            assert "_block_prefetch" not in options["transformer_options"]
             assert len(calls) == (2 if adapter is h3 else 4) * (2 if mode == "ulysses" else 4)
             assert len(updates) == (len(calls) if mode == "ring" else 0)
             assert len(refiner) == (2 if adapter is h3 else 0)

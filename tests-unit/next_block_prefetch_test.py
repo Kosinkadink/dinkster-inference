@@ -48,6 +48,64 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
+@pytest.mark.parametrize("ordinary", [False, True])
+@pytest.mark.parametrize("route", ["ordinary", "streaming", "graph", "graph_fallback"])
+@pytest.mark.parametrize("cancel_at", [None, 1, 2])
+def test_block_runner_keeps_native_casts_and_recovers_after_cancellation(monkeypatch, ordinary, route, cancel_at):
+    options = {"prefetch_dynamic_vbars": True}
+    if route == "streaming":
+        options["block_streaming"] = True
+    if route in ("graph", "graph_fallback"):
+        options["diffusion_graph_group_size"] = 3
+    original_options = options.copy()
+    group_size = 1 if route == "graph" else 0
+    bulk = ordinary or route in ("streaming", "graph")
+    blocks = [torch.nn.Linear(1, 1) for _ in range(3)]
+    for index, (block, weight) in enumerate(zip(blocks, (3, 5, 7))):
+        block.weight.data.fill_(weight)
+        block.bias.data.fill_(index + 1)
+    selected = []
+
+    def queue(groups, device, options):
+        selected.append(groups)
+        return groups
+
+    # CPU transport control: exercise the runner's selection and callback contract,
+    # not CUDA capture or the separately covered transfer implementation.
+    def pop(queue, device, module, dtype=None, core=None, **kwargs):
+        if core is not None:
+            core()
+
+    monkeypatch.setattr(prefetch, "make_prefetch_queue", queue)
+    monkeypatch.setattr(prefetch, "prefetch_queue_pop", pop)
+    output = torch.tensor([[2.0]])
+
+    def core(index, block, graph):
+        nonlocal output
+        assert graph == (route == "graph")
+        output = block(output)
+        if index == cancel_at:
+            mm.interrupt_current_processing()
+
+    try:
+        with pytest.raises(mm.InterruptProcessingException) if cancel_at is not None else nullcontext():
+            prefetch.run_prefetch_blocks(blocks, torch.device("cpu"), torch.float32, options, core,
+                                         group_size, ordinary_prefetch=ordinary)
+        assert output.item() == (37 if cancel_at == 1 else 262)
+        assert bool(selected) == bulk
+        assert options == original_options
+        selected.clear()
+        cancel_at = None
+        output = torch.tensor([[2.0]])
+        prefetch.run_prefetch_blocks(blocks, torch.device("cpu"), torch.float32, options, core,
+                                     group_size, ordinary_prefetch=ordinary)
+        assert output.item() == 262
+        assert bool(selected) == bulk
+        assert options == original_options
+    finally:
+        mm.interrupt_current_processing(False)
+
+
 @pytest.mark.parametrize("stop", [None, "default", "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "resident_inference_scales", "versionless_weight", "versionless_bias", "mixed_versionless", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
