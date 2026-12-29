@@ -319,8 +319,8 @@ def merge_file(current: Path, baseline: Path | None, target: Path | None, relati
     if result.returncode < 0 or result.returncode > 127:
         raise SystemExit(f"could not merge {relative}: {result.stderr.decode().strip()}")
     if reverse and result.returncode == 1:
-        # Git groups a master-only deletion with a fork edit on the next line.
-        # Drop only a whole-line prefix unchanged in the fork, and keep its edit.
+        # Git can group edits to adjacent lines. Only combine disjoint edits
+        # when each side kept the other's original lines intact.
         lines = result.stdout.splitlines(keepends=True)
         markers = (b"<<<<<<< fork\n", b"||||||| base\n", b"=======\n", b">>>>>>> target\n")
         if all(lines.count(marker) == 1 for marker in markers):
@@ -331,8 +331,14 @@ def merge_file(current: Path, baseline: Path | None, target: Path | None, relati
             prefix = base[:-1]
             if (prefix and retained == base[-1:] and fork[:len(prefix)] == prefix
                     and len(fork) > len(prefix)):
-                current.write_bytes(b"".join(lines[:start] + fork[len(prefix):] + lines[end + 1:]))
-                return
+                merged = fork[len(prefix):]
+            elif (len(base) > 1 and len(fork) == len(base) and fork[1:] == base[1:]
+                  and retained[:1] == base[:1]):
+                merged = fork[:1] + retained[1:]
+            else:
+                raise SystemExit(f"cannot carry fork change through upstream change: {relative}")
+            current.write_bytes(b"".join(lines[:start] + merged + lines[end + 1:]))
+            return
     if result.returncode:
         raise SystemExit(f"cannot carry fork change through upstream change: {relative}")
     current.write_bytes(result.stdout)

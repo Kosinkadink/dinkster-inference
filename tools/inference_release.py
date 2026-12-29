@@ -48,6 +48,41 @@ def library_identity(commit):
     return files, sorted(dependencies)
 
 
+def port_fork_dependencies(recorded, merge_base, base_tree):
+    # Only the upstream changes on which the fork's own changes depend.
+    # Replay in dependency order, never whole commits containing other models.
+    ports = {
+        # Execution-local graph resources, scope cleanup and allocator safety.
+        "c21722a1c0b596629d055ac5f55490f42859ecdb": (
+            "comfy/cli_args.py", "comfy/model_prefetch.py", "tests-unit/comfy_test/model_prefetch_cleanup_test.py"),
+        "30764800f2e3f7459de852f2e9230c7beae1b386": ("comfy/model_prefetch.py",),
+        # Invocation-owned casts and resident quantized weight reuse.
+        "6fe8a34635f29664a0e2b12cc135c4426fe24dda": ("comfy/ops.py", "tests-unit/comfy_test/vbar_cast_failure_test.py"),
+        "fe169ee6bd8fbfc25060de3e82f85f0ca7b081e6": ("comfy/model_prefetch.py",),
+        # Replica memory estimates depend on padded tile dimensions.
+        "491f22aebccf83c583d72b1ad8a50afb51250d53": ("comfy/sd.py",),
+        # Dense decode graph owners and dynamic pin layout, without DFlash.
+        "605df6276f587920445cbaf4dc13bb6231bdda60": ("comfy/model_patcher.py", "comfy/text_encoders/llama.py"),
+        # H3 deferred text, differentiable residuals and training-safe attention.
+        "3345662d7ab15b79fad722a618152b8d3d4dc7a7": (
+            "comfy/model_base.py", "comfy/ldm/minimax/model.py", "comfy/ldm/modules/attention.py"),
+    }
+    removed = set(git("rev-list", f"{merge_base}..{recorded}").splitlines())
+    applied = {}
+    for commit, paths in ports.items():
+        if commit in removed:
+            patch = subprocess.check_output(["git", "diff", "-U2", f"{commit}^", commit, "--", *paths])
+            if "comfy/text_encoders/llama.py" in paths:
+                # Graph ownership does not widen pre-DFlash resumed prefill.
+                width = b"-SPEC_ROWS = 8\n+SPEC_ROWS = comfy_kitchen.gated_delta_slot_max\n"
+                if patch.count(width) != 1:
+                    raise ValueError("Unexpected speculative decode width change")
+                patch = patch.replace(width, b" SPEC_ROWS = 8\n")
+            subprocess.run(["git", "-C", str(base_tree), "apply", "--index"], input=patch, check=True)
+            applied[commit] = paths
+    return applied
+
+
 def stable_source(source, baseline, tag, upstream, version):
     branch = f"release/upstream-{tag}"
     adapted = json.loads(git("show", f"{source}:tools/adapted_upstream_tests.json"))
@@ -91,7 +126,18 @@ def stable_source(source, baseline, tag, upstream, version):
                         if not (tag_tree / original).is_file()}
             for path in excluded:
                 (fork / path).unlink(missing_ok=True)
+            ports = port_fork_dependencies(recorded, merge_base, base_tree)
             regenerate(recorded_tree, base_tree, fork, reverse=True)
+            if ports:
+                identity["forkDependencyPorts"] = ports
+                with (fork / "tools/fork_differences.txt").open("a") as declared:
+                    declared.write("\n# Historical fork dependencies for graph selection and H3 training.\n")
+                    for paths in ports.values():
+                        for path in paths:
+                            if path in {"comfy/cli_args.py", "comfy/ldm/modules/attention.py"}:
+                                declared.write(path.replace("comfy/", "dinkster_inference/") + "\n")
+                # The forward sync and both parity checks use pristine upstream.
+                git("-C", str(base_tree), "restore", "--source=HEAD", "--staged", "--worktree", ".")
             regenerate(base_tree, tag_tree, fork)
             update_inventory(fork, [], list(excluded))
             identity["excludedAdaptedTests"] = excluded

@@ -149,7 +149,7 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
 
     git("init", "-b", "upstream")
     (repo / "comfy").mkdir()
-    model = "TAG = 0\n" + "\n" * 20 + "FORK = 0\n"
+    model = "TAG = 0\n" + "\n" * 20 + "FORK = 0\nBATCH = 4\n"
     (repo / "comfy/model.py").write_text(model)
     (repo / "node_helpers.py").write_text("import transformers\n")
     (repo / "requirements.txt").write_text("transformers>=4.50.3\n")
@@ -193,7 +193,11 @@ def test_stable_release_uses_tag_scope_and_retains_fork_changes(tmp_path, change
     newer_test = "tests-unit/comfy_test/master_only_test.py"
     if changes != "application":
         git("switch", "-c", "upstream-master", base)
-        master_model = model.replace("TAG = 0", "TAG = 7").replace("FORK = 0", "MASTER = 1\n\nFORK = 0")
+        master_model = model.replace("TAG = 0", "TAG = 7")
+        if changes == "historical":
+            master_model = master_model.replace("BATCH = 4", "LIMIT = 8\nBATCH = LIMIT")
+        else:
+            master_model = master_model.replace("FORK = 0", "MASTER = 1\n\nFORK = 0")
         (repo / "comfy/model.py").write_text(master_model)
         (repo / "comfy/master_only.py").write_text("MASTER_ONLY = 11\n")
         (repo / "node_helpers.py").write_text("")
