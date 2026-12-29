@@ -48,6 +48,13 @@ def frame_weights(starts):
 FRAME_SPACES = (None, 'source', 'latent')
 
 
+def _as_weights(mask):
+    """A mask as floating-point weights, so that shares of a binary or integer mask are not rounded to its type."""
+    if mask.is_complex():
+        raise ValueError(f"A conditioning mask holds real weights, not {mask.dtype}.")
+    return mask if mask.is_floating_point() else mask.to(torch.float32)
+
+
 def _picture_mask(model, mask, shape, expand_frames, per_frame, frame_space=None):
     """`mask` as [batch, frames, height, width] mapped onto a picture stream of `shape`, as [batch, 1, *shape[2:]].
 
@@ -123,7 +130,7 @@ def resolve_masks(model, conditions, noise, latent_shapes, device):
         mask = cond.get('mask', None)
         if mask is None or mask.ndim < 2 or mask.ndim > 4 or (packed and mask.shape[1:] == noise.shape[2:]):
             continue
-        mask = mask.to(device=device)
+        mask = _as_weights(mask.to(device=device))
         mask = mask.reshape((1,) * (4 - mask.ndim) + tuple(mask.shape))
         picture = _picture_mask(model, mask, shapes[0], expand_frames=packed, per_frame=cond.get('mask_per_frame', False),
                                 frame_space=cond.get('mask_frame_space', None))
@@ -323,6 +330,8 @@ def regions_over_base(base, regions, shared_hooks=None):
         elif shared_hooks is not None:
             conditioning = dinkster_inference.hooks.set_hooks_for_conditioning(conditioning, shared_hooks)
         mask, strengths = region.get('mask', None), region.get('frame_strengths', None)
+        if mask is not None:
+            mask = _as_weights(mask)
         frame_space = region.get('frame_space', None)
         if frame_space not in FRAME_SPACES:
             raise ValueError(f"A region's frame space is 'source' or 'latent', not {frame_space!r}.")
