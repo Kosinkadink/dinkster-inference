@@ -359,6 +359,11 @@ class BaseModel(torch.nn.Module):
         """Temporal dim of each stream of a packed multimodal latent for context windows."""
         return [dim] * len(latent_shapes)
 
+    def latent_frame_starts(self, latent_frames):
+        """Source frame each latent frame of the picture stream starts at, plus the end of the last one."""
+        ratio = self.latent_format.temporal_downscale_ratio
+        return [0] + [1 + ratio * k for k in range(latent_frames)]
+
     def denoise_mask_conds(self, denoise_mask, latent_shapes):
         """Model conds derived from the sampling denoise mask, rebuilt when a sampler masks a sub-latent."""
         return {}
@@ -2387,6 +2392,9 @@ class MiniMaxH3(BaseModel):
         for k in range(latent_t):
             starts.append(starts[-1] + dinkster_inference.ldm.minimax.model.FRAME_PER_TOKEN[k % 5])
         return starts
+
+    def latent_frame_starts(self, latent_frames):
+        return self._latent_pixel_starts(latent_frames)
 
     def map_context_window_to_modalities(self, primary_indices, latent_shapes, dim):
         # the streams share one time axis: split the audio at the video latents' pixel frame boundaries

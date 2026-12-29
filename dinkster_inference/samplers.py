@@ -26,6 +26,7 @@ import dinkster_inference.patcher_extension
 import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
+import dinkster_inference.regional_conditioning
 import dinkster_inference.utils
 from dinkster_inference.window_dispatch import ordered_device_jobs
 from dinkster_inference import sampling_seed
@@ -243,6 +244,7 @@ class CondBatch(NamedTuple):
     timestep: torch.Tensor
     items: list
     control_inputs: Any = None
+    shared: dict | None = None  # weights of evaluations left out because one that runs has their model inputs
 
 
 @dataclass
@@ -340,8 +342,10 @@ def _cond_batches(model, conds, x_in, timestep, model_options):
                 hooked_to_run[p.hooks] += [(p, i)]
         default_conds.append(default_c)
 
+    dinkster_inference.regional_conditioning.drop_unweighted(hooked_to_run)
     if has_default_conds:
         finalize_default_conds(model, hooked_to_run, default_conds, x_in, timestep, model_options)
+    shared = dinkster_inference.regional_conditioning.share_evaluations(hooked_to_run) or None
 
     dinkster_inference.model_patcher.current_patcher(model).prepare_state(timestep, model_options)
 
@@ -374,7 +378,7 @@ def _cond_batches(model, conds, x_in, timestep, model_options):
             items = [to_run.pop(x) for x in to_batch]
             yield CondBatch(hooks, torch.cat([p.input_x for p, _ in items]),
                             cond_cat([p.conditioning for p, _ in items]),
-                            torch.cat([timestep] * len(items)), items)
+                            torch.cat([timestep] * len(items)), items, shared=shared)
 
 
 def _cond_batch_options(batch, x_in, timestep, model_options, transformer_options):
@@ -421,6 +425,9 @@ def _eval_cond_batches(model, batches, x_in, timestep, model_options, num_conds,
             output = model_options['model_function_wrapper'](model.apply_model, {"input": input_x, "timestep": timestep_, "c": c, "cond_or_uncond": cond_or_uncond}).chunk(batch_chunks)
         else:
             output = model.apply_model(input_x, timestep_, **c).chunk(batch_chunks)
+        if batch.shared is not None:
+            output, batch_chunks = dinkster_inference.regional_conditioning.expand_shared(
+                batch.shared, [p.uuid for p, _ in batch.items], output, mult, area, cond_or_uncond)
 
         for o in range(batch_chunks):
             cond_index = cond_or_uncond[o]
@@ -1165,6 +1172,7 @@ def ksampler(sampler_name, extra_options={}, inpaint_options={}):
 def process_conds(model, noise, conds, device, latent_image=None, denoise_mask=None, seed=None, latent_shapes=None):
     for k in conds:
         conds[k] = conds[k][:]
+        dinkster_inference.regional_conditioning.resolve_masks(model, conds[k], noise, latent_shapes, device)
         resolve_areas_and_cond_masks_multidim(conds[k], noise.shape[2:], device)
 
     for k in conds:

@@ -42,6 +42,53 @@ def test_filtered_empty_hooks_can_be_reused_for_dynamic_conditioning():
     )
 
 
+@pytest.mark.parametrize("with_bias", [False, True])
+def test_cached_maxspeed_hooks_preserve_full_and_partial_coverage(with_bias):
+    cpu = torch.device("cpu")
+    model = torch.nn.Linear(2, 1, bias=with_bias)
+    weight = torch.tensor([[2.0, -1.0]])
+    bias = torch.tensor([0.5]) if with_bias else None
+    model.load_state_dict({"weight": weight, **({"bias": bias} if with_bias else {})})
+    patcher = ModelPatcher(model, cpu, cpu)
+    patcher.set_hook_mode(hooks.EnumHookMode.MaxSpeed)
+    full_delta = torch.tensor([[1.0, 0.5]])
+    partial_delta = torch.tensor([[-0.5, 2.0]])
+    groups = []
+    for delta, include_bias in ((full_delta, with_bias), (partial_delta, False)):
+        hook = hooks.WeightHook()
+        patches = {"weight": ("diff", (delta,))}
+        if include_bias:
+            patches["bias"] = ("diff", (torch.tensor([-0.25]),))
+        patcher.add_hook_patches(hook, patches)
+        group = hooks.HookGroup()
+        group.add(hook)
+        groups.append(group)
+    x = torch.tensor([[3.0, 2.0], [-1.0, 4.0]])
+    plain = torch.nn.functional.linear(x, weight, bias)
+    full = torch.nn.functional.linear(x, weight + full_delta, bias - 0.25 if with_bias else None)
+    partial = torch.nn.functional.linear(x, weight + partial_delta, bias)
+    try:
+        for _ in range(2):
+            # Returning to the full group consumes an empty remaining-key set;
+            # returning to the partial group must restore the previous bias only.
+            for group, expected in ((groups[0], full), (groups[1], partial),
+                                    (groups[0], full), (groups[1], partial), (None, plain)):
+                patcher.apply_hooks(group)
+                torch.testing.assert_close(model(x), expected, rtol=0, atol=0)
+        patcher.apply_hooks(groups[0])
+        patcher.clean_hooks()
+        torch.testing.assert_close(model(x), plain, rtol=0, atol=0)
+        # Clearing the cache must also allow a fresh application and normal cleanup.
+        patcher.apply_hooks(groups[0])
+        torch.testing.assert_close(model(x), full, rtol=0, atol=0)
+    finally:
+        patcher.cleanup()
+    torch.testing.assert_close(model(x), plain, rtol=0, atol=0)
+    torch.testing.assert_close(model.weight, weight, rtol=0, atol=0)
+    if with_bias:
+        torch.testing.assert_close(model.bias, bias, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("scope", list(hooks.EnumHookScope))
 @pytest.mark.parametrize("weight_first", [False, True])
 @pytest.mark.parametrize("preregister", [False, True])

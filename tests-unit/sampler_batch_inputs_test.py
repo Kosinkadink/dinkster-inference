@@ -174,6 +174,67 @@ def test_dispatch_retains_plan_snapshot_until_the_whole_round_drains(monkeypatch
         pool.shutdown()
 
 
+@pytest.mark.parametrize('failure', [False, True])
+def test_dispatch_retains_the_weight_of_an_evaluation_that_shares_a_prediction(monkeypatch, failure):
+    # The masked entry has the model inputs of the one before it, so it is not run and only its
+    # weight is kept, for its share of that entry's prediction. The plan is the weight's one owner.
+    from dinkster_inference.window_dispatch import ordered_device_jobs
+
+    devices = (torch.device('cpu', 0), torch.device('cpu', 1))
+    pool = MultiGPUThreadPool(list(devices))
+    consumed, release = threading.Event(), threading.Event()
+    models, weights = [Model(), Model()], []
+    x, t = torch.arange(12.).reshape(1, 1, 3, 4), torch.tensor([0.5])
+    mask = torch.tensor([[[0., 0., 1., 1.]] * 3])
+    conditions = [[conditioning(2, 'base'), conditioning(2, 'region', mask=mask)]]
+    get_area_and_mult, get_result = samplers.get_area_and_mult, pool.get_result
+
+    def weigh(*arguments):
+        evaluation = get_area_and_mult(*arguments)
+        if torch.is_tensor(evaluation.mult):
+            weights.append(weakref.ref(evaluation.mult))
+        return evaluation
+
+    def prepare(device, index):
+        return samplers.prepare_cond_batch_inputs(models[index], conditions, x, t, {})
+
+    def evaluate(device, plan):
+        result = samplers.calc_cond_batch_prepared(models[devices.index(device)], plan)
+        assert plan.batches is None
+        del plan
+        if device == devices[0]:
+            consumed.set()
+            if failure:
+                raise ValueError('consumed plan failed')
+        else:
+            assert release.wait(10)
+        return result
+
+    def collect(device):
+        if device == devices[1]:
+            assert consumed.wait(10)
+            assert len(weights) == 2 and all(weight() is not None for weight in weights)
+            release.set()
+        return get_result(device)
+
+    monkeypatch.setattr(samplers, 'get_area_and_mult', weigh)
+    monkeypatch.setattr(pool, 'get_result', collect)
+    try:
+        jobs = ordered_device_jobs(pool, devices, range(2), evaluate, prepare=prepare)
+        if failure:
+            with pytest.raises(ValueError, match='consumed plan failed'):
+                list(jobs)
+        else:
+            for result in jobs:
+                torch.testing.assert_close(result[0], x + 2, rtol=0, atol=1e-6)
+            del result
+        assert [model.calls for model in models] == [[(1, ['base'], [0])]] * 2
+        assert all(weight() is None for weight in weights)
+    finally:
+        release.set()
+        pool.shutdown()
+
+
 def group(offset):
     result = hooks.HookGroup()
     result.add(hooks.TransformerOptionsHook({'offset': offset}))
