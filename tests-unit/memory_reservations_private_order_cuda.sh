@@ -8,7 +8,7 @@
 # memory_reservations_concurrent_cuda.py of the tree this file is in, fresh each time.
 # Run alone on the device.
 #
-#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z P, default A B C]
+#   memory_reservations_private_order_cuda.sh <python> <directory for the logs> <tree without the wait> <tree with it> [sets, of A B C Z P D, default A B C]
 #
 # Set B, the library, one job with the scratch of every stream held, so that every layer
 # takes memory of its own on the streams in turn, every layer held back by a sleep
@@ -66,7 +66,14 @@
 # process of this set may find. A process that stalls is treated as in set Z, and
 # everything stops at the second stall of an arm.
 #
-# Six processes at most for A, B and C, twenty for Z and fifteen for P, each once.
+# Set D, the delay alone as in set P, in five pairs: both threads in the default stream
+# (default) and both in one stream made for it (shared), the first of a pair default
+# and shared in turn:
+#
+#   d-1-default d-1-shared    d-2-shared d-2-default    d-3-default d-3-shared
+#   d-4-shared d-4-default    d-5-default d-5-shared
+#
+# Six processes at most for A, B and C, twenty for Z, fifteen for P and ten for D, each once.
 #
 # The model alone, which PyTorch's forwards are compared with, is a forward with every
 # weight resident on the device, read back as the host has it, and left untouched; the
@@ -113,9 +120,9 @@
 # Exit 0: every process of the sets was begun, and something was found in the ones named
 # last. 2: every process ran and none found anything. 3: nothing ran. 4: stopped. 5: a
 # process of set Z that waits found something. 6: every process was begun, none found
-# anything, and some of set Z or P stalled. 7: out of time. 8: a process stalled, and
-# it was not of set Z or P, the device did not come back, or it was the second of its
-# kind or arm.
+# anything, and some of set Z, P or D stalled. 7: out of time. 8: a process stalled,
+# and it was not of set Z, P or D, the device did not come back, or it was the second of
+# its kind or arm.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=$(cd "$HERE/.." && pwd)
@@ -125,7 +132,7 @@ START=$(date +%s)
 ALL=570 EACH=60 WATCH=40 ROUNDS=12
 # The milliseconds a sleep holds a layer back: what the lag's products take for a layer on an RTX 5070 Ti.
 SLEEP=9.0
-case $SETS in ''|*[!ABCZP]*) echo "STOP: the sets are of A, B, C, Z and P"; exit 3 ;; esac
+case $SETS in ''|*[!ABCZPD]*) echo "STOP: the sets are of A, B, C, Z, P and D"; exit 3 ;; esac
 BASE_TREE=$(cd "$BASE_TREE" 2>/dev/null && pwd) && WAIT_TREE=$(cd "$WAIT_TREE" 2>/dev/null && pwd) || { echo "STOP: a tree of the library is not there"; exit 3; }
 mkdir -p "$LOGS" && : > "$LOGS/denominators.txt" || exit 3
 unset PYTHONHOME PYTHONPATH PYTORCH_CUDA_ALLOC_CONF PYTORCH_ALLOC_CONF
@@ -446,7 +453,7 @@ step() {
         torch)
             arm=wait_${check[5]} second="the second that $( [ "${check[5]}" = 1 ] && echo waits || echo "does not wait" )"
             cell="set $(echo "${mine:0:1}" | tr a-z A-Z), reading behind the copy $( [ "${check[7]}" = 1 ] && echo made || echo "left out" ), $( [ "${check[5]}" = 1 ] && echo with || echo without ) the wait" ;;
-        delays) arm=$ARM second="the second of the arm $ARM" cell="set P, arm $ARM" ;;
+        delays) arm=${mine:0:1}_$ARM second="the second of the arm $ARM" cell="set $(echo "${mine:0:1}" | tr a-z A-Z), arm $ARM" ;;
         *) arm=library second="the second of the library" ;;
     esac
     [ -n "$cell" ] && echo "{\"name\": \"$mine\", \"kind\": \"${check[0]}\", \"cell\": \"$cell\"}" >> "$LOGS/denominators.txt"
@@ -504,25 +511,32 @@ case $SETS in *Z*)
     GOES_ON=0
     echo "set Z: lines of the driver in the kernel log since this began: $(kernel)" ;;
 esac
-case $SETS in *P*)
+# The processes of a set of the delay alone: the set's letter, then for each round its
+# number and its arms in order.
+delays() {
+    local letter=$1 prefix round number
+    shift
+    prefix=$(echo "$letter" | tr A-Z a-z)
     if [ "$(journalctl -k -n 1 --no-pager -q 2>/dev/null | wc -l)" = 0 ]; then
-        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set P" 4
+        echo "STOP: the kernel log cannot be read, so a line of the driver would not be seen"; ended "STOPPED before set $letter" 4
     fi
     GOES_ON=1 ROUNDS=48
-    for round in "1 shared own sleep" "2 own sleep shared" "3 sleep shared own" "4 shared sleep own" "5 own shared sleep"; do
+    for round in "$@"; do
         set -- $round
         number=$1
         shift
         for ARM in "$@"; do
             case $ARM in
-                sleep) step "p-$number-sleep" delays 2 sleep shared $(( ROUNDS * 8 )) -- --torch-only --products shared --lag-by sleep --lag-ms "$SLEEP" ;;
-                *) step "p-$number-$ARM" delays 2 products "$ARM" $(( ROUNDS * 8 )) -- --torch-only --products "$ARM" ;;
+                sleep) step "$prefix-$number-sleep" delays 2 sleep shared $(( ROUNDS * 8 )) -- --torch-only --products shared --lag-by sleep --lag-ms "$SLEEP" ;;
+                *) step "$prefix-$number-$ARM" delays 2 products "$ARM" $(( ROUNDS * 8 )) -- --torch-only --products "$ARM" ;;
             esac
         done
     done
     GOES_ON=0 ROUNDS=12 ARM=""
-    echo "set P: lines of the driver in the kernel log since this began: $(kernel)" ;;
-esac
+    echo "set $letter: lines of the driver in the kernel log since this began: $(kernel)"
+}
+case $SETS in *P*) delays P "1 shared own sleep" "2 own sleep shared" "3 sleep shared own" "4 shared sleep own" "5 own shared sleep" ;; esac
+case $SETS in *D*) delays D "1 default shared" "2 shared default" "3 default shared" "4 shared default" "5 default shared" ;; esac
 counted
 echo "PRIVATE-ORDER sets $SETS, $RAN processes, $( [ -n "$STALLED" ] && echo "stalled [${STALLED# }]" || echo "none stalled" ), something found in [${FOUND# }], $(( $(date +%s) - START )) s"
 [ -n "$FOUND" ] && exit 0
