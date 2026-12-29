@@ -16,6 +16,26 @@ from dinkster_inference import memory_reservations, model_management, sd, sd1_cl
 from dinkster_inference.block_placement import PlacementRefused
 
 
+@pytest.mark.parametrize("name", ["qwen3_4b", "qwen3_8b"])
+def test_klein_raw_generation_preserves_default_and_explicit_templates(name):
+    from dinkster_inference.text_encoders.flux import KleinTokenizer
+
+    tokenizer = KleinTokenizer(name=name)
+    raw = getattr(tokenizer, name)
+    for text in ("", "A red kite beside seven trees"):
+        expected = {name: raw.tokenize_with_weights(text, min_length=0, disable_weights=True)}
+        assert tokenizer.tokenize_with_weights(
+            text, skip_template=True, min_length=0, system_prompt="Do not insert a system turn"
+        ) == expected
+        explicit = {name: raw.tokenize_with_weights("prefix " + text + " suffix", min_length=0, disable_weights=True)}
+        assert tokenizer.tokenize_with_weights(
+            text, skip_template=True, llama_template="prefix {} suffix", min_length=0
+        ) == explicit
+        default = {name: raw.tokenize_with_weights(tokenizer.llama_template.format(text), disable_weights=True)}
+        assert tokenizer.tokenize_with_weights(text) == default
+        assert tokenizer.tokenize_with_weights(text, skip_template=False) == default
+
+
 @pytest.fixture
 def clip():
     torch.set_num_threads(1)

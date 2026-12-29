@@ -161,7 +161,10 @@ class KleinTokenizer(sd1_clip.SD1Tokenizer):
         super().__init__(embedding_directory=embedding_directory, tokenizer_data=tokenizer_data, name=name, tokenizer=tokenizer)
         self.llama_template = "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 
-    def tokenize_with_weights(self, text, return_word_ids=False, llama_template=None, system_prompt="", thinking=False, **kwargs):
+    def tokenize_with_weights(self, text, return_word_ids=False, llama_template=None, system_prompt="", thinking=False, skip_template=False, **kwargs):
+        if skip_template and llama_template is None:
+            llama_template = "{}"
+            system_prompt = ""
         if llama_template is None:
             llama_text = self.llama_template.format(text)
             if thinking:  # hybrid Qwen3 chat template: the model opens its own think block
