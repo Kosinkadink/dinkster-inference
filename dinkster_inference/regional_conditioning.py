@@ -262,13 +262,17 @@ def share_evaluations(hooked_to_run):
 def curve_keyframes(points):
     """Hook keyframes for a strength curve of (percent, multiplier) points.
 
-    Each point holds from its percent on, the start included. The multiplier is 1 before
-    the first point, and no point is guaranteed a step. A hook's strength is its base
-    strength times this multiplier at the sigma of every model call.
+    Each point holds from its percent on, the start included, and the first point's
+    multiplier also holds before it: a curve that starts off needs a point of zero at
+    percent 0. Without points the multiplier is 1. No point is guaranteed a step. A
+    hook's strength is its base strength times this multiplier at the sigma of every
+    model call.
     """
     points = sorted((float(percent), float(multiplier)) for percent, multiplier in points)
-    if not points or points[0][0] > 0.0:
-        points.insert(0, (0.0, 1.0))
+    if not points:
+        points = [(0.0, 1.0)]
+    elif points[0][0] > 0.0:
+        points.insert(0, (0.0, points[0][1]))
     keyframes = dinkster_inference.hooks.HookKeyframeGroup()
     for percent, multiplier in points:
         keyframes.add(dinkster_inference.hooks.HookKeyframe(strength=multiplier, start_percent=percent, guarantee_steps=0))
