@@ -1,6 +1,6 @@
 import copy
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import functools
 import numbers
 import torch
@@ -587,18 +587,32 @@ class CLIP:
         self.cond_stage_model.reset_clip_options()
         self.cond_stage_model.set_clip_options({"mtp": mtp})
 
-        self.load_model(tokens)
-        device = self.patcher.load_device
-        self.cond_stage_model.set_clip_options({"layer": None})
-        self.cond_stage_model.set_clip_options({"execution_device": device})
+        with ExitStack() as execution:
+            if self.patcher.is_dynamic() and isinstance(self.cond_stage_model, sd1_clip.SD1ClipModel):
+                from dinkster_inference.text_encoders import llama
 
-        if state is None:
-            state = dinkster_inference.model_state.ModelState()
-            model_management.register_ephemeral_model(state)
-        state.owner = self.patcher
-        with model_management.cuda_device_context(device), dinkster_inference.ops.use_quantized_matmul(self.cond_stage_model, device):
-            self.cond_stage_model.set_clip_options({"model_state": state})
-            return self.cond_stage_model.generate(tokens, do_sample=do_sample, max_length=max_length, temperature=temperature, top_k=top_k, top_p=top_p, min_p=min_p, repetition_penalty=repetition_penalty, seed=seed, presence_penalty=presence_penalty, mtp=mtp)
+                encoder = getattr(self.cond_stage_model, self.cond_stage_model.clip)
+                transformer = getattr(encoder, "transformer", None)
+                if type(transformer) in (llama.Qwen3_06B, llama.Qwen3_4B, llama.Qwen3_8B):
+                    body = transformer.model
+                    fresh = (not self.patcher.model.dynamic_vbars.get(self.patcher.load_device)
+                             and not any(hasattr(module, "_v") for module in body.modules()))
+                    # Clones share slots. An incompatible existing layout stays
+                    # eager rather than inventing new spans over those slots.
+                    if fresh or llama.dense_decode_layout(body):
+                        execution.enter_context(llama.dense_generation_units(body))
+            self.load_model(tokens)
+            device = self.patcher.load_device
+            self.cond_stage_model.set_clip_options({"layer": None})
+            self.cond_stage_model.set_clip_options({"execution_device": device})
+
+            if state is None:
+                state = dinkster_inference.model_state.ModelState()
+                model_management.register_ephemeral_model(state)
+            state.owner = self.patcher
+            with model_management.cuda_device_context(device), dinkster_inference.ops.use_quantized_matmul(self.cond_stage_model, device):
+                self.cond_stage_model.set_clip_options({"model_state": state})
+                return self.cond_stage_model.generate(tokens, do_sample=do_sample, max_length=max_length, temperature=temperature, top_k=top_k, top_p=top_p, min_p=min_p, repetition_penalty=repetition_penalty, seed=seed, presence_penalty=presence_penalty, mtp=mtp)
 
     def decode(self, token_ids, skip_special_tokens=True):
         return self.tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens)

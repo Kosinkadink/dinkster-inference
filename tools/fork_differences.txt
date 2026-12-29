@@ -135,6 +135,7 @@ dinkster_inference/hooks.py
 # An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
 # Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
 # An outer generation runs its patcher's model before loading or changing options.
+# Ordinary dense Qwen selects compatible load-time units within its generation scope.
 dinkster_inference/sd.py
 # Text generation can use a scoped placement without replacing the shared transformer.
 # Default dense Qwen forwards caller state through the shared continuation codec.
@@ -169,6 +170,7 @@ dinkster_inference/ldm/flux/model.py
 # Shared RoPE uses FP32 broadcast multiplication so singleton-position CUDA capture avoids matmul dispatch.
 # Dense Qwen generation shares request-local snapshots between ordinary and range execution.
 # Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
+# Ordinary resident Qwen decode uses request-owned fixed KV and keyed replay without changing model defaults.
 dinkster_inference/text_encoders/llama.py
 # Explicit raw Klein generation skips chat templates without changing diffusion encoding defaults.
 dinkster_inference/text_encoders/flux.py

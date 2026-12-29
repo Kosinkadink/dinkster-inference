@@ -44,6 +44,213 @@ def test_range_evidence_matches_independent_full_forward(model):
     assert not result["performance_measured"]
 
 
+@pytest.mark.parametrize("loaded", ["fresh", "existing", "clone", "pressure"])
+def test_ordinary_decode_uses_only_compatible_load_time_units(monkeypatch, tmp_path, loaded):
+    from dinkster_inference import model_management, model_patcher, model_prefetch, sd, sd1_clip
+    from dinkster_inference.model_state import ModelState, SAVED_STATES
+    from dinkster_inference.text_encoders import llama
+    from dinkster_inference.text_encoders.token_stream import stream_generated_tokens
+    from tools.qwen_checkpoint_probe import qwen_model
+
+    # Real dynamic loading and Qwen math; only native VBAR allocation and CUDA
+    # graph submission are simulated. Larger projections expose size-sort order.
+    torch.set_num_threads(1)
+    model = qwen_model(dict(
+        model_type="qwen3", vocab_size=67, hidden_size=128,
+        intermediate_size=192, num_hidden_layers=3,
+        num_attention_heads=2, num_key_value_heads=1,
+        max_position_embeddings=64, rms_norm_eps=1e-6, rope_theta=1000000.0,
+    ), torch.bfloat16, "cpu")
+    generator = torch.Generator().manual_seed(37)
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.02)
+            if "norm" in name:
+                parameter.add_(1)
+
+    class Bar:
+        offset = 0
+        base_addr = 0
+        max_size = 32 << 20
+
+        def set_watermark(self, size):
+            pass
+
+        def get_watermark(self):
+            return 1
+
+        def get_residency(self):
+            return [0 if loaded == "pressure" else 1]
+
+        def alloc(self, size):
+            self.offset = (self.offset + 511) & ~511
+            address = self.offset
+            self.offset += size
+            return self, address, size
+
+        def close(self):
+            pass
+
+        def prioritize(self):
+            pass
+
+        def loaded_size(self):
+            return 0
+
+    class DynamicCPU(model_patcher.ModelPatcherDynamic):
+        def __new__(cls, *args, **kwargs):
+            return object.__new__(cls)
+
+        def _vbar_get(self, create=False):
+            if create and not self.model.dynamic_vbars:
+                self.model.dynamic_vbars[self.load_device] = Bar()
+            return self.model.dynamic_vbars.get(self.load_device)
+
+        def partially_unload(self, *args, **kwargs):
+            return self.restore_loaded_backups()
+
+    monkeypatch.setattr(model_patcher, "ModelPatcherDynamic", DynamicCPU)
+    monkeypatch.setattr(model_patcher, "CoreModelPatcher", DynamicCPU)
+    monkeypatch.setattr("dinkster_aimdo.host_buffer.HostBuffer", lambda *args: SimpleNamespace(size=0))
+    target = SimpleNamespace(
+        clip=sd1_clip.SD1ClipModel,
+        tokenizer=lambda **kwargs: SimpleNamespace(state_dict=lambda: {}),
+        params=dict(clip_model=sd1_clip.SDClipModel, model_class=lambda *args: model,
+                    textmodel_json_config={}, special_tokens={"pad": -1}, freeze=False),
+    )
+    # Keep constructor loading separate, as on CUDA with CPU-offloaded weights.
+    clip = sd.CLIP(target, model_options={"dtype": torch.bfloat16, "initial_device": torch.device("meta")})
+    prompt = [3, 11, 5, 23]
+    tokens = lambda ids: {"l": [[(token, 1.0) for token in ids]]}
+    options = dict(do_sample=False, max_length=6, seed=37)
+
+    def flash_reference(query, key, value, seqlen):
+        length = int(seqlen[0])
+        return torch.nn.functional.scaled_dot_product_attention(
+            query.transpose(1, 2), key[:, :length].transpose(1, 2),
+            value[:, :length].transpose(1, 2), enable_gqa=True,
+        ).transpose(1, 2)
+
+    monkeypatch.setattr(llama, "generate_dtype", lambda device: torch.bfloat16)
+    monkeypatch.setattr(llama.comfy_kitchen, "flash_attention_decode_is_available", lambda device: True)
+    monkeypatch.setattr(llama.comfy_kitchen, "flash_attention_decode", flash_reference)
+    monkeypatch.setattr(model_prefetch, "malloc_graph_enabled", lambda device: True)
+    monkeypatch.setattr(model_prefetch, "malloc_graph_begin", lambda device: None)
+    monkeypatch.setattr(model_prefetch, "malloc_graph_end", lambda: None)
+    monkeypatch.setattr(model_management, "NUM_STREAMS", 1)
+    original_init = llama.DenseGenerate.init_kv_cache
+
+    def cpu_cache(self, *args):
+        with pytest.MonkeyPatch.context() as hardware:
+            hardware.setattr(model_management, "is_device_cuda", lambda device: True)
+            return original_init(self, *args)
+
+    monkeypatch.setattr(llama.DenseGenerate, "init_kv_cache", cpu_cache)
+    original_pop = model_prefetch.prefetch_queue_pop
+    calls, owners = [], []
+
+    def observe(*args, **kwargs):
+        if kwargs.get("graph_key") is not None:
+            calls.append(kwargs["graph_key"])
+            owners.append(weakref.ref(args[2]))
+        return original_pop(*args, **kwargs)
+
+    monkeypatch.setattr(model_prefetch, "prefetch_queue_pop", observe)
+    try:
+        with torch.inference_mode():
+            expected = model.generate(
+                embeds=model.get_input_embeddings()(torch.tensor([prompt])),
+                stop_tokens=[], execution_dtype=torch.bfloat16, **options,
+            )
+            if loaded in ("existing", "clone"):
+                clip.load_model(tokens(prompt))
+                assert not llama.dense_decode_layout(model.model)
+                if loaded == "clone":
+                    clip = clip.clone()
+            state, output = ModelState(), []
+            for count in (2, 1, 3):
+                supplied = tokens(prompt if not output else [])
+                original = copy.deepcopy(supplied)
+                output += clip.generate(supplied, state=state, **{**options, "max_length": count})
+                assert supplied == original
+                assert state.metadata["length"] == len(prompt) + len(output) - 1
+                assert state.metadata["pending"] == output[-1:]
+                assert all(tensor.device.type == "cpu" for tensor in state.tensors.values())
+                path = tmp_path / "decode.safetensors"
+                asyncio.run(state.save_async(path))
+                SAVED_STATES.pop(str(path))
+                state = ModelState.open(path, create="never")
+                assert model.model.get_dynamic_vram__units() == ([], [])
+                assert not model.model.fixed_kv and not model.model.graph_dynamic_vbar_blocks
+            assert output == expected
+            assert llama.dense_decode_layout(model.model) is (loaded in ("fresh", "pressure"))
+            assert bool(calls) is (loaded == "fresh")
+            assert all(reference() is None for reference in owners)
+            if loaded == "fresh":
+                for layer in model.model.layers:
+                    bar, address, size = layer._v_block
+                    output_projection = layer.self_attn.o_proj._v
+                    assert output_projection[0] is bar
+                    assert address <= output_projection[1] < output_projection[1] + output_projection[2] <= address + size
+                # Same token buffers must produce the same key across decode
+                # steps, despite changing positions, values and cache lengths.
+                assert calls[-6:-3] == calls[-3:]
+            preserved = state.copy()
+            followup = [41, 7]
+            reference = model.generate(
+                embeds=model.get_input_embeddings()(torch.tensor([prompt + output + followup])),
+                stop_tokens=[], execution_dtype=torch.bfloat16, **options,
+            )
+            assert clip.generate(tokens(followup), state=state.copy(), **options) == reference
+
+            def fail(_tokens):
+                if len(_tokens) == 3:
+                    raise RuntimeError("decode cancelled")
+
+            with stream_generated_tokens(fail), pytest.raises(RuntimeError, match="decode cancelled"):
+                clip.generate(tokens([]), state=state, **options)
+            assert state.metadata == preserved.metadata
+            for name in state.tensors:
+                torch.testing.assert_close(state.tensors[name], preserved.tensors[name], rtol=0, atol=0)
+            assert clip.generate(tokens(prompt), **options) == expected
+            assert all(reference() is None for reference in owners)
+            if loaded == "fresh":
+                # Captured kernels skip Python, so a changed norm setting must
+                # invalidate a layer key even while the input addresses stay put.
+                changed = False
+                before = len(calls)
+                norm = model.model.layers[0].input_layernorm
+                original_eps = norm.eps
+
+                def change_norm(ids):
+                    nonlocal changed
+                    if len(ids) == 2:
+                        norm.eps = 0.05
+                        changed = True
+
+                try:
+                    with stream_generated_tokens(change_norm):
+                        clip.generate(tokens(prompt), **options)
+                    assert changed and calls[before] != calls[before + 3]
+                finally:
+                    norm.eps = original_eps
+                calls.clear()
+                with norm.register_forward_hook(lambda *args: None):
+                    assert clip.generate(tokens(prompt), **options) == expected
+                assert not calls
+                # A partially described o_proj must invalidate eligibility,
+                # including when the source already owns otherwise valid units.
+                layer = model.model.layers[0]
+                bar, address, size = layer._v_block
+                layer._v_block = (bar, address + 512, size - 512)
+                calls.clear()
+                assert clip.generate(tokens(prompt), **options) == expected
+                assert not calls
+    finally:
+        model_management.unload_model_and_clones(clip.patcher, all_devices=True)
+    assert not torch.cuda.is_initialized()
+
+
 @pytest.mark.parametrize("sample", [False, True])
 @pytest.mark.parametrize("tied", [False, True])
 @pytest.mark.parametrize("fixed", [False, True])
