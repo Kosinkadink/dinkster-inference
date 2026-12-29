@@ -41,13 +41,6 @@ def fixture(adapter):
                        y=torch.randn(1, 7), guidance=torch.tensor([3.5]))
 
 
-def on_device(model):
-    """Marks every block as a loaded patcher does when none of its weights is under a VBAR."""
-    for name in ("blocks", "double_blocks", "single_blocks"):
-        for block in getattr(model, name, ()):
-            block._v_block = None
-
-
 def test_named_ring_requires_only_missing_callbacks(monkeypatch):
     root = nn.Module()
     root.diffusion_model, _ = fixture(h3)
@@ -150,8 +143,6 @@ def test_forward_after_worker_failure(adapter, mode, failure, execution_route, j
             options["transformer_options"]["prefetch_dynamic_vbars"] = True
             if jobs == "group":
                 options["transformer_options"]["sequence_group_jobs"] = True
-                for patcher in clones.values():
-                    on_device(patcher.model.diffusion_model)
             if execution_route == "streaming":
                 options["transformer_options"]["block_streaming"] = True
             elif execution_route == "graph_fallback":
@@ -239,8 +230,6 @@ def test_group_jobs_end_with_the_forward(leaving, monkeypatch):
             options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
             options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True,
                                                   sequence_group_jobs=True)
-            for patcher in clones.values():
-                on_device(patcher.model.diffusion_model)
             wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
             caller = threading.get_ident()
             failing = [True]
@@ -312,13 +301,14 @@ class VBAR:
 
 
 @pytest.mark.parametrize("layout, peer_jobs", [
-    # Each rank's two blocks as (address, length) in a VBAR whose second page is not on the device.
+    # A module of each of a rank's two blocks as (address, length) in a VBAR whose second page
+    # is not on the device.
     ("no VBAR", 1),
     ("resident", 1),
     ("peer block ends in an absent page", 2),
     ("first rank's block starts in an absent page", 2),
     ("peer block past the VBAR's pages", 2),
-    ("never loaded", 2),
+    ("a weight of a peer's block on another device", 2),
 ])
 def test_group_jobs_only_while_every_block_is_on_its_device(layout, peer_jobs):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
@@ -345,14 +335,14 @@ def test_group_jobs_only_while_every_block_is_on_its_device(layout, peer_jobs):
                 "first rank's block starts in an absent page": ([(0, PAGE), (2 * PAGE - 1, PAGE)], [(0, 1), (0, 1)]),
                 "peer block past the VBAR's pages": ([(0, PAGE), (2 * PAGE, PAGE)], [(0, 1), (2 * PAGE, PAGE + 1)]),
             }
-            if layout == "no VBAR":
-                for patcher in clones.values():
-                    on_device(patcher.model.diffusion_model)
-            elif layout != "never loaded":
+            if layout == "a weight of a peer's block on another device":
+                peer[1].register_buffer("elsewhere", torch.empty(1, device="meta"), persistent=False)
+            elif layout != "no VBAR":
                 for blocks, rank_spans in zip((first, peer), spans[layout]):
                     vbar = VBAR()
                     for block, (address, length) in zip(blocks, rank_spans):
-                        block._v_block = (vbar, vbar.base_addr + address, length)
+                        linear = next(module for module in block.modules() if isinstance(module, nn.Linear))
+                        linear._v = (vbar, vbar.base_addr + address, length)
 
             def kernel(q, k, v, scale=None):
                 scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
