@@ -4,7 +4,7 @@ import threading
 
 import torch
 
-from dinkster_inference import model_management, model_prefetch, memory_reservations
+from dinkster_inference import model_management, model_prefetch, memory_reservations, patcher_extension
 from dinkster_inference.ldm.modules import sequence_split
 from dinkster_inference.ldm.modules.sequence_exchange import _shares
 from dinkster_inference.ldm.modules.sequence_split import SplitRefused
@@ -27,10 +27,26 @@ def _post_exchange(block, x, t_emb, segments, rope, options):
             or not model_prefetch.diffusion_graph_layout_compatible([block])
             or not sequence_split._on_device([block], x.device)
             or any(type(row) is not int for _, _, row in segments)
-            or any(options.get(name) for name in ("patches", "wrappers", "callbacks", "hooks",
+            or any(options.get(name) for name in ("patches", "callbacks", "hooks",
                                                   "context_window_mapping", "context_handler",
                                                   "seamless_tiling", "torus", "distributed", "sequence_parallel"))):
         return None
+    wrappers = options.get("wrappers", {})
+    if wrappers:
+        run = options.get(RUN)
+        if (type(run) is not sequence_split.SequenceRun or type(run.split) is not SequenceSplit
+                or run.split.mode != "ring"):
+            return None
+        kind = patcher_extension.WrappersMP.CALC_COND_BATCH
+        if (not isinstance(wrappers, dict) or set(wrappers) != {kind}
+                or not isinstance(wrappers[kind], dict) or set(wrappers[kind]) != {RUN}):
+            return None
+        owned = wrappers[kind][RUN]
+        # Accept the sampler registration only for this active split, never its name alone.
+        if (not isinstance(owned, (list, tuple)) or len(owned) != 1
+                or getattr(owned[0], "__self__", None) is not run.split
+                or getattr(owned[0], "__func__", None) is not sequence_split.SequenceSplit.calc_cond_batch):
+            return None
     recorder = model_prefetch.MALLOC_GRAPHS.get(threading.get_ident())
     if recorder is not None and recorder._comfy_active:
         return None

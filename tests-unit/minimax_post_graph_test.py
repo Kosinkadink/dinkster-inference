@@ -13,8 +13,9 @@ from dinkster_inference.cli_args import args as cli_args
 
 cli_args.cpu = True
 
-from dinkster_inference import graph_memory, model_management, model_prefetch
+from dinkster_inference import graph_memory, model_management, model_prefetch, patcher_extension, sampler_helpers
 from dinkster_inference.ldm.minimax import model, sequence_split
+from dinkster_inference.model_patcher import ModelPatcher
 
 
 class _CudaRows(torch.Tensor):
@@ -48,9 +49,11 @@ def test_post_exchange_refreshes_live_inputs_and_retires_changed_graphs(monkeypa
         def __init__(self):
             self.tape = []
             self.resets = 0
+            self.replays = 0
             captures.append(self)
 
         def replay(self):
+            self.replays += 1
             for func, args, kwargs, destination in self.tape:
                 destination.copy_(func(*args, **kwargs))
 
@@ -90,7 +93,16 @@ def test_post_exchange_refreshes_live_inputs_and_retires_changed_graphs(monkeypa
     block = model.DiTBlock(8, 2, 4, 12, 8, 1e-6, 1e-6,
                            dtype=torch.float32, device="cpu", operations=torch.nn)
     block._v_block = "resident"
-    options = {"_h3_post_exchange": sequence_split._post_exchange}
+    root = torch.nn.Module()
+    root.diffusion_model = torch.nn.Module()
+    root.diffusion_model.blocks = torch.nn.ModuleList([block])
+    cpu = torch.device("cpu")
+    split = sequence_split.SequenceSplit("ring", torch.add, None)
+    patcher, _ = split.install(ModelPatcher(root, cpu, cpu), {"double_block": [block]})
+    sampler_helpers.prepare_model_patcher(patcher, {}, patcher.model_options)
+    run_context = sequence_split.sequence_split.SequenceRun(split, {cpu: patcher}, None)
+    options = {**patcher.model_options["transformer_options"], sequence_split.RUN: run_context,
+               "_h3_post_exchange": sequence_split._post_exchange}
     generator = torch.Generator().manual_seed(91)
 
     def run(rows=5, segment_row=1, root=block):
@@ -124,6 +136,22 @@ def test_post_exchange_refreshes_live_inputs_and_retires_changed_graphs(monkeypa
             with block.attn.out_proj.register_forward_hook(lambda *args: calls.append(1)):
                 run()
             assert len(captures) == 5 and calls == [1, 1]
+            owned_wrappers = options["wrappers"]
+            kind = patcher_extension.WrappersMP.CALC_COND_BATCH
+            other_split = sequence_split.SequenceSplit("ring", torch.add, None)
+            replays = sum(graph.replays for graph in captures)
+            for foreign in (
+                {kind: {sequence_split.RUN: [other_split.calc_cond_batch]}},
+                {kind: {sequence_split.RUN: [torch.add]}},
+                {kind: {sequence_split.RUN: [split.calc_cond_batch, torch.add]}},
+                {kind: {sequence_split.RUN: [split.calc_cond_batch], "foreign": [torch.add]}},
+                {kind: {sequence_split.RUN: [split.calc_cond_batch]}, "apply_model": {"foreign": [torch.add]}},
+            ):
+                options["wrappers"] = foreign
+                run(rows=7)
+                assert len(captures) == 5
+                assert sum(graph.replays for graph in captures) == replays
+            options["wrappers"] = owned_wrappers
             second = model.DiTBlock(8, 2, 4, 12, 8, 1e-6, 1e-6,
                                     dtype=torch.float32, device="cpu", operations=torch.nn)
             second._v_block = "other resident block"
