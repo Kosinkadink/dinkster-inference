@@ -4,6 +4,7 @@ import sys
 import threading
 import warnings
 import weakref
+from types import GetSetDescriptorType
 
 import comfy_kitchen as ck
 import torch
@@ -771,7 +772,7 @@ class GraphModuleMetadata:
         self.registrations = ()
         self.names = {}
         self.identities = {}
-        self.enumeration = (torch.nn.Module.modules, torch.nn.Module.named_modules)
+        self.enumeration = (torch.nn.Module.modules, torch.nn.Module.named_modules, torch.nn.Module.__getattr__)
         self.weight_signature = None
         self.weight_readers = ()
 
@@ -807,6 +808,51 @@ class GraphModuleMetadata:
             self.names[module] = names
         return names[2]
 
+    def plain_runtime_modules(self):
+        # A tree observation can cross only ordinary field reads. Descriptors,
+        # custom enumeration and adapters retain the later fresh observation.
+        classes, comfy_modules = set(), set()
+        for module, cls, _, _ in self.registrations:
+            if type(cls) is not type:
+                return None
+            if cls not in classes:
+                classes.add(cls)
+                for name, expected in (("__getattribute__", object.__getattribute__),
+                                       ("__getattr__", self.enumeration[2]),
+                                       ("modules", self.enumeration[0]),
+                                       ("named_modules", self.enumeration[1]),
+                                       ("__hash__", object.__hash__), ("__eq__", object.__eq__)):
+                    # Inspect raw class dictionaries: fetching a descriptor to
+                    # ask whether it is safe could itself run arbitrary code.
+                    value = next((base.__dict__[name] for base in cls.__mro__ if name in base.__dict__), None)
+                    if value is not expected:
+                        return None
+                for base in cls.__mro__:
+                    namespace = base.__dict__
+                    descriptor = namespace.get("__dict__")
+                    if descriptor is not None and type(descriptor) is not GetSetDescriptorType:
+                        return None
+                    for name in ("_v", "_v_block", "weight_function", "bias_function", "_dynamic_hook_adapters", "_comfy_graph", "_parameters", "_buffers", "_modules"):
+                        if name in namespace and type(namespace[name]) not in (type(None), tuple, list, dict, bool, int):
+                            return None
+            fields = module.__dict__
+            if (type(fields) is not dict or "modules" in fields or "named_modules" in fields
+                    or type(fields.get("_parameters")) is not dict
+                    or type(fields.get("_buffers")) is not dict
+                    or type(fields.get("_modules")) is not dict):
+                return None
+            if getattr(module, "_dynamic_hook_adapters", None) is not None:
+                return None
+            if hasattr(module, "_v"):
+                for name in ("weight_function", "bias_function"):
+                    functions = getattr(module, name, ())
+                    if type(functions) not in (tuple, list) or functions:
+                        return None
+                comfy_modules.add(module)
+        # Preserve repeated roots/children in the execution trees, even though
+        # registration witnesses contain each module only once.
+        return [module for tree in self.trees for module in tree if module in comfy_modules]
+
     def weights_unchanged(self):
         if self.weight_signature is None:
             return False
@@ -838,12 +884,13 @@ class GraphModuleMetadata:
         return True
 
 
-def _graph_weights(roots, *, recurse=True, copied_only=False, metadata=None):
+def _graph_weights(roots, *, recurse=True, copied_only=False, metadata=None, observed_trees=None):
     # VBAR placement signatures do not describe in-place weight updates or a
     # changed cast/patch function. Keep only identity/version metadata, not tensors.
     if not recurse or copied_only:
         metadata = None
-    trees = metadata.refresh(roots) if metadata is not None else (root.modules() if recurse else (root,) for root in roots)
+    trees = ((metadata.refresh(roots) if observed_trees is None else observed_trees) if metadata is not None
+             else (root.modules() if recurse else (root,) for root in roots))
     if metadata is not None and metadata.weights_unchanged():
         return metadata.weight_signature
     weights, readers = [], []
@@ -937,13 +984,25 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
     module_trees = (graph_metadata.refresh(prefetch_modules) if graph_metadata is not None
                     else tuple(tuple(root.modules()) for root in prefetch_modules if root is not None))
-    comfy_modules = [s for tree in module_trees for s in tree if hasattr(s, "_v")]
-    runtime_modules = ((s for tree in module_trees for s in tree) if graph_metadata is not None else
-                       (s for root in prefetch_modules if root is not None for s in root.modules()))
-    runtime_weights = (any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
-                       or any(getattr(s, "_dynamic_hook_adapters", None) is not None
-                              and s._dynamic_hook_adapters.selected(s) is not None
-                              for s in runtime_modules))
+    observed_trees = None
+    comfy_modules = None
+    if (enable_graph and graph_metadata is not None and type(module) is torch.nn.Module
+            and type(queue) in (list, _PrefetchQueue) and queue[0] is None
+            and not _graph_state().retired_prefetches
+            and all(type(module.__dict__.get(name)) is dict for name in ("_parameters", "_buffers", "_modules"))):
+        comfy_modules = graph_metadata.plain_runtime_modules()
+        if comfy_modules is not None:
+            observed_trees = module_trees
+    if comfy_modules is None:
+        comfy_modules = [s for tree in module_trees for s in tree if hasattr(s, "_v")]
+        runtime_modules = ((s for tree in module_trees for s in tree) if graph_metadata is not None else
+                           (s for root in prefetch_modules if root is not None for s in root.modules()))
+        runtime_weights = (any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
+                           or any(getattr(s, "_dynamic_hook_adapters", None) is not None
+                                  and s._dynamic_hook_adapters.selected(s) is not None
+                                  for s in runtime_modules))
+    else:
+        runtime_weights = False
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     # Retire the previous use before acquiring this use's graph pins. The same
     # root can transition from an eager queue head with no graph pins to replay.
@@ -988,17 +1047,20 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
     graph_hit = False
     graph = _graph_state().graphs.get(module, getattr(module, "_comfy_graph", None)) if enable_graph else None
     replaced = graph is not None
+    if type(graph) is not dict or type(graph.get("device", device)) is not torch.device or type(graph.get("ready", True)) is not bool:
+        observed_trees = None
     if graph is not None and (graph.get("owner", _graph_state().resources) is not _graph_state().resources
                               or graph.get("device", device) != device):
         graph = None
     if graph is not None and not graph.get("ready", True):
         _drop_graph(module)
         graph = None
+        observed_trees = None
     if runtime_weights:
         # A temporary wrapper makes this call eager without destroying a graph
         # that can become eligible again when the wrapper is removed.
         graph = None
-    if graph is not None and "weights" in graph and graph["weights"] != _graph_weights(prefetch_modules, metadata=graph_metadata):
+    if graph is not None and "weights" in graph and graph["weights"] != _graph_weights(prefetch_modules, metadata=graph_metadata, observed_trees=observed_trees):
         _drop_graph(module)
         graph = None
     # Page identity and callable identity do not establish effective weights.

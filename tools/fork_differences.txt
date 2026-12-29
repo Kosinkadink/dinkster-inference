@@ -57,6 +57,7 @@ dinkster_inference/controlnet.py
 # Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
 # Block runners retain native cast granularity and share feature selection with split ranks.
 # Grouped decode metadata plans revalidate ordered module registrations and current weight fields at use.
+# Graph hits share a registration observation only across ordinary reads without pending cleanup or callbacks.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.
