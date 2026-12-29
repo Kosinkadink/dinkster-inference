@@ -829,3 +829,4 @@ tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-workspace-reu
 tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-workspace-reuse-r-2-wait.txt
 tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-workspace-reuse-r-2-wait-utilization.txt
 tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-workspace-reuse-sha256.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-stalled-delays.txt

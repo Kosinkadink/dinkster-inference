@@ -1,0 +1,27 @@
+The delays the device had not finished in the three stalled two-thread processes that have marks, and what their threads handed over behind them.
+Made on the host from the markers of runs already recorded (two-jobs-four-cells 7872978c, two-jobs-zero-prefix fa50633e, two-jobs-stall 8f5e1401); no device.
+A delay is two products handed over one after the other. Times are the host's, from the mark ahead of the delay. 'reached' is what the device said of a mark about eight seconds before the watchdog ended the process.
+
+== two-jobs-four-cells/z-06-plain-no-wait: marks 166, not reached [157, 158, 161, 162, 163, 164, 165]
+ delays handed over in the process 16, of them with a block of the thread's own taken behind them before its next delay 3
+ delay of second, round 0 layer 6: mark ahead 156 reached at host 0.000 ms; behind the first product 157 reached False, handed over by 0.098 ms; behind the second 158 reached False, handed over by 0.159 ms
+      0.200 ms claim round 0 layer 7 stream 914648048 hold None
+      0.232 ms block of its own round 0 layer 7 stream 914648048 at 0x31c024000 33554432 bytes
+      0.242 ms copy round 0 layer 7 stream 914648048 to 0x31c024000: begun (mark 159) reached True, done (mark 160) reached True
+== two-jobs-zero-prefix/z-01-no-wait: marks 427, not reached [385, 386, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426]
+ delays handed over in the process 64, of them with a block of the thread's own taken behind them before its next delay 9
+ delay of second, round 3 layer 4: mark ahead 384 reached at host 0.000 ms; behind the first product 385 reached False, handed over by 0.055 ms; behind the second 386 reached False, handed over by 0.112 ms
+      0.141 ms claim round 3 layer 5 stream 981871184 hold None
+      0.169 ms block of its own round 3 layer 5 stream 981871184 at 0x31c1ce000 33554432 bytes
+      0.180 ms copy round 3 layer 5 stream 981871184 to 0x31c1ce000: begun (mark 387) reached True, done (mark 394) reached False
+      3.664 ms claim round 3 layer 6 stream 981871184 hold 127783648720560
+      3.671 ms copy round 3 layer 6 stream 981871184 to 0x310000000: begun (mark 400) reached False, done (mark 401) reached False
+      7.211 ms claim round 3 layer 7 stream 981857840 hold None
+      7.243 ms block of its own round 3 layer 7 stream 981857840 at 0x31e1ce000 33554432 bytes
+      7.252 ms copy round 3 layer 7 stream 981857840 to 0x31e1ce000: begun (mark 409) reached False, done (mark 412) reached False
+== two-jobs-stall/traced-2-all: marks 520, not reached [499, 501, 503, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519]
+ delays handed over in the process 80, of them with a block of the thread's own taken behind them before its next delay 5
+ delay of first, round 4 layer 6: mark ahead 498 reached at host 0.000 ms; behind the first product 499 reached False, handed over by 0.151 ms; behind the second 501 reached False, handed over by 0.292 ms
+      1.403 ms claim round 4 layer 7 stream 1238615392 hold None
+      1.600 ms block of its own round 4 layer 7 stream 1238615392 at 0x3160a4000 33554432 bytes
+      1.613 ms copy round 4 layer 7 stream 1238615392 to 0x3160a4000: begun (mark 502) reached True, done (mark 504) reached True
