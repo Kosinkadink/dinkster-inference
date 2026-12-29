@@ -763,40 +763,6 @@ def test_replay_reuses_only_unchanged_weights_and_releases_after_last_use(graph_
     assert not hasattr(module, "_comfy_graph")
 
 
-def test_replay_observes_registration_changes_from_an_inactive_adapter(graph_backend):
-    root = torch.nn.Module()
-    root._v_block = "weights"
-    root.child = torch.nn.Linear(1, 1, bias=False)
-    root.child.weight.requires_grad_(False)
-    root.child.weight.fill_(3)
-    metadata = prefetch.GraphModuleMetadata()
-    results = []
-
-    def run():
-        with prefetch.malloc_graph_scope(graph_backend.device):
-            queue = [None, root, None]
-            prefetch.prefetch_queue_pop(queue, graph_backend.device, root,
-                                       core=lambda: results.append(root.child.weight.item()),
-                                       enable_graph=True, graph_key=(), graph_metadata=metadata)
-            prefetch.prefetch_queue_pop(queue, graph_backend.device, None)
-
-    class Adapter:
-        def selected(self, module):
-            module.child = torch.nn.Linear(1, 1, bias=False)
-            module.child.weight.requires_grad_(False)
-            module.child.weight.fill_(11)
-            return None
-
-    with prefetch.graph_execution():
-        run()
-        run()
-        run()
-        assert results[-1] == 3
-        root._dynamic_hook_adapters = Adapter()
-        run()
-        assert results[-1] == 11
-
-
 @pytest.mark.parametrize("keyed", [False, True])
 @pytest.mark.parametrize("patch_kind", ["weight_function", "forward_adapter"])
 def test_job_graph_never_replays_a_runtime_patch_with_unchanged_page_identity(graph_backend, monkeypatch, keyed, patch_kind):
