@@ -1,0 +1,85 @@
+dinkster-inference 43528b53a7743b05eade67c64b07f053658352a4, torch 2.16.0+cu132, CUDA devices visible 0
+== ordinary patcher (hooks patch weights)
+PASS sampling without regions: max_abs_difference_from_reference=6.91989167744822e-07
+PASS strengths: two masked regions with a LoRA each, one at region strength 0.6: max_abs_difference_from_reference=8.093607259951341e-07; effect_of_the_regions=2.735986944734425; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[3, 3, 3, 3, 3, 3, 3, 3]; positive_evaluations_expected=[3, 3, 3, 3, 3, 3, 3, 3]
+PASS strengths: fractional masks that overlap above full coverage: max_abs_difference_from_reference=9.632419049054874e-07; effect_of_the_regions=2.358891736542624; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[3, 3, 3, 3, 3, 3, 3, 3]; positive_evaluations_expected=[3, 3, 3, 3, 3, 3, 3, 3]
+PASS strengths: one weight per latent frame: max_abs_difference_from_reference=8.70865408231225e-07; effect_of_the_regions=2.3982927377072762; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]
+PASS strengths: one weight per source frame, with a mask: max_abs_difference_from_reference=9.141018351144226e-07; effect_of_the_regions=2.2344697671159794; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[3, 3, 3, 3, 3, 3, 3, 3]; positive_evaluations_expected=[3, 3, 3, 3, 3, 3, 3, 3]
+PASS strengths: a LoRA whose strength curve is off, then on: max_abs_difference_from_reference=6.225546065330434e-07; effect_of_the_regions=1.81873388834387; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 2, 2, 2, 2]; positive_evaluations_expected=[1, 1, 1, 1, 2, 2, 2, 2]
+PASS no-op: a region whose LoRA is at strength 0: max_abs_difference_from_reference=6.91989167744822e-07; effect_of_the_regions=0.0; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 1, 1, 1, 1]; positive_evaluations_expected=[1, 1, 1, 1, 1, 1, 1, 1]; bit_identical_to_sampling_without_regions=True
+PASS no-op: a region whose frame weights are all 0: max_abs_difference_from_reference=6.91989167744822e-07; effect_of_the_regions=0.0; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 1, 1, 1, 1]; positive_evaluations_expected=[1, 1, 1, 1, 1, 1, 1, 1]; bit_identical_to_sampling_without_regions=True
+PASS no-op: a region at region strength 0: max_abs_difference_from_reference=6.91989167744822e-07; effect_of_the_regions=0.0; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 1, 1, 1, 1]; positive_evaluations_expected=[1, 1, 1, 1, 1, 1, 1, 1]; bit_identical_to_sampling_without_regions=True
+PASS order: stacks A,B and B,A in two regions: max_abs_difference_from_reference=6.464015052110028e-07; effect_of_the_regions=2.9590584946022194; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]
+PASS order: stacks B,A and A,B in two regions: max_abs_difference_from_reference=7.93416929045776e-07; effect_of_the_regions=2.9590584946022194; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]
+PASS order: one LoRA twice in a stack: max_abs_difference_from_reference=8.800467994340977e-07; effect_of_the_regions=3.1305895019833025; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]
+PASS order: one hook group on two regions: max_abs_difference_from_reference=7.572807803057913e-07; effect_of_the_regions=2.9590584946022194; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]
+PASS window slices, overlapping: strengths: one weight per latent frame: max_abs_difference_from_reference=8.70865408231225e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=32; restored=True
+PASS window slices, strided: strengths: one weight per latent frame: max_abs_difference_from_reference=8.70865408231225e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=32; restored=True
+PASS window slices, overlapping: strengths: one weight per source frame, with a mask: max_abs_difference_from_reference=9.141018351144226e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=48; restored=True
+PASS window slices, strided: strengths: one weight per source frame, with a mask: max_abs_difference_from_reference=9.141018351144226e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=48; restored=True
+PASS window slices, overlapping: strengths: a LoRA whose strength curve is off, then on: max_abs_difference_from_reference=6.225546065330434e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=32; restored=True
+PASS window slices, strided: strengths: a LoRA whose strength curve is off, then on: max_abs_difference_from_reference=6.225546065330434e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=32; restored=True
+PASS window slices, overlapping: order: stacks A,B and B,A in two regions: max_abs_difference_from_reference=6.464015052110028e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=48; restored=True
+PASS window slices, strided: order: stacks A,B and B,A in two regions: max_abs_difference_from_reference=6.464015052110028e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=48; restored=True
+PASS repeated sampling from one guider and conditioning: order: stacks A,B and B,A in two regions: second_sampling_bit_identical_to_first=True; second_sampling_makes_the_same_model_calls=True; max_abs_difference_from_reference=6.464015052110028e-07; restored=True
+PASS information: the two regions' stack orders exchanged: max_abs_difference_between_the_two_orders=9.5367431640625e-07; bit_identical=False
+MUTATION evaluations without weight are run: 2 checks fail
+    no-op: a region whose frame weights are all 0
+    no-op: a region at region strength 0
+MUTATION no evaluation serves another: 3 checks fail
+    strengths: a LoRA whose strength curve is off, then on
+    no-op: a region whose LoRA is at strength 0
+    order: one hook group on two regions
+MUTATION a region keeps the whole latent's mask inside a window: 1 checks fail
+    raised after 13 checks
+MUTATION frame weights are applied from the last frame: 6 checks fail
+    strengths: one weight per latent frame
+    strengths: one weight per source frame, with a mask
+    window slices, overlapping: strengths: one weight per latent frame
+    window slices, strided: strengths: one weight per latent frame
+    window slices, overlapping: strengths: one weight per source frame, with a mask
+    window slices, strided: strengths: one weight per source frame, with a mask
+== dynamic patcher (hooks run as bypass adapters)
+PASS sampling without regions: max_abs_difference_from_reference=6.91989167744822e-07
+PASS strengths: two masked regions with a LoRA each, one at region strength 0.6: max_abs_difference_from_reference=9.54158918542447e-07; effect_of_the_regions=2.735986944734425; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[3, 3, 3, 3, 3, 3, 3, 3]; positive_evaluations_expected=[3, 3, 3, 3, 3, 3, 3, 3]; dynamic_patcher_kept=True
+PASS strengths: fractional masks that overlap above full coverage: max_abs_difference_from_reference=7.929216070401424e-07; effect_of_the_regions=2.358891736542624; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[3, 3, 3, 3, 3, 3, 3, 3]; positive_evaluations_expected=[3, 3, 3, 3, 3, 3, 3, 3]; dynamic_patcher_kept=True
+PASS strengths: one weight per latent frame: max_abs_difference_from_reference=8.540692677527773e-07; effect_of_the_regions=2.3982927377072762; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]; dynamic_patcher_kept=True
+PASS strengths: one weight per source frame, with a mask: max_abs_difference_from_reference=8.688971377956989e-07; effect_of_the_regions=2.2344697671159794; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[3, 3, 3, 3, 3, 3, 3, 3]; positive_evaluations_expected=[3, 3, 3, 3, 3, 3, 3, 3]; dynamic_patcher_kept=True
+PASS strengths: a LoRA whose strength curve is off, then on: max_abs_difference_from_reference=6.757565440551616e-07; effect_of_the_regions=1.81873388834387; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 2, 2, 2, 2]; positive_evaluations_expected=[1, 1, 1, 1, 2, 2, 2, 2]; dynamic_patcher_kept=True
+PASS no-op: a region whose LoRA is at strength 0: max_abs_difference_from_reference=6.91989167744822e-07; effect_of_the_regions=0.0; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 1, 1, 1, 1]; positive_evaluations_expected=[1, 1, 1, 1, 1, 1, 1, 1]; dynamic_patcher_kept=True; bit_identical_to_sampling_without_regions=True
+PASS no-op: a region whose frame weights are all 0: max_abs_difference_from_reference=6.91989167744822e-07; effect_of_the_regions=0.0; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 1, 1, 1, 1]; positive_evaluations_expected=[1, 1, 1, 1, 1, 1, 1, 1]; dynamic_patcher_kept=True; bit_identical_to_sampling_without_regions=True
+PASS no-op: a region at region strength 0: max_abs_difference_from_reference=6.91989167744822e-07; effect_of_the_regions=0.0; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[1, 1, 1, 1, 1, 1, 1, 1]; positive_evaluations_expected=[1, 1, 1, 1, 1, 1, 1, 1]; dynamic_patcher_kept=True; bit_identical_to_sampling_without_regions=True
+PASS order: stacks A,B and B,A in two regions: max_abs_difference_from_reference=7.923565510381536e-07; effect_of_the_regions=2.9590584946022194; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]; dynamic_patcher_kept=True; adapter_multipliers_in_run_order_per_call=[[-0.5, 0.8], [0.8, -0.5]]; adapter_order_as_declared_every_step=True; same_adapters_on_every_layer=True
+PASS order: stacks B,A and A,B in two regions: max_abs_difference_from_reference=6.46401505655092e-07; effect_of_the_regions=2.9590584946022194; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]; dynamic_patcher_kept=True; adapter_multipliers_in_run_order_per_call=[[-0.5, 0.8], [0.8, -0.5]]; adapter_order_as_declared_every_step=True; same_adapters_on_every_layer=True
+PASS order: one LoRA twice in a stack: max_abs_difference_from_reference=6.318955096951129e-07; effect_of_the_regions=3.1305895019833025; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]; dynamic_patcher_kept=True; adapter_multipliers_in_run_order_per_call=[[0.8, 0.3]]; adapter_order_as_declared_every_step=True; same_adapters_on_every_layer=True
+PASS order: one hook group on two regions: max_abs_difference_from_reference=7.923565510381536e-07; effect_of_the_regions=2.9590584946022194; restored=True; steps_with_model_calls=8; positive_evaluations_per_step=[2, 2, 2, 2, 2, 2, 2, 2]; positive_evaluations_expected=[2, 2, 2, 2, 2, 2, 2, 2]; dynamic_patcher_kept=True; adapter_multipliers_in_run_order_per_call=[[0.8, -0.5]]; adapter_order_as_declared_every_step=True; same_adapters_on_every_layer=True
+PASS window slices, overlapping: strengths: one weight per latent frame: max_abs_difference_from_reference=8.540692677527773e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=32; restored=True
+PASS window slices, strided: strengths: one weight per latent frame: max_abs_difference_from_reference=8.540692677527773e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=32; restored=True
+PASS window slices, overlapping: strengths: one weight per source frame, with a mask: max_abs_difference_from_reference=8.688971377956989e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=48; restored=True
+PASS window slices, strided: strengths: one weight per source frame, with a mask: max_abs_difference_from_reference=8.688971377956989e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=48; restored=True
+PASS window slices, overlapping: strengths: a LoRA whose strength curve is off, then on: max_abs_difference_from_reference=6.757565440551616e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=32; restored=True
+PASS window slices, strided: strengths: a LoRA whose strength curve is off, then on: max_abs_difference_from_reference=6.757565440551616e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=32; restored=True
+PASS window slices, overlapping: order: stacks A,B and B,A in two regions: max_abs_difference_from_reference=7.923565510381536e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[4, 5]; frames_per_model_call_expected=[4, 5]; model_calls=48; restored=True
+PASS window slices, strided: order: stacks A,B and B,A in two regions: max_abs_difference_from_reference=7.923565510381536e-07; max_abs_difference_from_whole_latent=0.0; frames_per_model_call=[3, 4]; frames_per_model_call_expected=[3, 4]; model_calls=48; restored=True
+PASS repeated sampling from one guider and conditioning: order: stacks A,B and B,A in two regions: second_sampling_bit_identical_to_first=True; second_sampling_makes_the_same_model_calls=True; max_abs_difference_from_reference=7.923565510381536e-07; restored=True
+PASS information: the two regions' stack orders exchanged: max_abs_difference_between_the_two_orders=7.152557373046875e-07; bit_identical=False
+MUTATION evaluations without weight are run: 2 checks fail
+    no-op: a region whose frame weights are all 0
+    no-op: a region at region strength 0
+MUTATION no evaluation serves another: 3 checks fail
+    strengths: a LoRA whose strength curve is off, then on
+    no-op: a region whose LoRA is at strength 0
+    order: one hook group on two regions
+MUTATION a region keeps the whole latent's mask inside a window: 1 checks fail
+    raised after 13 checks
+MUTATION frame weights are applied from the last frame: 6 checks fail
+    strengths: one weight per latent frame
+    strengths: one weight per source frame, with a mask
+    window slices, overlapping: strengths: one weight per latent frame
+    window slices, strided: strengths: one weight per latent frame
+    window slices, overlapping: strengths: one weight per source frame, with a mask
+    window slices, strided: strengths: one weight per source frame, with a mask
+MUTATION stacks are declared in the other order: 2 checks fail
+    order: one LoRA twice in a stack
+    order: one hook group on two regions
+RESULT PASS

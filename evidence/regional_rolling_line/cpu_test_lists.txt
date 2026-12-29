@@ -1,0 +1,82 @@
+Windows, CPU, venv with dinkster-aimdo 0.6.2.post2, CUDA_VISIBLE_DEVICES=-1, --continue-on-collection-errors.
+The pytest list is the 'Run retained library tests' line of each checkout's ci.yml.
+
+== rolling_base at c6d0642dd6f3d779bf69f75fe1cd2e081d99dc7e: 21 failed, 1382 passed, 19 skipped, 23 errors in 183.62s (0:03:03)
+== rolling_candidate at 43528b53a7743b05eade67c64b07f053658352a4: 21 failed, 1426 passed, 19 skipped, 23 errors in 167.64s (0:02:47)
+
+Failing and erroring IDs: base 44, candidate 44, only on one side 0.
+By file:
+  22 ERROR tests-unit/comfy_test/upstream_sync_test.py
+  1 ERROR tests-unit/memory_reservations_test.py
+  1 FAILED tests-unit/comfy_test/mediapipe_import_test.py
+  5 FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py
+  4 FAILED tests-unit/graph_lifetime_test.py
+  11 FAILED tests-unit/release_test.py
+
+Sampler, control and adapter test files, one at a time:
+== c6d0642dd6f3d779bf69f75fe1cd2e081d99dc7e
+tests-unit/sampler_batch_inputs_test.py : 25 passed in 4.90s
+tests-unit/hook_bypass_test.py : 89 passed in 5.24s
+tests-unit/bypass_loader_test.py : 12 passed in 5.06s
+tests-unit/hook_schedule_test.py : 6 passed in 4.80s
+tests-unit/configuration_hooks_test.py : 22 passed in 4.86s
+tests-unit/controlnet_keyframes_test.py : 15 passed in 4.09s
+tests-unit/strength_schedule_test.py : 2 passed in 3.96s
+tests-unit/qwen_diffsynth_control_test.py : 9 passed in 5.10s
+tests-unit/zimage_conditioning_control_test.py : 18 passed in 7.19s
+== 43528b53a7743b05eade67c64b07f053658352a4
+tests-unit/sampler_batch_inputs_test.py : 25 passed in 4.91s
+tests-unit/hook_bypass_test.py : 89 passed in 5.24s
+tests-unit/bypass_loader_test.py : 12 passed in 5.04s
+tests-unit/hook_schedule_test.py : 6 passed in 4.83s
+tests-unit/configuration_hooks_test.py : 22 passed in 4.88s
+tests-unit/controlnet_keyframes_test.py : 15 passed in 4.09s
+tests-unit/strength_schedule_test.py : 2 passed in 3.95s
+tests-unit/qwen_diffsynth_control_test.py : 9 passed in 5.61s
+tests-unit/zimage_conditioning_control_test.py : 18 passed in 6.74s
+
+IDs:
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_automatic_merge_requires_workflow_pushed_head_and_ready_pull_request
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[False-False]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[False-True]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[True-False]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_guarded_pr_draft_state_is_owned_by_the_owner[True-True]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/examples/example_nodes.py-False]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/node_typing.py-False]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/comfy_types/README.md-False]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_lists_new_upstream_library_files_and_skips_excluded_ones[comfy/new_model.py-True]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[ledger]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[library]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[marker-removal]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_preserves_owner_history_and_reports_upstream[reverted-library]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_rejects_an_owner_push_after_inspection[clean]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_rejects_an_owner_push_after_inspection[conflict]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[no-open-pr]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged-before-main-tip]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_inactive_or_already_merged_owner_history[squash-merged]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[clean-ledger]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[clean-marker]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-ledger]
+  ERROR tests-unit/comfy_test/upstream_sync_test.py::test_sync_replaces_only_workflow_marker_or_ledger_history[conflict-marker]
+  ERROR tests-unit/memory_reservations_test.py
+  FAILED tests-unit/comfy_test/mediapipe_import_test.py::test_sam3d_and_mediapipe_import_on_cpu
+  FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[False-comfy]
+  FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[False-dinkster_inference]
+  FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[True-comfy]
+  FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_installed_alias_shares_modules_and_state[True-dinkster_inference]
+  FAILED tests-unit/comfy_test/rewrite_upstream_imports_test.py::test_rewrite_preserves_unicode_values_with_ascii_source
+  FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-cancel]
+  FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-error]
+  FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[capture-first]
+  FAILED tests-unit/graph_lifetime_test.py::test_torch_capture_excludes_pressure_trim_without_an_allocation_graph_guard[trim-first]
+  FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[]
+  FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.3]
+  FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.4.dev7]
+  FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.4rc1]
+  FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[main-selected-True]
+  FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[main-wrong-False]
+  FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[None-None-False]
+  FAILED tests-unit/release_test.py::test_release_tag_waits_for_exact_source_push_ci[wrong-selected-False]
+  FAILED tests-unit/release_test.py::test_stable_release_uses_tag_scope_and_retains_fork_changes[application]
+  FAILED tests-unit/release_test.py::test_stable_release_uses_tag_scope_and_retains_fork_changes[historical]
+  FAILED tests-unit/release_test.py::test_stable_release_uses_tag_scope_and_retains_fork_changes[library]
