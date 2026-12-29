@@ -137,6 +137,29 @@ def pressure_size(free, resident):
     return max(0, requested // (2 * mib) * (2 * mib)), target
 
 
+def cuda_context_evidence(driver):
+    """Observe driver context state without creating or selecting a context."""
+    current = ctypes.c_void_p()
+    ordinal = ctypes.c_int(-1)
+    driver.cuCtxGetCurrent.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    driver.cuCtxGetDevice.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    current_status = driver.cuCtxGetCurrent(ctypes.byref(current))
+    device_status = driver.cuCtxGetDevice(ctypes.byref(ordinal))
+    return {"get_current_status": current_status, "handle": current.value,
+            "get_device_status": device_status, "ordinal": ordinal.value}
+
+
+def check_cuda_context(evidence, device, *, allow_absent=False):
+    # CUDA_ERROR_INVALID_CONTEXT (201) is expected only before normal tensor
+    # initialization, with a successful query reporting no current context.
+    if (allow_absent and evidence["get_current_status"] == 0
+            and evidence["handle"] is None and evidence["get_device_status"] == 201):
+        return
+    if (evidence["get_current_status"] != 0 or evidence["handle"] is None
+            or evidence["get_device_status"] != 0 or evidence["ordinal"] != device.index):
+        raise RuntimeError(f"Unexpected CUDA context for {device}: {json.dumps(evidence)}")
+
+
 def allocator_evidence(aimdo, device):
     """Read the pinned diagnostic ABI without changing native budget state.
 
@@ -164,10 +187,8 @@ def allocator_evidence(aimdo, device):
                   wall_timestamp_ms=int(time.time() * 1000),
                   simple_headroom_bytes=aimdo.get_simple_vram_headroom())
     driver = ctypes.CDLL("libcuda.so.1")
-    current_device = ctypes.c_int()
-    driver.cuCtxGetDevice.argtypes = [ctypes.POINTER(ctypes.c_int)]
-    if driver.cuCtxGetDevice(ctypes.byref(current_device)) or current_device.value != device.index:
-        raise RuntimeError("Current CUDA context does not match the allocator device")
+    cuda_context = cuda_context_evidence(driver)
+    check_cuda_context(cuda_context, device)
     pools = {}
     for name, function in (("current", driver.cuDeviceGetMemPool), ("default", driver.cuDeviceGetDefaultMemPool)):
         pool = ctypes.c_void_p()
@@ -184,7 +205,7 @@ def allocator_evidence(aimdo, device):
                 raise RuntimeError(f"Cannot inspect CUDA pool attribute: {status}")
             attributes[key] = value.value
         pools[name] = {"handle": pool.value, **attributes}
-    return {**fields, "pools": pools}
+    return {**fields, "cuda_context": cuda_context, "pools": pools}
 
 
 def worker(options):
@@ -242,7 +263,6 @@ def worker(options):
             if not callable(getattr(aimdo, "trim_pool", None)) or not hasattr(aimdo.lib, "aimdo_pool_trim"):
                 raise RuntimeError("The integrated diagnostic requires the qualified pool-trim allocator")
             aimdo.set_log_vverbose()
-            allocator_evidence(aimdo, device)
     from dinkster_inference import memory_management, memory_reservations, model_management as mm
     from dinkster_inference import model_patcher, model_prefetch as prefetch, ops
     from dinkster_inference.expert_tiles import ExpertTiles, ExpertTileSource
@@ -361,7 +381,22 @@ def worker(options):
                        for bank in (model.gate_up, model.down) for tile in bank.tiles)
     if not options.real_slices and not options.cpu_smoke and options.mode == "offloaded" and packed_bytes <= options.budget_gib * 1024 ** 3:
         raise ValueError("The offload budget must force eviction of the packed bank")
+    startup = None
+    if options.pressure_case and not options.cpu_smoke and options.mode == "offloaded":
+        startup_path = options.output_dir / f"{options.mode}-startup.jsonl"
+        startup_path.write_text("")
+        startup = PhaseRecords(startup_path, lambda: {})
+        before = startup.record("before-pytorch-input-initialization",
+                                cuda_context=cuda_context_evidence(ctypes.CDLL("libcuda.so.1")))
+        check_cuda_context(before["cuda_context"], device, allow_absent=True)
+    # The ordinary input tensor establishes PyTorch's selected primary context.
+    # No diagnostic context is created, pushed or selected beside it.
     x = torch.linspace(-0.5, 0.7, options.tokens * options.width, device=device, dtype=dtype).reshape(options.tokens, options.width)
+    if startup is not None:
+        after = startup.record("after-pytorch-input-initialization",
+                               cuda_context=cuda_context_evidence(ctypes.CDLL("libcuda.so.1")))
+        check_cuda_context(after["cuda_context"], device)
+        startup.record("initialized-allocator", allocator=allocator_evidence(aimdo, device))
     expected = aligned_reference(x, reference_banks) if options.aligned_model else None
     del reference_banks
     consumed, expired, reference_errors = [], [], []
