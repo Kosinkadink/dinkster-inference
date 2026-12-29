@@ -1,0 +1,29 @@
+Derived from the reports of the twenty processes (first_products and trace.rows_read_back.lines): where each thread's first product of the process began, by the device's time, against the rows read back. A thread's first product is the one made ahead where that was asked for, and the first delay of its rounds otherwise.
+process | first thread's first product begun ms | second's | first block a layer took: thread round layer | address | copy begun ms | written ms | before ms | before
+w-01-first-product | 1311.91 | 1312.15 | second 0 5 | 0x3141a6000 | 1414.51 | 1415.13 | 1424.15 | ok
+w-01-unchanged | 1332.39 | 1332.39 | second 0 1 | 0x3121a0000 | 1352.85 | 1353.60 | 1371.63 | ok
+w-02-first-product | 1315.25 | 1315.55 | second 0 1 | 0x3121a6000 | 1331.37 | 1353.27 | 1362.30 | ok
+w-02-unchanged | 1331.06 | 1342.08 | second 0 6 | 0x3121b8000 | 1447.59 | 1451.81 | 1465.68 | ok
+w-03-first-product | 1322.84 | 1323.12 | first 0 3 | 0x3121aa000 | 1378.09 | 1398.08 | 1407.10 | ok
+w-03-unchanged | 1323.48 | 1344.82 | first 0 2 | 0x3121a6000 | 1332.55 | 1333.57 | 1353.85 | 1024:0-1023:1024
+w-04-first-product | 1314.39 | 1314.07 | first 0 3 | 0x3121a6000 | 1360.14 | 1379.52 | 1388.54 | ok
+w-04-unchanged | 1356.84 | 1329.68 | second 0 1 | 0x3121a6000 | 1329.68 | 1333.90 | 1347.78 | ok
+w-05-first-product | 1297.11 | 1296.86 | first 0 1 | 0x3121a6000 | 1313.06 | 1332.84 | 1341.87 | ok
+w-05-unchanged | 1317.26 | 1338.38 | first 0 2 | 0x3121a6000 | 1326.35 | 1328.45 | 1356.46 | 1024:0-1023:1024
+w-06-first-product | 1295.07 | 1294.81 | second 0 3 | 0x3121aa000 | 1349.14 | 1368.49 | 1386.55 | ok
+w-06-unchanged | 1325.37 | 1344.70 | first 0 2 | 0x3121a8000 | 1355.86 | 1360.10 | 1373.97 | ok
+w-07-first-product | 1320.07 | 1319.80 | second 0 4 | 0x3141ae000 | 1393.99 | 1415.70 | 1429.57 | ok
+w-07-unchanged | 1309.59 | 1331.29 | first 0 2 | 0x3121a6000 | 1318.68 | 1320.10 | 1344.81 | 1024:0-1023:1024
+w-08-first-product | 1313.27 | 1312.80 | second 0 1 | 0x3141a6000 | 1327.49 | 1346.96 | 1355.98 | ok
+w-08-unchanged | 1329.16 | 1329.96 | second 0 4 | 0x3141a6000 | 1388.38 | 1411.32 | 1425.18 | ok
+w-09-first-product | 1313.38 | 1312.88 | first 0 7 | 0x3141a6000 | 1441.58 | 1458.18 | 1465.79 | ok
+w-09-unchanged | 1343.93 | 1332.94 | first 1 7 | 0x3141cc000 | 1607.01 | 1625.69 | 1634.42 | ok
+w-10-first-product | 1335.17 | 1334.93 | second 0 1 | 0x3121a6000 | 1350.71 | 1369.06 | 1378.08 | ok
+w-10-unchanged | 1334.53 | 1311.14 | second 0 2 | 0x3121a6000 | 1321.49 | 1323.28 | 1352.57 | 1024:0-1023:1024
+w-03-unchanged first 0 2 0x3121a6000 copies there before 0: written 1333.57, the other thread's first product begun 1344.82, before 1353.85 -> 1024:0-1023:1024
+w-05-unchanged first 0 2 0x3121a6000 copies there before 0: written 1328.45, the other thread's first product begun 1338.38, before 1356.46 -> 1024:0-1023:1024
+w-07-unchanged first 0 2 0x3121a6000 copies there before 0: written 1320.10, the other thread's first product begun 1331.29, before 1344.81 -> 1024:0-1023:1024
+w-10-unchanged second 0 2 0x3121a6000 copies there before 0: written 1323.28, the other thread's first product begun 1334.53, before 1352.57 -> 1024:0-1023:1024
+first product: the other thread's first product begun between written and before: False; the row before the compute differs: False; rows 203
+unchanged: the other thread's first product begun between written and before: False; the row before the compute differs: False; rows 194
+unchanged: the other thread's first product begun between written and before: True; the row before the compute differs: True; rows 4
