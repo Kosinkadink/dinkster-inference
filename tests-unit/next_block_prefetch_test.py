@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import replace
 import gc
 import json
 from types import SimpleNamespace
@@ -47,7 +48,7 @@ def test_deterministic_streaming_requires_explicit_nonblocking_override(monkeypa
     prefetch.PREFETCH_QUEUES.clear()
 
 
-@pytest.mark.parametrize("stop", [None, "default", "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "resident_inference_scales", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
+@pytest.mark.parametrize("stop", [None, "default", "copy", "core", "completion", "capacity", "resident_capacity", "cast_capacity", "single_stream", "patched", "graph_transition", "graph_to_eager", "hooked", "hooked_cancel", "repeated_layer", "resident_inference_weight", "resident_inference_scales", "versionless_weight", "versionless_bias", "mixed_versionless", "stale_weight", "stale_signature", "stale_dtype", "stale_patch", "stale_placement"])
 def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, stop):
     device = torch.device("cuda:0")
     pending = {}
@@ -56,9 +57,12 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     computed = set()
     completed = set()
     completion_failures = []
+    consumer_waits = []
+    ordinary = stop in ("default", "versionless_weight", "versionless_bias")
 
     class ComputeStream:
         def synchronize(self):
+            consumer_waits.append(set(computed))
             if stop == "completion" and computed and not completion_failures:
                 completion_failures.append(True)
                 raise RuntimeError("completion failed")
@@ -66,7 +70,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
 
     compute_stream = ComputeStream()
 
-    if stop == "default":
+    if ordinary:
         class Completion:
             def __init__(self):
                 self.readers = set(computed)
@@ -104,12 +108,18 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
             return [1] * 4
 
     vbar = VBar()
-    modules = [ops.manual_cast.Linear(n, 1, bias=False) for n in (3, 7, 5, 9)]
+    modules = [ops.manual_cast.Linear(n, 1, bias=stop == "versionless_bias") for n in (3, 7, 5, 9)]
     for i, s in enumerate(modules):
         s.weight.data.fill_(i + 1)
         s._v = (vbar, i * (32 << 20), 1024)
         s._v_signature = "new" if stop == "graph_transition" else None
         s._pin_state = {"fast_disk": False}
+    if stop in ("versionless_weight", "versionless_bias", "mixed_versionless"):
+        with torch.inference_mode():
+            for s in (modules[1:2] if stop == "mixed_versionless" else modules):
+                key = "bias" if stop == "versionless_bias" else "weight"
+                setattr(s, key, torch.nn.Parameter(getattr(s, key).clone(), requires_grad=False))
+                assert getattr(s, key).is_inference()
     if stop == "resident_inference_weight":
         # Tiny norm weights are loaded directly on the device during ordinary
         # sampling's inference-mode load. They are not part of the staged copy.
@@ -143,7 +153,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
         return next(cursor)
 
     def cast(unit, dtype, device, bias_dtype, non_blocking, return_faulted=False, offload_stream=None, prefaulted=False, scratch_hold=None):
-        if stop == "default" and copied:
+        if ordinary and copied:
             assert copied[-1] not in completed, "demand copy waited for the previous block's compute"
         selected = offload_stream or mm.get_offload_stream(device)
         assert all(s in computed or s not in mm.PREFETCHED_CASTS for s in pending.get(selected, ()))
@@ -228,15 +238,21 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
                     modules[1].q_norm.weight.fill_(4)
             elif s is modules[1]:
                 assert torch.equal(s.q_norm.weight, torch.full((7,), 4.0))
-        if stop == "default":
+        if ordinary:
             assert copied == modules[:len(output)]
+            assert not consumer_waits, "ineligible lookahead forced a consumer wait"
         elif s is modules[0] and stop == "repeated_layer" and copied.count(s) == 1:
             assert modules[1] not in copied
-        elif s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched"):
+        elif s is modules[0] and stop not in ("capacity", "cast_capacity", "single_stream", "patched", "mixed_versionless"):
             # Lookahead is submitted before compute, but compute does not wait for it.
             assert modules[1] in copied and not mm.PREFETCHED_CASTS[modules[1]]["ready"]
         if s is modules[0] and stop == "cast_capacity":
             assert modules[1] not in copied
+        if stop == "mixed_versionless":
+            if s is modules[0]:
+                assert copied == modules[:1], "invalid future weight was copied speculatively"
+            elif s is modules[1]:
+                assert copied == modules[:3], "valid staging after an ineligible block was lost"
         if s is modules[0] and stop and stop.startswith("stale_"):
             if stop == "stale_weight":
                 modules[1].weight.data.fill_(17)
@@ -301,7 +317,7 @@ def test_queue_reads_each_transfer_once_and_releases_both_slots(monkeypatch, sto
     assert prefetch.PREFETCH_QUEUES == []
 
 
-@pytest.mark.parametrize("changed", [None, "input_scale", "pre_quant_scale", "weight_data", "weight_scale", "bias"])
+@pytest.mark.parametrize("changed", [None, "input_scale", "pre_quant_scale", "weight_data", "weight_scale", "bias", "versionless_weight", "versionless_weight_data", "versionless_weight_scale", "versionless_bias"])
 def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, changed):
     from dinkster_inference import memory_management as memory
     from dinkster_inference.quant_ops import QuantizedTensor
@@ -316,6 +332,21 @@ def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, cha
         "comfy_quant": torch.tensor(list(json.dumps({"format": "float8_e4m3fn"}).encode()), dtype=torch.uint8),
     }, strict=False)
     layer.register_parameter("pre_quant_scale", torch.nn.Parameter(torch.ones(4), requires_grad=False))
+    versionless = changed is not None and changed.startswith("versionless_")
+    if versionless:
+        with torch.inference_mode():
+            if changed == "versionless_weight":
+                layer.weight = torch.nn.Parameter(layer.weight.clone(), requires_grad=False)
+            elif changed == "versionless_weight_data":
+                layer.weight._qdata = layer.weight._qdata.clone()
+            elif changed == "versionless_weight_scale":
+                layer.weight._params = replace(layer.weight._params, scale=layer.weight._params.scale.clone())
+            else:
+                layer.bias = torch.nn.Parameter(layer.bias.clone(), requires_grad=False)
+    # A versionless child rejects the entire speculative block, including its
+    # earlier eligible peer, before any copy in that block.
+    peer = torch.nn.Linear(4, 2) if versionless else None
+    candidate = torch.nn.Sequential(peer, layer) if versionless else layer
     inputs = torch.tensor([[1.13, -2.31, 3.77, -4.93], [-5.17, 6.27, 7.39, 8.41]])
 
     class VBar:
@@ -342,7 +373,7 @@ def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, cha
 
     vbar = VBar()
     destinations = {}
-    for index, module in enumerate((head, layer)):
+    for index, module in enumerate((head, peer, layer) if versionless else (head, layer)):
         module._v = (vbar, index * 1024, 1024)
         module._v_signature = None
         module._pin_state = {"fast_disk": False}
@@ -390,6 +421,10 @@ def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, cha
     before = expected()
 
     def change_after_staging():
+        if versionless:
+            assert copies == [False], "ineligible quantized payload was copied before demand"
+            assert queue.staged is None
+            return
         assert copies == [False, True]
         assert queue.staged is not None
         graph_before = prefetch._graph_weights((layer,))
@@ -407,15 +442,16 @@ def test_quantized_staging_reuses_only_unchanged_copied_payload(monkeypatch, cha
         assert (prefetch._graph_weights((layer,)) != graph_before) == (changed is not None)
 
     with prefetch.graph_execution(), torch.inference_mode():
-        queue = prefetch.make_prefetch_queue([head, layer], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
+        queue = prefetch.make_prefetch_queue([head, candidate], device, {"prefetch_dynamic_vbars": True, "block_streaming": True})
         prefetch.prefetch_queue_pop(queue, device, head, core=change_after_staging)
         after = expected()
         outputs = []
-        prefetch.prefetch_queue_pop(queue, device, layer, core=lambda: outputs.append(layer(inputs)))
+        prefetch.prefetch_queue_pop(queue, device, candidate, core=lambda: outputs.append(layer(inputs)))
         prefetch.prefetch_queue_pop(queue, device, None)
         torch.testing.assert_close(outputs[0], after, rtol=1e-6, atol=1e-6)
-        assert copies == ([False, True, True] if changed in ("weight_data", "weight_scale", "bias") else [False, True])
-        if changed:
+        assert copies == ([False, False, True] if versionless else
+                          [False, True, True] if changed in ("weight_data", "weight_scale", "bias") else [False, True])
+        if changed and not versionless:
             assert not torch.equal(before, after)
     assert not mm.PREFETCHED_CASTS
 

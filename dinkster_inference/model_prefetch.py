@@ -310,7 +310,10 @@ def _staging_key(roots, device):
     # Only weight/bias supply the copied bytes. Direct-loaded norms and separate
     # activation scales are read by the core, not from this transfer.
     modules = tuple(s for root in roots for s in root.modules() if hasattr(s, "_v"))
-    return (device, tuple(id(root) for root in roots), _graph_weights(modules, recurse=False, copied_only=True),
+    weights = _graph_weights(modules, recurse=False, copied_only=True)
+    if weights is None:
+        return None
+    return (device, tuple(id(root) for root in roots), weights,
             tuple((tuple(s._v_signature) if getattr(s, "_v_signature", None) is not None else None,
                    id(getattr(s, key + "_lowvram_function", None)),
                    getattr(getattr(s, key, None), "_model_dtype", None),
@@ -340,6 +343,10 @@ def _stage_next(queue, device):
         group = getattr(s, "_combined_linear", None)
         if group is not None and any(peer not in modules for peer in group.linears):
             return "partial_combined_group"
+    # Versionless copied payloads cannot pass the later unchanged-weight check.
+    # Refuse the whole unit before acquiring readers, scratch or transfer work.
+    if _staging_key(roots, device) is None:
+        return "versionless_copied_weight"
 
     # Speculation cannot grow a buffer or fault absent VBAR pages. Spans outside
     # the watermark have explicitly planned scratch destinations, never faults.
@@ -776,6 +783,8 @@ def _graph_weights(roots, *, recurse=True, copied_only=False):
                         version = tensor._version if isinstance(tensor, torch.Tensor) else None
                     except RuntimeError:
                         # Versionless copied bytes cannot be established unchanged.
+                        if copied_only:
+                            return None
                         version = object()
                     placement = (tensor.device, tensor.dtype, tuple(tensor.shape), tensor.data_ptr()) if isinstance(tensor, torch.Tensor) else None
                     weights.append((component, id(tensor), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
@@ -850,7 +859,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         consumer_stream = getattr(queue, "consumer_stream", None)
         offload_stream, prefetch_state = consumed
         prefetched_module, consumed_modules = prefetch_state
-        deferred = (isinstance(queue, _PrefetchQueue) and not queue.block_streaming
+        deferred = (isinstance(queue, _PrefetchQueue) and queue.staged is None
                     and not enable_graph and malloc_graph is None and prefetch is not None
                     and dinkster_inference.model_management.NUM_STREAMS > 1
                     and callable(getattr(consumer_stream, "record_event", None))
@@ -930,7 +939,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         # Keep partially pinned groups reachable if pinning raises.
         queue[0] = (None, (module, comfy_modules))
         staged = getattr(queue, "staged", None)
-        if staged is not None and (queue.staged_key != _staging_key(prefetch_modules, device) or any(
+        if staged is not None and (queue.staged_key is None or queue.staged_key != _staging_key(prefetch_modules, device) or any(
                 (hold := dinkster_inference.model_management.PREFETCHED_CASTS.get(s, {}).get("scratch")) is not None
                 and dinkster_inference.model_management.scratch_hold(hold.stream, s) is not hold for s in staged[1][1])):
             # A completed copy is not permission to consume a changed placement,
