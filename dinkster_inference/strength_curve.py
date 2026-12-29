@@ -20,8 +20,9 @@ class StrengthCurve(dinkster_inference.hooks.HookKeyframeGroup):
     percent on, the start included; the first point holds from percent 0; of points at
     one percent the last given applies; nothing is interpolated. No step is guaranteed
     and no position is kept between calls, so a sampler that returns to a higher sigma
-    gets that sigma's multiplier again. Above the sigma of percent 0 the multiplier is
-    1, as it is for a control read from the same points.
+    gets that sigma's multiplier again. Above the sigma of percent 0 the first point's
+    multiplier holds as well, so a sampler that goes above it never turns on a hook whose
+    curve starts at zero. A control read from the same points is 1 there.
 
     Keyframes added to a HookKeyframeGroup keep their cursor and their guaranteed steps.
     """
@@ -36,10 +37,14 @@ class StrengthCurve(dinkster_inference.hooks.HookKeyframeGroup):
                           for percent, multiplier in points]
         self._set_first_as_current()
 
-    def _set_first_as_current(self):
-        # before any model call the strength is that of percent 0, where the last point given applies
+    def _first(self):
+        # at percent 0 the last point given there applies
         at_start = [keyframe for keyframe in self.keyframes if keyframe.start_percent == self.keyframes[0].start_percent]
-        self._current_keyframe = at_start[-1] if at_start else None
+        return at_start[-1] if at_start else None
+
+    def _set_first_as_current(self):
+        # before any model call the strength is that of percent 0
+        self._current_keyframe = self._first()
 
     def clone(self):
         c = StrengthCurve()
@@ -52,7 +57,8 @@ class StrengthCurve(dinkster_inference.hooks.HookKeyframeGroup):
 
         The shared evaluator reads a control without reporting changes. A patcher puts a
         hook's strength on the model again only when told it changed, so the change is
-        told here, also when the sigma went up.
+        told here, also when the sigma went up. Above the sigma of percent 0 the evaluator
+        selects no point, and the curve keeps the multiplier of percent 0.
         """
         if self.is_empty():
             return False
@@ -63,5 +69,5 @@ class StrengthCurve(dinkster_inference.hooks.HookKeyframeGroup):
             self._comparison_key = dtype
         value = evaluate_schedule(self._compiled_schedule, float(curr_t), policy='control').value
         previous = self.strength
-        self._current_keyframe = next((keyframe for keyframe, one in zip(self.keyframes, self._compiled_schedule.values) if one is value), None)
+        self._current_keyframe = next((keyframe for keyframe, one in zip(self.keyframes, self._compiled_schedule.values) if one is value), self._first())
         return self.strength != previous

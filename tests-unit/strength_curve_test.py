@@ -45,8 +45,13 @@ def test_strength_curve_gives_a_model_call_the_multiplier_of_its_sigma_where_key
     # a curve of zeros is off at every sigma from that of percent 0 down
     zeros = [(0.0, 0.0), (0.5, 0.0)]
     assert strengths(StrengthCurve(zeros), [1.0, 0.5, 0.75, 0.0]) == [(False, 0.0)] * 4
-    # above the sigma of percent 0 a control reads 1 and so does the curve, whatever its points: the base strength alone
-    assert strengths(StrengthCurve(zeros), [1.25, 1.0, 1.25]) == [(True, -0.5), (True, 0.0), (True, -0.5)]
+    # above the sigma of percent 0 the first point's multiplier holds, also on a return there: a curve that starts at zero stays off
+    assert strengths(StrengthCurve(zeros), [1.25, 1.0, 1.25]) == [(False, 0.0)] * 3
+    delayed = StrengthCurve([(0.3, 0.0), (0.55, 1.0)])
+    assert strengths(delayed, [1.25, 1.0, 0.6, 1.1, 0.3]) == [(False, 0.0)] * 4 + [(True, -0.5)]
+    # of two points at the first percent the last given holds there, and a curve without points stays at 1
+    assert strengths(StrengthCurve([(0.25, 3.0), (0.25, 0.5), (0.5, 6.0)]), [1.25, 0.5, 1.25]) == [(False, -0.25), (True, -3.0), (True, -0.25)]
+    assert strengths(StrengthCurve([]), [1.25, 1.0]) == [(False, -0.5)] * 2
     with pytest.raises(ValueError):
         StrengthCurve([(0.0, float("nan"))])
 
@@ -72,8 +77,8 @@ def test_bypass_adapters_follow_a_strength_curve_to_a_higher_sigma_on_the_matric
     hook.initialize_timesteps(MODEL)
     options = {"transformer_options": {"sample_sigmas": torch.tensor([1.0, 0.0])}}
     converted = []
-    # the last call is above the sigma of percent 0, where the multiplier is 1
-    for sigma, multiplier in ((1.0, 2.0), (0.4, 7.0), (0.9, 2.0), (0.9, 2.0), (1.2, 1.0)):
+    # the call in the middle is above the sigma of percent 0, where the first point's multiplier holds
+    for sigma, multiplier in ((1.0, 2.0), (0.4, 7.0), (1.2, 2.0), (0.9, 2.0), (0.9, 2.0)):
         patcher.prepare_hook_patches_current_keyframe(torch.tensor([sigma]), group, options)
         patcher.apply_hooks(group)
         torch.testing.assert_close(model(x), unhooked + (-0.5 * multiplier * 1.5 / 3) * (x @ down.T @ up.T), rtol=1e-5, atol=1e-5)
