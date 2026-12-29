@@ -1,4 +1,5 @@
 from __future__ import annotations
+import contextvars
 import queue
 import threading
 import torch
@@ -52,19 +53,22 @@ class MultiGPUThreadPool:
                 item = work_q.get()
                 if item is None:
                     break
-                fn, args, kwargs = item
+                context, fn, args, kwargs = item
                 try:
-                    result = fn(*args, **kwargs)
-                    result_q.put((result, None))
+                    result_q.put((context.run(fn, *args, **kwargs), None))
                 except dinkster_inference.model_management.InterruptProcessingException as e:
                     result_q.put((None, e))
                 except Exception as e:
                     result_q.put((None, e))
+                finally:
+                    # Do not retain the last job while the worker waits for more work.
+                    del item, context, fn, args, kwargs
         finally:
             dinkster_inference.model_prefetch.cleanup_malloc_graph()
 
     def submit(self, device: torch.device, fn, *args, **kwargs):
-        self._work_queues[device].put((fn, args, kwargs))
+        fn = dinkster_inference.model_management.capture_worker_call(fn)
+        self._work_queues[device].put((contextvars.copy_context(), fn, args, kwargs))
 
     def get_result(self, device: torch.device):
         return self._result_queues[device].get()

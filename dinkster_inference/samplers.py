@@ -21,6 +21,7 @@ import dinkster_inference.hooks
 import dinkster_inference.context_windows
 import dinkster_inference.multigpu
 import dinkster_inference.utils
+from dinkster_inference import sampling_seed
 from dinkster_inference.internal_logging import detail
 import scipy.stats
 import numpy
@@ -996,7 +997,7 @@ class KSAMPLER(Sampler):
         model_k = KSamplerX0Inpaint(model_wrap, sigmas)
         model_k.latent_image = latent_image
         if self.inpaint_options.get("random", False): #TODO: Should this be the default?
-            generator = torch.manual_seed(extra_args.get("seed", 41) + 1)
+            generator = sampling_seed.generator(extra_args.get("seed", 41), offset=1)
             model_k.noise = torch.randn(noise.shape, generator=generator, device="cpu").to(noise.dtype).to(noise.device)
         else:
             model_k.noise = noise
@@ -1295,6 +1296,7 @@ class CFGGuider:
         if sigmas.shape[-1] == 0:
             return latent_image
 
+        seed = sampling_seed.resolve_seed(seed)
         if latent_image.is_nested:
             sampler_shapes = [tuple(x.shape) for x in latent_image.unbind()]
             latent_image, latent_shapes = dinkster_inference.utils.pack_latents(latent_image.unbind())
