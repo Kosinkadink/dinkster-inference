@@ -25,6 +25,9 @@ from .token_stream import report_generated_tokens
 SPEC_ROWS = comfy_kitchen.gated_delta_slot_max
 
 _DENSE_GENERATION = contextvars.ContextVar("dense_qwen_generation", default=None)
+_LAYOUT_MEMBER_METHODS = {name: getattr(nn.Module, name) for name in (
+    "parameters", "buffers", "named_parameters", "named_buffers", "_named_members",
+)}
 
 
 @contextlib.contextmanager
@@ -43,11 +46,40 @@ def dense_decode_layout(model, *, resident=False, device=None):
     residency = {}
     for layer in model.layers:
         block = getattr(layer, "_v_block", None)
-        if device is not None and any(
-            tensor.device != device for module in layer.modules() if not hasattr(module, "_v")
-            for tensor in (*module.parameters(recurse=False), *module.buffers(recurse=False))
-        ):
-            return False
+        if device is not None:
+            for module in layer.modules():
+                if hasattr(module, "_v"):
+                    continue
+                cls = type(module)
+                if (type(cls) is type and cls.__getattribute__ is object.__getattribute__
+                        and _LAYOUT_MEMBER_METHODS.keys().isdisjoint(module.__dict__)
+                        and cls.parameters is _LAYOUT_MEMBER_METHODS["parameters"]
+                        and cls.buffers is _LAYOUT_MEMBER_METHODS["buffers"]
+                        and cls.named_parameters is _LAYOUT_MEMBER_METHODS["named_parameters"]
+                        and cls.named_buffers is _LAYOUT_MEMBER_METHODS["named_buffers"]
+                        and cls._named_members is _LAYOUT_MEMBER_METHODS["_named_members"]
+                        and type(module._parameters) is dict and type(module._buffers) is dict):
+                    # Default nonrecursive enumeration only filters None and
+                    # duplicates. Repeated device checks do not need its memo.
+                    plain = True
+                    placed = True
+                    for members in (module._parameters.values(), module._buffers.values()):
+                        for tensor in members:
+                            if tensor is None:
+                                continue
+                            if type(tensor) not in (torch.Tensor, nn.Parameter):
+                                plain = False
+                                break
+                            if tensor.device != device:
+                                placed = False
+                        if not plain:
+                            break
+                    if plain:
+                        if not placed:
+                            return False
+                        continue
+                if any(tensor.device != device for tensor in (*module.parameters(recurse=False), *module.buffers(recurse=False))):
+                    return False
         slots = [module._v for module in layer.modules() if hasattr(module, "_v")]
         if block is None or not slots or any(slot[0] is not block[0] for slot in slots):
             return False
