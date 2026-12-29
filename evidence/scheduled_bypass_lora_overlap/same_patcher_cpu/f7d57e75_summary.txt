@@ -1,0 +1,18 @@
+dinkster-inference f7d57e7513b48182a93a13e92e473c313993b3d6, dinkster-nodes b7203afd384899efb796d2f6e52f05b05ca07822, torch 2.15.0+cpu, CUDA devices visible 0
+second job B while the incumbent is held: returned True, model calls 12, holds unchanged False, error None
+second job plain while the incumbent is held: returned True, model calls 12, holds unchanged True, error None
+incumbent: {'error': {'type': 'AttributeError', 'message': "'NoneType' object has no attribute 'prepare_hook_patches_current_keyframe'", 'is_admission_refused': False}, 'model_calls': 4, 'sampled_on': None, 'jobs': 1, 'every_call_in_a_memory_job': False, 'adapters_as_expected_at_every_call': True, 'output_bit_identical': False, 'every_model_call_bit_identical': False, 'released_in_time': True, 'thread_finished': True}
+retry: {'B': {'error': None, 'model_calls': 12, 'sampled_on': 'ModelPatcherDynamic', 'jobs': 1, 'every_call_in_a_memory_job': False, 'adapters_as_expected_at_every_call': True, 'output_bit_identical': True, 'every_model_call_bit_identical': True}, 'plain': {'error': None, 'model_calls': 12, 'sampled_on': 'ModelPatcherDynamic', 'jobs': 1, 'every_call_in_a_memory_job': False, 'adapters_as_expected_at_every_call': True, 'output_bit_identical': True, 'every_model_call_bit_identical': True}}
+PASS alone plain: runs on the dynamic patcher with its adapters and matches the float64 reference
+PASS alone A: runs on the dynamic patcher with its adapters and matches the float64 reference
+PASS alone B: runs on the dynamic patcher with its adapters and matches the float64 reference
+PASS alone: the three outputs differ
+FAIL overlap: B is refused with AdmissionRefused, without a model call, while the incumbent is held
+FAIL overlap: the refused B changes nothing the patcher or model holds for hooks
+FAIL overlap: plain is refused with AdmissionRefused, without a model call, while the incumbent is held
+PASS overlap: the refused plain changes nothing the patcher or model holds for hooks
+FAIL overlap: the incumbent finishes with its LoRA at every call, equal to its run alone at every call
+PASS retry: B runs after the release and equals its run alone at every call
+PASS retry: plain runs after the release and equals its run alone at every call
+PASS end: nothing left, weights as loaded
+RESULT FAIL: 8 of 12 checks

@@ -1,0 +1,185 @@
+{
+ "dinkster_inference_head": "f7d57e7513b48182a93a13e92e473c313993b3d6",
+ "nodes_head": "b7203afd384899efb796d2f6e52f05b05ca07822",
+ "torch": "2.15.0+cpu",
+ "cuda_devices": 0,
+ "hold_at_call": 4,
+ "sample_is_wrapped_by_the_library": true,
+ "alone": {
+  "plain": {
+   "error": null,
+   "model_calls": 12,
+   "sampled_on": "ModelPatcherDynamic",
+   "jobs": 1,
+   "every_call_in_a_memory_job": false,
+   "adapters_as_expected_at_every_call": true,
+   "max_abs_difference_from_reference": 6.922360298311503e-07
+  },
+  "A": {
+   "error": null,
+   "model_calls": 12,
+   "sampled_on": "ModelPatcherDynamic",
+   "jobs": 1,
+   "every_call_in_a_memory_job": false,
+   "adapters_as_expected_at_every_call": true,
+   "max_abs_difference_from_reference": 8.492049059505291e-07
+  },
+  "B": {
+   "error": null,
+   "model_calls": 12,
+   "sampled_on": "ModelPatcherDynamic",
+   "jobs": 1,
+   "every_call_in_a_memory_job": false,
+   "adapters_as_expected_at_every_call": true,
+   "max_abs_difference_from_reference": 6.86553134343626e-07
+  },
+  "A_differs_from_plain": true,
+  "B_differs_from_A": true
+ },
+ "overlap": {
+  "incumbent_reached_its_held_call": true,
+  "tries": {
+   "B": {
+    "returned_while_the_incumbent_was_held": true,
+    "error": null,
+    "model_calls": 12,
+    "sampled_on": "ModelPatcherDynamic",
+    "jobs": 1,
+    "every_call_in_a_memory_job": false,
+    "adapters_as_expected_at_every_call": true,
+    "holds_unchanged_by_the_try": false,
+    "holds_before": {
+     "hook_patches": [
+      1338327486144
+     ],
+     "hook_patches_backup": [],
+     "current_hooks": 1338353482864,
+     "cached_hook_patches": 0,
+     "hook_mode": "EnumHookMode.MinVram",
+     "forward_hooks": 3,
+     "jobs_with_copies": 0,
+     "copies_outside_a_job": 6,
+     "weights": "332923bc0fcc6cc0"
+    },
+    "holds_after": {
+     "hook_patches": [],
+     "hook_patches_backup": null,
+     "current_hooks": null,
+     "cached_hook_patches": 0,
+     "hook_mode": "EnumHookMode.MinVram",
+     "forward_hooks": 3,
+     "jobs_with_copies": 0,
+     "copies_outside_a_job": 0,
+     "weights": "332923bc0fcc6cc0"
+    }
+   },
+   "plain": {
+    "returned_while_the_incumbent_was_held": true,
+    "error": null,
+    "model_calls": 12,
+    "sampled_on": "ModelPatcherDynamic",
+    "jobs": 1,
+    "every_call_in_a_memory_job": false,
+    "adapters_as_expected_at_every_call": true,
+    "holds_unchanged_by_the_try": true,
+    "holds_before": {
+     "hook_patches": [],
+     "hook_patches_backup": null,
+     "current_hooks": null,
+     "cached_hook_patches": 0,
+     "hook_mode": "EnumHookMode.MinVram",
+     "forward_hooks": 3,
+     "jobs_with_copies": 0,
+     "copies_outside_a_job": 0,
+     "weights": "332923bc0fcc6cc0"
+    },
+    "holds_after": {
+     "hook_patches": [],
+     "hook_patches_backup": null,
+     "current_hooks": null,
+     "cached_hook_patches": 0,
+     "hook_mode": "EnumHookMode.MinVram",
+     "forward_hooks": 3,
+     "jobs_with_copies": 0,
+     "copies_outside_a_job": 0,
+     "weights": "332923bc0fcc6cc0"
+    }
+   }
+  },
+  "incumbent": {
+   "error": {
+    "type": "AttributeError",
+    "message": "'NoneType' object has no attribute 'prepare_hook_patches_current_keyframe'",
+    "is_admission_refused": false
+   },
+   "model_calls": 4,
+   "sampled_on": null,
+   "jobs": 1,
+   "every_call_in_a_memory_job": false,
+   "adapters_as_expected_at_every_call": true,
+   "output_bit_identical": false,
+   "every_model_call_bit_identical": false,
+   "released_in_time": true,
+   "thread_finished": true
+  },
+  "holds_after_the_incumbent_equal_those_at_rest": true
+ },
+ "retry": {
+  "B": {
+   "error": null,
+   "model_calls": 12,
+   "sampled_on": "ModelPatcherDynamic",
+   "jobs": 1,
+   "every_call_in_a_memory_job": false,
+   "adapters_as_expected_at_every_call": true,
+   "output_bit_identical": true,
+   "every_model_call_bit_identical": true
+  },
+  "plain": {
+   "error": null,
+   "model_calls": 12,
+   "sampled_on": "ModelPatcherDynamic",
+   "jobs": 1,
+   "every_call_in_a_memory_job": false,
+   "adapters_as_expected_at_every_call": true,
+   "output_bit_identical": true,
+   "every_model_call_bit_identical": true
+  }
+ },
+ "holds_at_rest": {
+  "hook_patches": [],
+  "hook_patches_backup": null,
+  "current_hooks": null,
+  "cached_hook_patches": 0,
+  "hook_mode": "EnumHookMode.MaxSpeed",
+  "forward_hooks": 3,
+  "jobs_with_copies": 0,
+  "copies_outside_a_job": 0,
+  "weights": "332923bc0fcc6cc0"
+ },
+ "holds_at_the_end": {
+  "hook_patches": [],
+  "hook_patches_backup": null,
+  "current_hooks": null,
+  "cached_hook_patches": 0,
+  "hook_mode": "EnumHookMode.MaxSpeed",
+  "forward_hooks": 3,
+  "jobs_with_copies": 0,
+  "copies_outside_a_job": 0,
+  "weights": "332923bc0fcc6cc0"
+ },
+ "checks": {
+  "alone plain: runs on the dynamic patcher with its adapters and matches the float64 reference": true,
+  "alone A: runs on the dynamic patcher with its adapters and matches the float64 reference": true,
+  "alone B: runs on the dynamic patcher with its adapters and matches the float64 reference": true,
+  "alone: the three outputs differ": true,
+  "overlap: B is refused with AdmissionRefused, without a model call, while the incumbent is held": false,
+  "overlap: the refused B changes nothing the patcher or model holds for hooks": false,
+  "overlap: plain is refused with AdmissionRefused, without a model call, while the incumbent is held": false,
+  "overlap: the refused plain changes nothing the patcher or model holds for hooks": true,
+  "overlap: the incumbent finishes with its LoRA at every call, equal to its run alone at every call": false,
+  "retry: B runs after the release and equals its run alone at every call": true,
+  "retry: plain runs after the release and equals its run alone at every call": true,
+  "end: nothing left, weights as loaded": true
+ }
+}

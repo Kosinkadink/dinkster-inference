@@ -1,0 +1,18 @@
+dinkster-inference e9103b277f23a8cc755e36b9b4a70ad0a6057f81, dinkster-nodes b7203afd384899efb796d2f6e52f05b05ca07822, torch 2.15.0+cpu, CUDA devices visible 0
+second job B while the incumbent is held: returned True, model calls 0, holds unchanged True, error {'type': 'AdmissionRefused', 'message': 'Model is run by another job, or by another run of this job, and one model is not run twice at once; it may run when that run is over', 'is_admission_refused': True, 'reason': 'model_in_use', 'temporary': 'True', 'device': 'cpu'}
+second job plain while the incumbent is held: returned True, model calls 0, holds unchanged True, error {'type': 'AdmissionRefused', 'message': 'Model is run by another job, or by another run of this job, and one model is not run twice at once; it may run when that run is over', 'is_admission_refused': True, 'reason': 'model_in_use', 'temporary': 'True', 'device': 'cpu'}
+incumbent: {'error': None, 'model_calls': 12, 'sampled_on': 'ModelPatcherDynamic', 'jobs': 1, 'every_call_in_a_memory_job': True, 'adapters_as_expected_at_every_call': True, 'output_bit_identical': True, 'every_model_call_bit_identical': True, 'released_in_time': True, 'thread_finished': True}
+retry: {'B': {'error': None, 'model_calls': 12, 'sampled_on': 'ModelPatcherDynamic', 'jobs': 1, 'every_call_in_a_memory_job': True, 'adapters_as_expected_at_every_call': True, 'output_bit_identical': True, 'every_model_call_bit_identical': True}, 'plain': {'error': None, 'model_calls': 12, 'sampled_on': 'ModelPatcherDynamic', 'jobs': 1, 'every_call_in_a_memory_job': True, 'adapters_as_expected_at_every_call': True, 'output_bit_identical': True, 'every_model_call_bit_identical': True}}
+PASS alone plain: runs on the dynamic patcher with its adapters and matches the float64 reference
+PASS alone A: runs on the dynamic patcher with its adapters and matches the float64 reference
+PASS alone B: runs on the dynamic patcher with its adapters and matches the float64 reference
+PASS alone: the three outputs differ
+PASS overlap: B is refused with AdmissionRefused, without a model call, while the incumbent is held
+PASS overlap: the refused B changes nothing the patcher or model holds for hooks
+PASS overlap: plain is refused with AdmissionRefused, without a model call, while the incumbent is held
+PASS overlap: the refused plain changes nothing the patcher or model holds for hooks
+PASS overlap: the incumbent finishes with its LoRA at every call, equal to its run alone at every call
+PASS retry: B runs after the release and equals its run alone at every call
+PASS retry: plain runs after the release and equals its run alone at every call
+PASS end: nothing left, weights as loaded
+RESULT PASS: 12 of 12 checks
