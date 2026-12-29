@@ -147,6 +147,7 @@ class _RangeReplay:
                 indices = [cache.index for cache in caches]
                 position, seqlen = caches[0].position.clone(), caches[0].seqlen.clone()
                 stream = None
+                capture_started = False
                 started = time.perf_counter()
 
                 def restore():
@@ -179,18 +180,17 @@ class _RangeReplay:
                     )
                     started = time.perf_counter()
                     self.graph = torch.cuda.CUDAGraph()
-                    with (
-                        memory_reservations.cuda_graph_capture(self.device),
-                        torch.cuda.graph(self.graph, stream=stream),
-                    ):
-                        # RoPE reads the device-side length BEFORE the existing
-                        # forward prepares its shared position/seqlen counters.
-                        self.output = self.view(
-                            None,
-                            embeds=self.input,
-                            past_key_values=caches,
-                            position_ids=caches[0].seqlen.view(1, 1),
-                        )[0]
+                    with memory_reservations.cuda_graph_capture(self.device):
+                        capture_started = True
+                        with torch.cuda.graph(self.graph, stream=stream):
+                            # RoPE reads the device-side length BEFORE the existing
+                            # forward prepares its shared position/seqlen counters.
+                            self.output = self.view(
+                                None,
+                                embeds=self.input,
+                                past_key_values=caches,
+                                position_ids=caches[0].seqlen.view(1, 1),
+                            )[0]
                     stream.synchronize()
                     placement.replay_stats["capture_seconds"] += (
                         time.perf_counter() - started
@@ -205,6 +205,8 @@ class _RangeReplay:
                     # owner releases every shard graph before propagating it.
                     raise
                 except RuntimeError as error:
+                    if capture_started:
+                        raise
                     # No replay has run. Roll back setup, release the graph, and
                     # let the unchanged eager forward consume this token once.
                     if stream is not None:

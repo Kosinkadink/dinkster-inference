@@ -976,7 +976,8 @@ def test_asymmetric_device_admission_is_atomic_and_room_only_caps(model, monkeyp
 
 
 @pytest.mark.parametrize(
-    "order", ["capture-first", "trim-first", "capture-error", "capture-cancel"]
+    "order",
+    ["capture-first", "trim-first", "capture-begin", "capture-error", "capture-end", "capture-cancel"],
 )
 def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, order):
     from dinkster_inference import memory_reservations as reservations
@@ -1040,7 +1041,11 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
             if attempt == 0:
                 entered.set()
                 assert release.wait(5)
+                if order == "capture-begin":
+                    raise failure
             yield
+            if attempt == 0 and order == "capture-end":
+                raise failure
         finally:
             assert not reservations.idle_for_pool_trim(device)
             active = False
@@ -1117,7 +1122,11 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
         worker.join(5)
     assert not worker.is_alive()
     expected_errors = (
-        [refusal] if order == "trim-first" else [failure] if order == "capture-cancel" else []
+        [refusal]
+        if order == "trim-first"
+        else [failure]
+        if order in ("capture-begin", "capture-error", "capture-end", "capture-cancel")
+        else []
     )
     assert errors == expected_errors
     assert stats["live_graphs"] == 0
