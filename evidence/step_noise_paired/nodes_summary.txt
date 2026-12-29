@@ -1,0 +1,188 @@
+main: inference checkout 65e50087914ed42fbd3d9325120263908c3180fe, sampling pack 3be6c0673d7eaaf11ab2e32b77b9511475af7772, torch 2.15.0+cpu, CUDA devices visible 0
+candidate: inference installed 0.1.2 from wheel dinkster_inference-0.1.2-py3-none-any.whl sha256 c42d9f8ad5e1365abc1322061ef66c5f04c0933c8d40ea9577c15823e24be286, sampling pack b719d23b0ed9642ce865d4a98038bf55f7670fc3, torch 2.15.0+cpu, CUDA devices visible 0
+holds: repeat; seed changes it; prior global state; global draws before; global draws in model calls; global stream left alone; parallel
+
+== main
+  72 cases; hold: repeat, seed changes it, prior global state, global draws before, NOT global draws in model calls, NOT global stream left alone, NOT parallel
+      Sampler Custom | euler s_churn=3 | ordinary | float32
+      Sampler Custom | euler s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | euler s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | euler s_churn=3 | indexed [5] | float32
+      Sampler Custom | heun s_churn=3 | ordinary | float32
+      Sampler Custom | heun s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | heun s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | heun s_churn=3 | indexed [5] | float32
+      Sampler Custom | dpm_2 s_churn=3 | ordinary | float32
+      Sampler Custom | dpm_2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | dpm_2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | dpm_2 s_churn=3 | indexed [5] | float32
+      Sampler Custom | heunpp2 s_churn=3 | ordinary | float32
+      Sampler Custom | heunpp2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | heunpp2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | heunpp2 s_churn=3 | indexed [5] | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | ordinary | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] | float32
+      Sampler Custom | LCM Upscale scale 1.0 | ordinary | float32
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [0, 1] | float32
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [3, 5] | float32
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [5] | float32
+      Sampler Custom | LCM Upscale scale 2.0 | ordinary | float32
+      Sampler Custom | LCM Upscale scale 2.0 | indexed [0, 1] | float32
+      Sampler Custom | LCM Upscale scale 2.0 | indexed [3, 5] | float32
+      Sampler Custom | LCM Upscale scale 2.0 | indexed [5] | float32
+      Sampler Custom | euler s_churn=3 | ordinary | float16
+      Sampler Custom | euler s_churn=3 | ordinary | bfloat16
+      Sampler Custom | euler s_churn=3 | indexed [3, 5] | float16
+      Sampler Custom | euler s_churn=3 | indexed [3, 5] | bfloat16
+      Sampler Custom | LCM Upscale scale 1.0 | ordinary | float16
+      Sampler Custom | LCM Upscale scale 1.0 | ordinary | bfloat16
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [3, 5] | float16
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [3, 5] | bfloat16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | ordinary | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | float16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | bfloat16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | float16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | bfloat16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | float16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | bfloat16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | bfloat16
+  12 cases; hold: repeat, seed changes it, prior global state, global draws before, global draws in model calls, NOT global stream left alone, parallel
+      K Sampler | euler | ordinary | float32
+      K Sampler | euler | indexed [3, 5] | float32
+      K Sampler | euler_ancestral | ordinary | float32
+      K Sampler | euler_ancestral | indexed [3, 5] | float32
+      K Sampler | heunpp2 | ordinary | float32
+      K Sampler | heunpp2 | indexed [3, 5] | float32
+      K Sampler | dpmpp_sde | ordinary | float32
+      K Sampler | dpmpp_sde | indexed [3, 5] | float32
+      K Sampler (Advanced) | euler_ancestral | ordinary | float32
+      K Sampler (Advanced) | euler_ancestral | indexed [3, 5] | float32
+      K Sampler (Advanced) | dpmpp_sde | ordinary | float32
+      K Sampler (Advanced) | dpmpp_sde | indexed [3, 5] | float32
+  4 cases; hold: repeat, seed changes it, prior global state, global draws before, NOT global draws in model calls, NOT global stream left alone, NOT parallel, second sampling equals first
+      Sampler Custom Advanced twice from one Random Noise | euler s_churn=3 | ordinary | float32
+      Sampler Custom Advanced twice from one Random Noise | euler s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced twice from one Random Noise | LCM Upscale scale 1.0 | ordinary | float32
+      Sampler Custom Advanced twice from one Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32
+
+== candidate
+  84 cases: EQUAL main; hold: repeat, seed changes it, prior global state, global draws before, global draws in model calls, global stream left alone, parallel
+      Sampler Custom | euler s_churn=3 | ordinary | float32
+      Sampler Custom | euler s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | euler s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | euler s_churn=3 | indexed [5] | float32
+      Sampler Custom | heun s_churn=3 | ordinary | float32
+      Sampler Custom | heun s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | heun s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | heun s_churn=3 | indexed [5] | float32
+      Sampler Custom | dpm_2 s_churn=3 | ordinary | float32
+      Sampler Custom | dpm_2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | dpm_2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | dpm_2 s_churn=3 | indexed [5] | float32
+      Sampler Custom | heunpp2 s_churn=3 | ordinary | float32
+      Sampler Custom | heunpp2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom | heunpp2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom | heunpp2 s_churn=3 | indexed [5] | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | ordinary | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] | float32
+      Sampler Custom | euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] | float32
+      Sampler Custom | LCM Upscale scale 1.0 | ordinary | float32
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [0, 1] | float32
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [3, 5] | float32
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [5] | float32
+      Sampler Custom | LCM Upscale scale 2.0 | ordinary | float32
+      Sampler Custom | LCM Upscale scale 2.0 | indexed [0, 1] | float32
+      Sampler Custom | LCM Upscale scale 2.0 | indexed [3, 5] | float32
+      Sampler Custom | LCM Upscale scale 2.0 | indexed [5] | float32
+      Sampler Custom | euler s_churn=3 | ordinary | float16
+      Sampler Custom | euler s_churn=3 | ordinary | bfloat16
+      Sampler Custom | euler s_churn=3 | indexed [3, 5] | float16
+      Sampler Custom | euler s_churn=3 | indexed [3, 5] | bfloat16
+      Sampler Custom | LCM Upscale scale 1.0 | ordinary | float16
+      Sampler Custom | LCM Upscale scale 1.0 | ordinary | bfloat16
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [3, 5] | float16
+      Sampler Custom | LCM Upscale scale 1.0 | indexed [3, 5] | bfloat16
+      K Sampler | euler | ordinary | float32
+      K Sampler | euler | indexed [3, 5] | float32
+      K Sampler | euler_ancestral | ordinary | float32
+      K Sampler | euler_ancestral | indexed [3, 5] | float32
+      K Sampler | heunpp2 | ordinary | float32
+      K Sampler | heunpp2 | indexed [3, 5] | float32
+      K Sampler | dpmpp_sde | ordinary | float32
+      K Sampler | dpmpp_sde | indexed [3, 5] | float32
+      K Sampler (Advanced) | euler_ancestral | ordinary | float32
+      K Sampler (Advanced) | euler_ancestral | indexed [3, 5] | float32
+      K Sampler (Advanced) | dpmpp_sde | ordinary | float32
+      K Sampler (Advanced) | dpmpp_sde | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | heun s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | dpm_2 s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | heunpp2 s_churn=3 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | ordinary | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3, churn only at sigma 1.5 and below | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | ordinary | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [0, 1] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [3, 5] | float32
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 2.0 | indexed [5] | float32
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | float16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | ordinary | bfloat16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | float16
+      Sampler Custom Advanced with Random Noise | euler s_churn=3 | indexed [3, 5] | bfloat16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | float16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | ordinary | bfloat16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float16
+      Sampler Custom Advanced with Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | bfloat16
+  4 cases: EQUAL main; hold: repeat, seed changes it, prior global state, global draws before, global draws in model calls, global stream left alone, parallel, second sampling equals first
+      Sampler Custom Advanced twice from one Random Noise | euler s_churn=3 | ordinary | float32
+      Sampler Custom Advanced twice from one Random Noise | euler s_churn=3 | indexed [3, 5] | float32
+      Sampler Custom Advanced twice from one Random Noise | LCM Upscale scale 1.0 | ordinary | float32
+      Sampler Custom Advanced twice from one Random Noise | LCM Upscale scale 1.0 | indexed [3, 5] | float32
