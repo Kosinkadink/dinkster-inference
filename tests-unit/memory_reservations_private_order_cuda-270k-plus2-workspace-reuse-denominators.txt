@@ -1,0 +1,8 @@
+{"name": "r-1-no-wait", "kind": "reuse", "cell": "set R, no-wait"}
+{"name": "r-1-no-wait", "stalled": true}
+{"name": "r-1-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-1-wait", "stalled": true}
+{"name": "r-1-no-product", "kind": "reuse", "cell": "set R, no-product"}
+{"name": "r-1-no-product", "stalled": true}
+{"name": "r-2-wait", "kind": "reuse", "cell": "set R, wait"}
+{"name": "r-2-wait", "stalled": true}

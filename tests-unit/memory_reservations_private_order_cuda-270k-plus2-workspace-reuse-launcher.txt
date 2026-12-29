@@ -1,0 +1,69 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag ff51c87556727db5c5dbb33a8af7c0e65f85855a changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-private-base 91744fbb69cdfe27b6b8b9e8145f560a07d82524 changed=[]
+tree /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-private-wait 7b805336a7ad33ff560cdbe48251e9b8074b4c99 changed=[]
+script 8c6090c5fd45154e13167e0caa062f5587cf3c75c97ea3c0cd0bc926444feec3
+script of set R 140a094046d52d3bf96b4de1300a869f19b0b854b3ddc38fb74ea536647c7038
+python /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/bin/python 3.13.14 dinkster-aimdo 0.6.2.post2
+native /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so 385ceaef528a1a546d7534c0c06ba54c311fbb80bd83f7658687080b60a2969b
+device GPU-87db989a-530b-1702-e17d-3edb75b378e6, NVIDIA GeForce RTX 5070 Ti, 60 MiB, 16303 MiB visible=GPU-87db989a-530b-1702-e17d-3edb75b378e6
+sets R
+r-1-no-wait: exit 1, 42 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-1-no-wait.txt 957 bytes sha256 ef0d6aea3a010bd399eae712e06a7d276b3a367170bcb3d03bebef12eba025fe, device has 60 MiB in use (60 before)
+r-1-no-wait: markers 1 lines, utilization 163 samples, most 100 percent
+STALLED: r-1-no-wait did not end; its last lines
+Timeout (0:00:40)!
+Thread 0x000073597aab2740 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 94 in settle
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 127 in ahead
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 276 in main
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 298 in <module>
+r-1-no-wait: what the device said of its marks: no lines in /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-1-no-wait.markers.txt.stall
+r-1-no-wait: after it was ended the device has 60 MiB in use (60 before) and 0 process(es) computing on it
+r-1-no-wait: after the stall: processes of it left 0; computing on the device 0; 60 MiB in use (60 before); a fresh process says: DEVICE-RESPONSIVE 0.265 s; after it 0 process(es) computing and 60 MiB in use; lines of the driver in the kernel log 0
+WENT-ON after r-1-no-wait stalled: the device came back
+r-1-wait: exit 1, 42 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-1-wait.txt 957 bytes sha256 f32b3b8260e84b8ed14f2503edc353dab7562c1d2157f7c3d4008c932c07363e, device has 60 MiB in use (60 before)
+r-1-wait: markers 1 lines, utilization 163 samples, most 100 percent
+STALLED: r-1-wait did not end; its last lines
+Timeout (0:00:40)!
+Thread 0x000079ca3690b740 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 94 in settle
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 127 in ahead
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 276 in main
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 298 in <module>
+r-1-wait: what the device said of its marks: no lines in /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-1-wait.markers.txt.stall
+r-1-wait: after it was ended the device has 60 MiB in use (60 before) and 0 process(es) computing on it
+r-1-wait: after the stall: processes of it left 0; computing on the device 0; 60 MiB in use (60 before); a fresh process says: DEVICE-RESPONSIVE 0.263 s; after it 0 process(es) computing and 60 MiB in use; lines of the driver in the kernel log 0
+WENT-ON after r-1-wait stalled: the device came back
+r-1-no-product: exit 1, 42 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-1-no-product.txt 957 bytes sha256 9b7fba237a5150a68d225ddee61bf65bdfbd83eecb8ed0c45ee379008be49167, device has 60 MiB in use (60 before)
+r-1-no-product: markers 1 lines, utilization 163 samples, most 100 percent
+STALLED: r-1-no-product did not end; its last lines
+Timeout (0:00:40)!
+Thread 0x00007e834aa63740 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 94 in settle
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 127 in ahead
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 276 in main
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 298 in <module>
+r-1-no-product: what the device said of its marks: no lines in /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-1-no-product.markers.txt.stall
+r-1-no-product: after it was ended the device has 60 MiB in use (60 before) and 0 process(es) computing on it
+r-1-no-product: after the stall: processes of it left 0; computing on the device 0; 60 MiB in use (60 before); a fresh process says: DEVICE-RESPONSIVE 0.200 s; after it 0 process(es) computing and 60 MiB in use; lines of the driver in the kernel log 0
+WENT-ON after r-1-no-product stalled: the device came back
+r-2-wait: exit 1, 41 s, log /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-2-wait.txt 957 bytes sha256 820ec853cbf41653471a4937ae9e7423eab3c1d49133541557806bf7ee4e1e4b, device has 60 MiB in use (60 before)
+r-2-wait: markers 1 lines, utilization 163 samples, most 100 percent
+STALLED: r-2-wait did not end; its last lines
+Timeout (0:00:40)!
+Thread 0x000077a97f861740 (most recent call first):
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-post2-env/.venv/lib/python3.13/site-packages/torch/cuda/__init__.py", line 1371 in synchronize
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 94 in settle
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 127 in ahead
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 276 in main
+  File "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/inference-two-jobs-diag/tests-unit/cublas_workspace_reuse_cuda.py", line 298 in <module>
+r-2-wait: what the device said of its marks: no lines in /home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/logs/workspace-reuse/r-2-wait.markers.txt.stall
+r-2-wait: after it was ended the device has 60 MiB in use (60 before) and 0 process(es) computing on it
+r-2-wait: after the stall: processes of it left 0; computing on the device 0; 60 MiB in use (60 before); a fresh process says: DEVICE-RESPONSIVE 0.264 s; after it 0 process(es) computing and 60 MiB in use; lines of the driver in the kernel log 0
+DENOMINATORS set R, no-wait: begun 1, whole 0, stalled 1 [r-1-no-wait], with a trial whose block differs 0 [], the first trial among them 0 []; trials 0, handed over whole with the device at the hold and nothing warned of 0, the block at the probe's address 0, the copy written before the hold was done 0, the block differs 0, the reading behind the copy differs 0, the products' output not the product 0
+DENOMINATORS set R, wait: begun 2, whole 0, stalled 2 [r-1-wait r-2-wait], with a trial whose block differs 0 [], the first trial among them 0 []; trials 0, handed over whole with the device at the hold and nothing warned of 0, the block at the probe's address 0, the copy written before the hold was done 0, the block differs 0, the reading behind the copy differs 0, the products' output not the product 0
+DENOMINATORS set R, no-product: begun 1, whole 0, stalled 1 [r-1-no-product], with a trial whose block differs 0 [], the first trial among them 0 []; trials 0, handed over whole with the device at the hold and nothing warned of 0, the block at the probe's address 0, the copy written before the hold was done 0, the block differs 0, the reading behind the copy differs 0, the products' output not the product 0
+STALLED r-2-wait, the second of the condition wait, 4 processes, stalled [r-1-no-wait r-1-wait r-1-no-product r-2-wait], something found in [], 177 s
