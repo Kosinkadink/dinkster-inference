@@ -3,6 +3,8 @@ import torch.nn as nn
 from dataclasses import dataclass, field
 from typing import Optional, Any, Tuple
 import contextlib
+import contextvars
+import inspect
 import math
 from tqdm import tqdm
 import dinkster_inference.utils
@@ -21,6 +23,56 @@ from .token_stream import report_generated_tokens
 
 # widest speculative verify (draft chain or tree rows) the decode caches serve in one step
 SPEC_ROWS = comfy_kitchen.gated_delta_slot_max
+
+_DENSE_GENERATION = contextvars.ContextVar("dense_qwen_generation", default=None)
+
+
+@contextlib.contextmanager
+def dense_generation_units(model):
+    """Select layer units for this ordinary generation's load and forward only."""
+    token = _DENSE_GENERATION.set(model)
+    try:
+        yield
+    finally:
+        _DENSE_GENERATION.reset(token)
+
+
+def dense_decode_layout(model, *, resident=False, device=None):
+    """Existing slots must exactly cover disjoint layer blocks, without regrouping."""
+    intervals = []
+    residency = {}
+    for layer in model.layers:
+        block = getattr(layer, "_v_block", None)
+        if device is not None and any(
+            tensor.device != device for module in layer.modules() if not hasattr(module, "_v")
+            for tensor in (*module.parameters(recurse=False), *module.buffers(recurse=False))
+        ):
+            return False
+        slots = [module._v for module in layer.modules() if hasattr(module, "_v")]
+        if block is None or not slots or any(slot[0] is not block[0] for slot in slots):
+            return False
+        if intervals and block[0] is not intervals[0][0]:
+            return False
+        end = block[1]
+        for _, address, size in sorted(slots, key=lambda slot: slot[1]):
+            if address != end:
+                return False
+            end += size
+        if end != block[1] + block[2]:
+            return False
+        if any(bar is block[0] and block[1] < stop and start < end for bar, start, stop in intervals):
+            return False
+        if resident:
+            bar = block[0]
+            if bar not in residency:
+                residency[bar] = bar.get_residency()
+            first = (block[1] - bar.base_addr) // (32 << 20)
+            stop = (end - bar.base_addr + (32 << 20) - 1) // (32 << 20)
+            pages = residency[bar][first:stop]
+            if len(pages) != stop - first or not all(page & 1 for page in pages):
+                return False
+        intervals.append((block[0], block[1], end))
+    return bool(intervals)
 
 
 def get_graph_owner(module, graph_owners):
@@ -441,6 +493,7 @@ class Qwen3_06BConfig:
     rope_scale = None
     final_norm: bool = True
     lm_head: bool = False
+    fixed_kv: bool = False
     stop_tokens = [151643, 151645]
 
 @dataclass
@@ -764,7 +817,9 @@ def precompute_freqs_cis(head_dim, position_ids, theta, rope_scale=None, rope_di
 
         inv_freq_expanded = inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1)
         position_ids_expanded = position_ids[:, None, :].float()
-        freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(1, 2)
+        # The reduction dimension is one; multiply keeps FP32 under autocast
+        # and avoids the singleton-position matmul dispatch during CUDA capture.
+        freqs = (inv_freq_expanded * position_ids_expanded).transpose(1, 2)
         if rope_dims is not None and position_ids.shape[0] > 1 and interleaved_mrope:
             # Qwen3-VL interleaved MRoPE: T-freqs by default, H/W replace every 3rd dim.
             freqs_inter = freqs[0].clone()
@@ -922,18 +977,21 @@ class Attention(nn.Module):
                 return self.o_proj(output.view(batch_size, seq_length, self.inner_size)), fixed_cache
 
             if attention_mask is None or attention_mask.ndim < 4:
-                fixed_cache.key[:, :seq_length].copy_(xk)
-                fixed_cache.value[:, :seq_length].copy_(xv)
+                fixed_cache.key[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xk)
+                fixed_cache.value[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xv)
             else:
                 valid = attention_mask[:, 0, -1, -seq_length:] == 0
                 indices = torch.arange(seq_length, device=xk.device).expand(batch_size, -1)
                 indices = indices.masked_fill(~valid, seq_length).sort(dim=1).values.clamp_max_(seq_length - 1)
                 indices = indices.view(batch_size, seq_length, 1, 1).expand_as(xk)
-                fixed_cache.key[:, :seq_length].copy_(xk.gather(1, indices))
-                fixed_cache.value[:, :seq_length].copy_(xv.gather(1, indices))
-                fixed_cache.seqlen.copy_(valid.sum(dim=1))
+                fixed_cache.key[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xk.gather(1, indices))
+                fixed_cache.value[:, fixed_cache.index:fixed_cache.index + seq_length].copy_(xv.gather(1, indices))
+                fixed_cache.seqlen.copy_(valid.sum(dim=1) + fixed_cache.index)
 
             xq = xq.transpose(1, 2)
+            if fixed_cache.index > 0:
+                xk = fixed_cache.key[:, :fixed_cache.index + seq_length]
+                xv = fixed_cache.value[:, :fixed_cache.index + seq_length]
             xk = xk.transpose(1, 2)
             xv = xv.transpose(1, 2)
 
@@ -1145,16 +1203,16 @@ class Llama2_(nn.Module):
             self.lm_head = ops.Linear(config.hidden_size, config.vocab_size, bias=False, device=device, dtype=dtype)
 
     def get_dynamic_vram__units(self):
-        return (list(self.layers), []) if self.graph_dynamic_vbar_blocks else ([], [])
+        return (list(self.layers), []) if self.graph_dynamic_vbar_blocks or _DENSE_GENERATION.get() is self else ([], [])
 
     def get_past_len(self, past_key_values):
         first = past_key_values[0]
         return first.index if isinstance(first, FixedKV) else first[2]
 
-    def init_kv_cache(self, batch, capacity, device, dtype):
+    def init_kv_cache(self, batch, capacity, device, dtype, *, fixed_kv=None):
         caches = []
         flash = getattr(comfy_kitchen, "flash_attention_decode_is_available", None)
-        flash_kv = self.fixed_kv and flash is not None and flash(device)
+        flash_kv = (self.fixed_kv if fixed_kv is None else fixed_kv) and flash is not None and flash(device)
         if flash_kv:
             pos = torch.empty((batch,), device=device, dtype=torch.int64)
             seqlen = torch.zeros((batch,), device=device, dtype=torch.int32)
@@ -1211,6 +1269,7 @@ class Llama2_(nn.Module):
         spec_decode = fixed_kv and any(isinstance(kv, FixedKVState) for kv in past_key_values) and 2 <= seq_len <= SPEC_ROWS and past_len > 0 and attention_mask is None
         if seq_len > 1 and not spec_decode:  # spec verify: the staircase decode bias is causal
             causal_mask = torch.empty(past_len + seq_len, past_len + seq_len, dtype=x.dtype, device=x.device).fill_(torch.finfo(x.dtype).min / 4).triu_(1)
+            causal_mask = causal_mask[-seq_len:]
             if mask is not None:
                 mask += causal_mask
             else:
@@ -1218,7 +1277,17 @@ class Llama2_(nn.Module):
 
         optimized_attention = optimized_attention_for_device(x.device, mask=mask is not None, small_input=True)
 
-        enable_graph = self.graph_dynamic_vbar_blocks and (fixed_kv_decode or spec_decode)
+        request_graph = (graph_owners is not None and _DENSE_GENERATION.get() is self
+                         and fixed_kv_decode and decode_buffers is not None
+                         and intermediate_output is None and deepstack_embeds is None
+                         and dense_decode_layout(self, resident=True, device=x.device)
+                         and all(type(kv) is FixedKV and kv.storage is None
+                                 and kv.position is past_key_values[0].position and kv.seqlen is past_key_values[0].seqlen
+                                 and 0 < kv.index < kv.key.shape[1] for kv in past_key_values)
+                         and not torch.nn.modules.module._global_forward_hooks
+                         and not torch.nn.modules.module._global_forward_pre_hooks
+                         and not any(module._forward_hooks or module._forward_pre_hooks for module in self.modules()))
+        enable_graph = (self.graph_dynamic_vbar_blocks and (fixed_kv_decode or spec_decode)) or request_graph
         if enable_graph:
             if decode_buffers is None:
                 x = x.clone()
@@ -1243,7 +1312,7 @@ class Llama2_(nn.Module):
                 intermediate_output = len(self.layers) + intermediate_output
 
         prefetch_modules = [(layer, kv.storage) if kv.storage is not None else layer for layer, kv in zip(self.layers, past_key_values)] if fixed_kv else list(self.layers)
-        prefetch_queue = dinkster_inference.model_prefetch.make_prefetch_queue(prefetch_modules, x.device, {"prefetch_dynamic_vbars": self.prefetch_dynamic_vbars and past_key_values is not None})
+        prefetch_queue = dinkster_inference.model_prefetch.make_prefetch_queue(prefetch_modules, x.device, {"prefetch_dynamic_vbars": request_graph or (self.prefetch_dynamic_vbars and past_key_values is not None)})
         next_key_values = list(past_key_values) if past_key_values is not None else []
         for i, layer in enumerate(self.layers):
             if all_intermediate is not None:
@@ -1279,9 +1348,23 @@ class Llama2_(nn.Module):
                 if next_key_values:
                     next_key_values[i] = current_kv
 
+            graph_key = None
+            if request_graph:
+                # Only the single-token fixed-KV branch is captured. Its index
+                # stays positive; positions and visible lengths live in tensors.
+                inputs = (x, freqs_cis, past_kv.key, past_kv.value, past_kv.position, past_kv.seqlen)
+                attention = layer.self_attn
+                graph_key = (
+                    tuple((tensor.device, tensor.dtype, tuple(tensor.shape), tensor.stride(), tensor.data_ptr()) for tensor in inputs),
+                    tuple((id(module), type(module), id(getattr(module.forward, "__func__", module.forward)), module.training,
+                           tuple(getattr(module, name, None) for name in ("eps", "add", "comfy_cast_weights", "comfy_force_forward", "_full_precision_mm", "quant_format")))
+                          for module in layer.modules()),
+                    (attention.num_heads, attention.num_kv_heads, attention.head_dim, attention.inner_size, attention.kv_size, attention.merged_qkv,
+                     layer.mlp.merged_mlp, layer.mlp.merged_input_act, id(layer.mlp.activation), id(comfy_kitchen.flash_attention_decode)),
+                )
             dinkster_inference.model_prefetch.prefetch_queue_pop(
                 prefetch_queue, x.device, get_graph_owner(layer, graph_owners), x.dtype, core=core, enable_graph=enable_graph,
-                malloc_scope="block"
+                malloc_scope="block", graph_key=graph_key
             )
             if fixed_kv:
                 next_key_values[i].advance(seq_len)
@@ -1414,7 +1497,16 @@ class BaseGenerate:
         if generator is not None and "rng" in state:
             generator.set_state(torch.tensor(state["rng"], dtype=torch.uint8))
 
+    def load_generation_cache(self, cache, model_state, device, generator):
+        if isinstance(cache, KVCacheModel):
+            cache = cache.load(model_state, device)
+            self.restore_generation_state(model_state.metadata, cache, generator)
+            return cache, cache.caches
+        return cache, cache
+
     def save_generation_state(self, state, cache, ids, generator, capacity, position):
+        if not isinstance(cache, KVCacheModel):
+            return
         # pending is the last sampled token, fed at position on the next turn
         state.update(length=cache.caches[0].index, capacity=capacity, pending=ids[-1:], position=position, caches=cache.checkpoint_state(),
                      penalty_tokens=sorted(set(state.get("penalty_tokens", []) + ids)))
@@ -1438,11 +1530,8 @@ class BaseGenerate:
         max_cache_len = self.cache_capacity(state.get("length", 0) + embeds.shape[1] + max_length, state)
         initial_tokens = state.get("penalty_tokens", initial_tokens)
         generator = torch.Generator(device=device).manual_seed(seed) if do_sample else None
-        cache = past_key_values = self.init_kv_cache(embeds.shape[0], max_cache_len, device, execution_dtype)
-        if isinstance(cache, KVCacheModel):
-            cache = cache.load(model_state, device)
-            self.restore_generation_state(state, cache, generator)
-            past_key_values = cache.caches
+        cache = self.init_kv_cache(embeds.shape[0], max_cache_len, device, execution_dtype)
+        cache, past_key_values = self.load_generation_cache(cache, model_state, device, generator)
 
         generated_token_ids = []
         pbar = dinkster_inference.utils.ProgressBar(max_length)
@@ -1450,7 +1539,8 @@ class BaseGenerate:
         # MRoPE: prefill uses explicit 3D position_ids, decode continues from the last position
         next_pos = int(position_ids[:, -1].max()) + 1 if position_ids is not None else None
 
-        compile_allocations = self.model.graph_dynamic_vbar_blocks and dinkster_inference.model_prefetch.malloc_graph_enabled(device)
+        request_graph = getattr(self, "decode_graph", False)
+        compile_allocations = (self.model.graph_dynamic_vbar_blocks or request_graph) and dinkster_inference.model_prefetch.malloc_graph_enabled(device)
         decode_buffers = None
         if compile_allocations and not dinkster_inference.model_management.args.disable_cuda_graphs:
             init_decode_buffers = getattr(self.model, "init_decode_buffers", None)
@@ -1461,15 +1551,24 @@ class BaseGenerate:
         rope = None
         if decode_buffers is not None:
             rope = rope_matrix(self.model.compute_freqs_cis(torch.arange(max_cache_len, device=device, dtype=torch.float).unsqueeze(0), device))
+        graph_owners = None
+        if request_graph:
+            graph_owners = {layer: nn.Module() for layer in self.model.layers}
+            for layer, kv in zip(self.model.layers, past_key_values):
+                # Quarantine retains these owners on an unproven completion.
+                # Captured external storage must survive along with the graphs.
+                graph_owners[layer]._decode_inputs = (kv, decode_buffers)
         penalize = penalty_active(repetition_penalty, presence_penalty)
         penalty_mask = None
 
         current_input_ids = initial_input_ids
         try:
             for step in tqdm(range(max_length), desc="Generating tokens"):
+                record_step = False
                 if step > 0:
-                    if compile_allocations:
+                    if compile_allocations and not request_graph:
                         dinkster_inference.model_prefetch.malloc_graph_begin(device)
+                        record_step = True
                     embed = self.model.embed_tokens
                     if hasattr(embed, "_v") and embed.weight_lowvram_function is None and len(embed.weight_function) == 0 and dinkster_inference.ops.vbar_above_watermark(embed):
                         embeds = embed.host_rows(decode_tokens, out_dtype=execution_dtype)
@@ -1477,9 +1576,17 @@ class BaseGenerate:
                         embeds = embed(decode_tokens).to(execution_dtype)
                     current_input_ids = decode_tokens if initial_input_ids is not None else None
                     position_ids = torch.tensor([[next_pos]], device=device) if next_pos is not None and rope is None else None
+                    # Embedding lookup can evict body pages. A nonresident body
+                    # retains ordinary per-operation casts, without a recorder
+                    # or the layer-wide faults needed for graph capture.
+                    if request_graph and dense_decode_layout(self.model, resident=True, device=device):
+                        dinkster_inference.model_prefetch.malloc_graph_begin(device)
+                        record_step = True
 
                 # DeepStack visual features are injected on the prefill only; gemma4's forward lacks these kwargs.
                 extra = {}
+                if request_graph and step > 0:
+                    extra["graph_owners"] = graph_owners
                 if decode_buffers is not None:
                     extra["decode_buffers"] = decode_buffers
                     if rope is not None and step > 0:
@@ -1504,7 +1611,7 @@ class BaseGenerate:
                 if penalty_mask is not None:
                     penalty_mask.index_fill_(0, decode_tokens[0], True)
                 del next_token, logits, x, embeds, position_ids
-                if step > 0 and compile_allocations:
+                if record_step:
                     dinkster_inference.model_prefetch.malloc_graph_end()
 
                 token_id = decode_tokens[0].item()
@@ -1526,8 +1633,10 @@ class BaseGenerate:
         finally:
             dinkster_inference.model_prefetch.cleanup_prefetch_queues()
 
-        if isinstance(cache, KVCacheModel):
-            self.save_generation_state(state, cache, generated_token_ids, generator, max_cache_len, cache.caches[0].index if next_pos is None else next_pos)
+        if generated_token_ids:
+            if not isinstance(cache, KVCacheModel):
+                cache = past_key_values
+            self.save_generation_state(state, cache, generated_token_ids, generator, max_cache_len, self.model.get_past_len(past_key_values) if next_pos is None else next_pos)
         return generated_token_ids
 
     def processed_probs(self, logits, temperature, top_k, top_p, min_p):
@@ -1576,6 +1685,123 @@ class BaseGenerate:
         if top_indices is not None:
             return top_indices.gather(1, next_token)
         return next_token
+
+class DenseGenerate(BaseGenerate):
+    """One dense Qwen request with portable, immutable CPU KV snapshots.
+
+    The caller admits live KV and snapshot readback. This adapter never loads
+    weights or retains KV on the source model. Ordinary and range execution
+    share the same consumed-prefix layout and continuation metadata.
+    """
+
+    def __init__(self, model):
+        self.model = model.model
+        self.logits = model.logits
+        self.state = None
+        self.decode_graph = False
+
+    def init_kv_cache(self, batch, max_cache_len, device, execution_dtype):
+        caches = super().init_kv_cache(batch, max_cache_len, device, execution_dtype)
+        self.decode_graph = (
+            _DENSE_GENERATION.get() is self.model and batch == 1
+            and all(type(cache) is FixedKV for cache in caches)
+            and execution_dtype in (torch.float16, torch.bfloat16)
+            and dinkster_inference.model_management.is_device_cuda(device)
+            and not torch.is_grad_enabled()
+            and not dinkster_inference.model_management.in_training
+            and not dinkster_inference.model_management.args.disable_cuda_graphs
+            and dinkster_inference.model_management.NUM_STREAMS > 0
+            and dinkster_inference.model_prefetch.malloc_graph_enabled(device)
+            and dense_decode_layout(self.model, device=device)
+        )
+        return caches
+
+    def generate(self, *args, **kwargs):
+        arguments = inspect.signature(BaseGenerate.generate).bind(self, *args, **kwargs).arguments
+        arguments.pop("self")
+        # Dense blocks reuse their hidden input as an output buffer. The
+        # initial embeddings belong to the caller, including on failure.
+        if arguments.get("embeds") is not None:
+            arguments["embeds"] = arguments["embeds"].clone()
+        state = arguments.get("model_state")
+        if arguments.get("max_length", 256) <= 0:
+            return []
+        if state is None:
+            try:
+                return super().generate(**arguments)
+            finally:
+                self.decode_graph = False
+        embeds = arguments.get("embeds")
+        if embeds is not None and embeds.ndim == 3 and embeds.shape[0] != 1:
+            raise ValueError("Qwen generation snapshots support one sequence")
+        if state.patcher is not None:
+            raise ValueError("Dense Qwen generation needs a CPU-backed snapshot")
+        self.state = state.copy()
+        try:
+            if "penalty_tokens" not in self.state.metadata:
+                self.state.metadata["penalty_tokens"] = list(arguments.get("initial_tokens", []))
+            arguments["model_state"] = self.state
+            result = super().generate(**arguments)
+            # Commit only a complete generation. Failed forwards, callbacks or
+            # readbacks leave the caller's snapshot and saved versions intact.
+            state._values = self.state._values
+            return result
+        finally:
+            self.state = None
+            self.decode_graph = False
+
+    def load_generation_cache(self, caches, model_state, device, generator):
+        if model_state is None:
+            return caches, caches
+        state, tensors = model_state.metadata, model_state.tensors
+        if not tensors and "qwen_ranges" not in state and "length" not in state:
+            return caches, caches
+        length = state.get("length")
+        if state.get("qwen_ranges") != 1 or type(length) is not int or length < 1:
+            raise ValueError("Not a dense Qwen range generation snapshot")
+        expected = {}
+        for index, cache in enumerate(caches):
+            key = cache.key.transpose(1, 2) if isinstance(cache, FixedKV) else cache[0]
+            for name in ("key", "value"):
+                expected[f"layers.{index}.{name}"] = ((key.shape[0], key.shape[1], length, key.shape[3]), key.dtype)
+        if tensors.keys() != expected.keys() or any(
+            (tensor.shape, tensor.dtype) != expected[name] for name, tensor in tensors.items()
+        ):
+            raise ValueError("Qwen snapshot KV geometry or dtype does not match this generation")
+        for index, cache in enumerate(caches):
+            fixed = isinstance(cache, FixedKV)
+            key, value = (cache.key.transpose(1, 2), cache.value.transpose(1, 2)) if fixed else cache[:2]
+            key[:, :, :length].copy_(tensors[f"layers.{index}.key"])
+            value[:, :, :length].copy_(tensors[f"layers.{index}.value"])
+            if fixed:
+                cache.index = length
+                cache.position.fill_(length)
+                cache.seqlen.fill_(length)
+            else:
+                caches[index] = (key, value, length)
+        if generator is not None and "rng" in state:
+            generator.set_state(torch.tensor(state["rng"], dtype=torch.uint8))
+        return caches, caches
+
+    def save_generation_state(self, state, caches, ids, generator, capacity, position):
+        if self.state is None:
+            return
+        from dinkster_inference.model_state import ModelState
+
+        length = self.model.get_past_len(caches)
+        tensors = {}
+        for index, cache in enumerate(caches):
+            key, value = (cache.key.transpose(1, 2), cache.value.transpose(1, 2)) if isinstance(cache, FixedKV) else cache[:2]
+            for name, tensor in (("key", key), ("value", value)):
+                tensors[f"layers.{index}.{name}"] = tensor[:, :, :length].detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
+        state.update(qwen_ranges=1, length=length, capacity=capacity, pending=ids[-1:], position=position,
+                     penalty_tokens=sorted(set(state.get("penalty_tokens", []) + ids)))
+        if generator is not None:
+            state["rng"] = generator.get_state().tolist()
+        else:
+            state.pop("rng", None)
+        self.state._values = ModelState(tensors, state)._values
+
 
 class BaseQwen3:
     def logits(self, x):

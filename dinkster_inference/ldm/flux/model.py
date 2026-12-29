@@ -6,6 +6,8 @@ import torch
 from torch import Tensor, nn
 from einops import rearrange, repeat
 import dinkster_inference.ldm.common_dit
+import dinkster_inference.model_management
+import dinkster_inference.model_prefetch
 import dinkster_inference.patcher_extension
 from dinkster_inference.ldm.modules.torus import torus_layout
 
@@ -239,7 +241,13 @@ class Flux(nn.Module):
         blocks_replace = patches_replace.get("dit", {})
         transformer_options["total_blocks"] = len(self.double_blocks)
         transformer_options["block_type"] = "double"
-        for i, block in enumerate(self.double_blocks):
+        group_size = dinkster_inference.model_prefetch.diffusion_graph_group_size(
+            list(self.double_blocks) + list(self.single_blocks), img.device, transformer_options,
+            enabled=control is None,
+        )
+
+        def run_double(i, block, graph):
+            nonlocal img, txt
             transformer_options["block_index"] = i
             if ("double_block", i) in blocks_replace:
                 def block_wrap(args):
@@ -263,13 +271,18 @@ class Flux(nn.Module):
                 txt = out["txt"]
                 img = out["img"]
             else:
-                img, txt = block(img=img,
-                                 txt=txt,
-                                 vec=vec,
-                                 pe=pe,
-                                 attn_mask=attn_mask,
-                                 transformer_options=transformer_options,
-                                 **extra_kwargs)
+                img_out, txt_out = block(img=img,
+                                         txt=txt,
+                                         vec=vec,
+                                         pe=pe,
+                                         attn_mask=attn_mask,
+                                         transformer_options=transformer_options,
+                                         **extra_kwargs)
+                if graph:
+                    img.copy_(img_out)
+                    txt.copy_(txt_out)
+                else:
+                    img, txt = img_out, txt_out
 
             if control is not None: # Controlnet
                 control_i = control.get("input")
@@ -277,6 +290,12 @@ class Flux(nn.Module):
                     add = control_i[i]
                     if add is not None:
                         img[:, :add.shape[1]] += add
+
+        dinkster_inference.model_prefetch.run_prefetch_blocks(
+            self.double_blocks, img.device, img.dtype, transformer_options, run_double, group_size,
+            graph_inputs=(img, txt, vec, pe, attn_mask, tuple(extra_kwargs.items())),
+            ordinary_prefetch=False,
+        )
 
         if img.dtype == torch.float16:
             img = torch.nan_to_num(img, nan=0.0, posinf=65504, neginf=-65504)
@@ -295,7 +314,9 @@ class Flux(nn.Module):
         transformer_options["total_blocks"] = len(self.single_blocks)
         transformer_options["block_type"] = "single"
         transformer_options["img_slice"] = [txt.shape[1], img.shape[1]]
-        for i, block in enumerate(self.single_blocks):
+
+        def run_single(i, block, graph):
+            nonlocal img
             transformer_options["block_index"] = i
             if ("single_block", i) in blocks_replace:
                 def block_wrap(args):
@@ -316,7 +337,11 @@ class Flux(nn.Module):
                                                           {"original_block": block_wrap})
                 img = out["img"]
             else:
-                img = block(img, vec=vec, pe=pe, attn_mask=attn_mask, transformer_options=transformer_options, **extra_kwargs)
+                output = block(img, vec=vec, pe=pe, attn_mask=attn_mask, transformer_options=transformer_options, **extra_kwargs)
+                if graph:
+                    img.copy_(output)
+                else:
+                    img = output
 
             if control is not None: # Controlnet
                 control_o = control.get("output")
@@ -324,6 +349,12 @@ class Flux(nn.Module):
                     add = control_o[i]
                     if add is not None:
                         img[:, txt.shape[1] : txt.shape[1] + add.shape[1], ...] += add
+
+        dinkster_inference.model_prefetch.run_prefetch_blocks(
+            self.single_blocks, img.device, img.dtype, transformer_options, run_single, group_size,
+            graph_inputs=(img, vec, pe, attn_mask, tuple(extra_kwargs.items())),
+            ordinary_prefetch=False,
+        )
 
         img = img[:, txt.shape[1] :, ...]
 
@@ -378,11 +409,24 @@ class Flux(nn.Module):
         return {"target": keep.flatten().nonzero().flatten(), "refs": refs, "background": self.process_img(background)[0]}
 
     def forward(self, x, timestep, context, y=None, guidance=None, ref_latents=None, control=None, transformer_options={}, **kwargs):
-        return dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
+        compile_allocations = bool(dinkster_inference.model_prefetch.diffusion_graph_group_size(
+            list(self.double_blocks) + list(self.single_blocks), x.device, transformer_options,
+            enabled=control is None and kwargs.get("view_grid") is None,
+        ))
+        if compile_allocations:
+            out = torch.empty((x.shape[0], self.params.out_channels, *x.shape[2:]), device=x.device, dtype=x.dtype)
+            dinkster_inference.model_prefetch.malloc_graph_begin(x.device)
+        graph_out = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
             self._forward,
             self,
             dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options)
         ).execute(x, timestep, context, y, guidance, ref_latents, control, transformer_options, **kwargs)
+        if not compile_allocations:
+            return graph_out
+        out.copy_(graph_out)
+        del graph_out
+        dinkster_inference.model_prefetch.malloc_graph_end()
+        return out
 
     def _forward(self, x, timestep, context, y=None, guidance=None, ref_latents=None, control=None, transformer_options={}, **kwargs):
         patch_size = self.patch_size

@@ -63,6 +63,7 @@ class ClipVisionModel():
     def get_sd(self):
         return self.model.state_dict()
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def encode_image(self, image, crop=True):
         dinkster_inference.model_management.load_model_gpu(self.patcher)
         if self.model_type == "siglip2_vision_model":

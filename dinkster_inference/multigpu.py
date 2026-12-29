@@ -1,4 +1,5 @@
 from __future__ import annotations
+import contextlib
 import contextvars
 import queue
 import threading
@@ -11,6 +12,7 @@ if TYPE_CHECKING:
     from dinkster_inference.model_patcher import ModelPatcher
 import dinkster_inference.utils
 import dinkster_inference.patcher_extension
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.model_prefetch
 
@@ -38,6 +40,12 @@ class MultiGPUThreadPool:
             self._workers.append(t)
 
     def _worker_loop(self, device: torch.device, work_q: queue.Queue, result_q: queue.Queue):
+        def execute():
+            # A decorator frame would keep its argument tuple in a retained
+            # error traceback after this worker releases the submitted call.
+            with dinkster_inference.model_prefetch.graph_execution():
+                return fn(*args, **kwargs)
+
         try:
             dinkster_inference.model_management.set_torch_device(device)
         except Exception as e:
@@ -46,6 +54,8 @@ class MultiGPUThreadPool:
                 item = work_q.get()
                 if item is None:
                     return
+                item[0].run(item[1].__exit__, None, None, None)
+                item[2]()
                 result_q.put((None, e))
             return
         try:
@@ -53,22 +63,85 @@ class MultiGPUThreadPool:
                 item = work_q.get()
                 if item is None:
                     break
-                context, fn, args, kwargs = item
+                context, joined, done, fn, args, kwargs = item
                 try:
-                    result_q.put((context.run(fn, *args, **kwargs), None))
+                    try:
+                        result = context.run(execute)
+                    finally:
+                        # Left on this thread: what it queued on its stream is the job's.
+                        try:
+                            context.run(joined.__exit__, None, None, None)
+                        finally:
+                            done()
+                    result_q.put((result, None))
                 except dinkster_inference.model_management.InterruptProcessingException as e:
                     result_q.put((None, e))
                 except Exception as e:
                     result_q.put((None, e))
                 finally:
-                    # Do not retain the last job while the worker waits for more work.
-                    del item, context, fn, args, kwargs
+                    # Do not retain the last job or what it returned while the worker waits
+                    # for more work: the result is its consumer's once it is handed over,
+                    # and nobody's where the work could not leave its job.
+                    del item, context, joined, done, fn, args, kwargs
+                    result = None
         finally:
             dinkster_inference.model_prefetch.cleanup_malloc_graph()
 
     def submit(self, device: torch.device, fn, *args, **kwargs):
+        """Queues `fn` for the worker of `device`, in the caller's context. The work joins
+        the caller's memory job here and leaves it when it is done, so the job keeps what
+        it reserved until then, also where the caller leaves it without the result.
+
+        Where one job at a time uses a device, the work is refused, with nothing queued,
+        while another job uses `device` or the thread of another pool has unfinished work
+        there (`memory_reservations.hand_over`).
+
+        The work says in its context which device it is for, so the job's other threads
+        take no pinned memory from the job's models there while it runs."""
+        self._work_queues[device].put(self._admit(device, fn, args, kwargs))
+
+    def submit_each(self, calls: dict):
+        """Queues a call for each device of `calls`, which maps a device to `(fn, *args)`, as
+        `submit` does, or queues none: the work is admitted for every device before the
+        thread of any of them is given its own. So no work of a step runs where another
+        device's is refused, and no thread that already runs takes for itself what a device
+        that is yet to get its work is about to use.
+
+        A device the pool has no thread for is a `KeyError` before any work is admitted, as
+        with `submit`. Where the work of one device is not admitted, that of every device
+        admitted before it is undone, also where undoing one fails, and the caller gets the
+        error that stopped the step."""
+        queues = {device: self._work_queues[device] for device in calls}
+        admitted = {}
+        try:
+            for device, (fn, *args) in calls.items():
+                admitted[device] = self._admit(device, fn, args, {})
+        except BaseException:
+            for device, (context, joined, done, *_) in admitted.items():
+                try:
+                    context.run(joined.__exit__, None, None, None)
+                except BaseException:
+                    logging.exception(f"MultiGPUThreadPool: work that was not handed to {device} could not leave its job")
+                finally:
+                    done()
+            raise
+        for device, work in admitted.items():
+            queues[device].put(work)
+
+    def _admit(self, device: torch.device, fn, args, kwargs):
+        """Admits a call for the thread of `device`, and returns what that thread is given."""
         fn = dinkster_inference.model_management.capture_worker_call(fn)
-        self._work_queues[device].put((contextvars.copy_context(), fn, args, kwargs))
+        done = dinkster_inference.memory_reservations.hand_over(device, self)
+        try:
+            context = contextvars.copy_context()
+            context.run(dinkster_inference.memory_reservations.work_on, device)
+            job = dinkster_inference.memory_reservations.current()
+            joined = job.attach() if job is not None else contextlib.nullcontext()
+            context.run(joined.__enter__)
+        except BaseException:
+            done()
+            raise
+        return context, joined, done, fn, args, kwargs
 
     def get_result(self, device: torch.device):
         return self._result_queues[device].get()

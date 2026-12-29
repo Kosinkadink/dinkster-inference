@@ -117,6 +117,7 @@ class HunyuanVideo15SRModel():
     def get_sd(self):
         return self.model.state_dict()
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def resample_latent(self, latent):
         dinkster_inference.model_management.load_model_gpu(self.patcher)
         return self.model(latent.to(self.load_device))

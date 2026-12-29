@@ -16,6 +16,7 @@ video schedule (ModelSamplingAV); forward() undoes that scale and converts the
 velocity back, so _forward only ever sees the stream's own latent.
 """
 
+import contextlib
 import math
 
 import torch
@@ -692,9 +693,10 @@ class MiniMaxH3Model(nn.Module):
 
         patches_replace = transformer_options.get("patches_replace", {})
         blocks_replace = patches_replace.get("dit", {})
-        prefetch_queue = dinkster_inference.model_prefetch.make_prefetch_queue(list(self.blocks), device, transformer_options)
-        for i, block in enumerate(self.blocks):
-            dinkster_inference.model_prefetch.prefetch_queue_pop(prefetch_queue, device, block, malloc_scope="block")
+        group_size = dinkster_inference.model_prefetch.diffusion_graph_group_size(self.blocks, device, transformer_options)
+
+        def run_block(i, block, graph):
+            nonlocal h
             transformer_options["block_index"] = i
             if ("double_block", i) in blocks_replace:
                 def block_wrap(args):
@@ -705,8 +707,17 @@ class MiniMaxH3Model(nn.Module):
                      "layout": layout, "transformer_options": transformer_options},
                     {"original_block": block_wrap})["img"]
             else:
-                h = block(h, t_emb, mod_segments, rope_freqs, transformer_options=transformer_options)
-        dinkster_inference.model_prefetch.prefetch_queue_pop(prefetch_queue, device, None, malloc_scope="block")
+                output = block(h, t_emb, mod_segments, rope_freqs, transformer_options=transformer_options)
+                if graph:
+                    h.copy_(output)
+                else:
+                    h = output
+
+        dinkster_inference.model_prefetch.run_prefetch_blocks(
+            self.blocks, device, h.dtype if dinkster_inference.model_prefetch.diffusion_graph_layout_compatible(self.blocks) else None,
+            transformer_options, run_block, group_size,
+            graph_inputs=(h, t_emb, mod_segments, rope_freqs),
+        )
         return h
 
     def forward(self, x, timestep, context, transformer_options={}, minimax_payload=None, denoise_mask=None, audio_denoise_mask=None, **kwargs):
@@ -725,20 +736,19 @@ class MiniMaxH3Model(nn.Module):
         compile_allocations = dinkster_inference.model_prefetch.malloc_graph_enabled(x[0].device)
         if compile_allocations:
             out = [torch.empty_like(x[0]), torch.empty_like(x[1])]
-            dinkster_inference.model_prefetch.malloc_graph_begin(x[0].device)
-        graph_out = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
-            self._forward,
-            self,
-            dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options)
-        ).execute(x, timestep, context, transformer_options, minimax_payload=minimax_payload,
-                  denoise_mask=denoise_mask, audio_denoise_mask=audio_denoise_mask, **kwargs)
-        if compile_allocations:
-            out[0].copy_(graph_out[0])
-            out[1].copy_(graph_out[1])
-            del graph_out
-            dinkster_inference.model_prefetch.malloc_graph_end()
-        else:
-            out = graph_out
+        with dinkster_inference.model_prefetch.malloc_graph_scope(x[0].device) if compile_allocations else contextlib.nullcontext():
+            graph_out = dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
+                self._forward,
+                self,
+                dinkster_inference.patcher_extension.get_all_wrappers(dinkster_inference.patcher_extension.WrappersMP.DIFFUSION_MODEL, transformer_options)
+            ).execute(x, timestep, context, transformer_options, minimax_payload=minimax_payload,
+                      denoise_mask=denoise_mask, audio_denoise_mask=audio_denoise_mask, **kwargs)
+            if compile_allocations:
+                out[0].copy_(graph_out[0])
+                out[1].copy_(graph_out[1])
+                del graph_out
+            else:
+                out = graph_out
 
         # Masked rows predict at mask * sigma; scale their velocity to match the outer x0 conversion.
         if denoise_mask is not None:

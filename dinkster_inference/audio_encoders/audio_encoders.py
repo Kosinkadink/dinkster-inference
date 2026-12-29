@@ -43,6 +43,7 @@ class AudioEncoderModel():
     def get_sd(self):
         return self.model.state_dict()
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def encode_audio(self, audio, sample_rate):
         dinkster_inference.model_management.load_model_gpu(self.patcher)
         audio = dinkster_inference.audio.resample(audio, sample_rate, self.model_sample_rate)
@@ -55,6 +56,7 @@ class AudioEncoderModel():
 
 
 class SheetSage2AudioEncoder(AudioEncoderModel):
+    @dinkster_inference.memory_reservations.running_its_patcher
     def generate_abc(self, audio, sample_rate, melody_only=True):
         audio = dinkster_inference.audio.resample(audio.float().mean(dim=1), sample_rate, self.model_sample_rate)
         dinkster_inference.model_management.load_model_gpu(self.patcher)

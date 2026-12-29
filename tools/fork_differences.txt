@@ -2,32 +2,179 @@
 # the same lines, so keep the list short. CI rejects a changed upstream file that is not here.
 
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
+# Pending graph casts belong to the execution whose cleanup unpins them.
+# Failed completion fences retain casts until explicit CUDA completion is proven.
+# Staged casts release their original allocation after placement changes.
+# Stream scratch stays held by its readers until proven cleanup, including failed waits.
+# Failed scratch-reader completion retains the claiming invocation, even when another invocation releases it.
+# Resets claim idle scratch and model pins while mmap and cross-step registries stay invocation-owned.
+# Reset completion belongs to its readers; the last reader reclaims shared backing and deferred pins.
+# Reset and final job release leave process-wide allocator trimming to explicit pressure reclamation.
+# Staged packed sources stay owned until the invocation proves transfer completion.
+# Loads and frees leave alone the working memory and models that jobs running side by side reserved.
+# A load for dynamic models unloads weights that allocations leave where they are, instead of counting on their eviction.
+# While AIMDO places a device's memory, a load or an unload there is refused while another job uses the device.
+# A load in a job that the device runs out of memory for is refused, with the error as its cause and the model off the device.
+# Pinned memory is taken from no model that another job, another run or another thread is using.
+# Private cast charges remain until reader completion and the last storage alias.
+# A private cast written on another stream waits for the stream that allocated it.
+# Taking the last staging reader of a model off does the work of its patchers that have gone.
+# A cleanup of several casts does that work once, after the last of them.
+# A cast whose native unpin fails keeps its staging readers, and one that staging did not make takes no reservations lock.
+# Ambiguous staged native release quarantines its cast and owner before removal or retry.
+# Quarantined device weights stay loaded and supply no dynamic eviction credit after job ownership ends.
+# Graph backing reclaim requires qualified managed submissions and pressure or explicit full unload.
+# Emptying the allocator's cache waits for no device under a graph capture or in another job's use.
+# Managed weight placement enters an execution-host context without changing library tensor modes.
 dinkster_inference/model_management.py
+# Residual and block-injection controls share core timing, strength and layer weights.
+# Enumerating control models leaves shared chains unchanged before execution admission.
+# Bare control cleanup releases partial run state and adapter forwards offload on error.
+# Hint encode failures restore loaded models and never cache unencoded pixels.
+# Callers prepare batch-owned hints and effects before destination workers run learned controls.
+# Deep-cloned controls declare the same destination device as their model patcher.
+# T2I worker admission reads execution placement, which ordinary copies preserve.
+# Full hint and adapter caches retain original frames across temporal windows and CFG batches.
+dinkster_inference/controlnet.py
+# Graph replay and streams belong to their execution and cannot cross jobs.
+# Failed completion retains graph and prefetch ownership and blocks device reuse.
+# Graph block pins belong to each invocation, including repeated use of shared roots.
+# Recorder compute streams join job completion even without a working-memory claim.
+# CUDA replay must reject changed resolved weights even when VBAR pages stay resident.
+# Active forward adapters bypass capture and replay across every descendant.
+# Calls without explicit input identity run eagerly rather than replay captured inputs.
+# Diffusion block callers opt in to shared resident-group replay.
+# Eager queues overlap one eligible transfer in existing bounded AIMDO buffers.
+# Staging claims the current scratch generation before capacity inspection or transfer.
+# Staging validates copied modules without fingerprinting directly loaded core-only weights.
+# Versionless copied payloads refuse speculation before transfer and keep ordinary deferred retirement.
+# Every staged VBAR member keeps its original model pin state busy until proven retirement.
+# Outside-watermark staging plans scratch destinations without faulting absent pages.
+# Planned scratch requires complete registered packed sources before speculative admission.
+# Recorder diagnostics survive peer cleanup and remain with their job and worker.
+# Torch captures exclude device-local pressure waits even outside allocation recording.
+# A cleanup of a staged unit or of the queues does the work of patchers that have gone once, at its end.
+# Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
+# Block runners retain native cast granularity and share feature selection with split ranks.
+dinkster_inference/model_prefetch.py
+# Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
+# Prefetch transfers and writable access belong to their invocation, not shared layers.
+# Fused linear calls use the invoking context's adapter selection without changing shared flags.
+# Unpublished casts prove completion or retain their pins and transfer views in quarantine.
+# Legacy retained weights use private storage even when a prefetch used shared scratch.
+# Private transfer and conversion buffers admit their uncovered live bytes before allocation.
+# Planned transfers consume their retained source without registering or packing replacements.
+# The largest AIMDO cast hint preserves identity without retaining model storage.
+dinkster_inference/ops.py
+# Speculative admission inspects host pins without registering unused storage.
+# Live staged sources cannot be stolen while their invocation owns a transfer.
+# A staged source keeps its model busy: the work of a patcher that has gone waits for it.
+dinkster_inference/pinned_memory.py
+dinkster_inference/ldm/qwen_image21/model.py
+# One job at a time selects a model state for an owner, and none selects one into a model that another job runs.
+dinkster_inference/model_state.py
 # Persistent device workers must use the submitting job's execution context.
+# Work queued for a device worker belongs to the submitting memory job until it is done.
+# A device worker that waits for work keeps no result of the work before.
+# Retained worker errors do not keep argument tuples from the graph execution wrapper.
+# While AIMDO places a device's memory, work is not handed to a device's thread while another job or another pool's thread is on the device.
+# Work handed to a device's thread says which device it is for, so the job's other threads take no pinned memory from its models there.
 dinkster_inference/multigpu.py
 # Preparing a job's noise must not reseed other jobs' random streams.
+# Callers can carry the initial noise generator into per-call churn sampling.
 dinkster_inference/sample.py
 # Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
+# Sampling releases its per-call generator through model and cleanup failures.
+# Batches on several devices are sized without the memory other jobs reserved there.
+# A step on several devices waits for every device before it raises the error of one.
+# Ordinary calls share lazy batching with caller-prepared window inputs and retain serial wrappers.
+# A refused submission drains accepted work before the caller cleans up or reuses the pool.
+# A sampling claims its denoiser and conditioning control models through error cleanup.
+# Bare adapter modules and chained control wrappers share the outer sampling execution scope.
+# Sampling jobs isolate mutable hook schedules while sharing reuse within each job.
+# Model-carried hooks reach every conditioning before whole-run capability routing.
+# Picture masks are mapped onto latent streams and follow context windows; unweighted and repeated evaluations are not run.
+# Reused guiders validate retained roles against their source patcher before selecting a delegate.
+# The thread of one device does not copy its output to another device; the caller does, once every thread has returned.
+# The thread of one device does not concatenate or copy its inputs on another device; the caller does, before any thread starts.
+# A step on several devices is handed to the thread of every device or to none.
+# The caller prepares destination batch tensors and control hints before pool workers start.
+# Caller preparation and CFG evaluation share original shape and chunk-ordered regional coordinates.
+# CFG uses shared ordered dispatch and transfers worker outputs only after stream handoff.
+# Prepared control payloads are visible only during control evaluation, including on failure.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py
 dinkster_inference/ldm/modules/diffusionmodules/upscaling.py
 dinkster_inference/ldm/modules/encoders/noise_aug_modules.py
 # Safetensors files are recognized by their header when the file name has another extension.
+# Shared VAE tiles use bounded ordered callbacks on the caller-owned device pool.
+# Ordinary tile views move on the caller before worker readiness is marked.
 dinkster_inference/utils.py
+# MiniMax row batches preserve rolling and blending while using prepared replicas.
+# The caller packs and transfers bounded batches so workers allocate only on their own device.
+dinkster_inference/ldm/minimax/vae.py
+# A tail returning from the host has every block it is copied into before its copy stream waits for the compute stream.
+dinkster_inference/ldm/seedvr/vae.py
+# Hooks use shared schedule evaluation with job-owned holds and independent comparison precision.
+dinkster_inference/hooks.py
+# Ordinary Qwen generation admits explicit weight ranges before whole-model loading.
 # Native GGUF dispatch and decoded residency use the ordinary model-loading paths.
 # VAE construction declares checked picture-independent encoders for bounded callers.
 # A supplied VAE recovery callback owns reporting, without a duplicate library warning.
 # Qwen-image selects the fork-owned media and generation compatibility adapter.
 # Video callers need exact per-latent spans even for encoder-only VAEs.
 # Checkpoint callers can report missing components without filtering global logs.
+# Encode and decode calls bound graph resources to their last use.
+# The memory a model sizes its batches from leaves out what other jobs reserved and the weights they hold.
+# VAE decode atomically admits prepared replicas before shared ordered dispatch.
+# VAE encode and decode keep their model exclusive to the executing job through cleanup.
+# Branch-local VAE preferences dispatch checked image batches without treating spatial tiles as temporal chunks.
+# Bypass LoRA loaders append inherited injections without claiming an active source's hooks.
+# Output-sliced adapter targets retain their weight key and row offsets in bypass loading.
+# A CUDA allocation pages out a writable model through offloader_writeback, without the callback.
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+# Ordinary CLIP encoding consumes clone-local Python execution choices through a fork-owned adapter.
+# An outer generation runs its patcher's model before loading or changing options.
+# Ordinary dense Qwen selects compatible load-time units within its generation scope.
 dinkster_inference/sd.py
-# Cached hooks covering every weight leave no keys to restore, not all keys.
-dinkster_inference/model_patcher.py
-# Batch-one generation excludes tokenizer padding from the autoregressive prompt.
+# Text generation can use a scoped placement without replacing the shared transformer.
+# Default dense Qwen forwards caller state through the shared continuation codec.
 dinkster_inference/sd1_clip.py
+# Plain linear bypass LoRAs can target output rows without modifying other rows.
+# Failed bypass activation unwinds only wrappers installed by that patcher.
+dinkster_inference/weight_adapter/bypass.py
+# The loading patcher's explicit graph option selects block units without replacing shared clone storage.
+# Temporary low-VRAM patch views belong to the invocation that consumes them.
+# Configuration-only hooks do not enumerate or allocate weight-patching state.
+# The dynamic patcher runs plain linear LoRA weight hooks as forward adapters.
+# Forward wrappers unwind in reverse across injection groups and items.
+# Failed injection callbacks roll back completed injections and preserve the exception.
+# Clones inherit injection definitions without claiming their source's activation.
+# Pin eviction preserves the registered host ranges of live staged transfers.
+# An empty hook restoration whitelist preserves all cached patched weights.
+dinkster_inference/model_patcher.py
+# Dynamic prefetch follows the invoking job's patcher, as conditioning selection does.
+# H3 and Flux expose shared resident-block CUDA replay units.
+# H3 text-targeting hooks defer projection and refinement to conditioning-local forwards.
+# A family states the source frames its latent frames span.
+dinkster_inference/model_base.py
+# Configuration and supported forward-adapter hooks keep capable dynamic patchers.
+# Unsupported scheduled bypass fails before static delegation changes its semantics.
+# Missing control device copies require exclusive unloaded sources; warm reuse keeps resident weights.
+dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
+# H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
 dinkster_inference/ldm/minimax/model.py
+# The upstream direct loops retain per-operation casts unless a shared feature opts in.
+dinkster_inference/ldm/flux/model.py
+# Shared RoPE uses FP32 broadcast multiplication so singleton-position CUDA capture avoids matmul dispatch.
+# Dense Qwen generation shares request-local snapshots between ordinary and range execution.
+# Dense continuation masks only current queries and appends multi-token fixed-KV prefills.
+# Explicit native dense Qwen decode uses request-owned fixed KV and keyed replay without changing ordinary attention selection.
+dinkster_inference/text_encoders/llama.py
+# Explicit raw Klein generation skips chat templates without changing diffusion encoding defaults.
+dinkster_inference/text_encoders/flux.py
 # Custom Gemma3 templates bind every supplied image instead of dropping later inputs.
 dinkster_inference/text_encoders/lt.py
 # The forward and LoRA cases also assert exact output values.
@@ -36,3 +183,21 @@ tests-unit/comfy_quant/test_mixed_precision.py
 tests-unit/comfy_test/test_muse_glimmer.py
 # LTX graph scope assertions need deterministic fixture values pending upstream PR #18640.
 tests-unit/comfy_test/ltx_graph_test.py
+# Cast fixtures use invocation-owned transfers instead of layer attributes.
+tests-unit/comfy_test/combined_linear_test.py
+# Graph scope tests read diagnostics from the recorder's owner rather than process globals.
+tests-unit/comfy_test/model_prefetch_cleanup_test.py
+tests-unit/comfy_test/vbar_cast_failure_test.py
+# Replay fixtures supply explicit captured-input keys.
+tests-unit/comfy_test/diffusion_graph_test.py
+tests-unit/comfy_test/model_prefetch_graph_test.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/clip_vision.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/bg_removal_model.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/ldm/moge/model.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/ldm/hunyuan_video/upsampler.py
+# An encoding, a generation or an inference that loads its model and forwards it is a run of that model.
+dinkster_inference/audio_encoders/audio_encoders.py

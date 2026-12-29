@@ -27,6 +27,7 @@ class BackgroundRemovalModel():
     def get_sd(self):
         return self.model.state_dict()
 
+    @dinkster_inference.memory_reservations.running_its_patcher
     def encode_image(self, image, image_size=None):
         dinkster_inference.model_management.load_model_gpu(self.patcher)
         H, W = image.shape[1], image.shape[2]

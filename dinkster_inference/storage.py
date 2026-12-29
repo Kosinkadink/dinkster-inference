@@ -5,7 +5,7 @@ import platform
 import re
 import tempfile
 
-import comfy_aimdo.storage
+import dinkster_aimdo.storage
 from dinkster_inference.cli_args import args
 
 
@@ -77,7 +77,7 @@ def fast_storage(path):
             return None
         return _linux_fast_storage(device)
     if system == "Windows":
-        return comfy_aimdo.storage.fast_disk(path)
+        return dinkster_aimdo.storage.fast_disk(path)
     return None
 
 

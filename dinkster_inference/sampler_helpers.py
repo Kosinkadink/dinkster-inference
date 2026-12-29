@@ -3,11 +3,15 @@ import torch
 import uuid
 import math
 import collections
+import copy
+import functools
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.conds
 import dinkster_inference.model_patcher
 import dinkster_inference.utils
 import dinkster_inference.hooks
+import dinkster_inference.hook_bypass
 import dinkster_inference.patcher_extension
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -32,7 +36,7 @@ def get_hooks_from_cond(cond, full_hooks: dinkster_inference.hooks.HookGroup):
     # get hooks from conds, and collect cnets so they can be checked for extra_hooks
     cnets: list[ControlBase] = []
     for c in cond:
-        if 'hooks' in c:
+        if c.get('hooks') is not None:
             for hook in c['hooks'].hooks:
                 full_hooks.add(hook)
         if 'control' in c:
@@ -68,17 +72,39 @@ def convert_cond(cond):
         out.append(temp)
     return out
 
-def cond_has_hooks(cond):
+def cond_requires_static_patcher(cond, patcher: ModelPatcher):
+    static_hook = None
+    has_weight_hooks = False
     for c in cond:
         temp = c[1]
+        groups = []
         if "hooks" in temp:
-            return True
+            groups.append(temp["hooks"])
         if "control" in temp:
-            control = temp["control"]
-            extra_hooks = control.get_extra_hooks()
-            if len(extra_hooks) > 0:
-                return True
-    return False
+            groups.extend(temp["control"].get_extra_hooks())
+        for group in groups:
+            if group is None:
+                continue
+            for hook in group.hooks:
+                # These built-in hooks register options or models without rewriting weights.
+                # Custom classes may do more, so leave their delegate behavior unchanged.
+                if type(hook) in (dinkster_inference.hooks.TransformerOptionsHook, dinkster_inference.hooks.AdditionalModelsHook):
+                    continue
+                if isinstance(hook, dinkster_inference.hooks.WeightHook) and patcher.is_dynamic():
+                    has_weight_hooks = True
+                    if type(hook) is not dinkster_inference.hooks.WeightHook:
+                        reason = f"custom weight hook {type(hook).__name__}"
+                    elif not isinstance(patcher, dinkster_inference.model_patcher.ModelPatcherDynamic):
+                        reason = "the patcher does not support forward adapters"
+                    else:
+                        reason = dinkster_inference.hook_bypass.hook_adapter_reason(patcher, hook)
+                    if reason is not None:
+                        raise ValueError(f"Unsupported scheduled bypass: {reason}. Static fallback would change its execution semantics.")
+                    continue
+                static_hook = type(hook).__name__
+    if has_weight_hooks and static_hook is not None:
+        raise ValueError(f"Unsupported scheduled bypass: {static_hook} requires static patching in the same run. Static fallback would change its execution semantics.")
+    return static_hook is not None
 
 def get_additional_models(conds, dtype):
     """loads additional models in conditioning"""
@@ -121,6 +147,27 @@ def cleanup_additional_models(models):
         if hasattr(m, 'cleanup'):
             m.cleanup()
 
+def _copies_control_models_alone(prepare):
+    """Keep control models exclusive while missing device copies are made and chains linked.
+
+    Refuse before unloading any model: a model another job loaded between its unload
+    and copy would be copied from its device, with that job's patches in it.
+    """
+    @functools.wraps(prepare)
+    def prepared(conds, model, model_options):
+        models = []
+        if len(model.get_additional_models_with_key("multigpu")) > 0:
+            for k in conds:
+                for control in get_models_from_cond(conds[k], "control"):
+                    for control_model in control.get_models():
+                        models += [control_model, *control_model.get_nested_additional_models()]
+        if len(models) == 0:
+            return prepare(conds, model, model_options)
+        with dinkster_inference.memory_reservations.exclusive(models):
+            return prepare(conds, model, model_options)
+    return prepared
+
+@_copies_control_models_alone
 def preprocess_multigpu_conds(conds: dict[str, list[dict[str]]], model: ModelPatcher, model_options: dict[str]):
     '''If multigpu acceleration required, creates deepclones of ControlNets and GLIGEN per device.'''
     multigpu_models: list[ModelPatcher] = model.get_additional_models_with_key("multigpu")
@@ -134,20 +181,27 @@ def preprocess_multigpu_conds(conds: dict[str, list[dict[str]]], model: ModelPat
             if 'control' in kk:
                 controlnets.add(kk['control'])
     if len(controlnets) > 0:
-        # first, unload all controlnet clones
-        for cnet in list(controlnets):
-            cnet_models = cnet.get_models()
-            for cm in cnet_models:
-                dinkster_inference.model_management.unload_model_and_clones(cm, unload_additional_models=True)
-
-        # next, make sure each controlnet has a deepclone for all relevant devices
+        missing = {}
         for cnet in controlnets:
             curr_cnet = cnet
             while curr_cnet is not None:
-                for device in extra_devices:
-                    if device not in curr_cnet.multigpu_clones:
-                        curr_cnet.deepclone_multigpu(device, autoregister=True)
+                devices = [device for device in extra_devices if device not in curr_cnet.multigpu_clones]
+                if devices:
+                    missing[curr_cnet] = devices
                 curr_cnet = curr_cnet.previous_controlnet
+
+        # Only controls that will be copied need unloaded, unpatched source weights.
+        # A warm chain keeps its resident weights, including when a new member is added.
+        for cnet in missing:
+            source = copy.copy(cnet)
+            source.previous_controlnet = None
+            source.multigpu_clones = {}
+            for cm in source.get_models():
+                dinkster_inference.model_management.unload_model_and_clones(cm, unload_additional_models=True)
+
+        for cnet, devices in missing.items():
+            for device in devices:
+                cnet.deepclone_multigpu(device, autoregister=True)
         # since all device clones are now present, recreate the linked list for cloned cnets per device
         for cnet in controlnets:
             curr_cnet = cnet

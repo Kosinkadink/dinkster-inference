@@ -1,0 +1,1064 @@
+"""Whose bytes are in the scratch of an offload stream, and until when.
+
+A cast that has no place of its own for a weight writes it into scratch memory of an
+offload stream: every cast of the ordinary patcher with async offload, and under dynamic
+placement a weight whose fault finds no room in its VBAR. Until its last reader gives it
+back and the stream has been made to wait for that reader, the bytes stay the reader's,
+whatever else is cast on the device meanwhile and from whichever thread.
+
+The cast code is the library's. The device is the CPU under another name, with stand-ins
+for the streams and for comfy-aimdo's scratch, so a copy lands at once and what a cast
+returns shows whose bytes it holds. A stream stand-in refuses to wait or synchronize
+while the lock of the scratch record is held.
+"""
+
+import asyncio
+import contextlib
+import contextvars
+import gc
+import threading
+import weakref
+from types import SimpleNamespace
+
+import pytest
+import torch
+from torch.multiprocessing.reductions import StorageWeakRef
+
+from dinkster_inference.cli_args import args
+
+if not torch.cuda.is_available():
+    args.cpu = True
+
+import dinkster_inference.memory_management
+import dinkster_inference.model_management as mm
+import dinkster_inference.model_prefetch
+import dinkster_inference.ops as ops
+import dinkster_inference.pinned_memory
+from dinkster_inference import graph_memory, memory_reservations as reservations
+
+DEVICE = torch.device("cpu", 0)
+
+
+class Stream:
+    def __init__(self, device):
+        self.device = device
+        self.waited = []
+        self.fails = None
+
+    def wait_stream(self, other):
+        assert not mm.SCRATCH_LOCK.locked()
+        self.waited.append(other)
+        if self.fails is not None:
+            raise self.fails
+
+    def synchronize(self):
+        assert not mm.SCRATCH_LOCK.locked()
+
+    def as_context(self, stream):
+        return contextlib.nullcontext()
+
+
+class Scratch:
+    """comfy-aimdo's per-stream cast buffer: `get` gives a range of it and owns nothing."""
+
+    def __init__(self, size, index):
+        self.bytes = torch.zeros(1 << 12, dtype=torch.uint8, device=DEVICE)
+
+    def get(self, size, offset):
+        return self.bytes[offset:offset + size]
+
+    def size(self):
+        return self.bytes.numel()
+
+
+class Missed:
+    """A layer under dynamic placement whose fault finds no room: it has no place in its
+    VBAR, and its weight is cast into scratch for each use."""
+
+    def __init__(self, value):
+        self.weight = torch.full((4, 4), float(value))
+        self.bias = torch.full((4,), float(value))
+        self._v, self._v_signature, self._combined_linear = f"layer {value}", None, None
+        self._pin_state = {"fast_disk": False}
+
+
+def offloaded(value):
+    """A layer of the ordinary patcher left on the CPU, cast for each use."""
+    layer = ops.disable_weight_init.Linear(4, 4)
+    layer.weight = torch.nn.Parameter(torch.full((4, 4), float(value)), requires_grad=False)
+    layer.bias = torch.nn.Parameter(torch.full((4,), float(value)), requires_grad=False)
+    layer.comfy_cast_weights = True
+    return layer
+
+
+LAYERS = pytest.mark.parametrize("layer", [offloaded, Missed], ids=["ordinary patcher", "dynamic miss"])
+STREAMS = pytest.mark.parametrize("streams", [1, 2], indirect=True)
+PROVEN = pytest.mark.parametrize("proven", [True, False], ids=["work shown complete", "completion unproven"])
+
+
+@pytest.fixture
+def streams(monkeypatch, request):
+    """A device with `request.param` offload streams, and nothing cast on it yet."""
+    for name, value in (("NUM_STREAMS", request.param), ("STREAMS", {}), ("stream_counters", {}),
+                        ("STREAM_CAST_BUFFERS", {}), ("STREAM_AIMDO_CAST_BUFFERS", {}),
+                        ("LARGEST_CASTED_WEIGHT", (None, 0)), ("LARGEST_AIMDO_CASTED_WEIGHT", (None, 0)),
+                        ("new_stream", Stream)):
+        monkeypatch.setattr(mm, name, value)
+    monkeypatch.setattr(mm, "is_device_cpu", lambda device: False)
+    monkeypatch.setattr(mm.dinkster_aimdo.vram_buffer, "VRAMBuffer", Scratch)
+    monkeypatch.setattr(ops.dinkster_aimdo.torch, "aimdo_to_tensor", lambda range_, device: range_)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_fault", lambda v: None)
+    monkeypatch.setattr(ops.dinkster_aimdo.model_vbar, "vbar_signature_compare", lambda a, b: False)
+    monkeypatch.setattr(dinkster_inference.pinned_memory, "get_pin", lambda *args, **kwargs: None)
+    monkeypatch.setattr(dinkster_inference.pinned_memory, "pin_memory", lambda *args, **kwargs: None)
+    return request.param
+
+
+@pytest.fixture
+def failing_wait(monkeypatch, proven):
+    """Streams whose wait can be made to fail, with the device's work shown complete
+    afterwards or not. Gives the list of quarantines asked for."""
+    current = Stream(DEVICE)
+    quarantined = []
+    monkeypatch.setattr(mm, "current_stream", lambda device: current)
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "unfinished",
+                        lambda devices: {} if proven else {device: RuntimeError("unproven") for device in devices})
+    def quarantine(state, devices, error, modules=()):
+        if (state, error) not in quarantined:
+            quarantined.append((state, error))
+    monkeypatch.setattr(mm, "quarantine", quarantine)
+    return quarantined
+
+
+def cast(layer):
+    return ops.cast_bias_weight(layer, dtype=torch.float32, device=DEVICE, bias_dtype=torch.float32, offloadable=True)
+
+
+@pytest.mark.parametrize("pressure", ["same job", "foreign job"])
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+def test_private_casts_admit_live_bytes_without_spending_working_twice(monkeypatch, pressure, failure):
+    streams.__wrapped__(monkeypatch, SimpleNamespace(param=1))
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [], raising=False)
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    allocated, external, attempts = [], [0], []
+    empty = torch.empty
+
+    def tracked_empty(*args, **kwargs):
+        if kwargs.get("dtype") == torch.uint8 and kwargs.get("device") == DEVICE:
+            attempts.append(1)
+            tensor = empty(*args, **kwargs)
+            allocated.append((StorageWeakRef(tensor.untyped_storage()), tensor.untyped_storage().nbytes()))
+            return tensor
+        return empty(*args, **kwargs)
+
+    def free(device):
+        native = sum(buffer.bytes.numel() for buffer in mm.STREAM_AIMDO_CAST_BUFFERS.values())
+        return 18432 - external[0] - native - sum(size for storage, size in allocated if not storage.expired())
+
+    monkeypatch.setattr(torch, "empty", tracked_empty)
+    monkeypatch.setattr(mm, "get_free_memory", free)
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 18432)
+    peer = contextvars.Context()
+    peer_scope = reservations.job()
+    peer.run(peer_scope.__enter__)
+    try:
+        if pressure == "foreign job":
+            peer.run(reservations.current).place(working={DEVICE: 1024})
+        with reservations.job() as job:
+            job.place(working={DEVICE: 6144})
+            holder = Missed(1)
+            shared = cast(holder)
+            live = [cast(Missed(value)) for value in (2, 3, 4)]
+            assert len({place(weight) for weight, _, _ in live}) == 3
+            for value, (weight, bias, _) in enumerate(live, 2):
+                assert torch.equal(weight, torch.full((4, 4), float(value)))
+                assert torch.equal(bias, torch.full((4,), float(value)))
+            del weight, bias
+            # The full 6144 private bytes are admitted beside working. Physical
+            # memory cannot prove that any of that estimate is unused coverage.
+            assert peer.run(reservations.reserved, DEVICE) == 12288
+            assert job.working == {DEVICE: 6144}
+            if pressure == "same job":
+                external[0] = 1024
+            before = len(attempts)
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                cast(Missed(5))
+            assert refused.value.temporary and refused.value.available == 1024
+            assert len(attempts) == before  # admission failed before torch.empty
+            refused = None
+
+            # Giving back a reader does not free its still-live dtype alias.
+            returned = live.pop(0)
+            alias = returned[0].view(torch.uint8)
+            ops.uncast_bias_weight(None, *returned)
+            del returned
+            assert peer.run(reservations.reserved, DEVICE) == 12288
+            with pytest.raises(reservations.AdmissionRefused):
+                cast(Missed(5))
+            del alias
+            assert peer.run(reservations.reserved, DEVICE) == 10240
+            retried = cast(Missed(5))
+            assert torch.equal(retried[0], torch.full((4, 4), 5.0))
+            ops.uncast_bias_weight(None, *retried)
+            del retried
+
+            # A failed allocation rolls its admission back, including cancellation.
+            before = peer.run(reservations.reserved, DEVICE)
+            with monkeypatch.context() as patch:
+                def fails(*args, **kwargs):
+                    raise failure("private allocation failed")
+                patch.setattr(torch, "empty", fails)
+                with pytest.raises(failure, match="private allocation failed"):
+                    cast(Missed(6))
+            assert peer.run(reservations.reserved, DEVICE) == before
+            retry = cast(Missed(6))
+            assert torch.equal(retry[0], torch.full((4, 4), 6.0))
+            ops.uncast_bias_weight(None, *retry)
+            del retry
+            for result in live:
+                ops.uncast_bias_weight(None, *result)
+            del result, live
+            ops.uncast_bias_weight(holder, *shared)
+            del shared
+        assert peer.run(reservations.reserved, DEVICE) == 0
+    finally:
+        peer.run(peer_scope.__exit__, None, None, None)
+
+
+def test_private_storage_and_completion_must_both_release_capacity(monkeypatch):
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 8192)
+    # This backend reports storage free before queued readers have completed.
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
+    device = torch.device("cuda", 0)
+    completed = [False, False]
+    producer, consumer = [SimpleNamespace(device=device, wait_stream=lambda stream: None, record_event=lambda i=i: SimpleNamespace(
+        query=lambda: completed[i])) for i in range(2)]
+    monkeypatch.setattr(mm, "current_stream", lambda device: consumer)
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
+    empty = torch.empty
+    monkeypatch.setattr(torch, "empty", lambda size, dtype, device: empty(size, dtype=dtype))
+    foreign = contextvars.Context()
+    with reservations.job() as job:
+        job.place(working={device: 2048})
+        prefetch = {}
+        tensor = mm.allocate_private_cast(2048, device, prefetch, producer)
+        mm.retire_private_casts(prefetch["private_allocations"])
+        del tensor
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(4097, device)
+        assert refused.value.available == 4096 and refused.value.temporary
+        completed[0] = True
+        with pytest.raises(reservations.AdmissionRefused):
+            reservations.allocate_private(4097, device)
+        completed[1] = True
+        tensor, allocation = reservations.allocate_private(4097, device)
+        alias = tensor[:1].view(torch.int8)
+        del tensor
+        # Job completion proves the read, but its surviving alias still owns all
+        # 4097 bytes after the working claim ends.
+    assert foreign.run(reservations.reserved, device) == 4097
+    del alias
+    assert foreign.run(reservations.reserved, device) == 0
+
+
+def test_a_private_cast_is_written_only_after_what_the_stream_that_allocated_it_has_queued(monkeypatch):
+    """A private block is allocated on the calling thread's stream, and may be one that
+    stream has just given back with a read of it still queued, by this thread or by
+    another that casts on the device. The stream that writes the block is made to wait for
+    the calling thread's stream once the block is allocated and before the caller gets it.
+    A cast the calling thread's own stream writes waits for nothing. A block whose wait
+    fails stays in the record of its cast, which retires it with the others."""
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 8192)
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
+    device = torch.device("cuda", 0)
+    done = []
+    writer, computes = [SimpleNamespace(device=device, wait_stream=lambda stream, name=name: done.append((name, "waits for", stream)))
+                        for name in ("the writer", "the stream that computes")]
+    monkeypatch.setattr(mm, "current_stream", lambda device: computes)
+    empty = torch.empty
+
+    def allocated(size, dtype, device):
+        done.append("allocated")
+        return empty(size, dtype=dtype)
+
+    monkeypatch.setattr(torch, "empty", allocated)
+    with reservations.job() as job:
+        job.place(working={device: 4096})
+        prefetch = {}
+        on_another_stream = mm.allocate_private_cast(1024, device, prefetch, writer)
+        assert done == ["allocated", ("the writer", "waits for", computes)]
+        on_its_own_stream = mm.allocate_private_cast(1024, device, prefetch)
+        assert done[2:] == ["allocated"]
+
+        def fails(stream):
+            raise RuntimeError("the device did not answer")
+
+        writer.wait_stream = fails
+        with pytest.raises(RuntimeError, match="the device did not answer"):
+            mm.allocate_private_cast(1024, device, prefetch, writer)
+        assert [(allocation.stream, allocation.retired) for allocation in prefetch["private_allocations"]] == [
+            (writer, False), (None, False), (writer, False)]
+        for allocation in prefetch["private_allocations"]:
+            allocation.retire()
+        del on_another_stream, on_its_own_stream
+
+
+def test_apparent_working_headroom_is_not_allocation_coverage(monkeypatch):
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: 16384)
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: 8192)
+    # Two logical resident weights can alias storage. Their sizes cannot identify
+    # which of the physical bytes are activations, pooled memory or weights.
+    loaded = [SimpleNamespace(device=DEVICE, model=SimpleNamespace(
+        model=object(), loaded_size=lambda: 6144, is_dynamic=lambda: False)) for _ in range(2)]
+    monkeypatch.setattr(mm, "current_loaded_models", loaded)
+    with reservations.job() as job:
+        job.place(working={DEVICE: 6144})
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", lambda *a, **k: pytest.fail("allocation preceded admission"))
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(4096, DEVICE)
+        assert refused.value.available == 2048 and not refused.value.temporary
+        assert job.working == {DEVICE: 6144}
+    tensor, allocation = reservations.allocate_private(4096, DEVICE)
+    assert tensor.numel() == 4096
+    allocation.retire()
+    del tensor
+    assert reservations.reserved(DEVICE) == 0
+
+
+def test_retired_private_allocations_do_not_accumulate_until_job_exit(monkeypatch):
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    references = []
+    peer = contextvars.Context()
+    with reservations.job():
+        for _ in range(64):
+            tensor, allocation = reservations.allocate_private(64, DEVICE)
+            references.append(weakref.ref(allocation))
+            allocation.retire()
+            del tensor, allocation
+            assert peer.run(reservations.reserved, DEVICE) == 0
+        gc.collect()
+        assert sum(reference() is not None for reference in references) == 0
+
+
+@pytest.fixture
+def private_capacity(monkeypatch, request):
+    device = torch.device("cuda", 0)
+    allocated = []
+    empty = torch.empty
+
+    def tracked_empty(size, dtype, device):
+        tensor = empty(size, dtype=dtype)
+        allocated.append((StorageWeakRef(tensor.untyped_storage()), tensor.untyped_storage().nbytes()))
+        return tensor
+
+    monkeypatch.setattr(reservations, "_PRIVATE_ALLOCATIONS", [])
+    monkeypatch.setattr(reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
+    monkeypatch.setattr(reservations, "thread_streams", lambda devices: {})
+    monkeypatch.setattr(reservations, "shared_streams", lambda devices: {})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "get_total_memory", lambda device: request.param)
+    monkeypatch.setattr(mm, "get_free_memory", lambda device: request.param - sum(
+        size for storage, size in allocated if not storage.expired()))
+    monkeypatch.setattr(torch, "empty", tracked_empty)
+    return device
+
+
+@pytest.mark.parametrize("private_capacity", [8192], indirect=True)
+def test_private_retry_requires_capacity_beyond_the_jobs_working_share(private_capacity):
+    device = private_capacity
+    with reservations.job() as job:
+        job.place(working={device: 2048})
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(6145, device)
+        assert refused.value.available == 6144 and not refused.value.temporary
+        tensor, allocation = reservations.allocate_private(1024, device)
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(6145, device)
+        assert refused.value.available == 5120 and not refused.value.temporary
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(6144, device)
+        assert refused.value.available == 5120 and refused.value.temporary
+        allocation.retire()
+        del tensor
+        retry, allocation = reservations.allocate_private(6144, device)
+        assert retry.numel() == 6144
+        allocation.retire()
+        del retry
+
+
+@PROVEN
+@pytest.mark.parametrize("private_capacity", [8192], indirect=True)
+def test_private_job_cleanup_keeps_aliases_and_unproven_readers(monkeypatch, private_capacity, proven):
+    device = private_capacity
+    monkeypatch.setattr(reservations, "_JOBS", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    error = RuntimeError("job wait failed")
+
+    def failed_wait(marks):
+        raise error
+
+    monkeypatch.setattr(reservations, "work_done", failed_wait)
+    monkeypatch.setattr(reservations, "unfinished", lambda devices: {} if proven else {device: error})
+    peer = contextvars.Context()
+    with pytest.raises(RuntimeError, match="job wait failed"):
+        with reservations.job():
+            tensor, allocation = reservations.allocate_private(1024, device)
+            alias = tensor.view(torch.int8)
+            del tensor
+    assert peer.run(reservations.reserved, device) == 1024
+    del alias
+    assert peer.run(reservations.reserved, device) == (0 if proven else 1024)
+    assert bool(reservations.quarantined(device)) is not proven
+
+
+@pytest.mark.parametrize("private_capacity", [12288], indirect=True)
+def test_private_admission_preserves_the_clipped_working_share(private_capacity):
+    device = private_capacity
+    peer = contextvars.Context()
+    scope = reservations.job()
+    peer.run(scope.__enter__)
+    try:
+        peer.run(reservations.current).place(working={device: 4096})
+        with reservations.job() as job:
+            reservations.reserve_loaded([device], 12288, [], minimum=2048)
+            assert job.working == {device: 8192}
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(1, device)
+            assert refused.value.available == 0 and refused.value.temporary
+            peer.run(scope.__exit__, None, None, None)
+            tensor, allocation = reservations.allocate_private(4096, device)
+            assert tensor.numel() == 4096
+            assert peer.run(reservations.reserved, device) == 12288
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(1, device)
+            assert refused.value.available == 0
+            allocation.retire()
+            del tensor
+            assert peer.run(reservations.reserved, device) == 8192
+            assert job.working == {device: 8192}
+        assert peer.run(reservations.reserved, device) == 0
+    finally:
+        if peer.run(reservations.current) is not None:
+            peer.run(scope.__exit__, None, None, None)
+
+
+@pytest.mark.parametrize("private_capacity", [8192], indirect=True)
+def test_private_admission_debits_pending_but_not_measured_storage_twice(monkeypatch, private_capacity):
+    device = private_capacity
+    empty = torch.empty
+    nested = []
+
+    def interleaved_empty(size, dtype, device):
+        # The outer 2048-byte claim exists, but none of its storage does yet.
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", empty)
+            with pytest.raises(reservations.AdmissionRefused) as refused:
+                reservations.allocate_private(4097, device)
+            assert refused.value.available == 4096
+            # Its traceback points back into the still-running outer allocation.
+            del refused
+            nested.append(reservations.allocate_private(4096, device))
+        return empty(size, dtype=dtype, device=device)
+
+    peer = contextvars.Context()
+    with reservations.job() as job:
+        job.place(working={device: 2048})
+        with monkeypatch.context() as patch:
+            patch.setattr(torch, "empty", interleaved_empty)
+            tensor, allocation = reservations.allocate_private(2048, device)
+        assert peer.run(reservations.reserved, device) == 8192
+        with pytest.raises(reservations.AdmissionRefused) as refused:
+            reservations.allocate_private(1, device)
+        assert refused.value.available == 0
+        nested_tensor, nested_allocation = nested.pop()
+        nested_allocation.retire()
+        del nested_tensor
+        # The surviving outer buffer already reduced physical free memory.
+        # Charging it again would incorrectly refuse this exact-fit retry.
+        retry, retry_allocation = reservations.allocate_private(4096, device)
+        assert retry.numel() == 4096
+        assert peer.run(reservations.reserved, device) == 8192
+        allocation.retire()
+        retry_allocation.retire()
+        del tensor, retry
+        # Reentrant refusal tracebacks can retain the outer allocation frame.
+        gc.collect()
+        assert peer.run(reservations.reserved, device) == 2048
+    assert peer.run(reservations.reserved, device) == 0
+
+
+def used(layer):
+    """Casts `layer`, checks that it was given its own weight, and gives the cast back."""
+    weight, bias, state = cast(layer)
+    assert torch.equal(weight, layer.weight) and torch.equal(bias, layer.bias)
+    ops.uncast_bias_weight(layer, weight, bias, state)
+
+
+def intact(layer, weight, bias):
+    return torch.equal(weight, layer.weight) and torch.equal(bias, layer.bias)
+
+
+def staged(module):
+    """The weight and bias a prefetch staged for `module`, where it staged them."""
+    return dinkster_inference.memory_management.interpret_gathered_like(
+        [module.weight, module.bias], mm.PREFETCHED_CASTS[module]["xfer_dest"])
+
+
+def place(tensor):
+    return tensor.untyped_storage().data_ptr()
+
+
+def scratch_places(layer, count=6):
+    """Where `count` casts in a row put their weights, each given back before the next."""
+    places = set()
+    for value in range(10, 10 + count):
+        made = layer(value)
+        weight, bias, state = cast(made)
+        assert intact(made, weight, bias)
+        places.add(place(weight))
+        ops.uncast_bias_weight(made, weight, bias, state)
+    return places
+
+
+def in_another_thread(call, *given):
+    failed = []
+
+    def run():
+        try:
+            call(*given)
+        except BaseException as error:
+            failed.append(error)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
+    if failed:
+        raise failed[0]
+
+
+@LAYERS
+@STREAMS
+def test_a_cast_one_thread_holds_keeps_its_bytes_while_it_casts_other_layers(streams, layer):
+    held = [(made, *cast(made)) for made in (layer(1), layer(2), layer(3))]
+    for made, weight, bias, _ in held:
+        assert intact(made, weight, bias)
+    for made, weight, bias, state in held:
+        ops.uncast_bias_weight(made, weight, bias, state)
+    assert not mm.SCRATCH_HOLDS
+
+
+@LAYERS
+@STREAMS
+def test_a_cast_one_job_holds_keeps_its_bytes_while_another_job_casts_its_own_layers(streams, layer):
+    mine = layer(1)
+    weight, bias, state = cast(mine)
+    # The job has its weight and has not used it yet. Another job, in a thread of its own,
+    # uses two layers of another model on the device meanwhile.
+    in_another_thread(lambda: [used(layer(value)) for value in (2, 3)])
+    assert intact(mine, weight, bias)
+    ops.uncast_bias_weight(mine, weight, bias, state)
+
+
+@LAYERS
+@STREAMS
+def test_a_cast_that_fails_in_another_job_leaves_a_held_cast_and_the_scratch_as_they_were(streams, layer, monkeypatch):
+    mine = layer(1)
+    weight, bias, state = cast(mine)
+
+    def fails():
+        with monkeypatch.context() as patch:
+            patch.setattr(mm, "cast_to", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("copy failed")))
+            patch.setattr(mm, "cast_to_gathered", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("copy failed")))
+            with pytest.raises(RuntimeError, match="copy failed"):
+                cast(layer(2))
+        # The job goes on after its failure.
+        used(layer(3))
+        used(layer(4))
+
+    in_another_thread(fails)
+    assert intact(mine, weight, bias)
+    mine_at = place(weight)
+    ops.uncast_bias_weight(mine, weight, bias, state)
+    # The failed cast kept no scratch: every stream's is in use again, the held one's too.
+    assert not mm.SCRATCH_HOLDS
+    places = scratch_places(layer)
+    assert mine_at in places and len(places) == streams
+
+
+@LAYERS
+@STREAMS
+def test_scratch_is_used_again_once_its_cast_is_given_back(streams, layer):
+    first = layer(1)
+    weight, bias, state = cast(first)
+    scratch = place(weight)
+    # While the cast is held, a reset of the cast buffers leaves its scratch in place.
+    mm.reset_cast_buffers()
+    assert intact(first, weight, bias)
+    assert len(mm.STREAM_CAST_BUFFERS) + len(mm.STREAM_AIMDO_CAST_BUFFERS) == 1
+    ops.uncast_bias_weight(first, weight, bias, state)
+    del weight, bias
+    # With nothing held, every later cast is into scratch of a stream, as the first was.
+    places = scratch_places(layer)
+    assert scratch in places and len(places) == streams
+    mm.reset_cast_buffers()
+    assert len(mm.STREAM_CAST_BUFFERS) + len(mm.STREAM_AIMDO_CAST_BUFFERS) == 0
+
+
+@LAYERS
+@STREAMS
+def test_reset_leaves_a_live_jobs_pins_scratch_and_registered_state_alone(streams, layer, monkeypatch):
+    released, waited, errors = [], [], []
+    ready, finish = threading.Event(), threading.Event()
+    held = {}
+
+    def patcher(name):
+        module = torch.nn.Module()
+        state = {"active": True}
+        for subset in ("weights", "weights-loaded", "weights-fast", "patches", "patches-loaded", "patches-fast"):
+            state[subset] = (object(), [], [-1], [0], [0], {4: [[name, None], [name, "kept"]]})
+        module.dynamic_pins = {DEVICE: state}
+        return SimpleNamespace(model=module, load_device=DEVICE, is_dynamic=lambda: True, model_size=lambda: 16,
+                               partially_unload_ram=lambda *a, **kw: released.append(name))
+
+    live, idle = patcher("live"), patcher("idle")
+    mmap = SimpleNamespace(bounces=0)
+    class Mapping:
+        def bounce(self):
+            mmap.bounces += 1
+
+    mapping = Mapping()
+    monkeypatch.setattr(mm, "current_loaded_models", [SimpleNamespace(model=live), SimpleNamespace(model=idle)])
+    monkeypatch.setattr(mm.dinkster_aimdo.host_buffer, "HostBuffer", lambda *args: object())
+    monkeypatch.setattr(mm, "soft_empty_cache", lambda: None)
+    def sync(stream=None):
+        assert not reservations.LOCK._is_owned()
+        assert not mm.SCRATCH_LOCK.locked()
+        waited.append(stream)
+        if stream is not None:
+            claims = []
+            contender = threading.Thread(target=lambda: claims.append(mm.claim_scratch(stream, DEVICE, object())))
+            contender.start()
+            contender.join(5)
+            assert not contender.is_alive() and claims == [None]
+    monkeypatch.setattr(mm, "synchronize", sync)
+    monkeypatch.setattr(Stream, "synchronize", sync)
+
+    def worker():
+        try:
+            with reservations.executing([live]), dinkster_inference.model_prefetch.graph_execution():
+                made = layer(7)
+                weight, bias, state = cast(made)
+                held["stream"] = state[0]
+                live.model._comfy_cross_step_state = object()
+                mm._register_cross_step(live.model)
+                mm.mark_mmap_dirty(SimpleNamespace(_comfy_tensor_mmap_refs=[mapping]))
+                ready.set()
+                assert finish.wait(5)
+                assert intact(made, weight, bias)
+                assert hasattr(live.model, "_comfy_cross_step_state") and mmap.bounces == 0
+                ops.uncast_bias_weight(made, weight, bias, state)
+                mm.reset_cast_buffers()
+        except BaseException as error:
+            errors.append(error)
+            ready.set()
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        assert ready.wait(5) and not errors
+        with reservations.job():
+            mm.reset_cast_buffers()
+        assert released == ["idle"]
+        assert held["stream"] not in waited
+        assert len(live.model.dynamic_pins[DEVICE]["weights"][-1][4]) == 2
+        assert len(idle.model.dynamic_pins[DEVICE]["weights"][-1][4]) == 1
+        assert hasattr(live.model, "_comfy_cross_step_state") and mmap.bounces == 0
+        assert len(mm.STREAM_CAST_BUFFERS) + len(mm.STREAM_AIMDO_CAST_BUFFERS) == 1
+    finally:
+        finish.set()
+        thread.join(10)
+    assert not thread.is_alive() and not errors
+    assert "live" in released and mmap.bounces == 1
+    assert not hasattr(live.model, "_comfy_cross_step_state")
+    mm.reset_cast_buffers()
+    assert not mm.STREAM_CAST_BUFFERS and not mm.STREAM_AIMDO_CAST_BUFFERS
+
+
+@PROVEN
+@pytest.mark.parametrize("error_type", [RuntimeError, asyncio.CancelledError])
+def test_reset_retains_unproven_scratch_without_a_later_recovery(monkeypatch, proven, error_type):
+    device = torch.device("cuda:0")
+    stream = Stream(device)
+    error = stream.fails = error_type("reset wait failed")
+    regular, native = torch.empty(16, dtype=torch.uint8), Scratch(16, 0)
+    calls = []
+    def wait():
+        assert not reservations.LOCK._is_owned() and not mm.SCRATCH_LOCK.locked()
+        if stream.fails is not None:
+            raise stream.fails
+    def unfinished(devices):
+        calls.extend(devices)
+        return {} if proven else {device: error}
+    monkeypatch.setattr(stream, "synchronize", wait)
+    monkeypatch.setattr(mm, "STREAM_CAST_BUFFERS", {stream: regular})
+    monkeypatch.setattr(mm, "STREAM_AIMDO_CAST_BUFFERS", {stream: native})
+    monkeypatch.setattr(mm, "current_loaded_models", [])
+    monkeypatch.setattr(mm, "synchronize", lambda: None)
+    monkeypatch.setattr(mm, "soft_empty_cache", lambda: None)
+    monkeypatch.setattr(reservations, "unfinished", unfinished)
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    with pytest.raises(error_type) as caught:
+        mm.reset_cast_buffers()
+    assert caught.value is error and calls == [device]
+    assert mm.STREAM_CAST_BUFFERS[stream] is regular and mm.STREAM_AIMDO_CAST_BUFFERS[stream] is native
+    stream.fails = None
+    if proven:
+        assert not mm.SCRATCH_HOLDS and not reservations.quarantined(device)
+        mm.reset_cast_buffers()
+        assert not mm.STREAM_CAST_BUFFERS and not mm.STREAM_AIMDO_CAST_BUFFERS
+    else:
+        with pytest.raises(RuntimeError, match="unproven completion") as retry:
+            mm.reset_cast_buffers()
+        assert retry.value.__cause__ is error and calls == [device]
+        assert reservations.quarantined(device) is error
+        assert mm.SCRATCH_HOLDS[id(stream)].error is error
+        assert mm.STREAM_CAST_BUFFERS[stream] is regular and mm.STREAM_AIMDO_CAST_BUFFERS[stream] is native
+        graph_memory.ensure_device_available(DEVICE)
+
+
+@LAYERS
+@STREAMS
+def test_scratch_nobody_gives_back_stays_its_casts_until_the_invocation_is_cleaned_up(streams, layer):
+    made = layer(1)
+    weight, bias, state = cast(made)
+    scratch = place(weight)
+    # The forward fails with the cast in its hands and drops what it knew of it.
+    del state
+    gc.collect()
+    assert scratch not in scratch_places(layer)
+    in_another_thread(lambda: [used(layer(value)) for value in (2, 3)])
+    assert intact(made, weight, bias)
+    mm.cleanup_vbar_casts()
+    assert not mm.SCRATCH_HOLDS
+    places = scratch_places(layer)
+    assert scratch in places and len(places) == streams
+
+
+@LAYERS
+@STREAMS
+def test_scratch_given_back_waits_for_the_work_of_the_thread_that_used_it(streams, layer, monkeypatch):
+    # Each thread works on a stream of its own, as jobs with their own streams do.
+    own = {}
+    monkeypatch.setattr(mm, "current_stream", lambda device: own.setdefault(threading.get_ident(), Stream(device)))
+    waited = []
+
+    def job():
+        made = layer(1)
+        weight, bias, state = cast(made)
+        stream = state[0]
+        before = len(stream.waited)
+        ops.uncast_bias_weight(made, weight, bias, state)
+        waited.append((stream.waited[before:], mm.current_stream(DEVICE)))
+
+    in_another_thread(job)
+    job()
+    # What is written into the scratch next is queued behind what its user had queued.
+    assert all(len(after) == 1 and after[0] is current for after, current in waited)
+    assert waited[0][1] is not waited[1][1]
+    assert not mm.SCRATCH_HOLDS
+
+
+@LAYERS
+@STREAMS
+@PROVEN
+def test_scratch_whose_wait_fails_is_used_again_only_when_its_work_is_shown_complete(streams, layer, failing_wait, proven):
+    made = layer(1)
+    weight, bias, state = cast(made)
+    stream, scratch = state[0], place(weight)
+    stream.fails = RuntimeError("wait failed")
+    with pytest.raises(RuntimeError, match="wait failed"):
+        ops.uncast_bias_weight(made, weight, bias, state)
+    error, stream.fails = stream.fails, None
+    if proven:
+        assert not failing_wait and not mm.SCRATCH_HOLDS
+        places = scratch_places(layer)
+        assert scratch in places and len(places) == streams
+        return
+    hold = mm.SCRATCH_HOLDS[id(stream)]
+    assert failing_wait == [(graph_memory.graph_state(), error)] and hold.error is error
+    # Nothing frees it: not a second uncast, the invocation's cleanup or another claim.
+    ops.uncast_bias_weight(made, weight, bias, state)
+    mm.cleanup_vbar_casts()
+    assert hold.current() and mm.claim_scratch(stream, DEVICE, object()) is None
+    assert scratch not in scratch_places(layer)
+    in_another_thread(lambda: [used(layer(value)) for value in (2, 3)])
+    assert intact(made, weight, bias)
+
+    # Nor does the reset of another invocation, which has nothing unproven of its own. It
+    # ends without an error, leaves the hold and the buffers of its stream where they are,
+    # and casts of its own afterwards are given other memory.
+    def buffers():
+        return [cache[stream] for cache in (mm.STREAM_CAST_BUFFERS, mm.STREAM_AIMDO_CAST_BUFFERS) if stream in cache]
+
+    kept, theirs = buffers(), {}
+
+    def another_invocation():
+        with dinkster_inference.model_prefetch.graph_execution():
+            state = graph_memory.graph_state()
+            theirs.update(owner=state, unproven=state.resources.completion_error)
+            mm.reset_cast_buffers()
+            theirs.update(reset=True, places=scratch_places(layer))
+
+    in_another_thread(another_invocation)
+    assert theirs["owner"] is not hold.owner and theirs["unproven"] is None and theirs["reset"]
+    assert mm.SCRATCH_HOLDS.get(id(stream)) is hold and hold.error is error and hold.readers
+    assert kept and len(buffers()) == len(kept) and all(now is before for now, before in zip(buffers(), kept))
+    assert failing_wait == [(hold.owner, error)]
+    assert scratch not in theirs["places"] and mm.claim_scratch(stream, DEVICE, object()) is None
+    assert scratch not in scratch_places(layer) and intact(made, weight, bias)
+
+
+@pytest.mark.parametrize("streams", [1], indirect=True)
+@pytest.mark.parametrize("route", ["uncast", "release", "release-record"])
+@PROVEN
+def test_a_foreign_scratch_release_retains_the_owner_when_completion_is_unproven(streams, monkeypatch, route, proven):
+    monkeypatch.setattr(mm, "SCRATCH_HOLDS", {})
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(mm, "current_stream", lambda device: Stream(device))
+    monkeypatch.setattr(reservations, "unfinished", lambda devices: {} if proven else {
+        device: RuntimeError("device lost") for device in devices})
+    owner_context, consumer_context = contextvars.copy_context(), contextvars.Context()
+    owner_run = dinkster_inference.model_prefetch.graph_execution()
+    consumer_run = dinkster_inference.model_prefetch.graph_execution()
+    owner_context.run(owner_run.__enter__)
+    consumer_context.run(consumer_run.__enter__)
+    try:
+        made = offloaded(1)
+        weight, bias, state = owner_context.run(cast, made)
+        owner = owner_context.run(graph_memory.graph_state)
+        consumer = consumer_context.run(graph_memory.graph_state)
+        hold = mm.scratch_hold(state[0], state[1])
+        assert hold.owner is owner and consumer is not owner
+        error = RuntimeError("reader wait failed")
+        if route == "release-record":
+            def failed_record():
+                raise error
+            monkeypatch.setattr(state[0], "record_event", failed_record, raising=False)
+        else:
+            state[0].fails = error
+        with pytest.raises(RuntimeError, match="reader wait failed") as caught:
+            if route == "uncast":
+                consumer_context.run(ops.uncast_bias_weight, made, weight, bias, state)
+            else:
+                consumer_context.run(mm.release_scratch, hold, state[1])
+        assert caught.value is error and consumer.resources.completion_error is None
+        if proven:
+            assert owner.resources.completion_error is None and not hold.current()
+        else:
+            assert owner.resources.completion_error is error and hold.error is error and hold.current()
+            assert any(kept is owner for kept, *_ in graph_memory._QUARANTINED)
+            assert intact(made, weight, bias)
+    finally:
+        for context, run in ((consumer_context, consumer_run), (owner_context, owner_run)):
+            try:
+                context.run(run.__exit__, None, None, None)
+            except RuntimeError:
+                pass
+
+
+@STREAMS
+@PROVEN
+def test_a_group_whose_last_wait_fails_keeps_its_scratch_unless_its_work_is_shown_complete(streams, failing_wait, proven):
+    group = [Missed(1), Missed(2)]
+    ops.cast_modules_with_vbar(group, None, DEVICE, None, False)
+    hold = mm.PREFETCHED_CASTS[group[0]]["scratch"]
+    stream, kept = hold.stream, [staged(module) for module in group]
+    stream.fails = RuntimeError("wait failed")
+    with pytest.raises(RuntimeError, match="wait failed"):
+        dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, group)
+    error, stream.fails = stream.fails, None
+    if proven:
+        assert not failing_wait and not mm.SCRATCH_HOLDS
+        return
+    assert failing_wait == [(hold.owner, error)] and hold.owner is graph_memory.graph_state()
+    assert hold.current() and hold.error is error
+    assert mm.claim_scratch(stream, DEVICE, object()) is None
+    in_another_thread(lambda: [used(Missed(value)) for value in (3, 4, 5)])
+    assert all(intact(module, *bytes_) for module, bytes_ in zip(group, kept))
+
+
+@STREAMS
+def test_scratch_given_back_before_anything_is_written_is_free_without_a_wait(streams):
+    stream = mm.get_offload_stream(DEVICE)
+    reader = object()
+    hold = mm.claim_scratch(stream, DEVICE, reader)
+    assert hold is not None and mm.claim_scratch(stream, DEVICE, object()) is None
+    waited = len(stream.waited)
+    mm.release_scratch(hold, reader)
+    assert len(stream.waited) == waited and not mm.SCRATCH_HOLDS
+    # What is left of an old hold frees nothing of the next one, nor does a stranger.
+    again = mm.claim_scratch(stream, DEVICE, reader)
+    mm.release_scratch(hold, reader)
+    mm.release_scratch(again, object())
+    assert again.current() and not hold.current()
+    with pytest.raises(RuntimeError, match="not current"):
+        hold.add(object())
+    mm.release_scratch(again, reader)
+    assert not mm.SCRATCH_HOLDS
+
+
+@STREAMS
+def test_a_caller_that_does_not_give_a_dynamic_cast_back_gets_memory_of_its_own(streams):
+    mine = Missed(1)
+    weight, bias = ops.cast_bias_weight(mine, dtype=torch.float32, device=DEVICE, bias_dtype=torch.float32, offloadable=False)
+    assert not mm.SCRATCH_HOLDS
+    in_another_thread(lambda: [used(Missed(value)) for value in (2, 3)])
+    assert intact(mine, weight, bias)
+    assert place(weight) not in scratch_places(Missed)
+
+
+@STREAMS
+def test_a_caller_that_keeps_a_prefetched_weight_gets_memory_of_its_own(streams):
+    group = [Missed(1), Missed(2)]
+    ops.cast_modules_with_vbar(group, None, DEVICE, None, False)
+    scratch = place(mm.PREFETCHED_CASTS[group[0]]["xfer_dest"])
+    kept = [ops.cast_bias_weight(module, dtype=torch.float32, device=DEVICE, bias_dtype=torch.float32, offloadable=False)
+            for module in group]
+    assert all(place(tensor) != scratch for pair in kept for tensor in pair)
+    # A caller that gives the cast back reads the staged bytes where they are.
+    weight, bias, state = cast(group[0])
+    assert place(weight) == scratch and intact(group[0], weight, bias)
+    ops.uncast_bias_weight(group[0], weight, bias, state)
+    dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, group)
+    assert not mm.SCRATCH_HOLDS
+    # The scratch is written again, by this thread and another; what was kept is not.
+    in_another_thread(lambda: [used(Missed(value)) for value in (3, 4, 5)])
+    assert scratch in scratch_places(Missed)
+    assert all(intact(module, *pair) for module, pair in zip(group, kept))
+
+
+@STREAMS
+def test_a_prefetched_group_keeps_its_scratch_until_its_last_module_is_cleaned_up(streams, monkeypatch):
+    group = [Missed(1), Missed(2)]
+    ops.cast_modules_with_vbar(group, None, DEVICE, None, False)
+    hold = mm.PREFETCHED_CASTS[group[0]]["scratch"]
+    assert mm.PREFETCHED_CASTS[group[1]]["scratch"] is hold and hold.current()
+    stream, kept = hold.stream, [staged(module) for module in group]
+    scratch = place(kept[0][0])
+    in_another_thread(lambda: [used(Missed(value)) for value in (3, 4, 5)])
+    assert all(intact(module, *bytes_) for module, bytes_ in zip(group, kept))
+    cleaner = Stream(DEVICE)
+    with monkeypatch.context() as patch:
+        patch.setattr(mm, "current_stream", lambda device: cleaner)
+        mm.cleanup_cast_module(group[0])
+    # One module is over. The other's bytes are still in the scratch, and nothing waited.
+    assert hold.current() and cleaner not in stream.waited
+    in_another_thread(lambda: [used(Missed(value)) for value in (6, 7)])
+    assert intact(group[1], *kept[1])
+    with monkeypatch.context() as patch:
+        patch.setattr(mm, "current_stream", lambda device: cleaner)
+        dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, [group[1]])
+    # The group gives its scratch back once, behind the work of the thread that used it.
+    assert stream.waited.count(cleaner) == 1
+    assert not mm.SCRATCH_HOLDS and scratch in scratch_places(Missed)
+
+
+@STREAMS
+def test_a_group_staged_on_a_given_stream_writes_under_the_hold_its_caller_claimed(streams):
+    stream = mm.get_offload_stream(DEVICE)
+    # The slot a caller that names its stream reuses is one a cast has sized before.
+    mm.get_aimdo_cast_buffer(stream, DEVICE)
+    group = [Missed(1), Missed(2)]
+    for module in group:
+        mm.PREFETCHED_CASTS[module] = {"signature": None, "resident": False, "allocation": module._v}
+    hold = mm.claim_scratch(stream, DEVICE, group[0])
+    ops.cast_modules_with_vbar(group, None, DEVICE, None, False, offload_stream=stream, prefaulted=True, scratch_hold=hold)
+    assert hold.submitted and all(mm.PREFETCHED_CASTS[module]["scratch"] is hold for module in group)
+    kept = [staged(module) for module in group]
+    in_another_thread(lambda: [used(Missed(value)) for value in (3, 4, 5)])
+    assert all(intact(module, *bytes_) for module, bytes_ in zip(group, kept))
+    dinkster_inference.model_prefetch.cleanup_prefetched_modules(None, group)
+    assert not mm.SCRATCH_HOLDS
+
+
+@STREAMS
+@PROVEN
+def test_scratch_cleanup_proves_completion_before_retiring_invocation_records(streams, monkeypatch, proven):
+    module = Missed(1)
+    ops.cast_modules_with_vbar([module], None, DEVICE, None, False)
+    state = graph_memory.graph_state()
+    record = mm.PREFETCHED_CASTS[module]
+    hold = record["scratch"]
+    failed, healthy = torch.device("cuda:1"), torch.device("cuda:0")
+    hold.device, hold.stream.device = failed, healthy
+    record["signature"] = "acquired pin"
+    state.block_pins[module] = [["block pin"]]
+    patch, cleared, unpinned, waited = object(), [], [], []
+    state.patches[patch] = {"prepared": record["xfer_dest"]}
+
+    class Prepared:
+        def clear_prepared(self):
+            cleared.append(module)
+
+    module.weight_lowvram_function = Prepared()
+    original = hold.stream.fails = RuntimeError("reader wait failed")
+    monkeypatch.setattr(mm, "cuda_device_context", lambda device: contextlib.nullcontext())
+    current = Stream(healthy)
+    monkeypatch.setattr(mm, "current_stream", lambda device: current)
+    monkeypatch.setattr(graph_memory, "_QUARANTINED", [])
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "_QUARANTINED", {})
+    monkeypatch.setattr(mm.dinkster_aimdo.model_vbar, "vbar_unpin", unpinned.append)
+
+    def unfinished(devices):
+        waited.extend(devices)
+        return {device: RuntimeError("device failed") for device in devices if device == failed and not proven}
+
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "unfinished", unfinished)
+    with pytest.raises(RuntimeError) as raised:
+        dinkster_inference.model_prefetch.cleanup_prefetched_modules(module, [module])
+    assert raised.value is original
+    assert set(waited) == {failed, healthy}
+    if proven:
+        assert unpinned == [module._v, "block pin"] and cleared == [module]
+        assert not state.prefetches and not state.block_pins and not hold.current()
+        mm.cleanup_vbar_casts()
+        dinkster_inference.model_prefetch.cleanup_prefetched_modules(module, [module])
+        assert unpinned == [module._v, "block pin"] and not state.patches
+        return
+
+    assert state.prefetches[module] is record and state.block_pins[module] == [["block pin"]]
+    assert patch in state.patches and not cleared and not unpinned
+    assert hold.current() and hold.error is original
+    assert state.resources.completion_error is original
+    graph_memory.ensure_device_available(healthy)
+    with pytest.raises(RuntimeError) as refused:
+        graph_memory.ensure_device_available(failed)
+    assert refused.value.__cause__ is original
+    before = list(hold.stream.waited), list(waited)
+    hold.stream.fails = None
+    monkeypatch.setattr(mm.dinkster_inference.memory_reservations, "unfinished", lambda devices: {})
+    for cleanup in (mm.cleanup_vbar_casts, lambda: dinkster_inference.model_prefetch.cleanup_prefetched_modules(module, [module])):
+        with pytest.raises(RuntimeError):
+            cleanup()
+    mm.release_scratch(hold, module, ordered=True)
+    assert before == (hold.stream.waited, waited)
+    assert hold.current() and state.prefetches[module] is record and patch in state.patches
+    assert not cleared and not unpinned

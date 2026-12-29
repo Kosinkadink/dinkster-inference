@@ -278,12 +278,12 @@ class CausalMemoryCache:
     def _bring_back(self, key, device):
         """Start the copy of an offloaded entry back to the GPU; returns (data, params, event)."""
         hq, params, _ = self.packed[key]
-        # allocated on the compute stream, which the copy then waits on: queued work may still be releasing the block
+        # both allocated on the compute stream, which the copies then wait on: queued work may still be releasing a block
         qdata = torch.empty_like(hq, device=device)
+        scale = None if params is None else torch.empty_like(params.scale, device=device)
         stream = self._transfer_stream(device)
         dinkster_inference.model_management.cast_to(hq, None, device, non_blocking=True, stream=stream, r=qdata)
         if params is not None:
-            scale = torch.empty_like(params.scale, device=device)
             dinkster_inference.model_management.cast_to(params.scale, None, device, non_blocking=True, stream=stream, r=scale)
             params = dataclasses.replace(params, scale=scale)
         event = torch.cuda.Event()

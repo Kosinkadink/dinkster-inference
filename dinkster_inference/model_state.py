@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import copy
+import functools
 import itertools
 import json
 import os
@@ -10,6 +12,7 @@ import safetensors
 import torch
 
 import dinkster_inference.memory_management
+import dinkster_inference.memory_reservations
 import dinkster_inference.model_management
 import dinkster_inference.model_patcher
 import dinkster_inference.storage
@@ -103,6 +106,47 @@ def _save_before_ram_unload(patcher):
 def _save_on_detach(patcher, unpatch_all):
     if unpatch_all:
         _save_before_ram_unload(patcher)
+
+
+class _Selection:
+    """Where the managed model of an owner is attached."""
+
+    def __init__(self, owner):
+        self.owner = owner.model.__class__.__name__
+
+    def __str__(self):
+        return f"the model state of {self.owner}"
+
+
+_SELECTIONS = weakref.WeakKeyDictionary()
+
+
+def _selects_alone(load):
+    """`ModelState.load` decides from the model attached to the owner and the values in it
+    whether it makes a model, replaces its values or leaves them, and then attaches and
+    changes it. From before it looks until it returns the model loaded, its job has to
+    itself the place where the owner's model is attached, the model that is there and the
+    model the state has its values in, or is refused before it has read or changed any:
+    another job that selected meanwhile would attach a model of its own or have its values
+    replaced in the one it runs, and a job that runs the model keeps the values it has."""
+    @functools.wraps(load)
+    def selected(self, model, device):
+        with contextlib.ExitStack() as alone:
+            # No job attaches a model between the look and the taking.
+            with dinkster_inference.memory_reservations.LOCK:
+                patchers, places = [self.patcher], []
+                owner = self.owner
+                if owner is not None:
+                    while owner.parent is not None and owner.model is owner.parent.model:
+                        owner = owner.parent
+                    places.append(_SELECTIONS.setdefault(owner.model, _Selection(owner)))
+                    attached = owner.get_attachment("model_state_model")
+                    if attached is not None and attached[0]() is owner.model:
+                        patchers.append(attached[1])
+                alone.enter_context(dinkster_inference.memory_reservations.exclusive(
+                    [patcher for patcher in patchers if patcher is not None], places))
+            return load(self, model, device)
+    return selected
 
 
 class ModelState:
@@ -217,6 +261,7 @@ class ModelState:
         state._values.patcher = self._values.patcher
         return state
 
+    @_selects_alone
     def load(self, model, device):
         """Select this snapshot in the owner's managed model and return it ready to run."""
         self._values.check_valid(self.patcher)
