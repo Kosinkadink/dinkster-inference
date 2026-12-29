@@ -167,6 +167,7 @@ dinkster_inference/model_base.py
 dinkster_inference/sampler_helpers.py
 # MiniMax H3 packs only the kept rows of a reference video that asks for CodecOPSD pruning.
 # H3 and Flux opt in to shared resident-block CUDA replay through existing forwards.
+# An H3 block casts and offsets its modulation tables once, not once for each segment.
 dinkster_inference/ldm/minimax/model.py
 # The upstream direct loops retain per-operation casts unless a shared feature opts in.
 dinkster_inference/ldm/flux/model.py

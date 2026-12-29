@@ -12,8 +12,14 @@ exchange: the ranks meet only in attention, and each queues a block while its de
 still runs the one before. That holds only while every block of every rank is on its
 device. A rank that still sends its card weights would send them beside the exchange's
 copies, both slower for sharing the card's link, so such a group runs a job a block.
+
+In such a group every rank's thread queues work at once, and the threads pass the
+interpreter between them at every operation. With "sequence_rank_turns" one rank's thread
+queues at a time and passes its turn only where it waits for the others in attention. The
+devices run what is queued as before.
 """
 
+import contextlib
 import threading
 from collections import Counter
 
@@ -53,8 +59,57 @@ def _on_device(blocks, device):
     return True
 
 
+class _Turn:
+    """The one rank of a block group whose thread queues work."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._owner = None
+
+    def mine(self):
+        return self._owner == threading.get_ident()
+
+    def take(self):
+        self._lock.acquire()
+        self._owner = threading.get_ident()
+
+    def give(self):
+        self._owner = None
+        self._lock.release()
+
+    def __enter__(self):
+        self.take()
+
+    def __exit__(self, kind, error, trace):
+        self.give()
+        return False
+
+
+class _TurnCondition(threading.Condition):
+    """An exchange's condition whose waiter passes on its rank's turn while it waits."""
+
+    def __init__(self, turn):
+        super().__init__()
+        self._turn = turn
+
+    def wait(self, timeout=None):
+        if not self._turn.mine():
+            return super().wait(timeout)
+        self._turn.give()
+        try:
+            return super().wait(timeout)
+        finally:
+            # The rank that has the turn may be on its way into this condition, so the
+            # turn is waited for without it.
+            held = self._release_save()
+            try:
+                self._turn.take()
+            finally:
+                self._acquire_restore(held)
+
+
 class SequenceRun:
-    def __init__(self, split, clones, pool, group_jobs=False):
+    def __init__(self, split, clones, pool, group_jobs=False, turns=False):
         self.split = split
         self.devices = list(clones)
         self.models = [patcher.model.diffusion_model for patcher in clones.values()]
@@ -62,6 +117,8 @@ class SequenceRun:
         # Whether a peer runs all blocks of a group as one job of its worker, and the
         # groups whose peers have such a job that nobody has waited for yet.
         self.group_jobs = group_jobs
+        # Whether the ranks of such a group queue their work one at a time.
+        self.turns = turns
         self.open = []
         # A worker whose device setup failed returns errors without entering the
         # submitted function. Find that out before any peer waits in attention.
@@ -136,7 +193,8 @@ class SequenceSplit:
                                "(multigpu.create_multigpu_deepclones before split_sequence)")
         options = {key: value for key, value in model_options.items() if key != "multigpu_clones"}
         transformer_options = model_options.get("transformer_options", {})
-        run = SequenceRun(self, clones, pool, bool(transformer_options.get("sequence_group_jobs")))
+        run = SequenceRun(self, clones, pool, bool(transformer_options.get("sequence_group_jobs")),
+                          bool(transformer_options.get("sequence_rank_turns")))
         options["transformer_options"] = {**transformer_options, self.key: run}
         try:
             result = executor(model, conds, x_in, timestep, options)
@@ -177,8 +235,9 @@ def _group_worker(job):
     group, rank, exchange, args, errors = job.pop()
     try:
         with exchange.rank(rank) as handle, torch.inference_mode(group.inference), torch.set_grad_enabled(group.grad):
-            for index in range(group.last + 1):
-                group._step(rank, handle, index, None, args)
+            with group.turn or contextlib.nullcontext():
+                for index in range(group.last + 1):
+                    group._step(rank, handle, index, None, args)
     except BaseException as error:
         exchange.abort(error)
         errors.append(error)
@@ -204,6 +263,7 @@ class BlockGroup:
         # rank's side of it, the peers' devices and what failed on them.
         self.exchange = None
         self.handle = None
+        self.turn = None
         self.submitted = []
         self.errors = []
         # For each peer that runs the group as one job, an event that passes once its
@@ -245,6 +305,8 @@ class BlockGroup:
     def end(self, error=None):
         """Waits for the peers of a group that each run it as one job, after ending their
         exchange when `error` stopped the first rank, and raises what failed."""
+        if self.turn is not None and self.turn.mine():
+            self.turn.give()
         if self not in self.run.open:
             return
         self.run.open.remove(self)
@@ -284,6 +346,11 @@ class BlockGroup:
                                                  update=split.update, attend=split.attend)
                 self.handle = self.exchange.rank(0)
                 run.open.append(self)
+                if run.turns:
+                    # The first rank queues until it waits in attention, then each peer.
+                    self.turn = _Turn()
+                    self.exchange._cond = _TurnCondition(self.turn)
+                    self.turn.take()
                 for rank, device in enumerate(run.devices[1:], 1):
                     run.pool.submit(device, _group_worker, [(self, rank, self.exchange, args, self.errors)])
                     self.submitted.append(device)
@@ -294,10 +361,16 @@ class BlockGroup:
                 # graph is active again and holds those inputs: a forward that fails there
                 # lets them go before anything waits for the peers. Every peer has taken
                 # its inputs by now, since this rank has met it in attention.
-                for device, event in zip(run.devices, self.read):
-                    if event is not None:
+                waits = [(device, event) for device, event in zip(run.devices, self.read) if event is not None]
+                if waits and self.turn is not None:
+                    self.turn.give()
+                try:
+                    for device, event in waits:
                         with model_management.cuda_device_context(device):
                             event.synchronize()
+                finally:
+                    if waits and self.turn is not None:
+                        self.turn.take()
                 self.read = None
             if index != self.last:
                 return {name: self for name in self.rows}

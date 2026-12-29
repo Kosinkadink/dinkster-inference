@@ -235,9 +235,11 @@ class AdalnProj(nn.Module):
         self.apply_silu = apply_silu
         self.linear = operations.Linear(t_dim, expand * hidden * modalities, bias=True, dtype=dtype, device=device)
 
-    def forward(self, t_emb):
-        # [M, t_dim] -> expand tensors of [M*modalities, hidden]
+    def forward(self, t_emb, dtype=None):
+        # [M, t_dim] -> expand tensors of [M*modalities, hidden], cast together when `dtype` is given
         x = self.linear(nn.functional.silu(t_emb) if self.apply_silu else t_emb)
+        if dtype is not None:
+            x = x.to(dtype)
         x = x.view(x.shape[0] * self.modalities, self.expand * self.hidden)
         return x.chunk(self.expand, dim=-1)
 
@@ -264,9 +266,11 @@ def _mod_row(vecs, row, dtype):
 
 
 def _mod_scale_shift(h, shift, scale, segments):
-    # segments: [(start, stop, mod_row)] covering h contiguously.
+    # segments: [(start, stop, mod_row)] covering h contiguously. The tables hold a few mod rows:
+    # they are cast and offset whole, once, and a segment only picks its rows.
+    scale, shift = 1.0 + scale.to(h.dtype), shift.to(h.dtype)
     for a, b, row in segments:
-        h[a:b].mul_(1.0 + _mod_row(scale, row, h.dtype)).add_(_mod_row(shift, row, h.dtype))
+        h[a:b].mul_(scale[row]).add_(shift[row])
     return h
 
 
@@ -274,8 +278,9 @@ def _mod_gate(x, gate, other, segments):
     # other is the fresh attn/mlp output: accumulate the gated residual into the stream in place, one fused kernel per segment
     if dinkster_inference.model_management.in_training:
         x = x.clone()
+    gate = gate.to(x.dtype)
     for a, b, row in segments:
-        x[a:b].addcmul_(other[a:b], _mod_row(gate, row, x.dtype))
+        x[a:b].addcmul_(other[a:b], gate[row])
     return x
 
 
@@ -323,7 +328,7 @@ class DiTBlock(nn.Module):
 
     def forward(self, x, t_emb, mod_segments, rope_freqs, transformer_options={}, attention=None):
         attention = self.attn if attention is None else attention
-        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb)
+        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = self.adaln_proj(t_emb, x.dtype)
         h = _mod_scale_shift(self.norm1(x), shift_msa, scale_msa, mod_segments)
         x = _mod_gate(x, gate_msa, attention(h, rope_freqs=rope_freqs, transformer_options=transformer_options), mod_segments)
         h = _mod_scale_shift(self.norm2(x), shift_mlp, scale_mlp, mod_segments)
