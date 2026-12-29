@@ -762,18 +762,98 @@ def cleanup_prefetch_queues(*, release_graphs=True, streams_done=False):
     if first_error is not None:
         raise first_error
 
-def _graph_weights(roots, *, recurse=True, copied_only=False):
+class GraphModuleMetadata:
+    """Request-owned discovery, with live registration and enumeration checks."""
+
+    def __init__(self):
+        self.roots = ()
+        self.trees = ()
+        self.registrations = ()
+        self.names = {}
+        self.identities = {}
+        self.enumeration = (torch.nn.Module.modules, torch.nn.Module.named_modules)
+        self.weight_signature = None
+        self.weight_readers = ()
+
+    def refresh(self, roots):
+        roots = tuple(root for root in roots if root is not None)
+        if (len(roots) != len(self.roots) or any(a is not b for a, b in zip(roots, self.roots))
+                or any(type(module) is not cls
+                       or cls.modules is not self.enumeration[0]
+                       or cls.named_modules is not self.enumeration[1]
+                       or cls.__getattribute__ is not torch.nn.Module.__getattribute__
+                       or "modules" in module.__dict__ or "named_modules" in module.__dict__
+                       or len(module._modules) != len(children)
+                       or (children and (tuple(module._modules) != names
+                                         or any(a is not b for a, b in zip(module._modules.values(), children))))
+                       for module, cls, names, children in self.registrations)):
+            self.roots = roots
+            self.trees = tuple(tuple(root.modules()) for root in roots)
+            modules = dict.fromkeys(roots)
+            modules.update(dict.fromkeys(module for tree in self.trees for module in tree))
+            self.registrations = tuple((module, type(module), tuple(module._modules), tuple(module._modules.values()))
+                                       for module in modules)
+            self.names.clear()
+            self.identities = {module: (id(module), type(module)) for tree in self.trees for module in tree}
+            self.weight_signature = None
+            self.weight_readers = ()
+        return self.trees
+
+    def weight_names(self, module):
+        names = self.names.get(module)
+        parameters, buffers = module._parameters.keys(), module._buffers.keys()
+        if names is None or parameters != names[0] or buffers != names[1]:
+            names = (set(parameters), set(buffers), tuple(sorted({"weight", "bias"} | parameters | buffers)))
+            self.names[module] = names
+        return names[2]
+
+    def weights_unchanged(self):
+        if self.weight_signature is None:
+            return False
+        for module, slots, names, fields in self.weight_readers:
+            if (slots != (id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None)))
+                    or names != self.weight_names(module)):
+                return False
+            for name, function_name, expected in fields:
+                value = getattr(module, name, None)
+                if (id(value) != expected[1] or isinstance(value, QuantizedTensor)
+                        or isinstance(value, torch.Tensor) != (expected[3] is not None)):
+                    return False
+                if expected[3] is not None:
+                    try:
+                        if value._version != expected[2]:
+                            return False
+                    except RuntimeError:
+                        return False
+                    device, dtype, shape, pointer = expected[3]
+                    if value.device != device or value.dtype != dtype or value.shape != shape or value.data_ptr() != pointer:
+                        return False
+                if tuple(id(fn) for fn in getattr(module, function_name, ())) != expected[4]:
+                    return False
+        return True
+
+
+def _graph_weights(roots, *, recurse=True, copied_only=False, metadata=None):
     # VBAR placement signatures do not describe in-place weight updates or a
     # changed cast/patch function. Keep only identity/version metadata, not tensors.
-    weights = []
-    for root in roots:
-        for module in root.modules() if recurse else (root,):
-            weights.append((id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None))))
-            names = ("bias", "weight") if copied_only else sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys())
+    if not recurse or copied_only:
+        metadata = None
+    trees = metadata.refresh(roots) if metadata is not None else (root.modules() if recurse else (root,) for root in roots)
+    if metadata is not None and metadata.weights_unchanged():
+        return metadata.weight_signature
+    weights, readers = [], []
+    cacheable = metadata is not None
+    for tree in trees:
+        for module in tree:
+            slots = (id(getattr(module, "_v", None)), id(getattr(module, "_v_signature", None)))
+            weights.append(slots)
+            names = ("bias", "weight") if copied_only else metadata.weight_names(module) if metadata is not None else sorted({"weight", "bias"} | module._parameters.keys() | module._buffers.keys())
+            fields = [] if cacheable else None
             for name in names:
                 value = getattr(module, name, None)
                 components = [(name, value)]
                 if isinstance(value, QuantizedTensor):
+                    cacheable = False
                     # Packed data and embedded scales have independent version
                     # counters. Their mutations do not update the wrapper.
                     inner, _ = value.__tensor_flatten__()
@@ -786,11 +866,21 @@ def _graph_weights(roots, *, recurse=True, copied_only=False):
                         if copied_only:
                             return None
                         version = object()
+                        cacheable = False
                     placement = (tensor.device, tensor.dtype, tuple(tensor.shape), tensor.data_ptr()) if isinstance(tensor, torch.Tensor) else None
-                    weights.append((component, id(tensor), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ()))))
-    return tuple(weights)
+                    entry = (component, id(tensor), version, placement, tuple(id(fn) for fn in getattr(module, name + "_function", ())))
+                    weights.append(entry)
+                    if cacheable:
+                        fields.append((name, name + "_function", entry))
+            if cacheable:
+                readers.append((module, slots, names, fields))
+    signature = tuple(weights)
+    if metadata is not None:
+        metadata.weight_signature = signature if cacheable else None
+        metadata.weight_readers = readers if cacheable else ()
+    return signature
 
-def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None):
+def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_graph=False, generator=None, malloc_scope=None, malloc_close_scope=False, graph_key=None, graph_metadata=None):
     """Replay only when the caller supplies a key for every captured input.
 
     Without a key, execute the core eagerly even when graph execution is enabled.
@@ -840,11 +930,15 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
 
     prefetch = queue[1]
     prefetch_modules = prefetch if isinstance(prefetch, (list, tuple)) else (prefetch,)
-    comfy_modules = [s for root in prefetch_modules if root is not None for s in root.modules() if hasattr(s, "_v")]
+    module_trees = (graph_metadata.refresh(prefetch_modules) if graph_metadata is not None
+                    else tuple(tuple(root.modules()) for root in prefetch_modules if root is not None))
+    comfy_modules = [s for tree in module_trees for s in tree if hasattr(s, "_v")]
+    runtime_modules = ((s for tree in module_trees for s in tree) if graph_metadata is not None else
+                       (s for root in prefetch_modules if root is not None for s in root.modules()))
     runtime_weights = (any(getattr(s, key + "_function", []) for s in comfy_modules for key in ("weight", "bias"))
                        or any(getattr(s, "_dynamic_hook_adapters", None) is not None
                               and s._dynamic_hook_adapters.selected(s) is not None
-                              for root in prefetch_modules if root is not None for s in root.modules()))
+                              for s in runtime_modules))
     blocks = [root._v_block for root in prefetch_modules if getattr(root, "_v_block", None) is not None] if enable_graph else []
     # Retire the previous use before acquiring this use's graph pins. The same
     # root can transition from an eager queue head with no graph pins to replay.
@@ -899,7 +993,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
         # A temporary wrapper makes this call eager without destroying a graph
         # that can become eligible again when the wrapper is removed.
         graph = None
-    if graph is not None and "weights" in graph and graph["weights"] != _graph_weights(prefetch_modules):
+    if graph is not None and "weights" in graph and graph["weights"] != _graph_weights(prefetch_modules, metadata=graph_metadata):
         _drop_graph(module)
         graph = None
     # Page identity and callable identity do not establish effective weights.
@@ -999,7 +1093,7 @@ def prefetch_queue_pop(queue, device, module, dtype=None, core=None, enable_grap
                 dinkster_inference.model_management.throw_exception_if_processing_interrupted()
                 with dinkster_inference.memory_reservations.cuda_graph_replay(device):
                     graph.replay()
-                entry["weights"] = _graph_weights(prefetch_modules)
+                entry["weights"] = _graph_weights(prefetch_modules, metadata=graph_metadata)
                 entry["weight_signatures"] = tuple(s._v_signature for s in comfy_modules)
                 entry["key"] = graph_key
                 entry["ready"] = True
