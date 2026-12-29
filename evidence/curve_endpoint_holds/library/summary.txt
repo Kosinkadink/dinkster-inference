@@ -1,0 +1,72 @@
+dinkster-inference b197e75401dcf49abf0c87e274ea32c37f3e41e9, torch 2.16.0+cu132, CUDA devices visible 0, CFGGuider.supports_model_hooks True
+== ordinary patcher (hooks patch weights)
+PASS region: delayed zero first point: model_row_multipliers_per_step=[]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=6.612911005454691e-07; reference_with_1_before_the_first_point_differs_by=1.2307376713568052; steps_with_model_calls=8; restored=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row: delayed zero first point: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[]; max_abs_difference_from_reference=7.741748628831147e-07; reference_with_1_before_the_first_point_differs_by=1.398389900409908; steps_with_model_calls=8; restored=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS region: delayed non-unit first point: model_row_multipliers_per_step=[]; region_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; max_abs_difference_from_reference=5.627728709711732e-07; reference_with_1_before_the_first_point_differs_by=0.4395582137212823; steps_with_model_calls=8; restored=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row: delayed non-unit first point: model_row_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; region_multipliers_per_step=[]; max_abs_difference_from_reference=5.827290969762089e-07; reference_with_1_before_the_first_point_differs_by=0.5595894487363111; steps_with_model_calls=8; restored=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS region: empty curve: model_row_multipliers_per_step=[]; region_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=8.020401827124601e-07; reference_with_1_before_the_first_point_differs_by=0.0; steps_with_model_calls=8; restored=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row: empty curve: model_row_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[]; max_abs_difference_from_reference=8.985259078997387e-07; reference_with_1_before_the_first_point_differs_by=0.0; steps_with_model_calls=8; restored=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row delayed non-unit with a region delayed zero: model_row_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=7.123632057570717e-07; reference_with_1_before_the_first_point_differs_by=1.0375693183595844; steps_with_model_calls=8; restored=True
+PASS model row delayed zero with a region delayed non-unit: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; max_abs_difference_from_reference=6.334585873624121e-07; reference_with_1_before_the_first_point_differs_by=0.7104714649763851; steps_with_model_calls=8; restored=True
+PASS model row empty with a region delayed zero: model_row_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=8.034423017999615e-07; reference_with_1_before_the_first_point_differs_by=0.9864676318461472; steps_with_model_calls=8; restored=True
+PASS model row delayed zero with a region empty: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=8.7427641437543e-07; reference_with_1_before_the_first_point_differs_by=0.6090190350090707; steps_with_model_calls=8; restored=True
+PASS model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; max_abs_difference_from_reference=6.247238544254685e-07; reference_with_1_before_the_first_point_differs_by=1.14690705280707; steps_with_model_calls=8; restored=True
+MUTATION curve_keyframes gives 1 before a delayed first point: 6 of 11 checks fail
+    region: delayed zero first point
+    region: delayed non-unit first point
+    model row delayed non-unit with a region delayed zero
+    model row delayed zero with a region delayed non-unit
+    model row empty with a region delayed zero
+    model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit
+MUTATION the curve's first point is not held from percent 0: 6 of 11 checks fail
+    model row: delayed zero first point
+    model row: delayed non-unit first point
+    model row delayed non-unit with a region delayed zero
+    model row delayed zero with a region delayed non-unit
+    model row delayed zero with a region empty
+    model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit
+MUTATION the model row stack is not attached: 8 of 11 checks fail
+    model row: delayed zero first point
+    model row: delayed non-unit first point
+    model row: empty curve
+    model row delayed non-unit with a region delayed zero
+    model row delayed zero with a region delayed non-unit
+    model row empty with a region delayed zero
+    model row delayed zero with a region empty
+    model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit
+== dynamic patcher (hooks run as bypass adapters)
+PASS region: delayed zero first point: model_row_multipliers_per_step=[]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=6.310831635047975e-07; reference_with_1_before_the_first_point_differs_by=1.2307376713568052; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[]]; adapter_multipliers_last_step=[[], [0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row: delayed zero first point: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[]; max_abs_difference_from_reference=6.670525372065583e-07; reference_with_1_before_the_first_point_differs_by=1.398389900409908; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[]]; adapter_multipliers_last_step=[[0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS region: delayed non-unit first point: model_row_multipliers_per_step=[]; region_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; max_abs_difference_from_reference=5.456296761074952e-07; reference_with_1_before_the_first_point_differs_by=0.4395582137212823; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[], [0.4]]; adapter_multipliers_last_step=[[], [1.6]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row: delayed non-unit first point: model_row_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; region_multipliers_per_step=[]; max_abs_difference_from_reference=7.5406209365525e-07; reference_with_1_before_the_first_point_differs_by=0.5595894487363111; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[0.4]]; adapter_multipliers_last_step=[[1.6]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS region: empty curve: model_row_multipliers_per_step=[]; region_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=5.944130507806733e-07; reference_with_1_before_the_first_point_differs_by=0.0; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[], [0.8]]; adapter_multipliers_last_step=[[], [0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row: empty curve: model_row_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[]; max_abs_difference_from_reference=7.150949548062613e-07; reference_with_1_before_the_first_point_differs_by=0.0; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[0.8]]; adapter_multipliers_last_step=[[0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True; bit_identical_to_the_hold_written_out_or_to_no_schedule=True
+PASS model row delayed non-unit with a region delayed zero: model_row_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=6.400153083063742e-07; reference_with_1_before_the_first_point_differs_by=1.0375693183595844; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[-0.25]]; adapter_multipliers_last_step=[[-1.0], [-1.0, 0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True
+PASS model row delayed zero with a region delayed non-unit: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; max_abs_difference_from_reference=7.65787361522996e-07; reference_with_1_before_the_first_point_differs_by=0.7104714649763851; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[], [0.4]]; adapter_multipliers_last_step=[[-0.5], [-0.5, 1.6]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True
+PASS model row empty with a region delayed zero: model_row_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=6.065131932242451e-07; reference_with_1_before_the_first_point_differs_by=0.9864676318461472; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[-0.5]]; adapter_multipliers_last_step=[[-0.5], [-0.5, 0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True
+PASS model row delayed zero with a region empty: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]]; max_abs_difference_from_reference=5.704351226931692e-07; reference_with_1_before_the_first_point_differs_by=0.6090190350090707; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[], [0.8]]; adapter_multipliers_last_step=[[-0.5], [-0.5, 0.8]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True
+PASS model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit: model_row_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]; region_multipliers_per_step=[[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0]]; max_abs_difference_from_reference=7.191525934757692e-07; reference_with_1_before_the_first_point_differs_by=1.14690705280707; steps_with_model_calls=8; restored=True; adapter_multipliers_as_expected_at_every_step=True; adapter_multipliers_first_step=[[], [0.3]]; adapter_multipliers_last_step=[[-0.5], [-0.5, 0.8], [-0.5, 1.2]]; same_adapters_on_every_layer=True; dynamic_patcher_kept=True
+MUTATION curve_keyframes gives 1 before a delayed first point: 6 of 11 checks fail
+    region: delayed zero first point
+    region: delayed non-unit first point
+    model row delayed non-unit with a region delayed zero
+    model row delayed zero with a region delayed non-unit
+    model row empty with a region delayed zero
+    model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit
+MUTATION the curve's first point is not held from percent 0: 6 of 11 checks fail
+    model row: delayed zero first point
+    model row: delayed non-unit first point
+    model row delayed non-unit with a region delayed zero
+    model row delayed zero with a region delayed non-unit
+    model row delayed zero with a region empty
+    model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit
+MUTATION the model row stack is not attached: 8 of 11 checks fail
+    model row: delayed zero first point
+    model row: delayed non-unit first point
+    model row: empty curve
+    model row delayed non-unit with a region delayed zero
+    model row delayed zero with a region delayed non-unit
+    model row empty with a region delayed zero
+    model row delayed zero with a region empty
+    model row delayed zero with two regions of the same LoRA, delayed zero and delayed non-unit
+RESULT PASS
