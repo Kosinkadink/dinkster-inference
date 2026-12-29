@@ -1,0 +1,8 @@
+corrected b7203afd384899efb796d2f6e52f05b05ca07822 against corrected 808ba27dbeb602cf9cceda61417c2ac1e79528bd
+PASS job 1: bit-identical
+PASS job 2, after the change: bit-identical
+PASS job 2, before the change: bit-identical
+PASS job 3: bit-identical
+PASS no hooks: bit-identical
+PASS own job: bit-identical
+RESULT PASS

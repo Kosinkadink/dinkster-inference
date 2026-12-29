@@ -63,7 +63,13 @@ counts as the corrected column above (`corrected_b7203afd_summary.txt`), outputs
 bit-identical to the control (`compare_b7203afd_with_control.txt`) and to the 98a61562 run
 (`compare_b7203afd_with_98a61562.txt`).
 
-Its whole test file in the locked environment is recorded one folder up, in
+The same run again with 808ba27d itself as the corrected node: 16 of 16 checks, the same
+counts (`corrected_808ba27d_summary.txt`), outputs bit-identical to the control
+(`compare_808ba27d_with_control.txt`) and to the b7203afd run
+(`compare_808ba27d_with_b7203afd.txt`). 808ba27d differs from 98a61562 in the pack version
+and lock only.
+
+The whole test file of b7203afd in the locked environment is recorded one folder up, in
 `nodes_successor_test.txt`: 6 passed, twice.
 
 ## Not covered
