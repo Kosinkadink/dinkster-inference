@@ -64,7 +64,14 @@ Restart the process after an unproven completion failure.
 
 ## Development and upstream sync
 
-Runtime dependencies are declared only in `pyproject.toml`. Install test tools
+First-party tests run only on standard GIL CPython 3.14, not the free-threaded
+build. `.python-version` selects that development default for tools such as uv
+and pyenv. Create a test environment with `uv venv --python 3.14 --seed` and activate
+it before running the commands below. This testing policy does not raise the
+package's declared Python minimum.
+
+Runtime dependencies are declared only in `pyproject.toml`. Install the library
+with `python -m pip install .`, then install test tools
 with `python -m pip install -r tests-unit/requirements.txt ruff build PyYAML`.
 Run the repository checks with:
 

@@ -4,6 +4,7 @@ tooling .github/workflows/qwen-replay-probe.yml
 tooling .github/workflows/release.yml
 tooling .github/workflows/upstream-sync.yml
 packaging .gitignore
+tooling .python-version
 documentation AGENTS.md
 LICENSE LICENSE
 packaging README.md
