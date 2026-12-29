@@ -6107,3 +6107,55 @@ def test_a_graph_begun_while_the_cache_is_emptied_waits_for_it(cache_cleanup, mo
         cleanup.join(5)
         graph.join(5)
     assert not errors and cache_cleanup == ["synchronize", "emptied", "ipc_collect", submission]
+
+
+@pytest.mark.parametrize("cleaner", ["a job", "no job"])
+def test_no_trim_and_no_other_job_begins_while_the_cache_is_emptied(cache_cleanup, monkeypatch, cleaner):
+    # The cleanup was admitted because no trim was under way and nobody else used a device.
+    # It waits for every device with no lock held, so neither may begin until it is over.
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    emptying, go_on = threading.Event(), threading.Event()
+
+    def empty():
+        emptying.set()
+        assert go_on.wait(5)
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty)
+    mine, other = Job(), Job()
+    cleanup = None
+    try:
+        if cleaner == "a job":
+            mine.run(memory_reservations.use_devices, [DEVICE])
+        cleaning = (mine.run(contextvars.copy_context) if cleaner == "a job" else contextvars.Context())
+        cleanup = threading.Thread(target=lambda: cleaning.run(mm.soft_empty_cache))
+        cleanup.start()
+        assert emptying.wait(5)
+        for device in (DEVICE, OTHER):
+            assert not mine.run(memory_reservations.idle_for_pool_trim, device)
+            with mine.run(memory_reservations.pool_trim, device) as admitted:
+                assert not admitted
+            with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                other.run(memory_reservations.use_devices, [device])
+            assert refused.value.reason == memory_reservations.DEVICE_IN_USE and refused.value.temporary
+            assert not other.run(memory_reservations.current).devices
+            with pytest.raises(memory_reservations.AdmissionRefused):
+                with memory_reservations.managed_cuda_context([device]):
+                    pytest.fail("a managed submission context opened during the cleanup")
+            # A capture waits for the cleanup, but not by giving up a lock its caller holds.
+            with memory_reservations.LOCK, pytest.raises(memory_reservations.AdmissionRefused) as refused:
+                with memory_reservations.cuda_graph_capture(device):
+                    pytest.fail("a capture began during the cleanup")
+            assert refused.value.temporary and not memory_reservations._CAPTURING
+        if cleaner == "a job":
+            mine.run(memory_reservations.use_devices, [OTHER])  # the job that empties goes on
+        go_on.set()
+        cleanup.join(5)
+        assert not cleanup.is_alive() and cache_cleanup == ["synchronize", "ipc_collect"]
+        other.run(memory_reservations.use_devices, [torch.device("cuda", 2)])
+        assert mine.run(memory_reservations.idle_for_pool_trim, torch.device("cuda", 3))
+    finally:
+        go_on.set()
+        if cleanup is not None:
+            cleanup.join(5)
+        mine.end()
+        other.end()

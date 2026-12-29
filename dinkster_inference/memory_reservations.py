@@ -1924,6 +1924,7 @@ def idle_for_pool_trim(device):
     with LOCK:
         return (ONE_JOB_PER_AIMDO_DEVICE
                 and not _trimming(device)
+                and not _EMPTYING
                 and not any(_may_be(device, target) and not managed_cuda_device(target) for target in _MANAGED_CUDA_DEVICES)
                 and not any(_may_be(device, closed) for closed in _QUARANTINED)
                 and not _used_by_another(me, device)
@@ -1961,8 +1962,14 @@ def cuda_graph_replay(device):
 @contextlib.contextmanager
 def _cuda_graph_submission(device, active):
     device = _resolved(device)
+    held = LOCK._is_owned()
     with LOCK:
         while _EMPTYING:
+            if held:
+                # The wait would give up a lock the caller holds for something else.
+                raise AdmissionRefused(
+                    f"the allocator's cache is being emptied; {device} may be used when that finishes",
+                    DEVICE_IN_USE, device, 0, 0, True)
             _EMPTIED.wait()
         _ensure_proven(device, 0)
         _ensure_not_trimming(device)
@@ -1993,8 +2000,9 @@ def pool_trim(device):
             _TRIMMING.remove(device)
 
 
-# How many cleanups of the allocator's cache are under way (`emptying_caches`).
-_EMPTYING = 0
+# The job of each cleanup of the allocator's cache that is under way, None for a caller with
+# no job (`emptying_caches`).
+_EMPTYING = []
 _EMPTIED = threading.Condition(LOCK)
 
 
@@ -2013,9 +2021,12 @@ def emptying_caches(devices):
     is what the allocator keeps there, nor where nobody records who uses a device
     (`ONE_JOB_PER_AIMDO_DEVICE` off). The caller then goes on without the cleanup.
 
-    No lock is held while it runs, and nothing is refused for it: a capture or replay
-    that begins meanwhile waits until it is over."""
-    global _EMPTYING
+    No lock is held while it runs, so until it is over nothing begins that it was admitted
+    for the absence of. A capture or replay waits for it, unless its caller holds `LOCK`,
+    which is refused as the others are. No pressure trim is admitted and no managed
+    submission context opens. Where AIMDO places memory, a job other than the caller's
+    is refused the use of a device, with reason `DEVICE_IN_USE`, temporary; the caller's
+    own job goes on."""
     me = _CURRENT.get()
     aimdo = dinkster_inference.memory_management.aimdo_enabled
     with LOCK:
@@ -2027,13 +2038,13 @@ def emptying_caches(devices):
             or (aimdo and (not ONE_JOB_PER_AIMDO_DEVICE or _used_by_another(me, device)))
             for device in devices)
         if admitted:
-            _EMPTYING += 1
+            _EMPTYING.append(me)
     try:
         yield admitted
     finally:
         if admitted:
             with LOCK:
-                _EMPTYING -= 1
+                del _EMPTYING[next(index for index, job in enumerate(_EMPTYING) if job is me)]
                 _EMPTIED.notify_all()
 
 
@@ -2043,6 +2054,12 @@ def _use(me, devices):
     devices = list(devices)
     for device in devices:
         _ensure_not_trimming(device)
+        if (dinkster_inference.memory_management.aimdo_enabled and device is not None and device.type != "cpu"
+                and any(job is None or job is not me for job in _EMPTYING)):
+            raise AdmissionRefused(
+                f"the allocator's cache of every device is being emptied for another job; {device} may be used "
+                "when that finishes",
+                DEVICE_IN_USE, device, 0, 0, True)
     devices = [device for device in devices if _one_job_per_device(device)]
     for device in devices:
         _ensure_proven(device, 0)
