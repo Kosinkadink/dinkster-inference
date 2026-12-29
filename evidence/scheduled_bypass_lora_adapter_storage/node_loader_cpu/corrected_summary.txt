@@ -1,0 +1,27 @@
+dinkster-inference a22c0feb58bdbb3f0e3da4f0e7cc0af9eab0be6d at C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\inference-a22c\dinkster_inference\samplers.py
+dinkster_models 98a6156241d2c64bcb3b2b6dfca423757d326347 at C:\Users\kosin\comfy-vibe-station\lanes\minimax-reference-pruning-2374\nodes-hook-corrected\packages\dinkster-nodes-models\src\dinkster_models\__init__.py
+torch 2.15.0+cpu, CUDA devices visible 0, inference boundary on the node: True
+node: 0 of 12 source matrices are inference tensors; same source dict on a second call: True
+change of A embed lora_up: {'matrix': 'A embed lora_up', 'is_inference_tensor': False, 'version_before': 0, 'version_after': 1}
+own job: 12 calls, 12 conversions, 664 bytes, per call [12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], copies kept after each call [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12], left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'adapters_selected': 0, 'weights_as_loaded': True}
+job 1: 12 calls, 12 conversions, 664 bytes, per call [12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], copies kept after each call [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12], left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'adapters_selected': 0, 'weights_as_loaded': True}
+job 2, before the change: 12 calls, 12 conversions, 664 bytes, per call [12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], copies kept after each call [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12], left None
+job 2, after the change: 12 calls, 1 conversions, 96 bytes, per call [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], copies kept after each call [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12], left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'adapters_selected': 0, 'weights_as_loaded': True}
+job 3: 12 calls, 12 conversions, 664 bytes, per call [12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], copies kept after each call [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12], left {'jobs_with_copies': 0, 'copies_outside_a_job': 0, 'adapters_selected': 0, 'weights_as_loaded': True}
+PASS node leaves inference mode and grad as it found them
+PASS node returns the same source dict for the same file
+PASS no hooks: output matches the float64 reference
+PASS own job: output matches the float64 reference
+PASS own job: nothing left afterwards
+PASS job 1: output matches the float64 reference
+PASS job 1: nothing left afterwards
+PASS job 2, before the change: output matches the float64 reference
+PASS job 2, after the change: output matches the float64 reference
+PASS job 2, after the change: nothing left afterwards
+PASS job 3: output matches the float64 reference
+PASS job 3: nothing left afterwards
+PASS job 2: the change is seen, not the matrix as first converted
+PASS every model call ran in a memory job
+PASS corrupt file: the node raises and leaves the modes as it found them
+PASS corrupt file: a good file still loads afterwards, from the same source dict
+RESULT PASS: 16 of 16 checks
