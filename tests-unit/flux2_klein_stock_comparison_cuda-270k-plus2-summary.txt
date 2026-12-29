@@ -1,0 +1,64 @@
+6 of 6 processes reported; 2682 readings of the device
+setup stock: torch 2.16.0+cu132, allocator cudaMallocAsync, reserve_vram_argument 9.4622802734375, extra_reserved_memory 10160046080.0, minimum_inference_memory 11019039539.2, offloader_headroom 10160046080, nvml_pressure True, device_total 16602497024, library_total 16602497024
+setup candidate: torch 2.16.0+cu132, allocator cudaMallocAsync, reserve_vram_argument 9.4622802734375, extra_reserved_memory 10160046080.0, minimum_inference_memory 11019039539.2, offloader_headroom 10160046080, nvml_pressure True, device_total 16602497024, library_total 16602497024
+
+process          job      workflow s  encode s  sample s  steady step s  device peak MiB  after MiB  torch peak MiB  patchers
+pair1-candidate  cold         20.660     2.663    17.563        0.80697             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair1-candidate  changed      17.385     0.843    16.351        0.80664             6984       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair1-stock      cold         20.963     2.999    17.496        0.80846             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair1-stock      changed      17.380     0.846    16.339        0.80635             7496       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair2-candidate  cold         20.999     3.029    17.598        0.80698             6984       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair2-candidate  changed      17.379     0.842    16.339        0.80663             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair2-stock      cold         20.614     2.698    17.543        0.80685             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair2-stock      changed      17.343     0.815    16.332        0.80644             7496       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair3-candidate  cold         20.618     2.659    17.582        0.80715             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair3-candidate  changed      17.420     0.867    16.357        0.80682             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair3-stock      cold         20.510     2.712    17.424        0.80693             6952       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+pair3-stock      changed      17.334     0.820    16.320        0.80648             7496       6952             803  ModelPatcherDynamic/ModelPatcherDynamic
+
+device MiB by part of the job, and at its end as the process saw it
+process          job      encode peak  sample peak  decode peak  used  PyTorch pool  offloader  on the device of each model
+pair1-candidate  cold             6586         6816         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair1-candidate  changed          6536         6824         6984  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair1-stock      cold             6618         6816         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair1-stock      changed          7496         6888         6984  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair2-candidate  cold             6650         6928         6984  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair2-candidate  changed          6664         6856         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair2-stock      cold             6682         6816         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair2-stock      changed          7496         6888         6984  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair3-candidate  cold             6650         6928         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair3-candidate  changed          6632         6824         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair3-stock      cold             6682         6832         6952  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+pair3-stock      changed          7496         6952         6984  6951          1088       5440  AutoencoderKL 160/320 Flux2 5056/7392 Flux2TEModel_ 0/7672
+
+medians of three        stock    candidate   candidate against stock
+cold     workflow  s      20.6142    20.6597   +0.22%
+cold     sample    s      17.4965    17.5821   +0.49%
+cold     step      s       0.8069     0.8070   +0.01%
+cold     peak      MiB  6952.0000  6952.0000   +0.00%
+cold     after     MiB  6952.0000  6952.0000   +0.00%
+changed  workflow  s      17.3427    17.3847   +0.24%
+changed  sample    s      16.3317    16.3506   +0.12%
+changed  step      s       0.8064     0.8066   +0.03%
+changed  peak      MiB  7496.0000  6952.0000   -7.26%
+changed  after     MiB  6952.0000  6952.0000   +0.00%
+
+outputs
+cold     conditioning  one value in every process
+    428d41ec5fe6a0de pair1-candidate pair1-stock pair2-candidate pair2-stock pair3-candidate pair3-stock
+cold     latent        one value in every process
+    040449df34e908bc pair1-candidate pair1-stock pair2-candidate pair2-stock pair3-candidate pair3-stock
+cold     image         one value in every process
+    d8fc7fe955a24b45 pair1-candidate pair1-stock pair2-candidate pair2-stock pair3-candidate pair3-stock
+changed  conditioning  one value in every process
+    0230b7263fc5359c pair1-candidate pair1-stock pair2-candidate pair2-stock pair3-candidate pair3-stock
+changed  latent        one value in every process
+    d08205b637cab841 pair1-candidate pair1-stock pair2-candidate pair2-stock pair3-candidate pair3-stock
+changed  image         one value in every process
+    fff9b7e5a63e0867 pair1-candidate pair1-stock pair2-candidate pair2-stock pair3-candidate pair3-stock
+pair 1 cold latent: stock against candidate, largest difference 0, mean 0, values range -6.605 to 6.972
+pair 1 changed latent: stock against candidate, largest difference 0, mean 0, values range -6.767 to 5.638
+pair 1 stock latent: cold against changed prompt, mean difference 0.956775
+pair 1 cold image: stock against candidate, largest difference 0, mean 0, values range 0 to 1
+pair 1 changed image: stock against candidate, largest difference 0, mean 0, values range 0 to 1
+pair 1 stock image: cold against changed prompt, mean difference 0.34394

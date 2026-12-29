@@ -1,0 +1,14 @@
+gpu-claim: holding gpu0 (GPU-87db989a-530b-1702-e17d-3edb75b378e6) after 0s wait
+began 2026-12-29T12:55:18Z
+NVIDIA GeForce RTX 5070 Ti, GPU-87db989a-530b-1702-e17d-3edb75b378e6, 60 MiB, 16303 MiB
+budget 6 GiB, --reserve-vram 9.4622802734375 for both arms
+=== start-stock: exit 0 after 10 s, 2 jobs
+=== start-candidate: exit 0 after 10 s, 2 jobs
+=== pair1-stock: exit 0 after 42 s, 2 jobs
+=== pair1-candidate: exit 0 after 42 s, 2 jobs
+=== pair2-stock: exit 0 after 41 s, 2 jobs
+=== pair2-candidate: exit 0 after 42 s, 2 jobs
+=== pair3-stock: exit 0 after 41 s, 2 jobs
+=== pair3-candidate: exit 0 after 41 s, 2 jobs
+ended 2026-12-29T12:59:50Z
+PAIRS-DONE

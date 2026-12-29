@@ -49,6 +49,18 @@ for (pair, arm), report in sorted(reports.items()):
               f"{job['sampled_s'] - job['encoded_s']:9.3f} {steady:14.5f} {str(peak):>16} {str(after):>10} "
               f"{job['memory'].get('torch_peak_allocated', 0) / MIB:15.0f}  {job['patchers']['model']}/{job['patchers']['text']}")
 
+print("\ndevice MiB by part of the job, and at its end as the process saw it")
+print("process          job      encode peak  sample peak  decode peak  used  PyTorch pool  offloader  on the device of each model")
+for (pair, arm), report in sorted(reports.items()):
+    for job in report["jobs"]:
+        start, seen = job["began_at"], job["memory"]
+        marks = (start, start + job["encoded_s"], start + job["sampled_s"], job["ended_at"])
+        parts = " ".join(f"{str(used(a, b)[0]):>12}" for a, b in zip(marks, marks[1:]))
+        loaded = seen["loaded"] if isinstance(seen["loaded"], str) else " ".join(
+            f"{entry['model']} {entry['on_device'] // MIB}/{entry['size'] // MIB}" for entry in seen["loaded"])
+        print(f"pair{pair}-{arm:<10} {job['label']:<8} {parts} {seen.get('device_used', 0) // MIB:>5} "
+              f"{seen.get('torch_reserved', 0) // MIB:>13} {seen.get('offloader_total', 0) // MIB:>10}  {loaded}")
+
 print("\nmedians of three        stock    candidate   candidate against stock")
 for label in ("cold", "changed"):
     for key, unit in (("workflow", "s"), ("sample", "s"), ("step", "s"), ("peak", "MiB"), ("after", "MiB")):

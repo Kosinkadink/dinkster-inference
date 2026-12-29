@@ -1,0 +1,331 @@
+{
+ "name": "pair3-stock",
+ "arm": "stock",
+ "size": 1024,
+ "steps": 20,
+ "cfg": 4.0,
+ "seed": 1064,
+ "dynamic": true,
+ "jobs": [
+  {
+   "label": "cold",
+   "prompt": "a red fox sitting on a mossy log in a misty forest, morning light, detailed fur",
+   "began_at": 1798549110.301899,
+   "loaded_s": 0.23480747599387541,
+   "encoded_s": 2.7124638669774868,
+   "sampled_s": 20.136455725005362,
+   "workflow_s": 20.50999824597966,
+   "ended_at": 1798549130.8120139,
+   "step_s": [
+    2.0190213949535973,
+    0.8719925840268843,
+    0.8092253499780782,
+    0.8081492320052348,
+    0.8063871479826048,
+    0.807244591997005,
+    0.8082063740002923,
+    0.8082222370430827,
+    0.8066919489647262,
+    0.8061213420005515,
+    0.8062900160439312,
+    0.8091437489492819,
+    0.8069261180353351,
+    0.8070031559909694,
+    0.8082187420222908,
+    0.8061420999583788,
+    0.8068734420230612,
+    0.8067642219830304,
+    0.8067411060328595,
+    0.8066455359803513
+   ],
+   "memory": {
+    "device_used": 7288782848,
+    "torch_allocated": 639192,
+    "torch_reserved": 1140850688,
+    "torch_peak_allocated": 841684144,
+    "torch_peak_reserved": 1140850688,
+    "offloader_total": 5705157824,
+    "loaded": [
+     {
+      "model": "AutoencoderKL",
+      "patcher": "ModelPatcherDynamic",
+      "size": 336185492,
+      "on_device": 167963796
+     },
+     {
+      "model": "Flux2",
+      "patcher": "ModelPatcherDynamic",
+      "size": 7751129152,
+      "on_device": 5301655616
+     },
+     {
+      "model": "Flux2TEModel_",
+      "patcher": "ModelPatcherDynamic",
+      "size": 8044936196,
+      "on_device": 392192
+     }
+    ]
+   },
+   "patchers": {
+    "model": "ModelPatcherDynamic",
+    "text": "ModelPatcherDynamic"
+   },
+   "conditioning": {
+    "shape": [
+     1,
+     512,
+     7680
+    ],
+    "sha256": "428d41ec5fe6a0deed5db685b39ee1e6077a1bcaf11a8478a8ec239f123e9d96"
+   },
+   "latent": {
+    "shape": [
+     1,
+     128,
+     64,
+     64
+    ],
+    "dtype": "torch.float32",
+    "sha256": "040449df34e908bc74989de4b6ac53a8e11dadb54332815b6cae7cd9009a9921"
+   },
+   "image": {
+    "shape": [
+     1,
+     1024,
+     1024,
+     3
+    ],
+    "dtype": "torch.float32",
+    "sha256": "d8fc7fe955a24b4589d30e6065896f0b9e7e8d5cc94764c7004922f460f43111",
+    "mean": 0.5343675017356873,
+    "std": 0.2854267954826355
+   }
+  },
+  {
+   "label": "changed",
+   "prompt": "a snowy owl perched on a frozen pine branch at dusk, soft blue light, detailed feathers",
+   "began_at": 1798549131.0611129,
+   "encoded_s": 0.8204242450301535,
+   "sampled_s": 17.140113846049644,
+   "workflow_s": 17.33428138605086,
+   "ended_at": 1798549148.3954332,
+   "step_s": [
+    0.988591201021336,
+    0.8094480339786969,
+    0.8068875310127623,
+    0.8065989859751426,
+    0.8077725309995003,
+    0.8052199539961293,
+    0.8063573690014891,
+    0.8094194260193035,
+    0.8064769940101542,
+    0.8058340139687061,
+    0.8066740240319632,
+    0.806505094980821,
+    0.806236992997583,
+    0.8057618770399131,
+    0.8083562919637188,
+    0.8063287310069427,
+    0.8073727010050789,
+    0.8057020379928872,
+    0.8063008270110004,
+    0.8063907549949363
+   ],
+   "memory": {
+    "device_used": 7288782848,
+    "torch_allocated": 639192,
+    "torch_reserved": 1140850688,
+    "torch_peak_allocated": 841875780,
+    "torch_peak_reserved": 1140850688,
+    "offloader_total": 5705157824,
+    "loaded": [
+     {
+      "model": "AutoencoderKL",
+      "patcher": "ModelPatcherDynamic",
+      "size": 336185492,
+      "on_device": 167963796
+     },
+     {
+      "model": "Flux2",
+      "patcher": "ModelPatcherDynamic",
+      "size": 7751129152,
+      "on_device": 5301655616
+     },
+     {
+      "model": "Flux2TEModel_",
+      "patcher": "ModelPatcherDynamic",
+      "size": 8044936196,
+      "on_device": 392192
+     }
+    ]
+   },
+   "patchers": {
+    "model": "ModelPatcherDynamic",
+    "text": "ModelPatcherDynamic"
+   },
+   "conditioning": {
+    "shape": [
+     1,
+     512,
+     7680
+    ],
+    "sha256": "0230b7263fc5359c95f77c9f3d38797aff8911a7e7069a94562d43aee73e7486"
+   },
+   "latent": {
+    "shape": [
+     1,
+     128,
+     64,
+     64
+    ],
+    "dtype": "torch.float32",
+    "sha256": "d08205b637cab8412385cf35cd8654f806154f29414302d8427f9433995329a6"
+   },
+   "image": {
+    "shape": [
+     1,
+     1024,
+     1024,
+     3
+    ],
+    "dtype": "torch.float32",
+    "sha256": "fff9b7e5a63e08675526ce3df24da394a13eeb6ef12ae7f8fc36bc3dd18ae483",
+    "mean": 0.42372408509254456,
+    "std": 0.26098838448524475
+   }
+  }
+ ],
+ "setup": {
+  "library": "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/klein-pair/stock/comfy",
+  "offloader": "/home/jed/comfy-vibe-station/lanes/shared-computed-storage-2374-20261224T1028Z/klein-pair/venv-stock/lib/python3.12/site-packages/comfy_aimdo",
+  "torch": "2.16.0+cu132",
+  "allocator": "cudaMallocAsync",
+  "reserve_vram_argument": 9.4622802734375,
+  "extra_reserved_memory": 10160046080.0,
+  "minimum_inference_memory": 11019039539.2,
+  "offloader_headroom": 10160046080,
+  "nvml_pressure": true,
+  "device_headroom": 0,
+  "device_total": 16602497024,
+  "library_total": 16602497024,
+  "arguments": {
+   "assert_graph_breaks": "False",
+   "async_offload": "None",
+   "auto_launch": "False",
+   "base_directory": "None",
+   "bf16_text_enc": "False",
+   "bf16_unet": "False",
+   "bf16_vae": "False",
+   "cache_classic": "False",
+   "cache_lru": "0",
+   "cache_none": "False",
+   "cache_ram": "[]",
+   "comfy_api_base": "'https://api.comfy.org'",
+   "cpu": "False",
+   "cpu_vae": "False",
+   "cuda_device": "None",
+   "cuda_malloc": "False",
+   "database_url": "None",
+   "debug_hang": "False",
+   "default_device": "None",
+   "default_hashing_function": "'sha256'",
+   "deterministic": "False",
+   "disable_all_custom_nodes": "False",
+   "disable_api_nodes": "False",
+   "disable_assets": "True",
+   "disable_async_offload": "False",
+   "disable_auto_launch": "False",
+   "disable_comfy_compiler": "False",
+   "disable_cuda_graphs": "False",
+   "disable_cuda_malloc": "False",
+   "disable_dynamic_vram": "False",
+   "disable_fast_disk": "False",
+   "disable_manager_ui": "False",
+   "disable_metadata": "False",
+   "disable_mmap": "False",
+   "disable_nvml_pressure": "False",
+   "disable_partner_nodes": "False",
+   "disable_pinned_memory": "False",
+   "disable_product_tips": "False",
+   "disable_smart_memory": "False",
+   "disable_triton_backend": "False",
+   "disable_xformers": "False",
+   "disabled_nodes_config": "None",
+   "dont_print_server": "False",
+   "dont_upcast_attention": "False",
+   "enable_agent": "False",
+   "enable_asset_hashing": "False",
+   "enable_assets": "False",
+   "enable_compress_response_body": "False",
+   "enable_cors_header": "None",
+   "enable_dynamic_vram": "False",
+   "enable_manager": "False",
+   "enable_manager_legacy_ui": "False",
+   "enable_triton_backend": "False",
+   "extra_model_paths_config": "None",
+   "fast": "set()",
+   "fast_disk": "False",
+   "feature_flag": "[]",
+   "force_channels_last": "False",
+   "force_fp16": "False",
+   "force_fp32": "False",
+   "force_non_blocking": "False",
+   "force_output_rerun": "False",
+   "force_upcast_attention": "False",
+   "fp16_intermediates": "False",
+   "fp16_text_enc": "False",
+   "fp16_unet": "False",
+   "fp16_vae": "False",
+   "fp32_text_enc": "False",
+   "fp32_unet": "False",
+   "fp32_vae": "False",
+   "fp64_unet": "False",
+   "fp8_e4m3fn_text_enc": "False",
+   "fp8_e4m3fn_unet": "False",
+   "fp8_e5m2_text_enc": "False",
+   "fp8_e5m2_unet": "False",
+   "fp8_e8m0fnu_unet": "False",
+   "front_end_root": "None",
+   "front_end_version": "'comfyanonymous/ComfyUI@latest'",
+   "gpu_only": "False",
+   "high_ram": "False",
+   "highvram": "False",
+   "input_directory": "None",
+   "list_feature_flags": "False",
+   "listen": "'127.0.0.1'",
+   "log_stdout": "False",
+   "lowvram": "False",
+   "max_concurrent_workflows": "1",
+   "max_upload_size": "100",
+   "mmap_torch_files": "False",
+   "models_directory": "None",
+   "multi_user": "False",
+   "novram": "False",
+   "offline": "False",
+   "oneapi_device_selector": "None",
+   "output_directory": "None",
+   "port": "8188",
+   "preview_method": "<LatentPreviewMethod.NoPreviews: 'none'>",
+   "preview_size": "512",
+   "previews_directory": "None",
+   "quick_test_for_ci": "False",
+   "reserve_vram": "9.4622802734375",
+   "supports_fp8_compute": "False",
+   "temp_directory": "None",
+   "tls_certfile": "None",
+   "tls_keyfile": "None",
+   "use_ck_attention": "False",
+   "use_flash_attention": "False",
+   "use_pytorch_cross_attention": "False",
+   "use_quad_cross_attention": "False",
+   "use_sage_attention": "False",
+   "use_split_cross_attention": "False",
+   "user_directory": "None",
+   "verbose": "[]",
+   "vram_headroom": "0",
+   "whitelist_custom_nodes": "[]",
+   "windows_standalone_build": "False"
+  }
+ },
+ "setup_s": 2.19257243903121
+}
