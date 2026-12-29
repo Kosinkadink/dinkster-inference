@@ -810,3 +810,4 @@ tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-first-handle-
 tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-first-handle-h-10-unchanged-utilization.txt
 tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-first-handle-launcher.txt
 tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-first-handle-sha256.txt
+tests tests-unit/memory_reservations_private_order_cuda-270k-plus2-queued-products.txt
