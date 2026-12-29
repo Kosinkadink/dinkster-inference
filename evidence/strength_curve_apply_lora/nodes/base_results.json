@@ -1,0 +1,1996 @@
+{
+ "expect": "cursor",
+ "dinkster_inference_file": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-apply-lora\\.venv\\Lib\\site-packages\\dinkster_inference\\samplers.py",
+ "dinkster_inference_version": "0.1.2",
+ "dinkster_inference_head": "installed, not a checkout",
+ "dinkster_inference_wheel": "dinkster_inference-0.1.2-py3-none-any.whl",
+ "dinkster_inference_wheel_sha256": "3577fe84592d3233fba8ec9e246c443c72787f187b8d1b24e8b72a5685389a45",
+ "dinkster_models_file": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-apply-lora-base\\packages\\dinkster-nodes-models\\src\\dinkster_models\\__init__.py",
+ "dinkster_models_version": "0.0.43",
+ "dinkster_models_wheel": null,
+ "dinkster_models_wheel_sha256": null,
+ "nodes_head": "c2a2d4a696608cfb47c51af80da7f0d4fef86738",
+ "pythonpath": "C:\\Users\\kosin\\comfy-vibe-station\\lanes\\minimax-reference-pruning-2374\\nodes-apply-lora-base\\packages\\dinkster-nodes-models\\src",
+ "torch": "2.15.0+cpu",
+ "cuda_devices": 0,
+ "cfg": 2.0,
+ "cases": {
+  "euler, 8 steps, a point in every step interval": {
+   "sampler": "euler",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       1.0
+      ],
+      [
+       0.0625,
+       0.35
+      ],
+      [
+       0.1875,
+       0.9
+      ],
+      [
+       0.3125,
+       -0.4
+      ],
+      [
+       0.4375,
+       0.6
+      ],
+      [
+       0.5625,
+       0.15
+      ],
+      [
+       0.6875,
+       1.2
+      ],
+      [
+       0.8125,
+       0.5
+      ],
+      [
+       0.9375,
+       0.8
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, 8 steps, a point in every step interval": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       1.0
+      ],
+      [
+       0.0625,
+       0.35
+      ],
+      [
+       0.1875,
+       0.9
+      ],
+      [
+       0.3125,
+       -0.4
+      ],
+      [
+       0.4375,
+       0.6
+      ],
+      [
+       0.5625,
+       0.15
+      ],
+      [
+       0.6875,
+       1.2
+      ],
+      [
+       0.8125,
+       0.5
+      ],
+      [
+       0.9375,
+       0.8
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, signed strength -0.8": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": -0.8,
+     "points": [
+      [
+       0.0,
+       1.0
+      ],
+      [
+       0.0625,
+       0.35
+      ],
+      [
+       0.1875,
+       0.9
+      ],
+      [
+       0.3125,
+       -0.4
+      ],
+      [
+       0.4375,
+       0.6
+      ],
+      [
+       0.5625,
+       0.15
+      ],
+      [
+       0.6875,
+       1.2
+      ],
+      [
+       0.8125,
+       0.5
+      ],
+      [
+       0.9375,
+       0.8
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, first point after position 0": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.31,
+       0.35
+      ],
+      [
+       0.69,
+       1.0
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, zero first point": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       0.31,
+       0.9
+      ],
+      [
+       0.69,
+       0.0
+      ],
+      [
+       0.81,
+       -0.5
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, all-zero schedule": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       0.31,
+       0.0
+      ],
+      [
+       0.69,
+       0.0
+      ]
+     ]
+    }
+   ]
+  },
+  "heunpp2, empty schedule": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": []
+    }
+   ]
+  },
+  "heunpp2, scheduled A then constant B": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       1.0
+      ],
+      [
+       0.0625,
+       0.35
+      ],
+      [
+       0.1875,
+       0.9
+      ],
+      [
+       0.3125,
+       -0.4
+      ],
+      [
+       0.4375,
+       0.6
+      ],
+      [
+       0.5625,
+       0.15
+      ],
+      [
+       0.6875,
+       1.2
+      ],
+      [
+       0.8125,
+       0.5
+      ],
+      [
+       0.9375,
+       0.8
+      ]
+     ]
+    },
+    {
+     "lora": "B",
+     "strength_model": -0.6,
+     "points": []
+    }
+   ]
+  },
+  "heunpp2, constant B then scheduled A": {
+   "sampler": "heunpp2",
+   "sigmas": [
+    1.0,
+    0.875,
+    0.75,
+    0.625,
+    0.5,
+    0.375,
+    0.25,
+    0.125,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "B",
+     "strength_model": -0.6,
+     "points": []
+    },
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       1.0
+      ],
+      [
+       0.0625,
+       0.35
+      ],
+      [
+       0.1875,
+       0.9
+      ],
+      [
+       0.3125,
+       -0.4
+      ],
+      [
+       0.4375,
+       0.6
+      ],
+      [
+       0.5625,
+       0.15
+      ],
+      [
+       0.6875,
+       1.2
+      ],
+      [
+       0.8125,
+       0.5
+      ],
+      [
+       0.9375,
+       0.8
+      ]
+     ]
+    }
+   ]
+  },
+  "dpmpp_2s_ancestral, 8 Karras steps, 64 points": {
+   "sampler": "dpmpp_2s_ancestral",
+   "sigmas": [
+    1.0,
+    0.642883,
+    0.401175,
+    0.241956,
+    0.140292,
+    0.077684,
+    0.040732,
+    0.02,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.2
+      ],
+      [
+       0.015625,
+       0.778125
+      ],
+      [
+       0.03125,
+       0.35625
+      ],
+      [
+       0.046875,
+       0.934375
+      ],
+      [
+       0.0625,
+       0.5125
+      ],
+      [
+       0.078125,
+       1.090625
+      ],
+      [
+       0.09375,
+       0.66875
+      ],
+      [
+       0.109375,
+       0.246875
+      ],
+      [
+       0.125,
+       0.825
+      ],
+      [
+       0.140625,
+       0.403125
+      ],
+      [
+       0.15625,
+       0.98125
+      ],
+      [
+       0.171875,
+       0.559375
+      ],
+      [
+       0.1875,
+       1.1375
+      ],
+      [
+       0.203125,
+       0.715625
+      ],
+      [
+       0.21875,
+       0.29375
+      ],
+      [
+       0.234375,
+       0.871875
+      ],
+      [
+       0.25,
+       0.45
+      ],
+      [
+       0.265625,
+       1.028125
+      ],
+      [
+       0.28125,
+       0.60625
+      ],
+      [
+       0.296875,
+       1.184375
+      ],
+      [
+       0.3125,
+       0.7625
+      ],
+      [
+       0.328125,
+       0.340625
+      ],
+      [
+       0.34375,
+       0.91875
+      ],
+      [
+       0.359375,
+       0.496875
+      ],
+      [
+       0.375,
+       1.075
+      ],
+      [
+       0.390625,
+       0.653125
+      ],
+      [
+       0.40625,
+       0.23125
+      ],
+      [
+       0.421875,
+       0.809375
+      ],
+      [
+       0.4375,
+       0.3875
+      ],
+      [
+       0.453125,
+       0.965625
+      ],
+      [
+       0.46875,
+       0.54375
+      ],
+      [
+       0.484375,
+       1.121875
+      ],
+      [
+       0.5,
+       0.7
+      ],
+      [
+       0.515625,
+       0.278125
+      ],
+      [
+       0.53125,
+       0.85625
+      ],
+      [
+       0.546875,
+       0.434375
+      ],
+      [
+       0.5625,
+       1.0125
+      ],
+      [
+       0.578125,
+       0.590625
+      ],
+      [
+       0.59375,
+       1.16875
+      ],
+      [
+       0.609375,
+       0.746875
+      ],
+      [
+       0.625,
+       0.325
+      ],
+      [
+       0.640625,
+       0.903125
+      ],
+      [
+       0.65625,
+       0.48125
+      ],
+      [
+       0.671875,
+       1.059375
+      ],
+      [
+       0.6875,
+       0.6375
+      ],
+      [
+       0.703125,
+       0.215625
+      ],
+      [
+       0.71875,
+       0.79375
+      ],
+      [
+       0.734375,
+       0.371875
+      ],
+      [
+       0.75,
+       0.95
+      ],
+      [
+       0.765625,
+       0.528125
+      ],
+      [
+       0.78125,
+       1.10625
+      ],
+      [
+       0.796875,
+       0.684375
+      ],
+      [
+       0.8125,
+       0.2625
+      ],
+      [
+       0.828125,
+       0.840625
+      ],
+      [
+       0.84375,
+       0.41875
+      ],
+      [
+       0.859375,
+       0.996875
+      ],
+      [
+       0.875,
+       0.575
+      ],
+      [
+       0.890625,
+       1.153125
+      ],
+      [
+       0.90625,
+       0.73125
+      ],
+      [
+       0.921875,
+       0.309375
+      ],
+      [
+       0.9375,
+       0.8875
+      ],
+      [
+       0.953125,
+       0.465625
+      ],
+      [
+       0.96875,
+       1.04375
+      ],
+      [
+       0.984375,
+       0.621875
+      ]
+     ]
+    }
+   ]
+  },
+  "dpm_2_ancestral, 8 Karras steps, 64 points": {
+   "sampler": "dpm_2_ancestral",
+   "sigmas": [
+    1.0,
+    0.642883,
+    0.401175,
+    0.241956,
+    0.140292,
+    0.077684,
+    0.040732,
+    0.02,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.2
+      ],
+      [
+       0.015625,
+       0.778125
+      ],
+      [
+       0.03125,
+       0.35625
+      ],
+      [
+       0.046875,
+       0.934375
+      ],
+      [
+       0.0625,
+       0.5125
+      ],
+      [
+       0.078125,
+       1.090625
+      ],
+      [
+       0.09375,
+       0.66875
+      ],
+      [
+       0.109375,
+       0.246875
+      ],
+      [
+       0.125,
+       0.825
+      ],
+      [
+       0.140625,
+       0.403125
+      ],
+      [
+       0.15625,
+       0.98125
+      ],
+      [
+       0.171875,
+       0.559375
+      ],
+      [
+       0.1875,
+       1.1375
+      ],
+      [
+       0.203125,
+       0.715625
+      ],
+      [
+       0.21875,
+       0.29375
+      ],
+      [
+       0.234375,
+       0.871875
+      ],
+      [
+       0.25,
+       0.45
+      ],
+      [
+       0.265625,
+       1.028125
+      ],
+      [
+       0.28125,
+       0.60625
+      ],
+      [
+       0.296875,
+       1.184375
+      ],
+      [
+       0.3125,
+       0.7625
+      ],
+      [
+       0.328125,
+       0.340625
+      ],
+      [
+       0.34375,
+       0.91875
+      ],
+      [
+       0.359375,
+       0.496875
+      ],
+      [
+       0.375,
+       1.075
+      ],
+      [
+       0.390625,
+       0.653125
+      ],
+      [
+       0.40625,
+       0.23125
+      ],
+      [
+       0.421875,
+       0.809375
+      ],
+      [
+       0.4375,
+       0.3875
+      ],
+      [
+       0.453125,
+       0.965625
+      ],
+      [
+       0.46875,
+       0.54375
+      ],
+      [
+       0.484375,
+       1.121875
+      ],
+      [
+       0.5,
+       0.7
+      ],
+      [
+       0.515625,
+       0.278125
+      ],
+      [
+       0.53125,
+       0.85625
+      ],
+      [
+       0.546875,
+       0.434375
+      ],
+      [
+       0.5625,
+       1.0125
+      ],
+      [
+       0.578125,
+       0.590625
+      ],
+      [
+       0.59375,
+       1.16875
+      ],
+      [
+       0.609375,
+       0.746875
+      ],
+      [
+       0.625,
+       0.325
+      ],
+      [
+       0.640625,
+       0.903125
+      ],
+      [
+       0.65625,
+       0.48125
+      ],
+      [
+       0.671875,
+       1.059375
+      ],
+      [
+       0.6875,
+       0.6375
+      ],
+      [
+       0.703125,
+       0.215625
+      ],
+      [
+       0.71875,
+       0.79375
+      ],
+      [
+       0.734375,
+       0.371875
+      ],
+      [
+       0.75,
+       0.95
+      ],
+      [
+       0.765625,
+       0.528125
+      ],
+      [
+       0.78125,
+       1.10625
+      ],
+      [
+       0.796875,
+       0.684375
+      ],
+      [
+       0.8125,
+       0.2625
+      ],
+      [
+       0.828125,
+       0.840625
+      ],
+      [
+       0.84375,
+       0.41875
+      ],
+      [
+       0.859375,
+       0.996875
+      ],
+      [
+       0.875,
+       0.575
+      ],
+      [
+       0.890625,
+       1.153125
+      ],
+      [
+       0.90625,
+       0.73125
+      ],
+      [
+       0.921875,
+       0.309375
+      ],
+      [
+       0.9375,
+       0.8875
+      ],
+      [
+       0.953125,
+       0.465625
+      ],
+      [
+       0.96875,
+       1.04375
+      ],
+      [
+       0.984375,
+       0.621875
+      ]
+     ]
+    }
+   ]
+  },
+  "exp_heun_2_x0, 8 Karras steps, 64 points": {
+   "sampler": "exp_heun_2_x0",
+   "sigmas": [
+    1.0,
+    0.642883,
+    0.401175,
+    0.241956,
+    0.140292,
+    0.077684,
+    0.040732,
+    0.02,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.2
+      ],
+      [
+       0.015625,
+       0.778125
+      ],
+      [
+       0.03125,
+       0.35625
+      ],
+      [
+       0.046875,
+       0.934375
+      ],
+      [
+       0.0625,
+       0.5125
+      ],
+      [
+       0.078125,
+       1.090625
+      ],
+      [
+       0.09375,
+       0.66875
+      ],
+      [
+       0.109375,
+       0.246875
+      ],
+      [
+       0.125,
+       0.825
+      ],
+      [
+       0.140625,
+       0.403125
+      ],
+      [
+       0.15625,
+       0.98125
+      ],
+      [
+       0.171875,
+       0.559375
+      ],
+      [
+       0.1875,
+       1.1375
+      ],
+      [
+       0.203125,
+       0.715625
+      ],
+      [
+       0.21875,
+       0.29375
+      ],
+      [
+       0.234375,
+       0.871875
+      ],
+      [
+       0.25,
+       0.45
+      ],
+      [
+       0.265625,
+       1.028125
+      ],
+      [
+       0.28125,
+       0.60625
+      ],
+      [
+       0.296875,
+       1.184375
+      ],
+      [
+       0.3125,
+       0.7625
+      ],
+      [
+       0.328125,
+       0.340625
+      ],
+      [
+       0.34375,
+       0.91875
+      ],
+      [
+       0.359375,
+       0.496875
+      ],
+      [
+       0.375,
+       1.075
+      ],
+      [
+       0.390625,
+       0.653125
+      ],
+      [
+       0.40625,
+       0.23125
+      ],
+      [
+       0.421875,
+       0.809375
+      ],
+      [
+       0.4375,
+       0.3875
+      ],
+      [
+       0.453125,
+       0.965625
+      ],
+      [
+       0.46875,
+       0.54375
+      ],
+      [
+       0.484375,
+       1.121875
+      ],
+      [
+       0.5,
+       0.7
+      ],
+      [
+       0.515625,
+       0.278125
+      ],
+      [
+       0.53125,
+       0.85625
+      ],
+      [
+       0.546875,
+       0.434375
+      ],
+      [
+       0.5625,
+       1.0125
+      ],
+      [
+       0.578125,
+       0.590625
+      ],
+      [
+       0.59375,
+       1.16875
+      ],
+      [
+       0.609375,
+       0.746875
+      ],
+      [
+       0.625,
+       0.325
+      ],
+      [
+       0.640625,
+       0.903125
+      ],
+      [
+       0.65625,
+       0.48125
+      ],
+      [
+       0.671875,
+       1.059375
+      ],
+      [
+       0.6875,
+       0.6375
+      ],
+      [
+       0.703125,
+       0.215625
+      ],
+      [
+       0.71875,
+       0.79375
+      ],
+      [
+       0.734375,
+       0.371875
+      ],
+      [
+       0.75,
+       0.95
+      ],
+      [
+       0.765625,
+       0.528125
+      ],
+      [
+       0.78125,
+       1.10625
+      ],
+      [
+       0.796875,
+       0.684375
+      ],
+      [
+       0.8125,
+       0.2625
+      ],
+      [
+       0.828125,
+       0.840625
+      ],
+      [
+       0.84375,
+       0.41875
+      ],
+      [
+       0.859375,
+       0.996875
+      ],
+      [
+       0.875,
+       0.575
+      ],
+      [
+       0.890625,
+       1.153125
+      ],
+      [
+       0.90625,
+       0.73125
+      ],
+      [
+       0.921875,
+       0.309375
+      ],
+      [
+       0.9375,
+       0.8875
+      ],
+      [
+       0.953125,
+       0.465625
+      ],
+      [
+       0.96875,
+       1.04375
+      ],
+      [
+       0.984375,
+       0.621875
+      ]
+     ]
+    }
+   ]
+  },
+  "above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, zero first point": {
+   "sampler": "euler",
+   "sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       0.5,
+       0.7
+      ]
+     ]
+    }
+   ]
+  },
+  "above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, all-zero schedule": {
+   "sampler": "euler",
+   "sigmas": [
+    1.25,
+    1.0,
+    0.6,
+    1.1,
+    0.3,
+    0.0
+   ],
+   "rows": [
+    {
+     "lora": "A",
+     "strength_model": 0.8,
+     "points": [
+      [
+       0.0,
+       0.0
+      ],
+      [
+       0.5,
+       0.0
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ "rows": [
+  {
+   "case": "ordinary | euler, 8 steps, a point in every step interval",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    -0.32,
+    0.48,
+    0.12
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 4.7623826660014856e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.177527762079137e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, 8 steps, a point in every step interval",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    0.72,
+    0.72,
+    -0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 4.7623826660014856e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 4.836669083019274e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.016166791540892733,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, signed strength -0.8",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    -0.8,
+    -0.28,
+    -0.72,
+    -0.72,
+    -0.72,
+    0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 3.6025155303320844e-08,
+   "max_abs_weight_left_unexplained": 3.697790099121967e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.672930591948955e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.024945467365960705,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, first point after position 0",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 1,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.28,
+    0.28,
+    0.28,
+    0.28,
+    0.28,
+    0.28
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 4.831539808236585e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.07145202710122867,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, zero first point",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 3,
+   "calls_with_lora_A_off": 8,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.72
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 2.4486485949992698e-08,
+   "max_abs_weight_left_unexplained": 2.6813435262103367e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 7.736333476060508e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0763770850226328,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, all-zero schedule",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 21,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model_returned_unchanged": true,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 0.0,
+   "max_abs_weight_left_unexplained": 0.0,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.040591002369865e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, empty schedule",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 2.4385622632294712e-08,
+   "max_abs_weight_left_unexplained": 4.257809754770747e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 8.664589530305022e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, scheduled A then constant B",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    0.72,
+    0.72,
+    -0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 6.005094554950574e-08,
+   "max_abs_weight_left_unexplained": 6.727742352108379e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 4.101397874656243e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.01657883724609599,
+   "pass": true
+  },
+  {
+   "case": "ordinary | heunpp2, constant B then scheduled A",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    0.72,
+    0.72,
+    -0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 4.2510762465752805e-08,
+   "max_abs_weight_left_unexplained": 6.049524450824073e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.420148121437762e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.01657883724609599,
+   "pass": true
+  },
+  {
+   "case": "ordinary | dpmpp_2s_ancestral, 8 Karras steps, 64 points",
+   "model_calls": 15,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.16,
+    0.16,
+    0.735,
+    0.81,
+    0.935,
+    0.2975
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 4.932733999041261e-08,
+   "max_abs_weight_left_unexplained": 3.906942580567119e-08,
+   "pass": true
+  },
+  {
+   "case": "ordinary | dpm_2_ancestral, 8 Karras steps, 64 points",
+   "model_calls": 15,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.16,
+    0.735,
+    0.735,
+    0.935,
+    0.935,
+    0.76
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 4.932733999041261e-08,
+   "max_abs_weight_left_unexplained": 3.644708901351379e-08,
+   "pass": true
+  },
+  {
+   "case": "ordinary | exp_heun_2_x0, 8 Karras steps, 64 points",
+   "model_calls": 15,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.16,
+    0.735,
+    0.735,
+    0.935,
+    0.935,
+    0.76
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 4.932733999041261e-08,
+   "max_abs_weight_left_unexplained": 3.644708901351379e-08,
+   "pass": true
+  },
+  {
+   "case": "ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, zero first point",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 2,
+   "calls_with_lora_A_off": 4,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.56
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 1.5673345621358692e-08,
+   "max_abs_weight_left_unexplained": 2.8130075213628203e-08,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 9.740161703852834e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 1.808227650871851,
+   "pass": true
+  },
+  {
+   "case": "ordinary | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, all-zero schedule",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 5,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model_returned_unchanged": true,
+   "sampled_on": "ModelPatcher",
+   "restored": true,
+   "max_abs_difference_of_solved_strengths": 0.0,
+   "max_abs_weight_left_unexplained": 0.0,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.6554512631827834e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | euler, 8 steps, a point in every step interval",
+   "model_calls": 8,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    -0.32,
+    0.48,
+    0.12
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 7.371045045445612e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, 8 steps, a point in every step interval",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    0.72,
+    0.72,
+    -0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 7.111720323749182e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.016166791540892733,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, signed strength -0.8",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    -0.8,
+    -0.28,
+    -0.72,
+    -0.72,
+    -0.72,
+    0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.672930591948955e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.024945467365960705,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, first point after position 0",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 1,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.28,
+    0.28,
+    0.28,
+    0.28,
+    0.28,
+    0.28
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 6.043535325517269e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.07145202710122867,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, zero first point",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 3,
+   "calls_with_lora_A_off": 8,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.72
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.352147685044883e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0763770850226328,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, all-zero schedule",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 21,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model_returned_unchanged": true,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 5.040591002369865e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, empty schedule",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 6.243945094297487e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, scheduled A then constant B",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    0.72,
+    0.72,
+    -0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 4.4613984995223177e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.01657883724609599,
+   "pass": true
+  },
+  {
+   "case": "dynamic | heunpp2, constant B then scheduled A",
+   "model_calls": 21,
+   "calls_above_an_earlier_sigma": 6,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 6,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.8,
+    0.28,
+    0.72,
+    0.72,
+    0.72,
+    -0.32
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 4.6488590399462737e-07,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.01657883724609599,
+   "pass": true
+  },
+  {
+   "case": "dynamic | dpmpp_2s_ancestral, 8 Karras steps, 64 points",
+   "model_calls": 15,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.16,
+    0.16,
+    0.735,
+    0.81,
+    0.935,
+    0.2975
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "pass": true
+  },
+  {
+   "case": "dynamic | dpm_2_ancestral, 8 Karras steps, 64 points",
+   "model_calls": 15,
+   "calls_above_an_earlier_sigma": 0,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.16,
+    0.735,
+    0.735,
+    0.935,
+    0.935,
+    0.76
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "pass": true
+  },
+  {
+   "case": "dynamic | exp_heun_2_x0, 8 Karras steps, 64 points",
+   "model_calls": 15,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 0,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 0,
+   "strength_of_A_first_calls": [
+    0.16,
+    0.735,
+    0.735,
+    0.935,
+    0.935,
+    0.76
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "pass": true
+  },
+  {
+   "case": "dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, zero first point",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 2,
+   "calls_with_lora_A_off": 4,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.56
+   ],
+   "model_returned_unchanged": false,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.2365115149570727e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 1.808227650871851,
+   "pass": true
+  },
+  {
+   "case": "dynamic | above position 0: euler at 1.25, 1.0, 0.6, 1.1, 0.3, all-zero schedule",
+   "model_calls": 5,
+   "calls_above_an_earlier_sigma": 1,
+   "calls_above_the_sigma_of_position_0": 2,
+   "calls_where_the_two_readings_differ": 0,
+   "calls_with_lora_A_off": 5,
+   "strength_of_A_first_calls": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "model_returned_unchanged": true,
+   "sampled_on": "ModelPatcherDynamic",
+   "restored": true,
+   "adapter_multipliers_are_the_expected_strengths_at_every_call": true,
+   "calls_at_the_reference_sigmas": true,
+   "max_abs_difference_from_reference": 1.6554512631827834e-06,
+   "max_abs_difference_between_the_references_of_the_two_readings": 0.0,
+   "pass": true
+  }
+ ]
+}
