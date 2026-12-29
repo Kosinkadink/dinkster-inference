@@ -31,7 +31,7 @@ patcher when a dynamic one is constructed, and checks every sampling ran on
 | --- | --- | --- | --- | --- |
 | e9103b277f23a8cc755e36b9b4a70ad0a6057f81 | `AdmissionRefused`, reason `model_in_use`, `temporary` true, 0 model calls, holdings unchanged | finishes, +0.75 at all 12 calls, every call bit-identical to its run alone | B and plain run, every call bit-identical to their runs alone | 12 of 12 |
 | 7c55e36b1edd7a23e8250287fd014b3f06ed2171 | the same | the same | the same | 12 of 12 |
-| f7d57e7513b48182a93a13e92e473c313993b3d6 | admitted: 12 model calls each; B replaces the incumbent's registered hook patches | raises `AttributeError` after 4 calls | B and plain run and equal their runs alone | 8 of 12 |
+| f7d57e7513b48182a93a13e92e473c313993b3d6 | admitted: 12 model calls each; B's run removes the incumbent's registered hook patches and its 6 converted copies | raises `AttributeError` after 4 calls | B and plain run and equal their runs alone | 8 of 12 |
 
 - The refusal message on the two guarded heads: "Model is run by another job, or by another
   run of this job, and one model is not run twice at once; it may run when that run is
