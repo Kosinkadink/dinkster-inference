@@ -328,8 +328,12 @@ class MemoryJob:
         # Devices the job ran a model on: it has work there, whether it reserved anything
         # there or not.
         self.ran_on = set()
-        # Devices the job uses, where one job at a time uses a device.
+        # Devices the job uses, where AIMDO places memory: recorded whether or not another
+        # job may use them at the same time.
         self.devices = set()
+        # Per device, the attestation under which the job uses it beside other jobs
+        # (`distinct_models_share`).
+        self.shares = {}
         # Per device, the pieces of work the job handed to a pool's thread that are not done.
         self.at_work = {}
         # Per device, the bytes of a model the job keeps there when that is not all of it.
@@ -613,6 +617,7 @@ def _left(left, marks, unmarked=None):
             left.running.clear()
             left.ran_on.clear()
             left.devices.clear()
+            left.shares.clear()
             left.weights.clear()
             left.idle.clear()
             left.streams.clear()
@@ -1826,9 +1831,14 @@ def loading(loaded_model):
                 EXHAUSTED, device, patcher.model_size(), free, _ending(device, me)) from error
 
 
+def _recorded(device):
+    """Whether the use of `device` is recorded for a job: wherever AIMDO places memory,
+    whatever the rule about who may use it."""
+    return dinkster_inference.memory_management.aimdo_enabled and device is not None and device.type != "cpu"
+
+
 def _one_job_per_device(device):
-    return (ONE_JOB_PER_AIMDO_DEVICE and dinkster_inference.memory_management.aimdo_enabled
-            and device is not None and device.type != "cpu")
+    return ONE_JOB_PER_AIMDO_DEVICE and _recorded(device)
 
 
 def _used_by_another(me, device):
@@ -1837,17 +1847,79 @@ def _used_by_another(me, device):
     return any(_may_be(device, used) for active in _JOBS if active is not me for used in active.devices)
 
 
+_SHARING = contextvars.ContextVar("dinkster_inference_shared_devices", default=None)
+_SHARED = {}
+
+
+def _sharing(me, device):
+    """The attestation under which the job `me` uses `device` beside other jobs, or may
+    take it in the calling context, or None."""
+    if me is None:
+        return None
+    claim = me.shares.get(device)
+    if claim is None:
+        claim = _SHARING.get()
+        if claim is None or _SHARED.get(device) is not claim:
+            return None
+    return claim
+
+
+def _shut_out(me, device):
+    """Whether a job other than `me` uses `device` and does not share it with `me`."""
+    claim = _sharing(me, device)
+    return any(_may_be(device, used) and (claim is None or active.shares.get(used) is not claim)
+               for active in _JOBS if active is not me for used in active.devices)
+
+
+@contextlib.contextmanager
+def distinct_models_share(devices):
+    """Attests that the jobs begun in this context run different models and may use indexed
+    `devices` beside each other, where one job at a time uses a device otherwise.
+
+    Only a caller that has qualified its jobs for it opens this scope. It lifts one
+    refusal, that of a second job on a device, and only between jobs that took the device
+    inside the scope. Everything else stands. Which job uses which device is recorded as
+    before, so no pressure trim and no cleanup of the allocator's cache is admitted on a
+    device two jobs use. A model is run by one job at a time. A job that took no part and
+    a caller with no job are refused the device, and refuse it to the others. Work a
+    second pool hands to a thread of the device is refused. A capture that is not
+    thread-local is refused while another job uses any device (`cuda_graph_capture`).
+
+    A job that took a device inside the scope uses it beside the others until it ends,
+    also after the scope has closed; no job joins them then."""
+    devices = set(devices)
+    if not devices or any(device.type != "cuda" or device.index is None for device in devices):
+        raise ValueError("shared devices must have explicit indices")
+    claim = object()
+    with LOCK:
+        for device in devices:
+            if device in _SHARED:
+                raise AdmissionRefused(f"{device} is shared under another attestation", DEVICE_IN_USE, device, 0, 0, True)
+        for device in devices:
+            _SHARED[device] = claim
+    token = _SHARING.set(claim)
+    try:
+        yield
+    finally:
+        with LOCK:
+            for device in devices:
+                del _SHARED[device]
+        _SHARING.reset(token)
+
+
 def used_elsewhere(device):
-    """Whether a job other than the calling context's uses `device`, where one job at a time
-    uses a device."""
+    """Whether a job other than the calling context's uses `device` and keeps it to itself,
+    where one job at a time uses a device."""
     me = _CURRENT.get()
     with LOCK:
-        return _trimming(device) or (_one_job_per_device(device) and _used_by_another(me, device))
+        return _trimming(device) or (_one_job_per_device(device) and _shut_out(me, device))
 
 
 _TRIMMING = set()
 _CAPTURING = {}
 _REPLAYING = {}
+# The job of each open capture that is not thread-local, None for a caller with no job.
+_CAPTURING_ALONE = []
 _MANAGED_CUDA = contextvars.ContextVar("dinkster_inference_managed_cuda", default=None)
 _MANAGED_CUDA_DEVICES = {}
 
@@ -1925,6 +1997,7 @@ def idle_for_pool_trim(device):
         return (ONE_JOB_PER_AIMDO_DEVICE
                 and not _trimming(device)
                 and not _EMPTYING
+                and not _CAPTURING_ALONE
                 and not any(_may_be(device, target) and not managed_cuda_device(target) for target in _MANAGED_CUDA_DEVICES)
                 and not any(_may_be(device, closed) for closed in _QUARANTINED)
                 and not _used_by_another(me, device)
@@ -1936,14 +2009,26 @@ def idle_for_pool_trim(device):
 
 
 @contextlib.contextmanager
-def cuda_graph_capture(device):
+def cuda_graph_capture(device, thread_local=False):
     """Fence a CUDA capture against native pressure waits, apart from AIMDO graphs.
 
     Enter before capture_begin and leave after capture_end, including on errors.
     No lock is held while the capture runs. Raw caller captures must use this
     scope too: a current-stream query cannot see another thread's capture.
+
+    A capture in CUDA's global mode, which `torch.cuda.graph` begins unless it is told
+    another, forbids every other thread of the process calls that may be unsafe under
+    it, a wait for a device among them, on whichever device that thread works. Owning
+    the captured device does not cover that. So a capture is exclusive unless
+    `thread_local` says it was begun in a mode that leaves other threads alone. Where
+    AIMDO places memory, an exclusive capture is refused, `DEVICE_IN_USE` and temporary,
+    while another job uses any device or a pressure trim is under way on one. Until it
+    ends no other job is given the use of a device, and no trim, managed submission
+    context or cache cleanup is admitted anywhere. The other threads of the capturing
+    job and callers with no job are not held off: their owner keeps them from the
+    devices while it captures.
     """
-    with _cuda_graph_submission(device, _CAPTURING):
+    with _cuda_graph_submission(device, _CAPTURING, alone=not thread_local):
         yield
 
 
@@ -1960,8 +2045,9 @@ def cuda_graph_replay(device):
 
 
 @contextlib.contextmanager
-def _cuda_graph_submission(device, active):
+def _cuda_graph_submission(device, active, alone=False):
     device = _resolved(device)
+    me = _CURRENT.get()
     held = LOCK._is_owned()
     with LOCK:
         while _EMPTYING:
@@ -1973,6 +2059,13 @@ def _cuda_graph_submission(device, active):
             _EMPTIED.wait()
         _ensure_proven(device, 0)
         _ensure_not_trimming(device)
+        if alone:
+            if _TRIMMING or any(other.devices for other in _JOBS if other is not me):
+                raise AdmissionRefused(
+                    f"a graph capture on {device} forbids every other thread a wait for its device, and "
+                    "another job uses one or a trim is under way; it may be captured when they are done",
+                    DEVICE_IN_USE, device, 0, 0, True)
+            _CAPTURING_ALONE.append(me)
         active[device] = active.get(device, 0) + 1
     try:
         yield
@@ -1981,6 +2074,8 @@ def _cuda_graph_submission(device, active):
             active[device] -= 1
             if not active[device]:
                 del active[device]
+            if alone:
+                del _CAPTURING_ALONE[next(index for index, job in enumerate(_CAPTURING_ALONE) if job is me)]
 
 
 @contextlib.contextmanager
@@ -2018,8 +2113,7 @@ def emptying_caches(devices):
     capture; nor during a pressure trim, beside a managed submission context that is not
     the caller's, or on a device whose queued work was never shown to have run. Where
     AIMDO places memory it may not on a device another job uses, whose working memory
-    is what the allocator keeps there, nor where nobody records who uses a device
-    (`ONE_JOB_PER_AIMDO_DEVICE` off). The caller then goes on without the cleanup.
+    is what the allocator keeps there. The caller then goes on without the cleanup.
 
     No lock is held while it runs, so until it is over nothing begins that it was admitted
     for the absence of. A capture or replay waits for it, unless its caller holds `LOCK`,
@@ -2035,7 +2129,7 @@ def emptying_caches(devices):
             or any(_may_be(device, target) and not managed_cuda_device(target) for target in _MANAGED_CUDA_DEVICES)
             or any(_may_be(device, closed) for closed in _QUARANTINED)
             or any(_may_be(device, busy) for busy in (*_CAPTURING, *_REPLAYING))
-            or (aimdo and (not ONE_JOB_PER_AIMDO_DEVICE or _used_by_another(me, device)))
+            or (aimdo and _used_by_another(me, device))
             for device in devices)
         if admitted:
             _EMPTYING.append(me)
@@ -2054,21 +2148,35 @@ def _use(me, devices):
     devices = list(devices)
     for device in devices:
         _ensure_not_trimming(device)
-        if (dinkster_inference.memory_management.aimdo_enabled and device is not None and device.type != "cpu"
-                and any(job is None or job is not me for job in _EMPTYING)):
+        if not _recorded(device):
+            continue
+        if any(job is None or job is not me for job in _EMPTYING):
             raise AdmissionRefused(
                 f"the allocator's cache of every device is being emptied for another job; {device} may be used "
                 "when that finishes",
                 DEVICE_IN_USE, device, 0, 0, True)
-    devices = [device for device in devices if _one_job_per_device(device)]
+        if any(job is None or job is not me for job in _CAPTURING_ALONE):
+            raise AdmissionRefused(
+                f"another job captures a graph, which forbids every other thread a wait for its device; {device} "
+                "may be used when the capture ends",
+                DEVICE_IN_USE, device, 0, 0, True)
+    devices = [device for device in devices if _recorded(device)]
     for device in devices:
+        if not ONE_JOB_PER_AIMDO_DEVICE:
+            continue
         _ensure_proven(device, 0)
-        if _used_by_another(me, device):
+        if _shut_out(me, device):
             raise AdmissionRefused(
                 f"{device} is in use by another job, and two jobs do not use one device at the same time "
                 "while AIMDO places its memory; it may be used when that job ends",
                 DEVICE_IN_USE, device, 0, 0, True)
     if me is not None:
+        # The use is recorded whatever the rule: who may use a device beside whom is one
+        # question, who is on it another, and trims and cleanups ask the second.
+        for device in devices:
+            claim = _sharing(me, device)
+            if claim is not None:
+                me.shares[device] = claim
         me.devices.update(devices)
 
 
@@ -2083,7 +2191,13 @@ def use_devices(devices):
 
     A device named without its index, as `torch.device("cuda")`, is whichever one a thread
     works on: it is in use where a job uses any device of its kind, and a job that uses it
-    uses them all. The callers in this library name a device with its index."""
+    uses them all. The callers in this library name a device with its index.
+
+    The use is recorded wherever AIMDO places memory, whatever the rule about who may use a
+    device beside whom. Jobs that took a device under one `distinct_models_share`
+    attestation use it beside each other. While another job empties the allocator's cache
+    (`emptying_caches`) or captures a graph that is not thread-local (`cuda_graph_capture`),
+    the use of any device is refused the same way, temporarily."""
     with LOCK:
         _use(current(), devices)
 
@@ -2131,6 +2245,7 @@ def hand_over(device, pool):
             if any(other is not pool for handed, (other, _) in _HANDED.items() if _may_be(handed, device)):
                 if me is not None and not named:
                     me.devices.discard(device)  # refused, the job uses no more than it did
+                    me.shares.pop(device, None)
                 raise AdmissionRefused(
                     f"{device} has unfinished work on the thread of another pool, and two threads do not use one "
                     "device at the same time while AIMDO places its memory; it may be used when that work is done",

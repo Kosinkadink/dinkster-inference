@@ -1076,11 +1076,12 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
         except BaseException as error:
             errors.append(error)
 
-    def other_device_progresses():
+    def other_device_progresses(capturing):
+        # The capture is not thread-local, so it holds off a trim's wait on every device.
         with reservations.LOCK:
             with reservations.pool_trim(other) as admitted:
-                assert admitted
-        with reservations.cuda_graph_capture(other):
+                assert admitted is not capturing
+        with reservations.cuda_graph_capture(other, thread_local=True):
             pass
 
     worker = threading.Thread(target=run)
@@ -1100,7 +1101,7 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
                 assert refusal.reason == reservations.DEVICE_IN_USE
                 assert refusal.device == device and refusal.temporary
                 assert stats["capture_failures"] == 0
-                other_device_progresses()
+                other_device_progresses(False)
             finally:
                 with reservations.LOCK:
                     scope.__exit__(None, None, None)
@@ -1110,7 +1111,7 @@ def test_qwen_capture_excludes_device_trim_and_releases_for_retry(monkeypatch, o
             with reservations.LOCK:
                 with reservations.pool_trim(device) as admitted:
                     assert not admitted
-            other_device_progresses()
+            other_device_progresses(True)
     finally:
         release.set()
         worker.join(5)

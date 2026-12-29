@@ -53,6 +53,7 @@ dinkster_inference/controlnet.py
 # Torch captures exclude device-local pressure waits even outside allocation recording.
 # A cleanup of a staged unit or of the queues does the work of patchers that have gone once, at its end.
 # Both cached and immediate post-capture replay enqueue exclude device-local reclaim.
+# Block captures say they are thread-local, so they are not exclusive of other jobs.
 dinkster_inference/model_prefetch.py
 # Explicit staging streams cannot allocate, grow or rotate a second cast buffer.
 # Prefetch transfers and writable access belong to their invocation, not shared layers.

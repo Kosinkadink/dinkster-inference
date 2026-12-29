@@ -5942,7 +5942,14 @@ def test_graph_reclaim_and_submission_exclude_each_other_without_blocking_other_
             # Both managed and unrelated contexts can progress on a different device.
             for context in (contextvars.copy_context(), contextvars.Context()):
                 with contextlib.ExitStack() as stack:
-                    context.run(stack.enter_context, scope(DEVICE))
+                    if submission == "capture" and first == "trim":
+                        # A trim waits for its device, and a capture that is not thread-local
+                        # forbids other threads that on whichever device.
+                        with pytest.raises(memory_reservations.AdmissionRefused):
+                            context.run(stack.enter_context, scope(DEVICE))
+                        context.run(stack.enter_context, memory_reservations.cuda_graph_capture(DEVICE, thread_local=True))
+                    else:
+                        context.run(stack.enter_context, scope(DEVICE))
         finally:
             release.set()
             thread.join(5)
@@ -6034,7 +6041,7 @@ def cache_cleanup(monkeypatch):
     return asked
 
 
-@pytest.mark.parametrize("busy", ["capture", "replay", "another job", "nobody says who", "unproven"])
+@pytest.mark.parametrize("busy", ["capture", "replay", "another job", "another job without the rule", "unproven"])
 @pytest.mark.parametrize("device", [DEVICE, OTHER])
 def test_emptying_the_cache_waits_for_no_device_that_is_busy(cache_cleanup, monkeypatch, busy, device):
     # The allocator's cleanup waits for every device of the process and gives back what
@@ -6044,12 +6051,11 @@ def test_emptying_the_cache_waits_for_no_device_that_is_busy(cache_cleanup, monk
     if busy in ("capture", "replay"):
         scope = memory_reservations.cuda_graph_capture if busy == "capture" else memory_reservations.cuda_graph_replay
         elsewhere.run(held.enter_context, scope(device))
-    elif busy == "another job":
+    elif busy.startswith("another job"):
+        # Who uses a device is recorded whether or not a second job may use it too.
+        monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", busy == "another job")
         elsewhere.run(held.enter_context, memory_reservations.job())
         elsewhere.run(memory_reservations.use_devices, [device])
-    elif busy == "nobody says who":
-        monkeypatch.setattr(memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", False)
-        held.callback(monkeypatch.setattr, memory_reservations, "ONE_JOB_PER_AIMDO_DEVICE", True)
     else:
         memory_reservations.quarantine([device], RuntimeError("never shown to have run"))
         held.callback(memory_reservations._QUARANTINED.clear)
@@ -6159,3 +6165,116 @@ def test_no_trim_and_no_other_job_begins_while_the_cache_is_emptied(cache_cleanu
             cleanup.join(5)
         mine.end()
         other.end()
+
+
+def refused_use(use, *arguments, reason=memory_reservations.DEVICE_IN_USE, **named):
+    with pytest.raises(memory_reservations.AdmissionRefused) as refused:
+        use(*arguments, **named)
+    assert (refused.value.reason, refused.value.temporary) == (reason, True)
+
+
+def test_jobs_with_models_of_their_own_share_a_device_only_under_an_attestation(world, monkeypatch):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(dinkster_aimdo.model_vbar, "vbars_analyze", lambda index=None: 0)
+    first, second, third = (Patcher(world, 2 * GIB, dynamic=True) for _ in range(3))
+    outsider, before = Job(), Job()
+    with memory_reservations.distinct_models_share([DEVICE]):
+        a, b = Job(), Job()
+        late = contextvars.copy_context()
+        # A job that was on the device with no part in this keeps it to itself.
+        before.run(memory_reservations.use_devices, [DEVICE])
+        refused_use(a.run, mm.load_models_gpu, [first], memory_required=1 * GIB)
+        before.end()
+        with pytest.raises(memory_reservations.AdmissionRefused):
+            with memory_reservations.distinct_models_share([DEVICE, OTHER]):
+                pytest.fail("a device was shared under two attestations")
+        a.run(mm.load_models_gpu, [first], memory_required=1 * GIB)
+        b.run(mm.load_models_gpu, [second], memory_required=1 * GIB)
+        assert (first.loads, second.loads, first.detached) == (1, 1, 0)
+        mine, theirs = a.run(memory_reservations.current), b.run(memory_reservations.current)
+        # Both are on record as using the device, and each counts what the other reserved.
+        assert mine.devices == theirs.devices == {DEVICE}
+        assert a.run(memory_reservations.reserved, DEVICE) == b.run(memory_reservations.reserved, DEVICE) == 1 * GIB
+        # Neither keeps the other from the device, so neither's idle models are out of a load's reach.
+        assert not a.run(memory_reservations.used_elsewhere, DEVICE)
+        # A job that took no part and a caller with no job stay out, with nothing loaded.
+        refused_use(outsider.run, mm.load_models_gpu, [third], memory_required=1 * GIB)
+        refused_use(mm.load_models_gpu, [third], memory_required=1 * GIB)
+        assert third.loads == 0 and outsider.run(memory_reservations.used_elsewhere, DEVICE)
+        # The attestation names one device. On any other, one job at a time as before.
+        a.run(memory_reservations.use_devices, [OTHER])
+        refused_use(b.run, memory_reservations.use_devices, [OTHER])
+        # No trim and no cleanup of the cache on a device two jobs use, for either of them.
+        for job in (a, b):
+            assert not job.run(memory_reservations.idle_for_pool_trim, DEVICE)
+
+            def cleanup():
+                with memory_reservations.emptying_caches([DEVICE, OTHER]) as admitted:
+                    return admitted
+
+            assert not job.run(cleanup)
+        # One model is still run by one job at a time, and each runs its own beside the other.
+        ours, others = contextlib.ExitStack(), contextlib.ExitStack()
+        try:
+            a.run(ours.enter_context, memory_reservations.executing([first]))
+            clone = Patcher(world, 2 * GIB, module=first.model, dynamic=True)
+            refused_use(b.run, others.enter_context, memory_reservations.executing([clone]), reason=memory_reservations.MODEL_IN_USE)
+            b.run(others.enter_context, memory_reservations.executing([second]))
+        finally:
+            b.run(others.close)
+            a.run(ours.close)
+    # The jobs go on beside each other after the scope has closed. No job joins them.
+    b.run(memory_reservations.use_devices, [DEVICE])
+    joiner = late.run(Job)
+    refused_use(joiner.run, memory_reservations.use_devices, [DEVICE])
+    joiner.end()
+    a.end()
+    refused_use(outsider.run, memory_reservations.use_devices, [DEVICE])
+    assert b.run(memory_reservations.idle_for_pool_trim, DEVICE)
+    b.end()
+    outsider.run(mm.load_models_gpu, [third], memory_required=1 * GIB)
+    assert third.loads == 1
+    outsider.end()
+    mm.free_memory(1e30, None)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_capture_that_is_not_thread_local_has_every_device_to_itself(monkeypatch, shared):
+    monkeypatch.setattr(dinkster_inference.memory_management, "aimdo_enabled", True)
+    monkeypatch.setattr(memory_reservations, "_QUARANTINED", {})
+    third = torch.device("cuda", 2)
+    there = DEVICE if shared else OTHER  # beside the capturing job on its device, or on another one
+    held, scope = contextlib.ExitStack(), contextlib.ExitStack()
+    if shared:
+        scope.enter_context(memory_reservations.distinct_models_share([DEVICE]))
+    a, b = Job(), Job()
+    try:
+        a.run(memory_reservations.use_devices, [DEVICE])
+        b.run(memory_reservations.use_devices, [there])
+        # The other job waits for its device whenever it likes, on whichever device it is.
+        refused_use(a.run, held.enter_context, memory_reservations.cuda_graph_capture(DEVICE))
+        assert not memory_reservations._CAPTURING and not memory_reservations._CAPTURING_ALONE
+        # A capture that leaves other threads alone is begun beside it, and takes nothing from it.
+        with contextlib.ExitStack() as local:
+            a.run(local.enter_context, memory_reservations.cuda_graph_capture(DEVICE, thread_local=True))
+            b.run(memory_reservations.use_devices, [there])
+        b.end()
+        b = Job()
+        a.run(held.enter_context, memory_reservations.cuda_graph_capture(DEVICE))
+        # Until it ends no other job is given a device, and nothing waits for one.
+        for device in (DEVICE, OTHER, third):
+            refused_use(b.run, memory_reservations.use_devices, [device])
+            assert not a.run(memory_reservations.idle_for_pool_trim, device)
+            with pytest.raises(memory_reservations.AdmissionRefused):
+                with memory_reservations.managed_cuda_context([device]):
+                    pytest.fail("a managed submission context opened under the capture")
+        assert not b.run(memory_reservations.current).devices
+        a.run(memory_reservations.use_devices, [OTHER])  # the capturing job goes on
+        a.run(held.close)
+        b.run(memory_reservations.use_devices, [third])
+        assert a.run(memory_reservations.idle_for_pool_trim, DEVICE)
+    finally:
+        a.run(held.close)
+        a.end()
+        b.end()
+        scope.close()
