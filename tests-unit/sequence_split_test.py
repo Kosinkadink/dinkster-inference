@@ -4,6 +4,7 @@ import copy
 from collections import Counter
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -80,7 +81,8 @@ def test_named_ring_requires_only_missing_callbacks(monkeypatch):
 @pytest.mark.parametrize("mode", ["ulysses", "ring"])
 @pytest.mark.parametrize("failure", ["first rank", "peer", "attention"])
 @pytest.mark.parametrize("execution_route", ["ordinary", "streaming", "graph_fallback"])
-def test_forward_after_worker_failure(adapter, mode, failure, execution_route, monkeypatch):
+@pytest.mark.parametrize("jobs", ["block", "group", "turns"])
+def test_forward_after_worker_failure(adapter, mode, failure, execution_route, jobs, monkeypatch):
     devices = [torch.device("cpu"), torch.device("cpu:0")]
     pool = MultiGPUThreadPool(devices)
     errors = []
@@ -140,6 +142,9 @@ def test_forward_after_worker_failure(adapter, mode, failure, execution_route, m
             options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
             options["transformer_options"]["wrappers"] = patched.wrappers
             options["transformer_options"]["prefetch_dynamic_vbars"] = True
+            if jobs != "block":
+                options["transformer_options"]["sequence_group_jobs"] = True
+                options["transformer_options"]["sequence_rank_turns"] = jobs == "turns"
             if execution_route == "streaming":
                 options["transformer_options"]["block_streaming"] = True
             elif execution_route == "graph_fallback":
@@ -196,3 +201,239 @@ def test_forward_after_worker_failure(adapter, mode, failure, execution_route, m
     pool.shutdown()
     if errors:
         raise errors[0]
+
+
+@pytest.mark.parametrize("leaving", ["caller fails between blocks", "caller returns between blocks",
+                                     "peer fails after its last attention"])
+@pytest.mark.parametrize("turns", [False, True], ids=["at once", "in turns"])
+def test_group_jobs_end_with_the_forward(leaving, turns, monkeypatch):
+    devices = [torch.device("cpu"), torch.device("cpu:0")]
+    pool = MultiGPUThreadPool(devices)
+    outcome = []
+
+    @torch.inference_mode()
+    def run():
+        try:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(2374)
+                model, inputs = fixture(h3)
+            model.requires_grad_(False)
+            expected = model(**inputs, transformer_options={})
+            clones = {}
+            for device in devices:
+                root = nn.Module()
+                root.diffusion_model = model if not clones else copy.deepcopy(model)
+                clones[device] = ModelPatcher(root, device, device)
+
+            def kernel(q, k, v, scale=None):
+                scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
+                return scores.softmax(-1) @ v, scores.logsumexp(-1)
+
+            patched, split = h3.split_sequence(clones[devices[0]], "ring", partial=kernel)
+            options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
+            options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True,
+                                                  sequence_group_jobs=True, sequence_rank_turns=turns)
+            wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
+            caller = threading.get_ident()
+            failing = [True]
+
+            def forward(model, conds, x, t, opts):
+                try:
+                    return model(**inputs, transformer_options=opts["transformer_options"])
+                except MemoryError:
+                    if leaving != "caller returns between blocks":
+                        raise
+                    return expected
+
+            # What a peer has read of the forward's inputs, and who waited for it.
+            waited = []
+
+            class Read:
+                def synchronize(self):
+                    waited.append(threading.get_ident())
+
+            monkeypatch.setattr(h3.sequence_split, "_written", lambda device: Read())
+            pop = model_prefetch.prefetch_queue_pop
+
+            def between(queue, device, module, *args, **kwargs):
+                # The caller's own queue, after its first block and before its second.
+                if threading.get_ident() == caller and module is model.blocks[1]:
+                    assert waited == [caller], "the caller left its first block before the peer had read its inputs"
+                    if failing[0] and leaving != "peer fails after its last attention":
+                        raise MemoryError("failed between blocks")
+                return pop(queue, device, module, *args, **kwargs)
+
+            def late(*args):
+                raise MemoryError("failed after attention")
+
+            monkeypatch.setattr(model_prefetch, "prefetch_queue_pop", between)
+            if leaving == "peer fails after its last attention":
+                hook = clones[devices[1]].model.diffusion_model.blocks[-1].register_forward_hook(late)
+            error, match = {"caller fails between blocks": (MemoryError, "between blocks"),
+                            "caller returns between blocks": (h3.SplitRefused, "left a block group"),
+                            "peer fails after its last attention": (MemoryError, "after attention")}[leaving]
+            with pytest.raises(error, match=match):
+                wrapper(forward, model, None, None, None, options)
+            assert not split.ran
+            failing[0] = False
+            waited.clear()
+            if leaving == "peer fails after its last attention":
+                hook.remove()
+            torch.testing.assert_close(wrapper(forward, model, None, None, None, options), expected, rtol=1e-5, atol=2e-6)
+            assert split.ran == {("ring", ("cpu", "cpu:0"), (7, 6)): 1}
+        except BaseException as error:
+            outcome.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "the forward's end stranded a peer in its group"
+    pool.shutdown()
+    if outcome:
+        raise outcome[0]
+
+
+def test_ranks_in_turns_queue_one_at_a_time():
+    devices = [torch.device("cpu"), torch.device("cpu:0"), torch.device("cpu:1")]
+    pool = MultiGPUThreadPool(devices)
+    outcome = []
+
+    @torch.inference_mode()
+    def run():
+        try:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(2374)
+                model, inputs = fixture(h3)
+            model.requires_grad_(False)
+            expected = model(**inputs, transformer_options={})
+            clones = {}
+            for device in devices:
+                root = nn.Module()
+                root.diffusion_model = model if not clones else copy.deepcopy(model)
+                clones[device] = ModelPatcher(root, device, device)
+            # The threads inside a part kernel at once, and those that ever were.
+            inside = set()
+            most = [0]
+            seen = set()
+
+            def kernel(q, k, v, scale=None):
+                inside.add(threading.get_ident())
+                seen.add(threading.get_ident())
+                most[0] = max(most[0], len(inside))
+                # Long enough for a rank that queued at the same time to arrive.
+                time.sleep(0.002)
+                inside.discard(threading.get_ident())
+                scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
+                return scores.softmax(-1) @ v, scores.logsumexp(-1)
+
+            patched, split = h3.split_sequence(clones[devices[0]], "ring", partial=kernel)
+            options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
+            options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True,
+                                                  sequence_group_jobs=True, sequence_rank_turns=True)
+            wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
+
+            def forward(model, conds, x, t, opts):
+                return model(**inputs, transformer_options=opts["transformer_options"])
+
+            torch.testing.assert_close(wrapper(forward, model, None, None, None, options), expected, rtol=1e-5, atol=2e-6)
+            assert len(seen) == 3 and most[0] == 1
+        except BaseException as error:
+            outcome.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive(), "a rank kept its turn while it waited for the others"
+    pool.shutdown()
+    if outcome:
+        raise outcome[0]
+
+
+PAGE = 32 << 20
+
+
+class VBAR:
+    base_addr = 4096
+
+    def get_residency(self):
+        return [1, 0, 3]
+
+
+@pytest.mark.parametrize("layout, peer_jobs", [
+    # A module of each of a rank's two blocks as (address, length) in a VBAR whose second page
+    # is not on the device.
+    ("no VBAR", 1),
+    ("resident", 1),
+    ("peer block ends in an absent page", 2),
+    ("first rank's block starts in an absent page", 2),
+    ("peer block past the VBAR's pages", 2),
+    ("a weight of a peer's block on another device", 2),
+])
+def test_group_jobs_only_while_every_block_is_on_its_device(layout, peer_jobs):
+    devices = [torch.device("cpu"), torch.device("cpu:0")]
+    pool = MultiGPUThreadPool(devices)
+    outcome = []
+
+    @torch.inference_mode()
+    def run():
+        try:
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(2374)
+                model, inputs = fixture(h3)
+            model.requires_grad_(False)
+            expected = model(**inputs, transformer_options={})
+            clones = {}
+            for device in devices:
+                root = nn.Module()
+                root.diffusion_model = model if not clones else copy.deepcopy(model)
+                clones[device] = ModelPatcher(root, device, device)
+            first, peer = (patcher.model.diffusion_model.blocks for patcher in clones.values())
+            spans = {
+                "resident": ([(0, PAGE), (2 * PAGE, PAGE)], [(0, 1), (PAGE - 1, 1)]),
+                "peer block ends in an absent page": ([(0, PAGE), (2 * PAGE, PAGE)], [(0, 1), (PAGE - 1, 2)]),
+                "first rank's block starts in an absent page": ([(0, PAGE), (2 * PAGE - 1, PAGE)], [(0, 1), (0, 1)]),
+                "peer block past the VBAR's pages": ([(0, PAGE), (2 * PAGE, PAGE)], [(0, 1), (2 * PAGE, PAGE + 1)]),
+            }
+            if layout == "a weight of a peer's block on another device":
+                peer[1].register_buffer("elsewhere", torch.empty(1, device="meta"), persistent=False)
+            elif layout != "no VBAR":
+                for blocks, rank_spans in zip((first, peer), spans[layout]):
+                    vbar = VBAR()
+                    for block, (address, length) in zip(blocks, rank_spans):
+                        linear = next(module for module in block.modules() if isinstance(module, nn.Linear))
+                        linear._v = (vbar, vbar.base_addr + address, length)
+
+            def kernel(q, k, v, scale=None):
+                scores = (q @ k.transpose(-1, -2)) * (q.shape[-1] ** -0.5 if scale is None else scale)
+                return scores.softmax(-1) @ v, scores.logsumexp(-1)
+
+            patched, split = h3.split_sequence(clones[devices[0]], "ring", partial=kernel)
+            options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
+            options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True,
+                                                  sequence_group_jobs=True)
+            wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
+
+            def forward(model, conds, x, t, opts):
+                return model(**inputs, transformer_options=opts["transformer_options"])
+
+            submitted = []
+            submit = pool.submit
+
+            def counting(device, fn, *args, **kwargs):
+                if fn is not threading.get_ident:
+                    submitted.append(device)
+                return submit(device, fn, *args, **kwargs)
+
+            pool.submit = counting
+            torch.testing.assert_close(wrapper(forward, model, None, None, None, options), expected, rtol=1e-5, atol=2e-6)
+            assert submitted == [devices[1]] * peer_jobs
+        except BaseException as error:
+            outcome.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert not thread.is_alive()
+    pool.shutdown()
+    if outcome:
+        raise outcome[0]
