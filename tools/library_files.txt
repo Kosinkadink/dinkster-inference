@@ -442,6 +442,7 @@ documentation docs/vae_tile_execution.md
 library node_helpers.py
 packaging pyproject.toml
 tests pytest.ini
+tests tests-unit/audio_test.py
 tests tests-unit/block_placement_reservations_test.py
 tests tests-unit/block_placement_test.py
 tests tests-unit/bypass_loader_test.py
