@@ -45,8 +45,8 @@ jobs:
           fi
       - name: Check inference and packaging lint
         run: python -m ruff check dinkster_inference comfy node_helpers.py tools
-      - name: Check cached hook restoration and Qwen prompt padding
-        run: python -m pytest -q tests-unit/model_patcher_hook_cache_test.py tests-unit/qwen_generation_padding_test.py
+      - name: Check audio filtering, hook restoration and Qwen padding
+        run: python -m pytest -q tests-unit/audio_test.py tests-unit/model_patcher_hook_cache_test.py tests-unit/qwen_generation_padding_test.py
       - name: Check ordinary and regional conditioning and split block execution
         run: python -m pytest -q tests-unit/sampler_batch_inputs_test.py tests-unit/regional_conditioning_test.py tests-unit/sequence_split_test.py tests-unit/qwen_placement_test.py
       - name: Run retained library tests

@@ -28,7 +28,6 @@
 import math
 
 import numpy as np
-import scipy.signal
 import torch
 import torch.nn.functional as F
 
@@ -136,6 +135,8 @@ class MelSpectrogram(torch.nn.Module):
 class _LFilter(torch.autograd.Function):
     @staticmethod
     def forward(ctx, waveform, a, b):
+        import scipy.signal
+
         ctx.a = a
         ctx.b = b
         # SciPy supplies the compiled IIR loop; audio nodes normally run on CPU.

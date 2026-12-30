@@ -1,6 +1,9 @@
 # Upstream files this fork changes. Every entry is merged by hand whenever upstream changes
 # the same lines, so keep the list short. CI rejects a changed upstream file that is not here.
 
+# Non-filtering callers load SciPy signal only when the first IIR filter runs.
+dinkster_inference/audio.py
+
 # A failed host-buffer allocation must not leave a registered pinned buffer behind.
 # Pending graph casts belong to the execution whose cleanup unpins them.
 # Failed completion fences retain casts until explicit CUDA completion is proven.
