@@ -37,6 +37,9 @@ class _Packed(sequence_split.BlockGroup):
 class SequenceSplit(sequence_split.SequenceSplit):
     key = RUN
     group = _Packed
+    # Four resident H3 Ring ranks spend less time contending for the interpreter
+    # when they take turns submitting work. Other splits keep their own schedule.
+    ring_turn_ranks = 4
 
 
 def split_sequence(model, mode="ulysses", partial=None, update=None, *, attend=None, kernel=None):

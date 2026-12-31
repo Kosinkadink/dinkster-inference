@@ -5,7 +5,7 @@ kernel="bf16" or "ck_int8" supplies only the missing partial and update
 callbacks. Without a name, Ring requires partial and can merge in Torch.
 Only the split blocks see these callbacks, never the model's input encoders.
 
-A peer's worker waits for its device after every job. By default a peer runs each block
+A peer's worker waits for its device after every job. Normally a peer runs each block
 as a job, so every rank's device is idle when a block is queued. With the transformer
 option "sequence_group_jobs" a peer runs all blocks of a group as one job on one
 exchange: the ranks meet only in attention, and each queues a block while its device
@@ -16,7 +16,8 @@ copies, both slower for sharing the card's link, so such a group runs a job a bl
 In such a group every rank's thread queues work at once, and the threads pass the
 interpreter between them at every operation. With "sequence_rank_turns" one rank's thread
 queues at a time and passes its turn only where it waits for the others in attention. The
-devices run what is queued as before.
+devices run what is queued as before. Four-rank H3 Ring defaults to both options;
+explicit transformer options take precedence.
 """
 
 import contextlib
@@ -142,6 +143,8 @@ class SequenceRun:
 
 
 class SequenceSplit:
+    ring_turn_ranks = None
+
     def __init__(self, mode, partial, update, attend=None, *, kernel=None):
         if mode not in ("ulysses", "ring"):
             raise SplitRefused(f"unknown sequence split {mode!r}; expected 'ulysses' or 'ring'")
@@ -193,8 +196,9 @@ class SequenceSplit:
                                "(multigpu.create_multigpu_deepclones before split_sequence)")
         options = {key: value for key, value in model_options.items() if key != "multigpu_clones"}
         transformer_options = model_options.get("transformer_options", {})
-        run = SequenceRun(self, clones, pool, bool(transformer_options.get("sequence_group_jobs")),
-                          bool(transformer_options.get("sequence_rank_turns")))
+        default_turns = self.mode == "ring" and len(clones) == self.ring_turn_ranks
+        run = SequenceRun(self, clones, pool, bool(transformer_options.get("sequence_group_jobs", default_turns)),
+                          bool(transformer_options.get("sequence_rank_turns", default_turns)))
         options["transformer_options"] = {**transformer_options, self.key: run}
         try:
             result = executor(model, conds, x_in, timestep, options)

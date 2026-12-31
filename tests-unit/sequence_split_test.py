@@ -293,8 +293,12 @@ def test_group_jobs_end_with_the_forward(leaving, turns, monkeypatch):
         raise outcome[0]
 
 
-def test_ranks_in_turns_queue_one_at_a_time():
-    devices = [torch.device("cpu"), torch.device("cpu:0"), torch.device("cpu:1")]
+@pytest.mark.parametrize("ranks, scheduling", [
+    (3, {"sequence_group_jobs": True, "sequence_rank_turns": True}),
+    (4, {}),
+])
+def test_ranks_in_turns_queue_one_at_a_time(ranks, scheduling):
+    devices = [torch.device("cpu")] + [torch.device("cpu", i) for i in range(ranks - 1)]
     pool = MultiGPUThreadPool(devices)
     outcome = []
 
@@ -328,15 +332,14 @@ def test_ranks_in_turns_queue_one_at_a_time():
 
             patched, split = h3.split_sequence(clones[devices[0]], "ring", partial=kernel)
             options = {**patched.model_options, "multigpu_clones": clones, "multigpu_thread_pool": pool}
-            options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True,
-                                                  sequence_group_jobs=True, sequence_rank_turns=True)
+            options["transformer_options"].update(wrappers=patched.wrappers, prefetch_dynamic_vbars=True, **scheduling)
             wrapper, = patcher_extension.get_all_wrappers(patcher_extension.WrappersMP.CALC_COND_BATCH, options, True)
 
             def forward(model, conds, x, t, opts):
                 return model(**inputs, transformer_options=opts["transformer_options"])
 
             torch.testing.assert_close(wrapper(forward, model, None, None, None, options), expected, rtol=1e-5, atol=2e-6)
-            assert len(seen) == 3 and most[0] == 1
+            assert len(seen) == ranks and most[0] == 1
         except BaseException as error:
             outcome.append(error)
 
