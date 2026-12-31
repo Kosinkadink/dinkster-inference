@@ -1,4 +1,10 @@
-# dinkster-inference
+# Dinkster inference for Python
+
+To run a workflow, start with [Dinkster](https://github.com/Kosinkadink/Dinkster).
+Its installer selects a compatible version of this Python/PyTorch library and
+the device dependencies. Leave those pins in place when updating Dinkster.
+
+## Use the library without the editor
 
 Dinkster's inference library provides model loading, sampling, conditioning,
 text/image/audio encoders, device management and inference runtime resources.
@@ -7,21 +13,30 @@ model-management state. The distribution does not include an application.
 A module this library does not provide still resolves from a ComfyUI checkout's
 `comfy/` directory on `sys.path`; library modules always take precedence.
 
+For a standalone program, use a separate Python 3.12+ virtual environment.
+Install a matching PyTorch and torchvision pair for your device if you need a
+specific build. The package declares both dependencies. From outside any source
+checkout, install the published library:
+
 ```bash
-python -m pip install .
+python -m pip install dinkster-inference
 ```
 
-CPU callers select CPU execution before importing model management or loaders:
+This CPU check needs no model files. Set the device before importing loaders.
+Success prints `True`: both names point to the same module.
 
 ```python
 import dinkster_inference.cli_args as cli_args
 cli_args.args.cpu = True
 import comfy.sd
 import dinkster_inference.sd
-assert comfy.sd is dinkster_inference.sd
+print(comfy.sd is dinkster_inference.sd)
 ```
 
-## Opt-in diffusion block replay
+For real inference, supply local weights. The following experiments describe
+the source tree; a released wheel or the editor may not expose these controls.
+
+## Experimental diffusion block replay
 
 MiniMax H3 audio-video and Flux.1 can replay resident blocks through the shared
 `model_prefetch` runner. Enable the existing `diffusion_graphs` performance feature
@@ -111,7 +126,7 @@ non-finite value is a failure, and the exit status is zero only when every
 selected case is identical. `comparison.json` in the output directory records
 input hashes, package provenance and per-case differences.
 
-## Explicit Qwen generation placement
+## Experimental Qwen generation placement
 
 `CLIP.generate(..., weight_split={"devices": ["cuda:0", "cuda:1"],
 "counts": [12, 24]})` admits dense Qwen3 layer ranges through
