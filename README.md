@@ -13,28 +13,53 @@ model-management state. The distribution does not include an application.
 A module this library does not provide still resolves from a ComfyUI checkout's
 `comfy/` directory on `sys.path`; library modules always take precedence.
 
-For a standalone program, use a separate Python 3.12+ virtual environment.
-Install a matching PyTorch and torchvision pair for your device if you need a
-specific build. The package declares both dependencies. From outside any source
-checkout, install the published library:
+For a standalone program, activate a fresh Python 3.12 virtual environment
+outside the checkout. Choose one installation below.
+
+### NVIDIA CUDA
+
+On Linux or Windows with a CUDA 13.0-compatible driver, install the CUDA
+builds of PyTorch and torchvision first:
 
 ```bash
-python -m pip install dinkster-inference
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+python -m pip install dinkster-inference==0.1.22
+python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name())"
 ```
 
-This CPU check needs no model files. Set the device before importing loaders.
-Success prints `True`: both names point to the same module.
+### Apple Silicon (MPS)
+
+Use native arm64 Python on macOS. The macOS PyTorch wheels include Metal
+Performance Shaders (MPS). Check availability before loading weights:
+
+```bash
+python -m pip install torch torchvision dinkster-inference==0.1.22
+python -c "import torch; assert torch.backends.mps.is_available()"
+```
+
+### Decode a latent on the GPU
+
+Replace the path with a local Stable Diffusion 1.5 checkpoint containing its
+VAE. This runs the decoder on a zero latent, not a text-to-image pipeline.
 
 ```python
-import dinkster_inference.cli_args as cli_args
-cli_args.args.cpu = True
-import comfy.sd
-import dinkster_inference.sd
-print(comfy.sd is dinkster_inference.sd)
+import torch
+from dinkster_inference import sd
+
+with torch.inference_mode():
+    _, _, vae, _ = sd.load_checkpoint_guess_config(
+        "/path/to/v1-5-pruned-emaonly.safetensors", output_model=False, output_clip=False
+    )
+    assert vae.device.type in {"cuda", "mps"}
+    latent = torch.zeros((1, 4, 64, 64), device=vae.device)
+    image = vae.decode(latent)
+    assert image.shape == (1, 512, 512, 3) and torch.isfinite(image).all()
+    print(vae.device, image.shape)
 ```
 
-For real inference, supply local weights. The following experiments describe
-the source tree; a released wheel or the editor may not expose these controls.
+Expect `cuda:0` or `mps` and a 512 by 512 RGB image tensor. The following
+experiments describe the source tree; a released wheel or the editor may not
+expose these controls. CUDA graph replay is NVIDIA-specific.
 
 ## Experimental diffusion block replay
 
