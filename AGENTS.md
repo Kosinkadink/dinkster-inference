@@ -6,6 +6,7 @@ the upstream sync.
 
 ## Scope
 
+- Submit Dinkster inference issues and pull requests directly to `Kosinkadink/dinkster-inference`, even when the change also applies to ComfyUI.
 - `dinkster_inference/` is ComfyUI's `comfy/` package under another name: model
   detection, loading and conversion; encoders, tokenizers and latent formats;
   conditioning, sampling and model patching; tensor operations, quantization,
@@ -20,10 +21,7 @@ the upstream sync.
   upstream tests in `tests-unit/comfy_test/` and `tests-unit/comfy_quant/` are
   generated from ComfyUI. `docs/ledger.md` says how and from which commit. The
   scheduled sync rewrites them.
-- Do not change a generated file when the change can live elsewhere. A change
-  that also applies to ComfyUI belongs upstream. A change that must live here
-  is listed in `tools/fork_differences.txt` with its reason; it is merged with
-  every later upstream change and stops the sync when both touch the same lines.
+- Do not change a generated file when the change can live elsewhere. If a generated file must change, list the difference and its reason in `tools/fork_differences.txt`. The sync merges later upstream changes and stops when both touch the same lines.
 - Never edit `dinkster_inference/cli_args.py`, `docs/quantization.md` or
   `dinkster_inference/comfy_types/__init__.py` by hand. Their content is decided
   by `tools/regenerate_upstream_library.py`; change the rule there and
