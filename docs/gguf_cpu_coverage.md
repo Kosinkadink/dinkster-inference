@@ -61,6 +61,11 @@ tensors and exits 1. A successful Q2_K decoder is not support for this whole fil
 
 ## Source comparison and missing coverage
 
+The T5 tensor names in [our GGUF loader](../dinkster_inference/gguf.py) match
+the `T5_SD_MAP` table in [city96's ComfyUI-GGUF loader](https://github.com/city96/ComfyUI-GGUF/blob/6ea2651e7df66d7585f6ffee804b20e92fb38b8a/loader.py#L166-L200).
+Our Qwen3 decoder shares most of its mappings with `LLAMA_SD_MAP`, but matches
+`attn_q_norm` and `attn_k_norm` without requiring a trailing dot.
+
 The Python implementation at base 65e50087914ed42fbd3d9325120263908c3180fe
 supports packed Q4_0, Q8_0, Q4_K, Q5_K and Q6_K. The text architecture allowlist
 is t5/t5encoder. Qwen tensor names, tokenizer metadata, generation integration
