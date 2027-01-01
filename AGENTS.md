@@ -6,7 +6,7 @@ the upstream sync.
 
 ## Scope
 
-- Submit Dinkster inference issues and pull requests directly to `Kosinkadink/dinkster-inference`, even when the change also applies to ComfyUI.
+- File inference bugs and proposals in `Kosinkadink/Dinkster`. Send pull requests directly to `Kosinkadink/dinkster-inference`, even when the change also applies to ComfyUI.
 - `dinkster_inference/` is ComfyUI's `comfy/` package under another name: model
   detection, loading and conversion; encoders, tokenizers and latent formats;
   conditioning, sampling and model patching; tensor operations, quantization,
