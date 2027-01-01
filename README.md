@@ -1,15 +1,20 @@
 # Dinkster inference for Python
 
+Dinkster develops and releases this PyTorch library for loading checkpoints,
+encoding prompts and media, sampling and decoding. It manages model weights
+across host memory and one or more GPUs. You supply local files and call it
+from Python. The editor, server, workflow queue and nodes live elsewhere.
+
 To run a workflow, start with [Dinkster](https://github.com/Kosinkadink/Dinkster).
-Its installer selects a compatible version of this Python/PyTorch library and
-the device dependencies. Leave those pins in place when updating Dinkster.
+Its installer selects compatible packages for your device. Use the manifest
+attached to [your release](https://github.com/Kosinkadink/Dinkster/releases)
+to identify them. A standalone wheel or a source checkout can have different
+dependencies. Leave the managed environment's pins in place.
 
 ## Use the library without the editor
 
-Dinkster's inference library provides model loading, sampling, conditioning,
-text/image/audio encoders, device management and inference runtime resources.
 The `comfy` import name aliases `dinkster_inference` modules without duplicating
-model-management state. The distribution does not include an application.
+model-management state.
 A module this library does not provide still resolves from a ComfyUI checkout's
 `comfy/` directory on `sys.path`; library modules always take precedence.
 
@@ -57,52 +62,32 @@ with torch.inference_mode():
     print(vae.device, image.shape)
 ```
 
-Expect `cuda:0` or `mps` and a 512 by 512 RGB image tensor. The following
-experiments describe the source tree; a released wheel or the editor may not
-expose these controls. CUDA graph replay is NVIDIA-specific.
+Expect `cuda:0` or `mps` and a 512 by 512 RGB image tensor. Keep the
+`torch.inference_mode()` block for inference: otherwise PyTorch can retain
+activations for a backward pass. For complete workflows, see the
+[Dinkster node packs](https://github.com/Kosinkadink/dinkster-nodes).
 
-## Experimental diffusion block replay
+## What Dinkster builds here
 
-MiniMax H3 audio-video and Flux.1 can replay resident blocks through the shared
-`model_prefetch` runner. Enable the existing `diffusion_graphs` performance feature
-and `cudaMallocAsync`, then set
-`model.model_options["transformer_options"]["diffusion_graph_group_size"]` on the
-`ModelPatcherDynamic` before loading it. Absence retains the original loading
-layout even when the performance feature is enabled. An explicit `0` opts into
-the graph-unit layout but runs eagerly, `1` captures eligible individual blocks,
-and larger positive integers bound the number of consecutive resident blocks in
-one graph. Nonresident blocks retain ordinary prefetch and eager execution.
-Compare eager and replay with the same explicit layout as well as untouched
-default loading when measuring performance.
+Dinkster runs one workflow at a time per engine queue by default. A single
+workflow can use several GPUs. If an operator raises the job limit,
+`memory_reservations` lets model loading account for memory reserved by
+other jobs. Each execution owns its graphs, prefetch and pinned buffers.
 
-Clones share existing storage. Loading an incompatible clone does not tear that
-storage down to change its layout; replay is suppressed until the requested and
-loaded layouts agree. A per-forward option cannot turn stale block spans into
-an eligible layout. Configure a fresh load for the layout an experiment needs.
+- [Text encoders](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/clip-execution.md) can use different device preferences per clone.
+- The [VAE tiler](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/vae_tile_execution.md) can distribute tiles to decoder replicas placed by the caller.
+- [ControlNet and T2I-Adapter](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/control-keyframes.md) accept keyframe schedules directly.
+- `gguf` and `gguf_ops` load packed quantized weights. `sampling_seed` provides request-local noise streams.
 
-Replay uses the existing model block bodies and allocation recorder. Hooks,
-replacement patches, controls, window mappings, tiling and initialized distributed
-execution keep eager Python execution. Training and gradient-enabled calls do not
-capture. Flux2 and H3 Image retain their existing loading layouts.
+The source tree also contains experimental [CUDA diffusion block replay](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/diffusion-block-replay.md)
+and [Qwen generation placement](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/qwen-generation-placement.md).
+The released wheel and editor may not expose these controls.
 
-Direct `prefetch_queue_pop` calls without `graph_key` run their core eagerly,
-even with `enable_graph=True`. A replay caller supplies an immutable key covering
-input storage addresses, devices, dtypes, shapes, strides and captured Python
-state. The grouped runner supplies input keys through `graph_inputs`; a matching
-key does not bypass weight, placement or runtime-hook eligibility checks.
+## Contribute
 
-Cancellation is checked before each submitted group and before capture or replay,
-and after the final group before returning. A submitted CUDA graph runs to
-completion; Python cancellation cannot interrupt its interior. Callers retain
-responsibility for the existing prefetch cleanup on cancellation and other errors.
-
-If a completion wait fails, graph and prefetch cleanup attempts explicit CUDA
-device synchronization before releasing storage, then raises the original wait
-error. If completion still cannot be proven, the process retains the affected
-resources and rejects reuse of those devices, including orphan-cast cleanup.
-Restart the process after an unproven completion failure.
-
-## Development and upstream sync
+Report bugs and propose features in the [Dinkster issue tracker](https://github.com/Kosinkadink/Dinkster/issues).
+Send code directly to [dinkster-inference](https://github.com/Kosinkadink/dinkster-inference/pulls),
+including fixes that also apply to ComfyUI.
 
 First-party tests run only on standard GIL CPython 3.14, not the free-threaded
 build. `.python-version` selects that development default for tools such as uv
@@ -123,10 +108,12 @@ python -m pytest -q tests-unit
 python -m build
 ```
 
-The library is generated from ComfyUI; [AGENTS.md](AGENTS.md) has the rules for
-changing it and [docs/quantization.md](docs/quantization.md) specifies the
-quantized checkpoint format. The [sync ledger](docs/ledger.md) records the
-upstream commit and what the transform keeps.
+## ComfyUI compatibility
+
+Dinkster merges selected model-library changes from ComfyUI to support existing
+checkpoints and `comfy.*` imports. The [sync ledger](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/ledger.md)
+records the source commit and paths. See the [engineering rules](https://github.com/Kosinkadink/dinkster-inference/blob/main/AGENTS.md)
+and [quantization format](https://github.com/Kosinkadink/dinkster-inference/blob/main/docs/quantization.md).
 
 `tools/regenerate_upstream_library.py --baseline /path/to/recorded-upstream
 --upstream /path/to/new-upstream --destination .` transforms both revisions and
@@ -151,57 +138,30 @@ non-finite value is a failure, and the exit status is zero only when every
 selected case is identical. `comparison.json` in the output directory records
 input hashes, package provenance and per-case differences.
 
-## Experimental Qwen generation placement
-
-`CLIP.generate(..., weight_split={"devices": ["cuda:0", "cuda:1"],
-"counts": [12, 24]})` admits dense Qwen3 layer ranges through
-`place_qwen_ranges` before whole-model loading. Counts must cover every layer;
-CUDA device indices refer to the calling process. Shared admission accounts
-for weights, prompt/output KV and the existing workspace floor. Callers do
-not supply a separate memory budget. The scope owns loading, generation,
-token callbacks and cleanup, including callback failure.
-
-This explicit path requires an unpatched, non-dynamic dense text Qwen3 CLIP.
-It returns generated token IDs and, when supplied, atomically replaces a
-single-sequence ModelState with a real CPU-backed KV snapshot on success.
-The ordinary helper copies incoming state before generation. Range state can
-continue through new text, save_async and ModelState.open; failures leave the
-input snapshot intact. Pending tokens are embedded once and placement
-capacity includes retained KV, pending/new token rows and requested output.
-It does not enable replay, streaming or reclaim, or fall back to one device
-when admission fails. Omitting `weight_split` consumes the clone-local
-`with_execution_preferences` request. Only `layer_ranges` selects sequential
-placement, with explicit devices/counts; `pp` and `tp` are not remapped.
-Require and Exactly refuse unsupported requests before whole-model loading;
-Prefer explains unsupported-method or patcher fallback. Automatic preserves
-ordinary loading. Existing shared node controls do not declare `layer_ranges`
-or supply explicit device/range lists.
-
-The ordinary AIMDO-enabled CUDA loader selects a dynamic patcher. This
-prototype still refuses it: range placement has no supported transfer of its
-VBAR-backed weight slots and clone lifetimes to static shard patchers. CPU
-correctness does not qualify that default CUDA path. Default dense
-SDClipModel generation does not forward managed state; range continuation
-uses its call-local model_state path without changing default or multimodal
-forwards.
-
 ## Releases
 
-Consumers pin exact versions and PyPI wheel hashes. After a landed upstream
-sync passes main CI, automation publishes an immutable `vX.Y.Z.devN` release.
-`X.Y.Z` is the next patch after the latest stable inference release; `N` is the
-source commit count. Tags are kept even when a package is removed from PyPI,
-so a version is never reused. An hourly check detects newly contained upstream stable
-tags and publishes separate stable inference patch releases. Superseded CI
-completions do not publish; the next successful current-main check recovers
-unpublished syncs in source order.
+Stable releases ship on [PyPI](https://pypi.org/project/dinkster-inference/)
+as wheels and source distributions. `main` can be ahead of PyPI. Passing CI
+alone does not publish a release. The release workflow builds and attests
+development wheels without uploading them to PyPI.
 
 Release tags set the built version without changing the source commit.
 Distributions contain `dinkster_inference/_release.json` with the version,
 inference source commit and upstream commit. Annotated tags record the same
-identity. Development/prerelease publication is wheel-only; stable releases
-also include source distributions. Failed publication never moves a tag.
+identity. To inspect an installed release:
 
-Trusted PyPI publication uses repository `Kosinkadink/dinkster-inference`,
-workflow `release.yml`, environment `pypi`; no PyPI token is stored. Branches
-and pull requests build without publishing. Source licensing is GPL-3.0; see [LICENSE](LICENSE).
+```python
+from importlib.resources import files
+print(files("dinkster_inference").joinpath("_release.json").read_text())
+```
+
+## Acknowledgements
+
+This library started from the `comfy` package of [ComfyUI](https://github.com/Comfy-Org/ComfyUI).
+comfyanonymous created ComfyUI and wrote much of its model loading, sampling
+and patching code. Rattus contributed memory management and dynamic offloading,
+and kijai contributed model support. Other contributors include Chenlei Hu,
+chaObserv, BlenderNeko, Simon Lui, Kohaku-Blueleaf and blepping. Run
+`git shortlog -sn HEAD -- comfy dinkster_inference` for the history.
+
+Source licensing is GPL-3.0; see [LICENSE](LICENSE).

@@ -431,9 +431,11 @@ library dinkster_inference/weight_adapter/oft.py
 library dinkster_inference/window_dispatch.py
 documentation docs/clip-execution.md
 documentation docs/control-keyframes.md
+documentation docs/diffusion-block-replay.md
 documentation docs/gguf_cpu_coverage.md
 tooling docs/ledger.md
 documentation docs/quantization.md
+documentation docs/qwen-generation-placement.md
 documentation docs/qwen32_replay_preparation.md
 documentation docs/qwen_large_cpu_results.json
 documentation docs/qwen_large_validation.md
