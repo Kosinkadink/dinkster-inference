@@ -67,6 +67,49 @@ Expect `cuda:0` or `mps` and a 512 by 512 RGB image tensor. Keep the
 activations for a backward pass. For complete workflows, see the
 [Dinkster node packs](https://github.com/Kosinkadink/dinkster-nodes).
 
+### Replace legacy sampling orchestration
+
+`samplers.KSampler`, `sample.sample`, `sample.prepare_sampling` and
+`sample.cleanup_additional_models` are removed without compatibility shims.
+This applies to both `dinkster_inference.*` and `comfy.*` imports. Replace
+the first two with an explicit sampler and sigma schedule, then call
+`sample.sample_custom` (or use `samplers.CFGGuider` directly):
+
+```python
+from dinkster_inference import sample, samplers
+# Alternatively: from comfy import sample, samplers
+
+sigmas = samplers.calculate_sigmas(
+    model.get_model_object("model_sampling"), "normal", steps
+).to(model.load_device)
+result = sample.sample_custom(
+    model, noise, cfg, samplers.sampler_object("euler"), sigmas,
+    positive, negative, latent_image, noise_mask=noise_mask,
+    seed=seed, noise_generator=noise_generator,
+)
+```
+
+The caller supplies the prepared noise, conditioning and latent, and retains
+control of callbacks and progress through `sample_custom`'s optional arguments.
+Use `samplers.SAMPLER_NAMES` and `samplers.SCHEDULER_NAMES` instead of the
+removed class's menu attributes. The preparation and cleanup stubs did no
+resource work: delete those calls and their unused return-value unpacking;
+they need no replacement. Keep any real caller-owned cleanup.
+
+Partial denoise and start/end windows now belong in the caller's schedule
+preparation, before `sample_custom`; they are not arguments to that function.
+To preserve partial denoise with `0 < denoise <= 0.9999`, build
+`int(steps / denoise)` steps and retain the final `steps + 1` sigmas; values
+above that threshold use the ordinary full schedule. For
+`dpm_2`, `dpm_2_ancestral`, `uni_pc` and `uni_pc_bh2`, request one extra
+scheduler step and remove the penultimate sigma before taking that tail.
+For a window, truncate to `end_step + 1` entries, clone before setting its
+last sigma to zero when forcing completion, then slice from `start_step`.
+Preserve the last sigma when retaining leftover noise. Treat zero denoise
+or a window with no transitions as a caller-side no-op that returns the
+input latent. Keep the original seed and initial noise generator across
+this preparation; do not reseed while building or slicing sigmas.
+
 ## What Dinkster builds here
 
 Dinkster runs one workflow at a time per engine queue by default. A single
