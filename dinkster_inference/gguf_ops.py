@@ -53,14 +53,19 @@ class GGUFLayer:
         if self.weight is None and isinstance(self, torch.nn.Linear):
             missing_keys.append(prefix + "weight")
 
-    def _gguf_weight(self, tensor, dtype, device, functions):
+    def _gguf_weight(self, tensor, dtype, device, functions, lowvram_function=None):
         if tensor is None:
             return None
         tensor = tensor.to(device=device, non_blocking=model_management.device_supports_non_blocking(device))
         if is_encoded_gguf_tensor(tensor):
             tensor = decode_gguf_tensor(tensor, dtype=dtype)
+        elif lowvram_function is not None:
+            # A patch may write in place; dense companions must retain their backing.
+            tensor = tensor.to(dtype=dtype, copy=True)
         elif tensor.dtype != dtype:
             tensor = tensor.to(dtype=dtype)
+        if lowvram_function is not None:
+            tensor = lowvram_function(tensor)
         for function in _active(functions):
             tensor = function(tensor)
         return tensor
@@ -73,8 +78,14 @@ class GGUFLayer:
                 bias_dtype = dtype
             if device is None:
                 device = input.device
-        weight = self._gguf_weight(self.weight, dtype, device, self.weight_function)
-        bias = self._gguf_weight(self.bias, bias_dtype, device, self.bias_function)
+        weight = self._gguf_weight(
+            self.weight, dtype, device, self.weight_function,
+            getattr(self, "weight_lowvram_function", None),
+        )
+        bias = self._gguf_weight(
+            self.bias, bias_dtype, device, self.bias_function,
+            getattr(self, "bias_lowvram_function", None),
+        )
         return weight, bias
 
     def forward(self, *args, **kwargs):
@@ -114,7 +125,7 @@ class GGUFOps(ops.manual_cast):
         def forward_gguf(self, input, out_dtype=None):
             output_dtype = out_dtype
             functions = _active(self.weight_function)
-            if is_encoded_gguf_tensor(self.weight) and not functions:
+            if is_encoded_gguf_tensor(self.weight) and not functions and getattr(self, "weight_lowvram_function", None) is None:
                 weight = self.weight.to(
                     device=input.device,
                     non_blocking=model_management.device_supports_non_blocking(input.device),
