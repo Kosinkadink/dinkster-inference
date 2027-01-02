@@ -8,6 +8,7 @@ args.cpu = True
 from dinkster_inference import sample, samplers, sampling_seed
 from dinkster_inference.k_diffusion import sampling
 from dinkster_inference.model_patcher import ModelPatcher
+from dinkster_inference.sampling_cancel import use_cancellation
 
 SIGMAS = torch.tensor([4.0, 2.0, 1.0, 0.0])
 GAMMA = 2 ** 0.5 - 1
@@ -99,6 +100,17 @@ def sampled(noise, latent, seed, noise_generator, model=None):
     conditioning = [[torch.zeros(1, 1, 1), {}]]
     return sample.sample_custom(patcher, noise, 1.0, sampler, SIGMAS, conditioning, conditioning, latent,
                                 disable_pbar=True, seed=seed, noise_generator=noise_generator)
+
+
+def test_cancellation_without_progress_releases_the_model_for_retry():
+    latent = torch.zeros(1, 4, 8, 8)
+    noise = sample.prepare_noise(latent, 123)
+    model = Model()
+    with pytest.raises(InterruptedError, match="sampling cancelled"), use_cancellation(lambda: bool(model.seeds)):
+        sampled(noise, latent, 123, None, model)
+    assert model.seeds == [123]
+    retry = sampled(noise, latent, 123, None, model)
+    assert torch.equal(retry, sampled(noise, latent, 123, None))
 
 
 @pytest.mark.parametrize("noise_inds", [None, [2, 0]])

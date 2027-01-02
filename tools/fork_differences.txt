@@ -106,6 +106,7 @@ dinkster_inference/sample.py
 # The caller prepares destination batch tensors and control hints before pool workers start.
 # Caller preparation and CFG evaluation share original shape and chunk-ordered regional coordinates.
 # CFG uses shared ordered dispatch and transfers worker outputs only after stream handoff.
+# Check invocation cancellation around each guider evaluation, independently of progress callbacks.
 # Prepared control payloads are visible only during control evaluation, including on failure.
 # Callers prepare explicit schedules; the KSampler convenience orchestrator is removed, not its kernels or guider.
 dinkster_inference/samplers.py

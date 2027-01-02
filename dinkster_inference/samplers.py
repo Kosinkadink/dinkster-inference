@@ -30,6 +30,7 @@ import dinkster_inference.regional_conditioning
 import dinkster_inference.utils
 from dinkster_inference.window_dispatch import ordered_device_jobs
 from dinkster_inference import sampling_seed
+from dinkster_inference.sampling_cancel import check_cancelled
 from dinkster_inference.internal_logging import detail
 import scipy.stats
 import numpy
@@ -1412,7 +1413,10 @@ class CFGGuider:
         self.original_conds.update(updated)
 
     def __call__(self, *args, **kwargs):
-        return self.outer_predict_noise(*args, **kwargs)
+        check_cancelled()
+        prediction = self.outer_predict_noise(*args, **kwargs)
+        check_cancelled()
+        return prediction
 
     def outer_predict_noise(self, x, timestep, model_options={}, seed=None):
         return dinkster_inference.patcher_extension.WrapperExecutor.new_class_executor(
