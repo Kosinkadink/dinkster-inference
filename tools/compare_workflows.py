@@ -59,7 +59,7 @@ def run_worker(args):
     cli.args.disable_dynamic_vram = True
     cli.args.use_pytorch_cross_attention = True
     modules = {name: importlib.import_module(package + "." + name) for name in
-               ("sd", "sample", "hooks", "controlnet", "context_windows", "utils", "model_management", "nested_tensor")}
+               ("sd", "sample", "samplers", "hooks", "controlnet", "context_windows", "utils", "model_management", "nested_tensor")}
     for module in modules.values():
         is_reference = Path(module.__file__).resolve().is_relative_to(args.upstream)
         if is_reference != (args.side == "upstream"):
@@ -124,8 +124,11 @@ def run_worker(args):
             latent = sample.fix_empty_latent_channels(model, latent)
             positive = [[value, {**metadata, "guidance": 3.5}] for value, metadata in positive]
         seed, steps, cfg = 459, 4 if args.case == "flux" else 20, 1.0 if args.case == "flux" else 7.0
-    result = sample.sample(model, sample.prepare_noise(latent, seed), steps, cfg,
-                           "euler", "normal", positive, negative, latent, seed=seed, disable_pbar=True)
+    samplers = modules["samplers"]
+    sigmas = samplers.calculate_sigmas(model.get_model_object("model_sampling"), "normal", steps).to(model.load_device)
+    result = sample.sample_custom(model, sample.prepare_noise(latent, seed), cfg,
+                                  samplers.sampler_object("euler"), sigmas, positive, negative, latent,
+                                  seed=seed, disable_pbar=True)
     tensors = result.unbind() if result.is_nested else [result]
     arrays = {f"latent_{index}": value.detach().cpu().float().numpy() for index, value in enumerate(tensors)}
     images = vae.decode(tensors[0]).detach().cpu().numpy()
