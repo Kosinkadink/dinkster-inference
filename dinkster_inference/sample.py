@@ -4,7 +4,6 @@ import dinkster_inference.samplers
 from dinkster_inference import sampling_seed
 import dinkster_inference.utils
 import numpy as np
-import logging
 import dinkster_inference.nested_tensor
 
 def prepare_noise_inner(latent_image, generator, noise_inds=None):
@@ -74,20 +73,6 @@ def fix_empty_latent_channels(model, latent_image, downscale_ratio_spacial=None,
         latent_image = latent_format.fix_empty_latent(latent_image)
 
     return latent_image
-
-def prepare_sampling(model, noise_shape, positive, negative, noise_mask):
-    logging.warning("Warning: dinkster_inference.sample.prepare_sampling isn't used anymore and can be removed")
-    return model, positive, negative, noise_mask, []
-
-def cleanup_additional_models(models):
-    logging.warning("Warning: dinkster_inference.sample.cleanup_additional_models isn't used anymore and can be removed")
-
-def sample(model, noise, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, denoise=1.0, disable_noise=False, start_step=None, last_step=None, force_full_denoise=False, noise_mask=None, sigmas=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
-    sampler = dinkster_inference.samplers.KSampler(model, steps=steps, device=model.load_device, sampler=sampler_name, scheduler=scheduler, denoise=denoise, model_options=model.model_options)
-
-    samples = sampler.sample(noise, positive, negative, cfg=cfg, latent_image=latent_image, start_step=start_step, last_step=last_step, force_full_denoise=force_full_denoise, denoise_mask=noise_mask, sigmas=sigmas, callback=callback, disable_pbar=disable_pbar, seed=seed, noise_generator=noise_generator)
-    samples = samples.to(device=dinkster_inference.model_management.intermediate_device(), dtype=dinkster_inference.model_management.intermediate_dtype())
-    return samples
 
 def sample_custom(model, noise, cfg, sampler, sigmas, positive, negative, latent_image, noise_mask=None, callback=None, disable_pbar=False, seed=None, noise_generator=None):
     samples = dinkster_inference.samplers.sample(model, noise, positive, negative, cfg, model.load_device, sampler, sigmas, model_options=model.model_options, latent_image=latent_image, denoise_mask=noise_mask, callback=callback, disable_pbar=disable_pbar, seed=seed, noise_generator=noise_generator)
