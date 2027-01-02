@@ -86,6 +86,7 @@ dinkster_inference/model_state.py
 dinkster_inference/multigpu.py
 # Preparing a job's noise must not reseed other jobs' random streams.
 # Callers can carry the initial noise generator into per-call churn sampling.
+# Explicit-schedule sampling replaces legacy orchestration and unused preparation/cleanup stubs.
 dinkster_inference/sample.py
 # Sampling, window warmup and conditioning use isolated, overflow-safe noise streams.
 # Sampling releases its per-call generator through model and cleanup failures.
@@ -106,6 +107,7 @@ dinkster_inference/sample.py
 # Caller preparation and CFG evaluation share original shape and chunk-ordered regional coordinates.
 # CFG uses shared ordered dispatch and transfers worker outputs only after stream handoff.
 # Prepared control payloads are visible only during control evaluation, including on failure.
+# Callers prepare explicit schedules; the KSampler convenience orchestrator is removed, not its kernels or guider.
 dinkster_inference/samplers.py
 dinkster_inference/k_diffusion/sampling.py
 dinkster_inference/context_windows.py
